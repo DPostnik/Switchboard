@@ -13,6 +13,7 @@ export type AttachmentErrorKey =
   | 'photoDropHelp'
   | 'originalTooLarge'
   | 'originalNameTooLong'
+  | 'originalNameInvalid'
   | 'oneOriginalOnly'
   | 'audioUnsupported'
   | 'unsupportedFile'
@@ -35,15 +36,23 @@ export function isSupportedOriginalFile(file: Pick<File, 'name' | 'type'>): bool
   return isOriginalAudioFile(file) || isOriginalImageFile(file)
 }
 
-/** Client-side preflight matching `uploadAttachment` bounds before queuing. */
-export function validateOriginalFile(file: Pick<File, 'name' | 'type' | 'size'>): AttachmentErrorKey | null {
-  if (!isSupportedOriginalFile(file)) return 'unsupportedFile'
+/** A plain file name: not hidden, without path separators, control or invisible format characters. Its length is checked apart. */
+export function isSafeFileName(name: string): boolean {
+  return name !== '' && !name.startsWith('.') && !/[/\\\p{Cc}\p{Cf}]/u.test(name)
+}
+
+/** Client-side preflight matching `uploadAttachment` bounds before queuing. With `canAnyFile` the type is free, and the name must be
+ *  one the Mac can save as it is (`RemoteAttachmentManifest.validName`). */
+export function validateOriginalFile(file: Pick<File, 'name' | 'type' | 'size'>, canAnyFile = false): AttachmentErrorKey | null {
+  if (!canAnyFile && !isSupportedOriginalFile(file)) return 'unsupportedFile'
+  if (canAnyFile && !isSafeFileName(file.name)) return 'originalNameInvalid'
   if (file.size <= 0 || file.size > maxOriginalBytes) return 'originalTooLarge'
   if (utf8Length(file.name) > 255) return 'originalNameTooLong'
   return null
 }
 
-export function acceptAttribute(canPhotos: boolean, canOriginal: boolean): string {
+export function acceptAttribute(canPhotos: boolean, canOriginal: boolean, canAnyFile = false): string {
+  if (canOriginal && canAnyFile) return ''
   if (canPhotos && canOriginal) return 'image/*,.aac,.m4a,.mp3'
   if (canPhotos) return 'image/*'
   if (canOriginal) return '.aac,.m4a,.mp3,.jpg,.jpeg,.png,.webp'
@@ -53,6 +62,8 @@ export function acceptAttribute(canPhotos: boolean, canOriginal: boolean): strin
 export interface RouteOptions {
   canPhotos: boolean
   canOriginal: boolean
+  /** The originals may be of any type (`attachmentVersion` 2). */
+  canAnyFile?: boolean
   existingPhotoCount: number
 }
 
@@ -65,13 +76,14 @@ export interface RouteResult {
 /** Routes picked, pasted or dropped files into fast compressed photos vs chunked original upload. */
 export function routeIncomingFiles(files: readonly File[], options: RouteOptions): RouteResult {
   const { canPhotos, canOriginal, existingPhotoCount } = options
+  const canAnyFile = canOriginal && options.canAnyFile === true
   const toPhotos: File[] = []
   let toOriginal: File | null = null
 
   for (const file of files) {
-    if (isOriginalAudioFile(file)) {
+    if (isOriginalAudioFile(file) || (canAnyFile && !isImageFile(file))) {
       if (!canOriginal) return { toPhotos: [], toOriginal: null, error: 'audioUnsupported' }
-      const problem = validateOriginalFile(file)
+      const problem = validateOriginalFile(file, canAnyFile)
       if (problem) return { toPhotos: [], toOriginal: null, error: problem }
       if (toOriginal) return { toPhotos: [], toOriginal: null, error: 'oneOriginalOnly' }
       toOriginal = file
@@ -79,10 +91,10 @@ export function routeIncomingFiles(files: readonly File[], options: RouteOptions
     }
 
     if (isImageFile(file)) {
-      const needsOriginal = !canPhotos || (file.size > maxPhotoInputBytes && canOriginal && isOriginalImageFile(file))
+      const needsOriginal = !canPhotos || (file.size > maxPhotoInputBytes && canOriginal && (canAnyFile || isOriginalImageFile(file)))
       if (needsOriginal) {
         if (!canOriginal) return { toPhotos: [], toOriginal: null, error: 'photoError' }
-        const problem = validateOriginalFile(file)
+        const problem = validateOriginalFile(file, canAnyFile)
         if (problem) return { toPhotos: [], toOriginal: null, error: problem }
         if (toOriginal) return { toPhotos: [], toOriginal: null, error: 'oneOriginalOnly' }
         toOriginal = file

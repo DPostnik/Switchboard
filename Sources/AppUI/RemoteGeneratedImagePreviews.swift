@@ -166,15 +166,10 @@ actor RemoteGeneratedImagePreviews {
                 }
             }
             let root = Locations.root.appendingPathComponent("mobile-photos")
-            for line in text.components(separatedBy: "\n") where line.hasPrefix(root.path + "/") {
-                let file = URL(fileURLWithPath: line)
-                let folder = file.deletingLastPathComponent()
-                guard file.pathExtension == "jpg", UUID(uuidString: file.deletingPathExtension().lastPathComponent) != nil,
-                      UUID(uuidString: folder.lastPathComponent) != nil,
-                      line == root.appendingPathComponent(folder.lastPathComponent).appendingPathComponent(file.lastPathComponent).path else { continue }
-                append(key: line) {
+            for file in Self.mobilePhotos(in: text, root: root) {
+                append(key: file.path) {
                     guard file.path == file.resolvingSymlinksInPath().path,
-                          MobilePhotoRetention.belongsToChat(chat, folder: folder) else { return [] }
+                          MobilePhotoRetention.belongsToChat(chat, folder: file.deletingLastPathComponent()) else { return [] }
                     return [file]
                 }
             }
@@ -216,6 +211,15 @@ actor RemoteGeneratedImagePreviews {
             }
         }
         return Result(images: images, failed: failed)
+    }
+
+    /// `<root>/<UUID>/<UUID>.jpg` paths anywhere in the text: `RemoteCommand.photoPrompt` writes them inside a sentence or on
+    /// their own lines. The caller checks the owner and symlinks.
+    nonisolated static func mobilePhotos(in text: String, root: URL) -> [URL] {
+        let uuid = "[0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}"
+        guard let regex = try? NSRegularExpression(pattern: NSRegularExpression.escapedPattern(for: root.path + "/") + uuid + "/" + uuid + #"\.jpg"#) else { return [] }
+        let source = text as NSString
+        return regex.matches(in: text, range: NSRange(location: 0, length: source.length)).map { URL(fileURLWithPath: source.substring(with: $0.range)) }
     }
 
     nonisolated static func mayHaveImagePath(_ text: String) -> Bool {

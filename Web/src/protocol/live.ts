@@ -3,7 +3,7 @@
 // the text (`at`, in UTF-16 units) and its `run`; a newer run repeats a message from the start or begins the next one.
 import { isUUID } from './commands'
 import type { TranscriptMessage } from './messages'
-import type { RemoteBackgroundTask, RemoteChat, RemoteQueuedMessageDetail, RemoteSubagent, RemoteWorkDetail, WebMessage } from './types'
+import type { RemoteBackgroundTask, RemoteChat, RemoteQueuedMessageDetail, RemoteSkillItem, RemoteSkillsList, RemoteSubagent, RemoteWorkDetail, WebMessage } from './types'
 
 interface LivePart {
   at: number
@@ -63,12 +63,22 @@ export interface LiveQueueDetailPacket {
   detail: RemoteQueuedMessageDetail
 }
 
+export interface LiveSkillsPacket {
+  kind: 'skills_list'
+  device: string
+  project: string
+  phone: string
+  req: string
+  detail: RemoteSkillsList
+}
+
 export type LivePacket =
   | LiveTextPacket
   | (LiveActivity & { kind: 'activity'; device: string; chat: string })
   | LiveWorkPacket
   | LiveWorkDetailPacket
   | LiveQueueDetailPacket
+  | LiveSkillsPacket
 
 export interface LiveText {
   message: string
@@ -92,9 +102,37 @@ const maxTexts = 8
 const maxEarly = 64
 const maxLiveJSONBytes = 48_000
 
+function parseSkills(payload: Record<string, unknown>): LiveSkillsPacket | null {
+  const { device, project, phone, req, data } = payload
+  if (typeof device !== 'string' || !isUUID(device) || typeof project !== 'string' || !isUUID(project)) return null
+  if (typeof phone !== 'string' || !isUUID(phone) || typeof req !== 'string' || !req || req.length > 64) return null
+  if (typeof data !== 'string' || data.length > maxLiveJSONBytes) return null
+  try {
+    const list = JSON.parse(data) as { skills?: unknown; truncated?: unknown } | null
+    if (!Array.isArray(list?.skills)) return null
+    const skills = (list.skills as (Partial<RemoteSkillItem> | null)[]).flatMap((item) =>
+      typeof item?.name === 'string' && item.name && typeof item.invocation === 'string' && item.invocation
+        ? [{
+            name: item.name,
+            invocation: item.invocation,
+            description: typeof item.description === 'string' ? item.description : '',
+            origin: typeof item.origin === 'string' ? item.origin : '',
+          }]
+        : [])
+    return {
+      kind: 'skills_list', device: device.toLowerCase(), project, phone: phone.toLowerCase(), req,
+      detail: { skills, ...(list.truncated === true ? { truncated: true } : {}) },
+    }
+  } catch {
+    return null
+  }
+}
+
 /** Parses a `live` broadcast of the Mac; malformed or unknown payloads return null. */
 export function parseLivePacket(payload: unknown): LivePacket | null {
   if (!payload || typeof payload !== 'object') return null
+  // It belongs to a project, not to a chat.
+  if ((payload as Record<string, unknown>).kind === 'skills_list') return parseSkills(payload as Record<string, unknown>)
   const { device, chat, kind, text, message, run, at, done, turn, tool, data, phone, req, target, id } = payload as Record<string, unknown>
   if (typeof device !== 'string' || !isUUID(device) || typeof chat !== 'string' || !chat) return null
   const targetChat = { device: device.toLowerCase(), chat }

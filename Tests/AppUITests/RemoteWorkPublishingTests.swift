@@ -171,3 +171,39 @@ import AppTranscript
     let missing = try JSONDecoder().decode(RemoteWorkDetail.self, from: Data((missingPacket?["data"] ?? "{}").utf8))
     #expect(missing.notFound == true)
 }
+
+@Test @MainActor func skillsListIsAnsweredOverTheLiveChannelForSharedProjectsOnly() async throws {
+    let bench = try await RemoteWorkBench()
+    defer { bench.close() }
+    let skill = bench.folder.appendingPathComponent(".claude/skills/remote-demo")
+    try FileManager.default.createDirectory(at: skill, withIntermediateDirectories: true)
+    try Data("---\nname: remote-demo\ndescription: Demo\n---\n".utf8).write(to: skill.appendingPathComponent("SKILL.md"))
+    let writes = bench.snapshotRequests.count
+    func ask(_ req: String, project: String, agent: String? = nil, device: String? = nil) throws {
+        var packet = ["kind": "skills_list", "phone": RemoteWorkBench.phone, "device": device ?? bench.device, "project": project, "req": req]
+        packet["agent"] = agent
+        try bench.socket.push(event: "broadcast", payload: ["event": "live", "payload": packet], topic: "realtime:dictation:" + RemoteWorkBench.owner)
+    }
+    func reply(_ req: String) -> [String: String]? { bench.livePackets.first { $0["kind"] == "skills_list" && $0["req"] == req } }
+
+    let project = bench.chat.projectID.uuidString
+    try ask("foreign", project: UUID().uuidString)
+    try ask("device", project: project, device: UUID().uuidString)
+    try ask(String(repeating: "r", count: 65), project: project)
+    try ask("claude", project: project.lowercased(), agent: "claude")
+    try ask("codex", project: project, agent: "codex")
+    try ask("none", project: project)
+    try await bench.wait { reply("claude") != nil && reply("codex") != nil && reply("none") != nil }
+
+    let claude = try #require(reply("claude"))
+    #expect(claude["phone"] == RemoteWorkBench.phone && claude["device"] == bench.device && claude["project"] == project.lowercased() && claude["agent"] == "claude")
+    func invocation(_ packet: [String: String]?) throws -> String? {
+        let list = try JSONDecoder().decode(RemoteSkillsList.self, from: Data(try #require(packet?["data"]).utf8))
+        return list.skills.first { $0.invocation.contains("remote-demo") }?.invocation
+    }
+    #expect(try invocation(claude) == "/project:remote-demo ")
+    #expect(try invocation(reply("codex")) == "$remote-demo ")
+    #expect(try invocation(reply("none")) == "/project:remote-demo ")
+    #expect(bench.livePackets.filter { $0["kind"] == "skills_list" }.count == 3)
+    #expect(bench.snapshotRequests.count == writes)
+}

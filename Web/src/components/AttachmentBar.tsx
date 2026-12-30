@@ -1,12 +1,14 @@
 import { memo, useEffect, useState } from 'react'
 import { language } from '../i18n'
 import { s } from '../i18n/strings'
-import { formatBytes, isOriginalImageFile } from '../protocol/attachments'
+import { formatBytes, isOriginalAudioFile, isOriginalImageFile } from '../protocol/attachments'
+import { imageMarker } from '../protocol/inlineImages'
 import { Icon } from './Icon'
 import type { AttachmentsState, DraftPhoto } from './useAttachments'
 
-/** Attachment strip rendered inside the composer card above the text area, mirroring ComposerAttachmentsBar on Mac. */
-export function AttachmentBar({ attachments, disabled }: { attachments: AttachmentsState; disabled: boolean }) {
+/** Attachment strip rendered inside the composer card above the text area, mirroring ComposerAttachmentsBar on Mac.
+ *  `onInsertPhoto` puts the marker of photo N into the text at the caret. */
+export function AttachmentBar({ attachments, disabled, onInsertPhoto }: { attachments: AttachmentsState; disabled: boolean; onInsertPhoto: (number: number) => void }) {
   const { draftPhotos, original, pastedTexts, percent, canPhotos, canOriginal } = attachments
   if (draftPhotos.length === 0 && !original && pastedTexts.length === 0) return null
 
@@ -19,6 +21,7 @@ export function AttachmentBar({ attachments, disabled }: { attachments: Attachme
           index={index + 1}
           canPromote={canOriginal && item.originalEligible}
           disabled={disabled || attachments.loading}
+          onInsert={onInsertPhoto}
           onPromote={attachments.promotePhotoToOriginal}
           onRemove={attachments.removePhoto}
           lang={language()}
@@ -66,6 +69,7 @@ const PhotoTile = memo(function PhotoTile({
   index,
   canPromote,
   disabled,
+  onInsert,
   onPromote,
   onRemove,
 }: {
@@ -73,6 +77,7 @@ const PhotoTile = memo(function PhotoTile({
   index: number
   canPromote: boolean
   disabled: boolean
+  onInsert: (number: number) => void
   onPromote: (id: string) => void
   onRemove: (id: string) => void
   lang: string
@@ -95,7 +100,18 @@ const PhotoTile = memo(function PhotoTile({
       <a className="attachment-photo-link" href={src} target="_blank" rel="noopener noreferrer" title={item.name} aria-label={s('openImage')}>
         <img src={src} alt={item.name || s('attachedPhoto')} />
       </a>
-      <span className="attachment-index" aria-hidden="true">{index}</span>
+      <button
+        type="button"
+        className="attachment-index"
+        disabled={disabled}
+        // Keeps the focus and the caret in the text field.
+        onMouseDown={(event) => event.preventDefault()}
+        onClick={() => onInsert(index)}
+        title={s('insertPhotoMarker')}
+        aria-label={`${s('insertPhotoMarker')}: ${imageMarker(index)}`}
+      >
+        {index}
+      </button>
       {canPromote && (
         <button
           type="button"
@@ -192,7 +208,7 @@ const OriginalTile = memo(function OriginalTile({
   return (
     <div className="attachment-file" title={`${file.name} · ${formatBytes(file.size)}`}>
       <span className="attachment-file-icon" aria-hidden="true">
-        <Icon name="audio" size={16} />
+        <Icon name={isOriginalAudioFile(file) ? 'audio' : 'document'} size={16} />
       </span>
       <div className="attachment-file-meta">
         <span className="attachment-file-name ellipsis">{file.name}</span>

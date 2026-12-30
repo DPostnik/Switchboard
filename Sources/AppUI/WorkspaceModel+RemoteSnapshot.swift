@@ -338,6 +338,7 @@ struct RemoteChatCacheKey: Equatable {
         let lists = agentIDs.map { id in (id, remoteReady(id) ? remoteNewChatModels(id) : []) }.filter { !$0.1.isEmpty }
         let ordered = lists.filter { $0.0 == state.defaultConnection } + lists.filter { $0.0 != state.defaultConnection }
         let newChatModels = ordered.flatMap(\.1)
+        let readyAgents = lists.map(\.0), sharedRoots = sharedRoots
         // The phone's preselected model and effort for a project's new chat: the project default, else the app's.
         func defaultModel(_ project: UUID) -> String {
             guard let (lead, options) = ordered.first else { return state.model }
@@ -402,8 +403,26 @@ struct RemoteChatCacheKey: Equatable {
             if selectedProject.id == coordinatorHome { project.canStartCoordinator = true }
             if ChatDirectory.supportsVerifyBuild(projectPath: selectedProject.path) { project.supportsVerifyBuild = true }
             project.verificationTrain = remoteVerificationTrain(for: selectedProject)
+            project.roleRefusals = remoteRoleRefusals(selectedProject, agents: readyAgents, sharedRoots: sharedRoots)
             return project
         }, chats: chats)
+    }
+    /// Roles each agent refuses in this project, so the web can say so before the user sends; nil when there are none.
+    func remoteRoleRefusals(_ project: Project, agents: [AgentConnectionID], sharedRoots: [AgentPermissionProfile.Root]) -> [String: [String: [String]]]? {
+        let supports = agents.compactMap { id -> (tag: String, support: AgentPermissionSupport)? in
+            guard let tag = profile(id)?.remoteAgent, let support = agentState(id).descriptor?.permissions, !support.requires.isEmpty else { return nil }
+            return (tag, support)
+        }
+        guard !supports.isEmpty else { return nil }
+        var refusals: [String: [String: [String]]] = [:]
+        for role in roleCatalog.interactive {
+            let permissions = role.profile(for: project, addOns: Self.projectAddOns(project), sharedRoots: sharedRoots, catalog: roleCatalog)
+            for (tag, support) in supports {
+                let unmet = support.unmet(permissions).map(\.rawValue)
+                if !unmet.isEmpty { refusals[tag, default: [:]][role.id] = unmet }
+            }
+        }
+        return refusals.isEmpty ? nil : refusals
     }
     /// The active train, else a broken base branch, else a rollback or escalation of the last 30 minutes.
     func remoteVerificationTrain(for project: Project) -> RemoteVerificationTrain? {

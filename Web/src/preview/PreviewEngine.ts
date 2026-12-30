@@ -3,11 +3,11 @@ import type { EngineLike } from '../components/engineLike'
 import type { AttachmentUpload } from '../protocol/attachment'
 import { commands, isQueueControlText, queueEditFullPrefix, queuePromoteAllPrefix, queuePromotePrefix, queueSendAllNowPrefix, queueSendNowPrefix, validateCommand } from '../protocol/commands'
 import { chatKey, receiptKey } from '../protocol/receipts'
-import type { RemoteBacklogCard, RemoteBackupConfig, RemoteBackupStatus, RemoteChat, RemoteCommand, RemoteDevice, RemoteOverviewCard, RemoteQueuedMessageDetail, RemoteWorkDetail } from '../protocol/types'
+import type { RemoteBacklogCard, RemoteBackupConfig, RemoteBackupStatus, RemoteChat, RemoteCommand, RemoteDevice, RemoteOverviewCard, RemoteQueuedMessageDetail, RemoteSkillsList, RemoteWorkDetail } from '../protocol/types'
 import { mergeTranscript } from '../protocol/messages'
 import { isMessageCommand, retryCommand, trackOutgoing } from '../protocol/outgoing'
 import { idleVoice, settledOutgoing, type EngineState } from '../sync/engine'
-import { previewOwner, previewQueueTexts, previewState } from './fixtures'
+import { previewOwner, previewQueueTexts, previewSkills, previewState } from './fixtures'
 
 /** Backlog actions that start work on the Mac; the others settle the card. */
 const startingActions = new Set(['deliver', 'retry', 'fixMerge', 'resume', 'retryPublish'])
@@ -213,6 +213,12 @@ export class PreviewEngine implements EngineLike {
     const item = this.chat(chat)?.queue?.find((value) => value.id === id)
     if (!item) return { id, notFound: true }
     return { id, text: this.queueTexts.get(id) ?? item.text, baseHash: 'preview' }
+  }
+
+  async fetchSkills(_device: string, _project: string, agent?: string | null): Promise<RemoteSkillsList> {
+    if (!this.state.macs.size) throw new Error('mac_offline')
+    await new Promise((resolve) => setTimeout(resolve, 250))
+    return previewSkills(agent)
   }
 
   /** Takes one queued message, or all of them, out of the queue and returns the text to send. */

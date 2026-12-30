@@ -643,7 +643,7 @@ function OpenChat({ engine, state, device, chat, covered, onOpen, onNewCoordinat
   const onImageLoad = useCallback(() => {
     alignScrollRef.current()
   }, [])
-  const canDownloadOriginal = project?.attachmentVersion === 1 && Boolean(engine.downloadOriginal)
+  const canDownloadOriginal = (project?.attachmentVersion ?? 0) >= 1 && Boolean(engine.downloadOriginal)
   const downloadOriginal = useMemo(
     () => (canDownloadOriginal
       ? (id: string) => engine.downloadOriginal!(device.id, chat.project, chat.id, id)

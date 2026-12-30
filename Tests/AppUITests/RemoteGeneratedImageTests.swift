@@ -279,3 +279,33 @@ private let videoBytes = Data([0, 0, 0, 24]) + Data("ftypisom".utf8) + Data(repe
     #expect(!RemoteAttachmentManifest.matches(Data("<html></html>".utf8), type: "video/mp4"))
     #expect(!RemoteAttachmentManifest.matches(Data("<html></html>".utf8), type: "video/webm"))
 }
+
+@Test func phonePhotosInsideASentenceGetPreviewsInTheirOwnChatOnly() async throws {
+    let root = Locations.root.appendingPathComponent("mobile-photos")
+    let folder = root.appendingPathComponent(UUID().uuidString.lowercased())
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    let project = UUID(), chat = "photos-" + UUID().uuidString
+    defer {
+        try? FileManager.default.removeItem(at: folder)
+        for id in [chat, "other"] { try? FileManager.default.removeItem(at: RemoteGeneratedImagePreviews.historyFolder(project: project, chat: id)) }
+    }
+    try MobilePhotoRetention.register(folder: folder, chat: chat)
+    func file() -> URL { folder.appendingPathComponent(UUID().uuidString + ".jpg") }
+    let context = try #require(CGContext(data: nil, width: 8, height: 8, bitsPerComponent: 8, bytesPerRow: 32,
+                                         space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+    let picture = try #require(context.makeImage())
+    let inline = file(), listed = file(), link = file()
+    for url in [inline, listed] {
+        let destination = try #require(CGImageDestinationCreateWithURL(url as CFURL, UTType.jpeg.identifier as CFString, 1, nil))
+        CGImageDestinationAddImage(destination, picture, nil)
+        #expect(CGImageDestinationFinalize(destination))
+    }
+    try FileManager.default.createSymbolicLink(at: link, withDestinationURL: inline)
+    let text = "Compare \(inline.path), then \(link.path).\n\nAttached photos (open to process):\n\(listed.path)"
+    #expect(RemoteGeneratedImagePreviews.mobilePhotos(in: text, root: root).map(\.path) == [inline, link, listed].map(\.path))
+    #expect(RemoteGeneratedImagePreviews.mobilePhotos(in: "\(root.path)/x/\(UUID().uuidString).jpg \(folder.path)/../a.jpg \(folder.path)/retention.json", root: root).isEmpty)
+
+    let previews = RemoteGeneratedImagePreviews()
+    #expect(await previews.received(text: text, project: project, chat: chat, originals: false).images.count == 2)
+    #expect(await previews.received(text: text, project: project, chat: "other", originals: false).images.isEmpty)
+}

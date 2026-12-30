@@ -14,38 +14,43 @@ import { AttachmentBar } from './AttachmentBar'
 import { ModelMenu, RoleMenu, addOnIcon, addOnTitle, effortLabel } from './ComposerMenus'
 import { DeliveryNotice, isWorktreeMissing } from './Dock'
 import type { EngineLike } from './engineLike'
+import { dropImageMarkers } from '../protocol/inlineImages'
 import { commandStatusText, statusTone } from './format'
 import { Icon } from './Icon'
 import { shouldSubmitOnEnter } from './keys'
 import { ProviderIcon, providerOf } from './ProviderIcon'
 import { chatOutgoing, latestOwnCommand } from './selectors'
-import { useAttachments } from './useAttachments'
+import { useSkillMenu } from './SkillMenu'
+import { readDraft, readSentDraft, writeDraft, writeSentDraft } from './storage'
+import { attachedToDraft, useAttachments } from './useAttachments'
+import { useInlineImages } from './useInlineImages'
 import { isCoarsePointer } from './useMediaQuery'
 import { PanelContext } from './Toolbar'
-
-/** Drafts survive switching chats within the tab. */
-const drafts = new Map<string, string>()
 
 const draftListeners = new Set<(key: string) => void>()
 
 /** Puts the text of an undelivered message back into the chat's message field, after what is already typed there. */
 export function returnToDraft(key: string, sent: string): void {
-  const text = expandPastedTexts(sent)
-  const typed = drafts.get(key) ?? ''
-  drafts.set(key, typed.trim() ? typed + '\n\n' + text : text)
+  const typed = readDraft(key)
+  const attached = attachedToDraft(key)
+  // A message that failed on this page is still in the field with everything attached to it.
+  const intact = readSentDraft(key)?.text === typed && (attached.texts > 0 || expandPastedTexts(sent) === sent)
+  if (!intact) writeDraft(key, mergeUnsent(typed, dropImageMarkers(expandPastedTexts(sent), attached.photos)))
+  writeSentDraft(key, null)
   for (const listener of draftListeners) listener(key)
 }
 
-/** The draft of a chat key, shared with `returnToDraft`. */
+/** The persistent draft of a chat key, shared with `returnToDraft`. */
 export function useDraft(key: string): [string, (next: string | ((previous: string) => string)) => void] {
-  const [draft, setDraftState] = useState(() => drafts.get(key) ?? '')
+  const [state, setState] = useState(() => ({ key, text: readDraft(key) }))
+  const draft = state.key === key ? state.text : readDraft(key)
   const setDraft = useCallback((next: string | ((previous: string) => string)) => {
-    const value = typeof next === 'function' ? next(drafts.get(key) ?? '') : next
-    drafts.set(key, value)
-    setDraftState(value)
+    const value = typeof next === 'function' ? next(readDraft(key)) : next
+    writeDraft(key, value)
+    setState({ key, text: value })
   }, [key])
   useEffect(() => {
-    const listener = (changed: string) => { if (changed === key) setDraftState(drafts.get(key) ?? '') }
+    const listener = (changed: string) => { if (changed === key) setState({ key, text: readDraft(key) }) }
     draftListeners.add(listener)
     return () => { draftListeners.delete(listener) }
   }, [key])
@@ -216,7 +221,12 @@ function WorktreeMissingRecovery({ engine, state, device, chat, pasted, onSent, 
 
 export function Composer({ engine, state, device, chat, onOpen }: { engine: EngineLike; state: EngineState; device: RemoteDevice; chat: RemoteChat; onOpen: (id: string) => void }) {
   const key = chatKey(device.id, chat.id)
-  const [draft, storeDraft] = useDraft(key)
+  const [savedDraft, storeDraft] = useDraft(key)
+  const sending = state.inFlight.has(key)
+  const sent = sending || state.outgoing.length > 0 ? readSentDraft(key) : null
+  const sentItem = sent ? state.outgoing.find((item) => item.command.id === sent.id) : undefined
+  // While the chat shows the message as being sent, the field looks empty; the draft goes only after the confirmation.
+  const draft = sending && sentItem && savedDraft === sent?.text && deliveryPhase(sentItem, state) === 'sending' ? '' : savedDraft
   const project = findProject(device, chat.project)
   const lastTypingHeartbeat = useRef<number>(0)
   const sendTypingHeartbeat = () => {
@@ -233,7 +243,7 @@ export function Composer({ engine, state, device, chat, onOpen }: { engine: Engi
   }
   const appendDraft = (words: string) => storeDraft((previous) => appendDictatedText(previous, words))
   useEffect(() => () => engine.cancelVoice(key), [engine, key])
-  const capable = findProject(device, chat.project)?.attachmentVersion === 1
+  const capable = (findProject(device, chat.project)?.attachmentVersion ?? 0) >= 1
   const [delivery, setDelivery] = useState<string | null>(null)
   const [dismissedDelivery, setDismissedDelivery] = useState<string | null>(null)
   const refreshDelivery = () => {
@@ -259,16 +269,47 @@ export function Composer({ engine, state, device, chat, onOpen }: { engine: Engi
   }, [capable, chat.id, delivery, device.id, engine])
 
   const writable = !chat.readOnly && !isWorktreeMissing(chat)
+  const input = useRef<HTMLTextAreaElement>(null)
+  const images = useInlineImages(input, draft, storeDraft)
   const attachments = useAttachments(
     key,
-    { canPhotos: chat.supportsPhotos === true && writable, canOriginal: capable && writable },
+    {
+      canPhotos: chat.supportsPhotos === true && writable,
+      canOriginal: capable && writable,
+      canAnyFile: (project?.attachmentVersion ?? 0) >= 2,
+    },
     () => engine.isBlocked(key),
+    images,
   )
+  // Photos do not survive a reload, so their markers in the saved text name nothing.
+  useEffect(() => storeDraft((previous) => dropImageMarkers(previous, attachedToDraft(key).photos)), [key, storeDraft])
+  // A message whose outcome was unknown or that was sent again has arrived: its text is no longer a draft.
+  useEffect(() => {
+    if (!sent) return
+    const stored = state.commands.find((command) => command.id === sent.id)
+    const phase = sentItem ? deliveryPhase(sentItem, state) : stored?.status
+    if (!phase || !['pending', 'claimed', 'submitted'].includes(phase)) return
+    const command = sentItem?.command ?? stored!
+    storeDraft((current) => (dropImageMarkers(current, 0) === dropImageMarkers(sent.text, 0) ? '' : current))
+    writeSentDraft(key, null)
+    attachments.clearSent(
+      attachments.photos.filter((photo) => command.photos?.some((value) => value.id === photo.id)),
+      command.attachment_ids?.length ? attachments.original : null,
+      attachments.pastedTexts.filter((item) => item.block !== null && command.text.includes(item.block)),
+    )
+  })
+  const skills = useSkillMenu({
+    engine, device: device.id, project: chat.project,
+    agent: chat.agent ?? chatModels(project, chat).find((value) => value.id === chat.settings?.options.model)?.agent,
+    field: input, text: draft, setText: storeDraft, disabled: state.inFlight.has(key),
+  })
 
-  const input = useRef<HTMLTextAreaElement>(null)
   const panelKeepsFocus = useContext(PanelContext)?.keepsFocus === true
   useEffect(() => {
-    if (!isCoarsePointer() && !panelKeepsFocus) input.current?.focus()
+    const field = input.current
+    if (!field || isCoarsePointer() || panelKeepsFocus) return
+    field.focus()
+    field.setSelectionRange(field.value.length, field.value.length)
   }, [key])
   useAutosize(input, draft)
 
@@ -279,7 +320,6 @@ export function Composer({ engine, state, device, chat, onOpen }: { engine: Engi
   if (chat.readOnly) return <div className="banner neutral"><Icon name="lock" /><span>{s('readOnly')}</span></div>
 
   const blocked = engine.isBlocked(key)
-  const sending = state.inFlight.has(key)
   const macOnline = state.macs.has(device.id.toLowerCase())
   const voiceActiveHere = state.voice.key === key
   const voiceBusyElsewhere = state.voice.key !== null && !voiceActiveHere
@@ -304,7 +344,7 @@ export function Composer({ engine, state, device, chat, onOpen }: { engine: Engi
     const waiting = chat.canQueue === true
       && chatOutgoing(state, key).some((item) => ['pending', 'claimed', 'submitted'].includes(deliveryPhase(item, state)))
     let built: RemoteCommand | undefined
-    const sent = engine.perform(() => {
+    const performed = engine.perform(() => {
       const build = () => {
         switch (action) {
           case 'queue':
@@ -323,25 +363,27 @@ export function Composer({ engine, state, device, chat, onOpen }: { engine: Engi
       built = value
       return value
     }, attachments.upload)
-    // From here the chat shows the message with its delivery; the field gets the text back only if nothing left the browser.
+    // From here the chat shows the message with its delivery. The draft stays until the cloud confirms the message.
     // A resumed upload changes the command's ID before the message is shown, so the ID is read each time.
     const shown = () => engine.getState().outgoing.some((item) => item.command.id === built?.id)
-    let cleared = false
-    const clear = () => {
-      if (cleared) return
-      cleared = true
-      setDraft('')
+    let noted = false
+    const note = () => {
+      if (noted || !built || !shown()) return
+      noted = true
+      writeSentDraft(key, { id: built.id, text })
     }
-    if (shown()) clear()
+    note()
     // An upload shows its message only after the file is hashed.
-    const unsubscribe = engine.subscribe(() => { if (shown()) clear() })
-    const command = await sent
+    const unsubscribe = engine.subscribe(note)
+    const command = await performed
     unsubscribe()
-    if (command || shown()) {
-      clear()
+    if (command) {
+      // Text typed meanwhile stays.
+      storeDraft((current) => (current === text ? '' : current))
+      writeSentDraft(key, null)
       attachments.clearSent(sentPhotos, sentOriginal, sentTexts)
       if (sentOriginal) refreshDelivery()
-    } else if (built && !(drafts.get(key) ?? '')) setDraft(text)
+    } else if (!shown()) writeSentDraft(key, null)
   }
   const stop = () => {
     uiActions.record({ element: UIElementID.chatInterrupt, action: 'cancel', category: 'chat', friction: 'turn_interrupted', project: chat.project, chat: chat.id })
@@ -349,6 +391,7 @@ export function Composer({ engine, state, device, chat, onOpen }: { engine: Engi
   }
 
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (skills.onKeyDown(event)) return
     if (event.key === 'Escape' && voiceActiveHere) {
       event.preventDefault()
       engine.cancelVoice(key)
@@ -395,7 +438,8 @@ export function Composer({ engine, state, device, chat, onOpen }: { engine: Engi
             <span>{s(attachments.canOriginal ? 'dropFiles' : 'dropPhotos')}</span>
           </div>
         )}
-        <AttachmentBar attachments={attachments} disabled={blocked} />
+        {skills.menu}
+        <AttachmentBar attachments={attachments} disabled={blocked} onInsertPhoto={images.insert} />
         <textarea
           ref={input}
           className="composer-input"
@@ -404,8 +448,15 @@ export function Composer({ engine, state, device, chat, onOpen }: { engine: Engi
           enterKeyHint="enter"
           placeholder={chat.running && primary ? s('queuePlaceholder') : s('messagePlaceholder')}
           onPaste={attachments.onPaste}
-          onChange={(event) => setDraft(event.target.value)}
+          onChange={(event) => {
+            setDraft(event.target.value)
+            skills.onCaret(event)
+          }}
+          onSelect={skills.onCaret}
+          onFocus={images.onFocus}
+          onBlur={skills.onBlur}
           onKeyDown={onKeyDown}
+          {...skills.fieldProps}
           disabled={blocked}
           aria-label={s('message')}
         />
@@ -482,6 +533,8 @@ export function Composer({ engine, state, device, chat, onOpen }: { engine: Engi
     </div>
   )
 }
+
+const showVerifyBuildUI = false // shortcut: hidden per user decision 2026-12-29 (screen 6 #3); keep code
 
 /** The chat's role and model chips: editable via `configure` when idle and allowed by the Mac, read-only otherwise.
  *  `lang` only re-renders the memoized chips when the interface language changes. */
@@ -576,7 +629,7 @@ const ChatChips = memo(function ChatChips({ engine, device, chat, disabled }: { 
           </span>
         ) : null}
       </div>
-      {project?.supportsVerifyBuild && !chat.readOnly && (
+      {showVerifyBuildUI && project?.supportsVerifyBuild && !chat.readOnly && (
         <button
           type="button"
           className={'chip' + (chat.skipVerifyBuild ? ' is-elevated' : '')}

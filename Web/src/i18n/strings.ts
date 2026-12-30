@@ -32,6 +32,7 @@ export const strings = {
   photoError: ['Не удалось подготовить фото. Выбери до 4 изображений размером до 40 МБ каждое; после сжатия каждое должно помещаться в 512 КБ.', 'Could not prepare photos. Choose up to 4 images, up to 40 MB each; each must fit within 512 KB after compression.'],
   originalTooLarge: ['Файл должен быть не пустым и не больше 128 МБ.', 'The file must be non-empty and up to 128 MB.'],
   originalNameTooLong: ['Имя файла слишком длинное (максимум 255 байт).', 'The file name is too long (255 bytes maximum).'],
+  originalNameInvalid: ['Такое имя файла не подходит: оно начинается с точки или содержит /, \\ или невидимые символы. Переименуй файл.', 'This file name cannot be used: it starts with a dot or contains /, \\ or invisible characters. Rename the file.'],
   oneOriginalOnly: ['К одному сообщению можно прикрепить только один файл в оригинале.', 'Only one original file can be attached to a single message.'],
   audioUnsupported: ['Этот проект не поддерживает отправку аудиофайлов.', 'This project does not support audio file uploads.'],
   unsupportedFile: ['Неподдерживаемый тип файла. Подходят изображения и аудио (AAC, M4A, MP3).', 'Unsupported file type. Images and audio (AAC, M4A, MP3) are supported.'],
@@ -310,6 +311,8 @@ export const strings = {
   removeFromQueue: ['Убрать из очереди', 'Remove from queue'],
   loadingImage: ['Загружаем изображение…', 'Loading image…'],
   imageUnavailable: ['Не удалось показать изображение. Проверь файл в приложении на Mac.', 'Could not display the image. Check the file in the Mac app.'],
+  insertPhotoMarker: ['Вставить в текст', 'Insert into the text'],
+  skills: ['Скиллы', 'Skills'],
   openImage: ['Открыть изображение', 'Open image'],
   zoomImage: ['Увеличить изображение', 'Zoom image'],
   images: ['Изображения', 'Images'],
@@ -862,6 +865,22 @@ export type StringKey = keyof typeof strings
 export function s(key: StringKey): string {
   const [ru, en] = strings[key]
   return t(ru, en)
+}
+
+const roleRequirements: Record<string, readonly [string, string]> = {
+  prompts: ['подтверждения действий', 'action prompts'],
+  fileWrites: ['запись файлов', 'file writes'],
+  shell: ['команды', 'shell'],
+  network: ['сеть', 'network'],
+}
+
+/** Why the agent does not take the role, worded as on the Mac. A newer Mac can send a requirement this client does not know. */
+export function roleRefusalNotice(agent: string, role: string, unmet: readonly string[], suggested: string): string {
+  const names = unmet.map((value) => (Object.hasOwn(roleRequirements, value) ? t(...roleRequirements[value]!) : value)).join(', ')
+  return t(
+    `${agent} не работает с ролью «${role}»: роли нужны ${names}. Выбери другую роль, например «${suggested}».`,
+    `${agent} does not run with the ${role} role: the role needs ${names}. Choose another role, for example ${suggested}.`,
+  )
 }
 
 /** The header of a plan checklist, worded as on the Mac. */

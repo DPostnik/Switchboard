@@ -67,6 +67,7 @@ export interface RemoteProject {
   models?: RemoteModelOption[] | null
   newChatModels?: RemoteModelOption[] | null
   settings?: RemoteChatSettings | null
+  /** 1: audio and images; 2: any file up to 128 MB. Absent when the Mac takes no originals. */
   attachmentVersion?: number | null
   canReadFiles?: boolean | null
   /** Web additions. */
@@ -100,6 +101,9 @@ export interface RemoteProject {
   backupStatus?: RemoteBackupStatus | null
   /** The verification train, a broken base branch or a recent rollback; absent when idle and on older hosts. */
   verificationTrain?: RemoteVerificationTrain | null
+  /** Roles that an agent refuses here: agent -> role ID -> missing requirements (`prompts`, `fileWrites`, `shell`, `network`).
+   *  Absent when every pair works and on older hosts. */
+  roleRefusals?: Record<string, Record<string, string[]>> | null
 }
 
 /** The batch of tasks that the verification queue builds, installs and publishes together. */
@@ -497,6 +501,23 @@ export interface RemoteQueuedMessageDetail {
   truncated?: boolean | null
   /** The message is no longer in the queue. */
   notFound?: boolean | null
+}
+
+/** One skill of the composer's `/` list. */
+export interface RemoteSkillItem {
+  name: string
+  /** What the composer inserts, with a trailing space. */
+  invocation: string
+  description: string
+  /** `project` for a skill of the project; other values name where the Mac found it. */
+  origin: string
+}
+
+/** The skills a chat of one project and agent can use, loaded from the Mac on demand (`skills_list`). */
+export interface RemoteSkillsList {
+  skills: RemoteSkillItem[]
+  /** The list does not have every skill. */
+  truncated?: boolean | null
 }
 
 export interface RemoteTurnProgressStep {

@@ -108,3 +108,23 @@ import AgentContract
     #expect(taskDetail.outputTruncated == true)
     #expect(taskDetail.truncated == true)
 }
+
+@Test func remoteSkillsListFitsOneLivePacket() throws {
+    func skills(_ count: Int, name: String = "skill", description: String) -> [SkillInfo] {
+        (0..<count).map { SkillInfo(name: "\(name)-\($0)", description: description, path: "/private/\($0)", origin: .project) }
+    }
+    let small = RemoteSkillsList(skills(2, description: String(repeating: "d", count: 500)), syntax: .slash)
+    #expect(small.truncated == nil)
+    #expect(small.skills[0].name == "project:skill-0" && small.skills[0].invocation == "/project:skill-0 " && small.skills[0].origin == "project")
+    #expect(small.skills[0].description.count == RemoteSkillItem.descriptionLimit)
+    #expect(!small.encodedJSON().contains("/private/"))
+    #expect(RemoteSkillsList(skills(1, description: ""), syntax: .dollar).skills[0].invocation == "$skill-0 ")
+
+    let many = RemoteSkillsList(skills(130, description: "short"), syntax: .slash)
+    #expect(many.skills.count == RemoteSkillsList.maxSkills && many.truncated == true)
+
+    let heavy = RemoteSkillsList(skills(100, description: String(repeating: "\u{1}", count: 160)), syntax: .slash).encodedJSON()
+    #expect(heavy.utf8.count <= RemoteSkillsList.maxEncodedBytes)
+    let decoded = try JSONDecoder().decode(RemoteSkillsList.self, from: Data(heavy.utf8))
+    #expect(decoded.truncated == true && !decoded.skills.isEmpty && decoded.skills.count < 100)
+}

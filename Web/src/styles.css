@@ -1290,6 +1290,8 @@ button:disabled { cursor: default; }
 .composer-area { display: flex; flex-direction: column; gap: 6px; }
 .composer-note { font-size: var(--fs-caption); color: var(--muted); padding: 0 4px; }
 .composer-note.bad { color: var(--problem); }
+.composer-note.with-icon { display: flex; align-items: flex-start; gap: 6px; overflow-wrap: anywhere; }
+.composer-note.with-icon > .icon { flex: none; margin-top: 2px; }
 .composer-status {
   display: flex; align-items: center; justify-content: space-between; gap: 8px;
   padding: 6px 10px; border-radius: 10px; font-size: var(--fs-caption); line-height: 1.35;
@@ -1316,6 +1318,17 @@ button:disabled { cursor: default; }
   animation: fade-in 0.14s ease-out;
 }
 
+/* Skills of the `/` list, above the composer and as wide as it */
+.skill-menu {
+  position: absolute; left: 0; right: 0; bottom: calc(100% + 6px); z-index: 20;
+  max-height: 260px; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin;
+  padding: 6px; border-radius: 12px; background: var(--surface); box-shadow: var(--popover-shadow);
+  display: flex; flex-direction: column; gap: 2px;
+  animation: popover-in 0.14s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+.skill-menu .composer-menu-row { flex: none; min-width: 0; cursor: pointer; }
+.skill-menu .composer-menu-row-title, .skill-menu .composer-menu-row-summary { flex: none; max-width: 100%; }
+
 /* Unified attachment strip inside composer */
 .attachment-bar {
   display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
@@ -1332,11 +1345,14 @@ button:disabled { cursor: default; }
 .attachment-photo-link img { width: 100%; height: 100%; object-fit: cover; display: block; }
 .attachment-photo.is-original .attachment-photo-link { border-color: var(--accent-deep); }
 .attachment-index {
-  position: absolute; left: 4px; top: 4px; min-width: 16px; height: 16px; padding: 0 4px;
+  position: absolute; left: 4px; top: 4px; min-width: 16px; height: 16px; padding: 0 4px; border: none;
   border-radius: 999px; background: rgb(0 0 0 / 0.58); color: #ffffff;
   font-size: 10px; font-weight: 600; line-height: 16px; text-align: center; font-variant-numeric: tabular-nums;
-  pointer-events: none;
+  transition: background-color 0.1s;
 }
+/* A finger needs more than the 16 px badge; the remove button keeps its corner. */
+.attachment-index::after { content: ''; position: absolute; inset: -6px -8px -10px -6px; }
+.attachment-index:hover:not(:disabled) { background: rgb(0 0 0 / 0.8); }
 .attachment-mode-toggle, .attachment-mode-badge {
   position: absolute; left: 3px; right: 3px; bottom: 3px; height: 18px; padding: 0 4px;
   border-radius: 6px; border: none; font-size: 10px; font-weight: 600; line-height: 18px; text-align: center;

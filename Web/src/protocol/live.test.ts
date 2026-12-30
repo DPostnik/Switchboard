@@ -134,4 +134,15 @@ describe('live text', () => {
     expect(parseLivePacket({ ...packet, data: '{bad-json' })).toBeNull()
     expect(parseLivePacket({ ...packet, data: JSON.stringify({ text: 'x'.repeat(48_000) }) })).toBeNull()
   })
+
+  it('parses skills_list packets, which name a project instead of a chat', () => {
+    const packet = { device, project: '44444444-4444-4444-8444-444444444444', kind: 'skills_list', phone: '33333333-3333-4333-8333-333333333333', req: 'r1' }
+    const skill = { name: 'plan', invocation: '/plan ', description: 'Plan', origin: 'user' }
+    expect(parseLivePacket({ ...packet, agent: 'claude', data: JSON.stringify({ skills: [skill, null, { name: 'broken' }], truncated: true }) }))
+      .toEqual({ ...packet, detail: { skills: [skill], truncated: true } })
+    expect(parseLivePacket({ ...packet, data: '{"skills":[]}' })).toEqual({ ...packet, detail: { skills: [] } })
+    for (const bad of [{ data: '{}' }, { data: 'null' }, { data: '{bad' }, { data: '{"skills":[]}', project: 'p' }, { data: '{"skills":[]}', phone: 'p' }, { data: '{"skills":[]}', req: '' }]) {
+      expect(parseLivePacket({ ...packet, ...bad })).toBeNull()
+    }
+  })
 })

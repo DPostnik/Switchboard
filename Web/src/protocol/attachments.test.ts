@@ -79,6 +79,29 @@ describe('attachments routing and validation', () => {
     expect(routeIncomingFiles([pdf], { canPhotos: true, canOriginal: false, existingPhotoCount: 0 }).error).toBe('unsupportedImageOnly')
   })
 
+  it('takes any ordinary file only with canAnyFile', () => {
+    const pdf = fakeFile('spec.pdf', 'application/pdf', 1000)
+    const any = { canPhotos: true, canOriginal: true, canAnyFile: true, existingPhotoCount: 0 }
+    expect(acceptAttribute(true, true, true)).toBe('')
+    expect(acceptAttribute(true, false, true)).toBe('image/*')
+    for (const name of ['spec.pdf', 'Makefile', 'архив.tar.gz', 'note.wav']) expect(validateOriginalFile(fakeFile(name, ''), true)).toBeNull()
+    expect(routeIncomingFiles([pdf], any)).toEqual({ toPhotos: [], toOriginal: pdf, error: null })
+    const photo = fakeFile('p.png', 'image/png')
+    expect(routeIncomingFiles([photo, pdf], any)).toEqual({ toPhotos: [photo], toOriginal: pdf, error: null })
+    expect(routeIncomingFiles([pdf, fakeFile('b.zip', '')], any).error).toBe('oneOriginalOnly')
+    expect(routeIncomingFiles([pdf], { ...any, canOriginal: false }).error).toBe('unsupportedImageOnly')
+  })
+
+  it('refuses unsafe names, empty and oversized files with canAnyFile', () => {
+    for (const name of ['', '.env', 'a/b.txt', 'a\\b.txt', 'a\nb.txt', 'a\u202Etxt.exe']) {
+      expect(validateOriginalFile({ name, type: '', size: 1 }, true), JSON.stringify(name)).toBe('originalNameInvalid')
+    }
+    expect(validateOriginalFile({ name: 'я'.repeat(128), type: '', size: 1 }, true)).toBe('originalNameTooLong')
+    expect(validateOriginalFile({ name: 'a.zip', type: '', size: 0 }, true)).toBe('originalTooLarge')
+    expect(validateOriginalFile({ name: 'a.zip', type: '', size: maxOriginalBytes }, true)).toBeNull()
+    expect(validateOriginalFile({ name: 'a.zip', type: '', size: maxOriginalBytes + 1 }, true)).toBe('originalTooLarge')
+  })
+
   it('formats byte sizes cleanly', () => {
     expect(formatBytes(512)).toBe('512 B')
     expect(formatBytes(2048)).toBe('2.0 KB')

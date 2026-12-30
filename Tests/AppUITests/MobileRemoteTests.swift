@@ -814,15 +814,18 @@ private actor CompactionStubAgent: AgentIntegration {
     let connection: AgentConnectionID
     let capabilities: Set<AgentCapability>
     let modelsList: [AgentModelInfo]
+    let permissions: AgentPermissionSupport
     nonisolated let events: AsyncStream<AgentEvent>
     private let continuation: AsyncStream<AgentEvent>.Continuation
     private(set) var compactCalls: [AgentSessionReference] = []
     private(set) var submittedPrompts: [String] = []
 
-    init(connection: AgentConnectionID, capabilities: Set<AgentCapability>, models: [AgentModelInfo] = []) {
+    init(connection: AgentConnectionID, capabilities: Set<AgentCapability>, models: [AgentModelInfo] = [],
+         permissions: AgentPermissionSupport = AgentPermissionSupport(roleProfiles: true)) {
         self.connection = connection
         self.capabilities = capabilities
         self.modelsList = models
+        self.permissions = permissions
         var streamCont: AsyncStream<AgentEvent>.Continuation!
         self.events = AsyncStream { streamCont = $0 }
         self.continuation = streamCont
@@ -833,7 +836,7 @@ private actor CompactionStubAgent: AgentIntegration {
             context: .init(connection: connection, accountRevision: UUID(uuidString: "00000000-0000-0000-0000-000000000001")!),
             identityMode: .appOwnedHome,
             capabilities: capabilities,
-            permissions: AgentPermissionSupport(roleProfiles: true),
+            permissions: permissions,
             routes: [.direct]
         )
     }
@@ -1482,6 +1485,12 @@ private final class BlockingPublishProtocol: URLProtocol, @unchecked Sendable {
     #expect(counts["MobileRemoteHost.publishWeb"] == nil)
     #expect(counts["RemoteAttachmentInbox.statuses"] == nil)
     #expect(counts["RemoteSlideArchive.slides"] == nil)
+
+    // The published version follows the cloud schema: any-file uploads stay off until it returns 2.
+    #expect(remoteHost.lastPublishedSnapshot?.projects.first?.attachmentVersion == 1)
+    remoteHost.attachForTesting(model: model, api: api, attachmentSchemaVersion: 2)
+    try await remoteHost.publishCurrentNow()
+    #expect(remoteHost.lastPublishedSnapshot?.projects.first?.attachmentVersion == 2)
 }
 
 @Test @MainActor func mobileRemoteOffMainWorkersPassUnderAssertOffMain() async {
@@ -1802,4 +1811,33 @@ private func storedClient(_ session: Data?) throws -> RemoteAPI {
     await #expect(throws: RemoteFailure.self) { try await model.executeRemote(.retryQueue(owner: owner, device: device, project: id, chat: "b")) }
     #expect(try await model.executeRemote(.archiveChat(owner: owner, device: device, project: id, chat: "b")) == "submitted")
     #expect(model.isArchived("b"))
+}
+
+@Test @MainActor func remoteProjectNamesTheRolesAReadyAgentRefuses() async throws {
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent("remote-roles-" + UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    func projects(requires: Set<AgentRoleRequirement>, connect: Bool = true) async throws -> RemoteProject {
+        var profile = AgentIntegrationFactory.antigravityProfile
+        profile.installation = nil
+        let stub = CompactionStubAgent(connection: profile.connection, capabilities: [.interactiveSessions, .modelDiscovery],
+                                       models: [AgentModelInfo(id: "m", displayName: "M", isDefault: true, defaultEffort: "", efforts: [])],
+                                       permissions: AgentPermissionSupport(roleProfiles: true, requires: requires))
+        let home = folder.appendingPathComponent(UUID().uuidString)
+        let model = WorkspaceModel(agents: [AgentRegistration(profile: profile, integration: stub, home: home, generationHome: home, generationExecutable: nil)],
+                                   store: AppStore(file: home.appendingPathComponent("state.sqlite")),
+                                   capabilityLedger: CapabilityLedger(file: home.appendingPathComponent("ledger.sqlite")),
+                                   summaryResources: nil, summaryHome: home, jobStore: JobStore(file: home.appendingPathComponent("jobs.json")))
+        let project = Project(path: folder.path)
+        model.state.projects = [project]
+        if connect { await model.connect(profile.connection) }
+        return try #require(await model.remoteSnapshot(projects: [project.id.uuidString], useCache: false).projects.first)
+    }
+    let refusing = try await projects(requires: [.shell, .network])
+    let refusals = try #require(refusing.roleRefusals?[RemoteModelOption.antigravityAgent])
+    #expect(refusals[AgentRoleID.editor] == ["shell", "network"])
+    #expect(refusals[AgentRoleID.developer] == nil)
+    #expect(try JSONDecoder().decode(RemoteProject.self, from: JSONEncoder().encode(refusing)) == refusing)
+    #expect(try await projects(requires: []).roleRefusals == nil)
+    #expect(try await projects(requires: [.shell, .network], connect: false).roleRefusals == nil)
 }

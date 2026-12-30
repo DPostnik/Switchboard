@@ -1,6 +1,6 @@
 // Dev-only sample data for `?preview=1`: never imported by the production entry.
 import { Receipts } from '../protocol/receipts'
-import type { RemoteBacklogCard, RemoteChat, RemoteChatSettings, RemoteChatState, RemoteDevice, RemoteOverview, RemoteProject } from '../protocol/types'
+import type { RemoteBacklogCard, RemoteChat, RemoteChatSettings, RemoteChatState, RemoteDevice, RemoteOverview, RemoteProject, RemoteSkillsList } from '../protocol/types'
 import type { EngineState } from '../sync/engine'
 
 export const previewOwner = '00000000-0000-4000-8000-000000000001'
@@ -25,8 +25,21 @@ const roles = [
 const settings = (model = 'gemini-4-neon', role = 'developer', effort = 'medium'): RemoteChatSettings => ({
   options: { model, effort, access: role === 'operator' ? 'fullAccess' : 'standard', role }, projectAccess: 'standard', canEdit: true, projectRole: 'developer', roles,
 })
+/** Skills of the `/` list, spelled as the agent invokes them. */
+export function previewSkills(agent?: string | null): RemoteSkillsList {
+  const sign = agent === 'codex' ? '$' : '/'
+  const skills = [
+    { name: 'cross-review', description: 'Draft a plan and review it with a model from the other provider.', origin: 'bundled' },
+    { name: 'handoff-plan', description: 'Split a task into a step-by-step handoff plan across separate chats.', origin: 'bundled' },
+    { name: agent === 'claude' ? 'project:access-review' : 'access-review', description: 'Review refusals and access sets of the project.', origin: 'project' },
+    { name: 'coding-rules', description: 'Load the coding rules before a change or a review.', origin: 'user' },
+    { name: 'release-notes', description: 'Write the notes of a release from the changelog.', origin: 'user' },
+  ]
+  return { skills: skills.map((item) => ({ ...item, invocation: sign + item.name + ' ' })) }
+}
 const project = (id: string, name: string, search: boolean, attachmentVersion?: number): RemoteProject => ({
   id, name, canCreateChat: true, models, newChatModels: models, settings: settings(), canUseWeb: true, canSearchChats: search, attachmentVersion,
+  roleRefusals: { antigravity: { reader: ['fileWrites', 'shell', 'network'], editor: ['shell', 'network'] } },
   ...(id === switchboard ? {
     backupStatus: {
       running: false, localEnabled: true, remoteEnabled: false, endpoint: '', bucket: '', region: 'auto', prefix: 'switchboard-backups/', nightlyHour: 3,
@@ -376,7 +389,7 @@ const chats: RemoteChat[] = [
 
 export const previewDevice: RemoteDevice = {
   id: deviceID, owner: previewOwner, name: 'MacBook Pro', seen: ago(20), projects: [switchboard, wiki, archiveSite], revision: 1,
-  snapshot: { version: 1, projects: [{ ...project(switchboard, 'switchboard', true, 1), backlogCards: backlog, appVersion: { label: '1.2.0 (845)', commit: 'f739bcf9+', builtAt: ago(600) } }, {
+  snapshot: { version: 1, projects: [{ ...project(switchboard, 'switchboard', true, 2), backlogCards: backlog, appVersion: { label: '1.2.0 (845)', commit: 'f739bcf9+', builtAt: ago(600) } }, {
       ...project(wiki, 'super-wiki', false),
       overview,
       waiting: [

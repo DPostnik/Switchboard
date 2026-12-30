@@ -5,9 +5,11 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { setLanguage } from '../i18n'
 import { creationKey } from '../protocol/receipts'
-import type { RemoteChat, RemoteCommand, RemoteDevice } from '../protocol/types'
+import type { RemoteChat, RemoteCommand, RemoteDevice, RemoteProject } from '../protocol/types'
 import { Engine } from '../sync/engine'
-import { clearNewChatDrafts, readNewChatDraft, writeNewChatDraft } from './storage'
+import { PreviewEngine } from '../preview/PreviewEngine'
+import { NewChatForm } from './NewChatForm'
+import { clearDrafts, clearNewChatDrafts, readNewChatDraft, writeNewChatDraft } from './storage'
 import type { ThemeController } from './theme'
 import { Workspace, WorkspaceShell } from './Workspace'
 
@@ -358,5 +360,54 @@ describe('per-project new-chat composer drafts', () => {
     expect(field().value).toBe('Beta draft')
     expect(readNewChatDraft(creationKey(deviceID, projectA))).toBe('Alpha base late words')
     expect(readNewChatDraft(creationKey(deviceID, projectB))).toBe('Beta draft')
+  })
+})
+
+describe('a role the agent refuses', () => {
+  let root: Root
+  let container: HTMLElement
+  const models = [{ id: 'gemini', name: 'Gemini', agent: 'antigravity' }, { id: 'opus', name: 'Opus', agent: 'claude' }]
+  const render = async (model: string, language: 'ru' | 'en') => {
+    setLanguage(language)
+    clearDrafts()
+    const engine = new PreviewEngine()
+    const project = {
+      id: projectA, name: 'Alpha', canUseWeb: true, models, newChatModels: models,
+      settings: { options: { model, role: 'reader' }, projectAccess: 'standard', projectRole: 'reader', canEdit: true, roles: [{ id: 'reader', name: 'Reader' }] },
+      roleRefusals: { antigravity: { reader: ['fileWrites', 'shell'] } },
+    } as unknown as RemoteProject
+    writeNewChatDraft(creationKey(deviceID, projectA), 'Hello')
+    const device = { ...engine.getState().devices[0]!, id: deviceID }
+    await act(async () => root.render(
+      <NewChatForm engine={engine} state={engine.getState()} device={device} projects={[project]} project={project} onSelectProject={() => {}} onOpen={() => {}} onCancel={() => {}} />,
+    ))
+    return engine
+  }
+  const alert = () => container.querySelector('.composer-note.bad')?.textContent
+  const submit = () => container.querySelector<HTMLButtonElement>('button[type="submit"]')!
+
+  beforeEach(() => {
+    ;(globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+    container = document.body.appendChild(document.createElement('div'))
+    root = createRoot(container)
+  })
+  afterEach(() => { act(() => root.unmount()); container.remove(); setLanguage('en'); clearDrafts() })
+
+  it.each([
+    ['ru', 'Antigravity не работает с ролью «Reader»: роли нужны запись файлов, команды. Выбери другую роль, например «Разработчик».'],
+    ['en', 'Antigravity does not run with the Reader role: the role needs file writes, shell. Choose another role, for example Developer.'],
+  ] as const)('is named before sending (%s)', async (language, notice) => {
+    const engine = await render('gemini', language)
+    expect(alert()).toBe(notice)
+    expect(submit().disabled).toBe(true)
+    const perform = vi.spyOn(engine, 'perform')
+    await act(async () => { container.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })) })
+    expect(perform).not.toHaveBeenCalled()
+  })
+
+  it('does not stop an agent that takes the role', async () => {
+    await render('opus', 'en')
+    expect(alert()).toBeUndefined()
+    expect(submit().disabled).toBe(false)
   })
 })

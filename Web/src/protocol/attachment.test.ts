@@ -225,3 +225,22 @@ describe('attachment upload retries', () => {
     expect(fake.getRow()?.state).toBe('ready')
   })
 })
+
+describe('files of any type', () => {
+  beforeEach(() => { installLocalStorage() })
+  const prepare = (name: string, anyFile?: boolean) =>
+    prepareUpload(commands.send(base, 'c', 'Look', null), { file: new File(['data'], name), anyFile, progress: () => {} })
+
+  it('uploads an unknown type as opaque bytes and keeps the known ones', async () => {
+    expect((await prepare('spec.pdf', true)).type).toBe('application/octet-stream')
+    // An extension needs a dot, and an object property is not a type.
+    expect((await prepare('mp3', true)).type).toBe('application/octet-stream')
+    expect((await prepare('a.constructor', true)).type).toBe('application/octet-stream')
+    expect((await prepare('memo.mp3', true)).type).toBe('audio/mpeg')
+  })
+
+  it('refuses it without the capability, and an unsafe name always', async () => {
+    await expect(prepare('spec.pdf')).rejects.toThrow('Invalid attachment')
+    await expect(prepare('.env', true)).rejects.toThrow('Invalid attachment')
+  })
+})

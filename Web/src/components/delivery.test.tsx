@@ -163,10 +163,12 @@ describe('delivery of a message in the open chat', () => {
     expect(bubbles()).toEqual(['hello'])
     expect(status()).toContain('Not sent')
     cloud.submit = stored
+    expect(container.querySelector('textarea')!.value).toBe('hello')
     await press('Send again')
     expect(new Set(cloud.attempts).size).toBe(1)
     expect(cloud.stored.size).toBe(1)
     expect(bubbles()).toEqual(['hello'])
+    expect(container.querySelector('textarea')!.value).toBe('')
   })
 
   it('returns an undelivered message to the message field', async () => {
@@ -191,6 +193,8 @@ describe('delivery of a message in the open chat', () => {
     expect(bubbles()).toEqual(['hello'])
     expect(status()).toBe('Waiting for the Mac')
     expect(cloud.attempts).toHaveLength(1)
+    // The text was kept over the reload and goes once the cloud has the message.
+    expect(container.querySelector('textarea')!.value).toBe('')
   })
 
   it('after a reload offers to send a message that never reached the queue', async () => {
@@ -286,7 +290,8 @@ describe('delivery of a message in the open chat', () => {
     expect(engine.getState().outgoing.map((item) => item.command.id)).toEqual([id])
     expect(bubbles()).toEqual(['hello'])
     expect(status()).toContain('Not sent')
-    expect(container.querySelector('textarea')!.value).toBe('')
+    // The draft goes only after a confirmed send.
+    expect(container.querySelector('textarea')!.value).toBe('hello')
   })
 
   it('offers a lost answer again only after the cloud proved it absent', async () => {

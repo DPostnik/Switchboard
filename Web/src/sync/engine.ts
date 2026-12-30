@@ -30,7 +30,7 @@ import {
 } from '../protocol/outgoing'
 import { channelName, parseInvalidation, presenceRole, presentMacs, type MacRestart } from '../protocol/realtime'
 import { changedChats, mergeFetched, pruneReadCompletions, replaceDevice } from '../protocol/snapshot'
-import type { RemoteChat, RemoteCommand, RemoteDevice, RemoteQueuedMessageDetail, RemoteWorkDetail, WebMessage } from '../protocol/types'
+import type { RemoteChat, RemoteCommand, RemoteDevice, RemoteQueuedMessageDetail, RemoteSkillsList, RemoteWorkDetail, WebMessage } from '../protocol/types'
 import { dismissChatTurnNotifications } from '../pwa'
 import { DictationCapture, DictationCaptureError } from './dictationCapture'
 import { describeError } from './errors'
@@ -176,6 +176,8 @@ interface DetailWaiter<Detail> {
   reject: (error: Error) => void
   timer: ReturnType<typeof setTimeout>
 }
+/** How long the `/` list uses the skills of an earlier answer. */
+const skillsCacheMs = 60_000
 /** Time for a reordered packet to arrive before the text is requested again. */
 const liveGapMs = 400
 /** The Mac answers a request at once; after `liveAttempts` without an answer the text comes from the database again. */
@@ -343,6 +345,8 @@ export class Engine {
   private liveGapTimer: ReturnType<typeof setTimeout> | null = null
   private workDetailWaiters = new Map<string, DetailWaiter<RemoteWorkDetail>>()
   private queueDetailWaiters = new Map<string, DetailWaiter<RemoteQueuedMessageDetail>>()
+  private skillsWaiters = new Map<string, DetailWaiter<RemoteSkillsList>>()
+  private skillsCache = new Map<string, { until: number; list: Promise<RemoteSkillsList> }>()
   private hiddenTimer: ReturnType<typeof setTimeout> | null = null
   private stopped = true
   private cleanup: (() => void)[] = []
@@ -1226,7 +1230,8 @@ export class Engine {
   }
 
   private rejectDetailWaiters(reason: string): void {
-    for (const waiters of [this.workDetailWaiters, this.queueDetailWaiters]) {
+    this.skillsCache.clear()
+    for (const waiters of [this.workDetailWaiters, this.queueDetailWaiters, this.skillsWaiters]) {
       for (const waiter of waiters.values()) {
         clearTimeout(waiter.timer)
         waiter.reject(new Error(reason))
@@ -1243,6 +1248,18 @@ export class Engine {
   /** Requests the full text of one queued message over the live channel; the snapshot carries only its start. */
   fetchQueueMessageText(device: string, chat: string, id: string): Promise<RemoteQueuedMessageDetail> {
     return this.requestDetail(this.queueDetailWaiters, device, { kind: 'queue_detail', chat, id })
+  }
+
+  /** Requests the skills of a project and agent; the Mac reads them from disk, so an answer serves for `skillsCacheMs`. */
+  fetchSkills(device: string, project: string, agent?: string | null): Promise<RemoteSkillsList> {
+    const key = [device.toLowerCase(), project.toLowerCase(), agent ?? ''].join('|')
+    const cached = this.skillsCache.get(key)
+    if (cached && Date.now() < cached.until) return cached.list
+    const list = this.requestDetail(this.skillsWaiters, device, { kind: 'skills_list', project, ...(agent ? { agent } : {}) })
+    const entry = { until: Date.now() + skillsCacheMs, list }
+    this.skillsCache.set(key, entry)
+    list.catch(() => { if (this.skillsCache.get(key) === entry) this.skillsCache.delete(key) })
+    return list
   }
 
   private requestDetail<Detail>(waiters: Map<string, DetailWaiter<Detail>>, device: string, request: Record<string, string>): Promise<Detail> {
@@ -1285,6 +1302,7 @@ export class Engine {
     const packet = parseLivePacket(payload)
     if (!packet) return
     if (packet.kind === 'work_detail') return this.settleDetail(this.workDetailWaiters, packet)
+    if (packet.kind === 'skills_list') return this.settleDetail(this.skillsWaiters, packet)
     if (packet.kind === 'queue_detail') return this.settleDetail(this.queueDetailWaiters, packet)
     if (!this.isWatched(packet.device, packet.chat)) return
     if (this.liveTimer) clearTimeout(this.liveTimer)

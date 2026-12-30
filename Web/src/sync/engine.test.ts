@@ -2120,3 +2120,45 @@ describe('Engine Wave 4A-2 IndexedDB transcript cache & bounded prefetch', () =>
     expect(engine.isBlocked(chatKey(DEVICE, 'ui-actions:web-sess-telemetry'))).toBe(false)
   })
 })
+
+describe('Engine skills of the composer', () => {
+  it('asks the Mac once per project and agent, reuses the answer for a minute and asks again after a failure', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    try {
+      const engine = new Engine({} as SupabaseClient, OWNER)
+      const requests: Record<string, string>[] = []
+      const state = engine.getState()
+      Object.assign(engine, {
+        voiceSubscribed: true,
+        voiceChannel: { send: async ({ payload }: { payload: Record<string, string> }) => { requests.push(payload); return 'ok' } },
+        state: { ...state, macs: new Map([[DEVICE, null]]) },
+      })
+      const skills = [{ name: 'plan', invocation: '/plan ', description: '', origin: 'user' }]
+      const answer = (request: Record<string, string>) => (engine as unknown as { receiveLive(payload: unknown): void })
+        .receiveLive({ ...request, data: JSON.stringify({ skills }) })
+
+      const first = engine.fetchSkills(DEVICE, PROJECT, 'claude')
+      const second = engine.fetchSkills(DEVICE, PROJECT, 'claude')
+      expect(requests).toHaveLength(1)
+      expect(requests[0]).toMatchObject({ kind: 'skills_list', device: DEVICE, project: PROJECT, agent: 'claude' })
+      answer(requests[0]!)
+      expect(await first).toEqual({ skills })
+      expect(await second).toEqual({ skills })
+
+      const other = engine.fetchSkills(DEVICE, PROJECT, 'codex')
+      expect(requests).toHaveLength(2)
+      const failed = expect(other).rejects.toThrow('timeout')
+      await vi.advanceTimersByTimeAsync(6000)
+      await failed
+      void engine.fetchSkills(DEVICE, PROJECT, 'codex').catch(() => {})
+      expect(requests).toHaveLength(3)
+
+      await vi.advanceTimersByTimeAsync(60_000)
+      void engine.fetchSkills(DEVICE, PROJECT, 'claude').catch(() => {})
+      expect(requests).toHaveLength(4)
+      await vi.advanceTimersByTimeAsync(6000)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+})

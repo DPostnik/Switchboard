@@ -1,4 +1,5 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
+import { validateOriginalFile } from './attachments'
 import type { RemoteCommand } from './types'
 
 const chunkSize = 4 * 1024 * 1024
@@ -70,8 +71,19 @@ const media: Record<string, string> = {
   jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', webp: 'image/webp',
 }
 
+/** The Mac keeps such a file as opaque bytes and never opens it. */
+const anyFileType = 'application/octet-stream'
+
+function mediaType(name: string): string | undefined {
+  const dot = name.lastIndexOf('.')
+  const extension = dot >= 0 ? name.slice(dot + 1).toLowerCase() : ''
+  return Object.hasOwn(media, extension) ? media[extension] : undefined
+}
+
 export interface AttachmentUpload {
   file: File
+  /** The project takes files of any type (`attachmentVersion` 2). */
+  anyFile?: boolean
   progress: (fraction: number) => void
 }
 
@@ -85,9 +97,9 @@ export interface PreparedUpload {
 
 /** Gives `command` its attachment, and the ID of the interrupted command when the same file was being uploaded before.
  * The ID is final afterwards, so nothing may refer to the command by ID earlier. */
-export async function prepareUpload(command: RemoteCommand, { file }: AttachmentUpload): Promise<PreparedUpload> {
-  const type = media[file.name.split('.').pop()?.toLowerCase() ?? '']
-  if (!type || !file.size || file.size > 128 * 1024 * 1024 || new TextEncoder().encode(file.name).length > 255) throw Error('Invalid attachment')
+export async function prepareUpload(command: RemoteCommand, { file, anyFile = false }: AttachmentUpload): Promise<PreparedUpload> {
+  const type = mediaType(file.name) ?? (anyFile ? anyFileType : undefined)
+  if (!type || validateOriginalFile(file, anyFile)) throw Error('Invalid attachment')
   const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', await file.arrayBuffer()))
   const digest = Array.from(hash, byte => byte.toString(16).padStart(2, '0')).join('')
   const nameHash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(file.name))

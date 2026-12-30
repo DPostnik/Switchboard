@@ -21,14 +21,18 @@ public struct RemoteAttachmentManifest: Codable, Sendable {
                         "png": "image/png", "webp": "image/webp", "jpg": "image/jpeg", "jpeg": "image/jpeg"]
     /// Sent by the Mac only; uploads take `types`.
     public static let videoTypes = ["mp4": "video/mp4", "m4v": "video/mp4", "mov": "video/quicktime", "webm": "video/webm"]
+    /// Any other upload (`202612300001_remote_any_file.sql`): opaque bytes that the Mac stores and never opens or unpacks.
+    public static let anyFileType = "application/octet-stream"
+    public static let maximumAnyFileBytes = 128 * 1024 * 1024
     /// Largest file the Mac sends for an `original:` request.
     public static let maximumOriginalBytes = 40 * 1024 * 1024
 
     static func validName(_ name: String, type: String) -> Bool {
-        guard !name.isEmpty, name.utf8.count <= 255, !name.hasPrefix("."),
-              name.rangeOfCharacter(from: .controlCharacters) == nil,
-              !name.contains("/"), !name.contains("\\") else { return false }
-        return types[(name as NSString).pathExtension.lowercased()] == type
+        // Compared as scalars: a combining mark after "/" or "." makes another `Character` but the same path separator.
+        let scalars = name.unicodeScalars
+        guard !name.isEmpty, name.utf8.count <= 255, scalars.first != ".",
+              !scalars.contains(where: { $0 == "/" || $0 == "\\" || CharacterSet.controlCharacters.contains($0) }) else { return false }
+        return type == anyFileType || types[(name as NSString).pathExtension.lowercased()] == type
     }
 
     public static func matches(_ bytes: Data, type: String) -> Bool {
@@ -50,9 +54,12 @@ public struct RemoteAttachmentManifest: Codable, Sendable {
 }
 
 extension RemoteAPI {
-    public func attachmentSchemaReady() async -> Bool {
-        (try? await request("rest/v1/rpc/remote_attachment_version", method: "POST", body: Data("{}".utf8))) == Data("1".utf8)
+    /// 0: no attachments; 1: audio and images; 2: any file (`202612300001_remote_any_file.sql`).
+    public func attachmentSchemaVersion() async -> Int {
+        guard let data = try? await request("rest/v1/rpc/remote_attachment_version", method: "POST", body: Data("{}".utf8)) else { return 0 }
+        return (try? JSONDecoder().decode(Int.self, from: data)) ?? 0
     }
+    public func attachmentSchemaReady() async -> Bool { await attachmentSchemaVersion() >= 1 }
     /// Returns false when the cloud schema does not take videos from the Mac (`202612290001_remote_video.sql`).
     public func videoSchemaReady() async -> Bool {
         (try? await request("rest/v1/rpc/remote_video_version", method: "POST", body: Data("{}".utf8))) == Data("1".utf8)
@@ -67,7 +74,8 @@ extension RemoteAPI {
               row.device == UUID(uuidString: command.device), row.project == command.project,
               row.chat == command.chat, row.command_id == UUID(uuidString: command.id),
               row.direction == "upload", row.state == "ready", row.ordinal == ordinal,
-              (1...1073741824).contains(row.byte_count) else { throw RemoteFailure.invalidCommand }
+              (1...(row.media_type == RemoteAttachmentManifest.anyFileType ? RemoteAttachmentManifest.maximumAnyFileBytes : 1073741824))
+                  .contains(row.byte_count) else { throw RemoteFailure.invalidCommand }
         let prefix = "storage/v1/object/authenticated/remote-attachments/" + key + "/"
         let nameData = try await request(prefix + "name")
         guard let name = String(data: nameData, encoding: .utf8), RemoteAttachmentManifest.validName(name, type: row.media_type) else {
@@ -85,7 +93,8 @@ extension RemoteAPI {
         for start in stride(from: 0, to: row.byte_count, by: RemoteAttachmentManifest.chunkSize) {
             let bytes = try await request(prefix + String(start / RemoteAttachmentManifest.chunkSize))
             guard bytes.count == min(RemoteAttachmentManifest.chunkSize, row.byte_count - start),
-                  start != 0 || RemoteAttachmentManifest.matches(bytes, type: row.media_type) else { throw RemoteFailure.invalidCommand }
+                  start != 0 || row.media_type == RemoteAttachmentManifest.anyFileType
+                      || RemoteAttachmentManifest.matches(bytes, type: row.media_type) else { throw RemoteFailure.invalidCommand }
             hash.update(data: bytes)
             try output.write(contentsOf: bytes)
         }

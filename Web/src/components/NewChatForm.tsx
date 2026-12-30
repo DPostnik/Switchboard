@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent, type KeyboardEvent, type ReactNode } from 'react'
 import { t } from '../i18n'
-import { s } from '../i18n/strings'
+import { roleRefusalNotice, s } from '../i18n/strings'
 import { commands, limits, utf8Length } from '../protocol/commands'
 import { appendDictatedText } from '../protocol/dictation'
+import { dropImageMarkers } from '../protocol/inlineImages'
 import { withPastedTexts } from '../protocol/pastedText'
 import { creationKey } from '../protocol/receipts'
-import { newChatModels, newChatRoles, sameAddOnSet, toggleAddOn } from '../protocol/snapshot'
+import { agentTitle, newChatModels, newChatRoles, sameAddOnSet, toggleAddOn } from '../protocol/snapshot'
 import type { RemoteDevice, RemoteProject } from '../protocol/types'
 import type { EngineState } from '../sync/engine'
 import { uiActions, UIElementID } from '../telemetry/uiActions'
@@ -17,9 +18,11 @@ import { EmptyState } from './EmptyState'
 import type { EngineLike } from './engineLike'
 import { Icon } from './Icon'
 import { submitOnEnter } from './keys'
+import { useSkillMenu } from './SkillMenu'
 import { readNewChatDraft, writeNewChatDraft } from './storage'
 import { Toolbar } from './Toolbar'
-import { useAttachments } from './useAttachments'
+import { attachedToDraft, useAttachments } from './useAttachments'
+import { useInlineImages } from './useInlineImages'
 import { isCoarsePointer } from './useMediaQuery'
 
 interface Props {
@@ -78,8 +81,8 @@ export function NewChatForm({ engine, state, device, projects, project, onSelect
     if (nextKey !== key) {
       const targetDraft = readNewChatDraft(nextKey)
       if (text !== '' && targetDraft === '') {
-        // Carry the typed message over when switching to a project without its own draft.
-        writeNewChatDraft(nextKey, text)
+        // Carry the typed message over when switching to a project without its own draft. The photos stay behind.
+        writeNewChatDraft(nextKey, dropImageMarkers(text, 0))
         writeNewChatDraft(key, '')
       }
     }
@@ -98,20 +101,25 @@ export function NewChatForm({ engine, state, device, projects, project, onSelect
   const canDictate = voiceActiveHere || (Boolean(project) && macOnline && !blocked && !voiceBusyElsewhere)
   const appendText = (words: string) => setText((previous) => appendDictatedText(previous, words))
   useEffect(() => () => { if (key) engine.cancelVoice(key) }, [engine, key])
-  const canOriginal = Boolean(project && model && project.attachmentVersion === 1)
+  const canOriginal = Boolean(project && model && (project.attachmentVersion ?? 0) >= 1)
+  const images = useInlineImages(field, text, setText)
   const attachments = useAttachments(
     key,
-    { canPhotos: Boolean(project && model), canOriginal },
+    { canPhotos: Boolean(project && model), canOriginal, canAnyFile: (project?.attachmentVersion ?? 0) >= 2 },
     () => !key || engine.isBlocked(key),
+    images,
   )
+  // Photos do not survive a reload, so their markers in the saved text name nothing.
+  useEffect(() => setText((previous) => dropImageMarkers(previous, attachedToDraft(key).photos)), [key, setText])
+  const skills = useSkillMenu({ engine, device: device.id, project: project?.id, agent: modelAgent, field, text, setText, disabled: blocked })
+  const unmet = project?.roleRefusals?.[modelAgent ?? '']?.[role] ?? []
   const hasContent = text.trim() !== '' || attachments.hasAttachments
   const body = withPastedTexts(text, attachments.pastedBlocks)
   const tooLong = utf8Length(body) > limits.textBytes
 
   const submit = async (event: FormEvent) => {
     event.preventDefault()
-    if (!project || !model || !hasContent || blocked || attachments.loading || tooLong || voiceActiveHere) return
-    const submitKey = key
+    if (!project || !model || !hasContent || blocked || attachments.loading || tooLong || voiceActiveHere || unmet.length > 0) return
     const sentPhotos = attachments.photos
     const sentOriginal = attachments.original
     const sentTexts = attachments.pastedTexts
@@ -130,8 +138,8 @@ export function NewChatForm({ engine, state, device, projects, project, onSelect
     if (command) {
       uiActions.record({ element: UIElementID.chatCreate, action: 'submit', category: 'chat', project: project.id, chat: command.chat, outcome: model })
       attachments.clearSent(sentPhotos, sentOriginal, sentTexts)
-      writeNewChatDraft(submitKey, '')
-      if (submitKey === keyRef.current) setDraftState({ key: submitKey, text: '' })
+      // Text typed meanwhile stays.
+      setText((current) => (current === text ? '' : current))
       onOpen(command.chat)
     }
   }
@@ -179,6 +187,15 @@ export function NewChatForm({ engine, state, device, projects, project, onSelect
           </div>
         )}
         {models.length === 0 && <div className="composer-note bad">{s('noModels')}</div>}
+        {selectedModel && unmet.length > 0 && (
+          <div className="composer-note bad with-icon" role="alert">
+            <Icon name="warning" size={13} />
+            <span>
+              {roleRefusalNotice(agentTitle({ agent: modelAgent }), roles.find((value) => value.id === role)?.name ?? role, unmet,
+                roles.find((value) => value.id === 'developer')?.name ?? t('Разработчик', 'Developer'))}
+            </span>
+          </div>
+        )}
         {tooLong && <div className="composer-note bad" role="alert">{s('textTooLong')}</div>}
         {key && <DeliveryNotice engine={engine} state={state} keyValue={key} />}
         <VoiceBanner voice={state.voice} active={voiceActiveHere} />
@@ -190,7 +207,8 @@ export function NewChatForm({ engine, state, device, projects, project, onSelect
               <span>{s(canOriginal ? 'dropFiles' : 'dropPhotos')}</span>
             </div>
           )}
-          <AttachmentBar attachments={attachments} disabled={blocked} />
+          {skills.menu}
+          <AttachmentBar attachments={attachments} disabled={blocked} onInsertPhoto={images.insert} />
           <textarea
             ref={field}
             className="composer-input"
@@ -200,8 +218,16 @@ export function NewChatForm({ engine, state, device, projects, project, onSelect
             placeholder={s('firstMessagePlaceholder')}
             aria-label={s('firstMessage')}
             onPaste={attachments.onPaste}
-            onChange={(event) => setText(event.target.value)}
+            onChange={(event) => {
+              setText(event.target.value)
+              skills.onCaret(event)
+            }}
+            onSelect={skills.onCaret}
+            onFocus={images.onFocus}
+            onBlur={skills.onBlur}
+            {...skills.fieldProps}
             onKeyDown={(event) => {
+              if (skills.onKeyDown(event)) return
               if (event.key === 'Escape' && voiceActiveHere) {
                 event.preventDefault()
                 engine.cancelVoice(key)
@@ -279,7 +305,7 @@ export function NewChatForm({ engine, state, device, projects, project, onSelect
                 <button
                   type="submit"
                   className="round-button"
-                  disabled={!model || !hasContent || blocked || attachments.loading || tooLong}
+                  disabled={!model || !hasContent || blocked || attachments.loading || tooLong || unmet.length > 0}
                   aria-label={s('startChat')}
                   title={s('startChat')}
                   aria-busy={sending || undefined}

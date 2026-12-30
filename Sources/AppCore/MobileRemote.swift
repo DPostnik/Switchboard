@@ -210,7 +210,7 @@ public struct RemoteProject: Codable, Identifiable, Sendable, Equatable {
     /// Models a new chat can start with, from every ready agent; the chosen model selects the agent. Absent on older hosts: use `models`.
     public var newChatModels: [RemoteModelOption]?
     public var settings: RemoteChatSettings?
-    /// Absent on older hosts and when the cloud schema has no attachments table.
+    /// 1: audio and images; 2: any file up to 128 MB. Absent on older hosts and when the cloud schema has no attachments table.
     public var attachmentVersion: Int?
     /// The Mac can start an archive search (`RemoteCommand.search`). Web client only; absent on older hosts.
     public var canSearchChats: Bool?
@@ -249,6 +249,9 @@ public struct RemoteProject: Codable, Identifiable, Sendable, Equatable {
     public var backupStatus: RemoteBackupStatus?
     /// The project's verification train, a broken base branch or a recent rollback; nil when idle or on older hosts.
     public var verificationTrain: RemoteVerificationTrain?
+    /// Roles that a ready agent refuses in this project: agent tag -> role ID -> missing `AgentRoleRequirement` raw values.
+    /// Nil when every pair works or on older hosts.
+    public var roleRefusals: [String: [String: [String]]]?
     public init(id: String, name: String, canCreateChat: Bool? = nil) {
         self.id = id; self.name = name; self.canCreateChat = canCreateChat
     }
@@ -1975,6 +1978,43 @@ public struct RemoteQueuedMessageDetail: Codable, Sendable, Equatable {
         return #"{"truncated":true}"#
     }
 }
+/// One skill of the web composer's list. `invocation` is what the composer inserts.
+public struct RemoteSkillItem: Codable, Sendable, Equatable {
+    public static let descriptionLimit = 160
+    public var name: String
+    public var invocation: String
+    public var description: String
+    /// `SkillInfo.Origin` raw value.
+    public var origin: String
+    public init(_ skill: SkillInfo, syntax: SkillMentionSyntax) {
+        name = syntax.invokedName(skill); invocation = syntax.invocation(skill)
+        description = String(skill.description.prefix(Self.descriptionLimit)); origin = skill.origin.rawValue
+    }
+}
+/// On-demand skill list (`kind: "skills_list"`) of one project and agent. It never goes to the cloud database.
+public struct RemoteSkillsList: Codable, Sendable, Equatable {
+    public static let maxSkills = 100
+    public static let maxEncodedBytes = 32 * 1024
+    public var skills: [RemoteSkillItem]
+    /// The list does not have every skill.
+    public var truncated: Bool?
+    public init(_ all: [SkillInfo], syntax: SkillMentionSyntax) {
+        skills = all.prefix(Self.maxSkills).map { RemoteSkillItem($0, syntax: syntax) }
+        if all.count > skills.count { truncated = true }
+    }
+    /// Drops skills from the end until the list fits one live packet.
+    public func encodedJSON() -> String {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .withoutEscapingSlashes
+        var list = self
+        while let data = try? encoder.encode(list) {
+            if data.count <= Self.maxEncodedBytes { return String(decoding: data, as: UTF8.self) }
+            list.skills.removeLast()
+            list.truncated = true
+        }
+        return #"{"skills":[],"truncated":true}"#
+    }
+}
 /// Web client chats (`docs/web-client-plan.md`). Their full text lives in `remote_web_messages`; the cloud keeps a chat
 /// for `retention` after its last activity, the Mac keeps it for good.
 public enum WebChats {
@@ -2654,7 +2694,10 @@ public struct RemoteCommand: Codable, Identifiable, Sendable {
             }
         } else if settings != nil { throw RemoteFailure.invalidCommand }
     }
+    /// Where the web composer placed photo N (from 1) inside the text.
+    private static let photoMarker = try? NSRegularExpression(pattern: #"\[((?:Фото|Image) #?(\d+))\]"#)
     /// Keep received files for the conversation, including uncertain submissions; never overwrite.
+    /// A photo with a marker in the text is named there; the others are listed after the text.
     public func photoPrompt(directory: URL) throws -> String {
         try validate()
         guard let photos, !photos.isEmpty else { return text }
@@ -2671,6 +2714,16 @@ public struct RemoteCommand: Codable, Identifiable, Sendable {
             try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
             paths.append(file.path)
         }
+        let prompt = NSMutableString(string: text)
+        var placed = Set<Int>()
+        for match in (Self.photoMarker?.matches(in: text, range: NSRange(location: 0, length: prompt.length)) ?? []).reversed() {
+            guard let number = Int(prompt.substring(with: match.range(at: 2))), paths.indices.contains(number - 1) else { continue }
+            prompt.replaceCharacters(in: match.range, with: paths[number - 1])
+            placed.insert(number - 1)
+        }
+        let text = prompt as String
+        paths = paths.indices.filter { !placed.contains($0) }.map { paths[$0] }
+        guard !paths.isEmpty else { return text }
         return text + "\n\n" + L10n.text("Прикреплённые фотографии (открой для обработки):", "Attached photos (open to process):") + "\n" + paths.joined(separator: "\n")
     }
 }

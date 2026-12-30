@@ -37,22 +37,37 @@ interface DraftBundle {
 
 const attachmentDrafts = new Map<string, DraftBundle>()
 
-function readDraft(key: string): DraftBundle {
+function readBundle(key: string): DraftBundle {
   return attachmentDrafts.get(key) ?? { photos: [], original: null, texts: [] }
+}
+
+/** What waits with the draft of a key; kept for the page only. */
+export function attachedToDraft(key: string): { photos: number; texts: number } {
+  const bundle = readBundle(key)
+  return { photos: bundle.photos.length, texts: bundle.texts.length }
+}
+
+/** Follows the numbers of the photos, so that the text can name them. */
+export interface PhotoNumbers {
+  added: (numbers: number[]) => void
+  removed: (number: number) => void
 }
 
 export interface AttachmentCapabilities {
   canPhotos: boolean
   canOriginal: boolean
+  /** The original may be of any type (`attachmentVersion` 2). */
+  canAnyFile?: boolean
 }
 
 /** Unified attachment state for Composer and NewChatForm: compressed photos + single chunked original file. */
-export function useAttachments(key: string, capabilities: AttachmentCapabilities, isBlocked: () => boolean) {
+export function useAttachments(key: string, capabilities: AttachmentCapabilities, isBlocked: () => boolean, numbers?: PhotoNumbers) {
   const { canPhotos, canOriginal } = capabilities
+  const canAnyFile = canOriginal && capabilities.canAnyFile === true
   const enabled = canPhotos || canOriginal
 
-  const [state, setState] = useState<{ key: string; bundle: DraftBundle }>(() => ({ key, bundle: readDraft(key) }))
-  const bundle = state.key === key ? state.bundle : readDraft(key)
+  const [state, setState] = useState<{ key: string; bundle: DraftBundle }>(() => ({ key, bundle: readBundle(key) }))
+  const bundle = state.key === key ? state.bundle : readBundle(key)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<AttachmentErrorKey | null>(null)
   const [dragging, setDragging] = useState(false)
@@ -64,6 +79,8 @@ export function useAttachments(key: string, capabilities: AttachmentCapabilities
   const picker = useRef<HTMLInputElement>(null)
   const isBlockedRef = useRef(isBlocked)
   isBlockedRef.current = isBlocked
+  const numbersRef = useRef(numbers)
+  numbersRef.current = numbers
 
   const writeBundle = useCallback((next: DraftBundle) => {
     if (next.photos.length === 0 && !next.original && next.texts.length === 0) attachmentDrafts.delete(key)
@@ -79,15 +96,18 @@ export function useAttachments(key: string, capabilities: AttachmentCapabilities
   const addFiles = useCallback(async (source: File[] | (() => Promise<File[]>)) => {
     if (!enabled || busy.current || isBlockedRef.current()) return
     busy.current = true
+    // The numbers belong to the text of this key, also when another chat opens meanwhile.
+    const photoNumbers = numbersRef.current
     setLoading(true)
     setError(null)
     try {
       const files = typeof source === 'function' ? await source() : source
       if (!files.length) throw new Error('empty')
-      const current = readDraft(key)
+      const current = readBundle(key)
       const routed = routeIncomingFiles(files, {
         canPhotos,
         canOriginal,
+        canAnyFile,
         existingPhotoCount: current.photos.length,
       })
       if (routed.error) {
@@ -101,57 +121,61 @@ export function useAttachments(key: string, capabilities: AttachmentCapabilities
           photo,
           file,
           name: file.name || 'photo.jpg',
-          originalEligible: canOriginal && isOriginalImageFile(file) && validateOriginalFile(file) === null,
+          originalEligible: canOriginal && isOriginalImageFile(file) && validateOriginalFile(file, canAnyFile) === null,
         })
       }
       const nextOriginal = routed.toOriginal ?? current.original
       if (routed.toOriginal) setPercent(null)
       // Read again: a pasted text may have changed while the photos were prepared.
-      writeBundle({ ...readDraft(key), photos: [...current.photos, ...addedPhotos], original: nextOriginal })
+      writeBundle({ ...readBundle(key), photos: [...current.photos, ...addedPhotos], original: nextOriginal })
+      if (addedPhotos.length) photoNumbers?.added(addedPhotos.map((_, index) => current.photos.length + index + 1))
     } catch {
       setError(typeof source === 'function' ? 'photoDropHelp' : 'photoError')
     } finally {
       busy.current = false
       setLoading(false)
     }
-  }, [key, enabled, canPhotos, canOriginal, writeBundle])
+  }, [key, enabled, canPhotos, canOriginal, canAnyFile, writeBundle])
 
   const removePhoto = useCallback((id: string) => {
-    const current = readDraft(key)
+    const current = readBundle(key)
+    const index = current.photos.findIndex((item) => item.photo.id === id)
+    if (index < 0) return
     writeBundle({ ...current, photos: current.photos.filter((item) => item.photo.id !== id) })
+    numbersRef.current?.removed(index + 1)
     setError(null)
   }, [key, writeBundle])
 
   const removeOriginal = useCallback(() => {
-    const current = readDraft(key)
+    const current = readBundle(key)
     writeBundle({ ...current, original: null })
     setPercent(null)
     setError(null)
   }, [key, writeBundle])
 
   const addPastedText = useCallback((bytes: Uint8Array<ArrayBuffer>) => {
-    const current = readDraft(key)
+    const current = readBundle(key)
     const name = pastedTextName(current.texts.map((item) => item.name))
     writeBundle({ ...current, texts: [...current.texts, { name, bytes: bytes.length, block: null }] })
     setError(null)
     void encodePastedText(name, bytes).then((block) => {
-      const latest = readDraft(key)
+      const latest = readBundle(key)
       writeBundle({ ...latest, texts: latest.texts.map((item) => (item.name === name ? { ...item, block } : item)) })
     })
   }, [key, writeBundle])
 
   const removePastedText = useCallback((name: string) => {
-    const current = readDraft(key)
+    const current = readBundle(key)
     writeBundle({ ...current, texts: current.texts.filter((item) => item.name !== name) })
   }, [key, writeBundle])
 
   /** Switches a draft photo into uncompressed original upload mode (if supported by the project). */
   const promotePhotoToOriginal = useCallback((id: string) => {
     if (!canOriginal || busy.current || isBlockedRef.current()) return
-    const current = readDraft(key)
+    const current = readBundle(key)
     const item = current.photos.find((entry) => entry.photo.id === id)
     if (!item?.file || !item.originalEligible) return
-    const problem = validateOriginalFile(item.file)
+    const problem = validateOriginalFile(item.file, canAnyFile)
     if (problem) {
       setError(problem)
       return
@@ -163,12 +187,13 @@ export function useAttachments(key: string, capabilities: AttachmentCapabilities
       photos: current.photos.filter((entry) => entry.photo.id !== id),
       original: item.file,
     })
-  }, [key, canOriginal, writeBundle])
+    numbersRef.current?.removed(current.photos.indexOf(item) + 1)
+  }, [key, canOriginal, canAnyFile, writeBundle])
 
   /** Switches an original image back to a fast compressed photo when photo attachments are enabled. */
   const demoteOriginalToPhoto = useCallback(async () => {
     if (!canPhotos || busy.current || isBlockedRef.current()) return
-    const current = readDraft(key)
+    const current = readBundle(key)
     const file = current.original
     if (!file || !isOriginalImageFile(file)) return
     if (current.photos.length >= maxPhotoCount) {
@@ -176,26 +201,28 @@ export function useAttachments(key: string, capabilities: AttachmentCapabilities
       return
     }
     busy.current = true
+    const photoNumbers = numbersRef.current
     setLoading(true)
     setError(null)
     try {
       const photo = await preparePhoto(file)
       setPercent(null)
       writeBundle({
-        ...readDraft(key),
+        ...readBundle(key),
         photos: [
           ...current.photos,
-          { photo, file, name: file.name, originalEligible: canOriginal && validateOriginalFile(file) === null },
+          { photo, file, name: file.name, originalEligible: canOriginal && validateOriginalFile(file, canAnyFile) === null },
         ],
         original: null,
       })
+      photoNumbers?.added([current.photos.length + 1])
     } catch {
       setError('photoError')
     } finally {
       busy.current = false
       setLoading(false)
     }
-  }, [key, canPhotos, canOriginal, writeBundle])
+  }, [key, canPhotos, canOriginal, canAnyFile, writeBundle])
 
   const dropTarget = useRef({ enabled, addFiles })
   dropTarget.current = { enabled, addFiles }
@@ -287,7 +314,7 @@ export function useAttachments(key: string, capabilities: AttachmentCapabilities
   const clearError = useCallback(() => setError(null), [])
 
   const clearSent = (sentPhotos: RemotePhoto[], sentOriginal: File | null, sentTexts: readonly DraftPastedText[]) => {
-    const current = readDraft(key)
+    const current = readBundle(key)
     const sentIds = new Set(sentPhotos.map((photo) => photo.id))
     const remainingPhotos = current.photos.filter((item) => !sentIds.has(item.photo.id))
     const remainingOriginal = current.original === sentOriginal ? null : current.original
@@ -296,7 +323,7 @@ export function useAttachments(key: string, capabilities: AttachmentCapabilities
   }
 
   const upload: AttachmentUpload | undefined = canOriginal && bundle.original
-    ? { file: bundle.original, progress: (fraction: number) => setPercent(Math.round(fraction * 100)) }
+    ? { file: bundle.original, anyFile: canAnyFile, progress: (fraction: number) => setPercent(Math.round(fraction * 100)) }
     : undefined
 
   const photos = bundle.photos.map((item) => item.photo)
@@ -315,7 +342,7 @@ export function useAttachments(key: string, capabilities: AttachmentCapabilities
     clearError,
     dragging,
     picker,
-    accept: acceptAttribute(canPhotos, canOriginal),
+    accept: acceptAttribute(canPhotos, canOriginal, canAnyFile),
     enabled,
     canPickMore,
     canPhotos,

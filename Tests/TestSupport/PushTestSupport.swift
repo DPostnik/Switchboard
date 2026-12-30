@@ -7,6 +7,8 @@ package final class PushRecorder: @unchecked Sendable {
     package var requests: [(method: String, url: String, body: Data?)] = []
     package var status = 200
     package var response = Data("[]".utf8)
+    /// Answers by URL instead of `response`.
+    package var respond: ((String) -> Data)?
     package init() {}
 }
 
@@ -35,7 +37,7 @@ package final class PushURLProtocol: URLProtocol, @unchecked Sendable {
         }
         let (status, data) = recorder.lock.withLock {
             recorder.requests.append((request.httpMethod ?? "", request.url!.absoluteString, body))
-            return (recorder.status, recorder.response)
+            return (recorder.status, recorder.respond?(request.url!.absoluteString) ?? recorder.response)
         }
         client?.urlProtocol(self, didReceive: HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: "HTTP/1.1", headerFields: nil)!, cacheStoragePolicy: .notAllowed)
         client?.urlProtocol(self, didLoad: data)

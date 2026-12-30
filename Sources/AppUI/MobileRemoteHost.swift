@@ -19,7 +19,9 @@ import UniformTypeIdentifiers
     @Published var email = ""
     @Published var password = ""
     @Published var attachmentsEnabled = false { didSet { saveConfig(); requestPublication(immediate: true) } }
-    private var attachmentsReady = false
+    /// `RemoteAPI.attachmentSchemaVersion`, at most the version this build supports.
+    private var attachmentSchemaVersion = 0
+    private var attachmentsReady: Bool { attachmentSchemaVersion > 0 }
     private var projects: Set<String> { model?.state.remoteProjectIDs ?? [] }
     @Published var autoEnable = true { didSet { if autoEnable != oldValue { saveConfig() } } }
     /// Without a phone around, model changes reach the cloud at most once per `quietIntervalMinutes`; a phone that
@@ -341,13 +343,13 @@ import UniformTypeIdentifiers
                 guard let self, self.enabled, !self.sleeping else { throw CancellationError() }
                 // A new subscription always reconciles current local state and uploads web chats in full again.
                 self.invalidatePublishState()
-                async let attachments = client.attachmentSchemaReady()
+                async let attachments = client.attachmentSchemaVersion()
                 async let interactions = (try? await client.supportsInteractions()) ?? false
                 async let web = (try? await client.supportsWeb()) ?? false
                 async let webImages = (try? await client.supportsWebImages()) ?? false
                 async let videos = client.videoSchemaReady()
                 async let overview = (try? await client.supportsOverview()) ?? false
-                self.attachmentsReady = await attachments
+                self.attachmentSchemaVersion = min(await attachments, 2)
                 self.interactionsReady = await interactions
                 self.webReady = await web
                 self.webImagesReady = await webImages
@@ -493,7 +495,7 @@ import UniformTypeIdentifiers
     }
 
     func attachForTesting(model: WorkspaceModel, api: RemoteAPI, device: String? = nil, webReady: Bool = true,
-                          attachmentsReady: Bool = false, interactionsReady: Bool = true, webImagesReady: Bool = true,
+                          attachmentsReady: Bool = false, attachmentSchemaVersion: Int? = nil, interactionsReady: Bool = true, webImagesReady: Bool = true,
                           overviewReady: Bool = false, realtime: RemoteRealtime? = nil) {
         if let realtime { attach(realtime) }
         if let device, device != self.device {
@@ -505,7 +507,7 @@ import UniformTypeIdentifiers
         self.enabled = true
         self.sleeping = false
         self.webReady = webReady
-        self.attachmentsReady = attachmentsReady
+        self.attachmentSchemaVersion = attachmentSchemaVersion ?? (attachmentsReady ? 1 : 0)
         self.interactionsReady = interactionsReady
         self.webImagesReady = webImagesReady
         self.overviewReady = overviewReady
@@ -587,7 +589,7 @@ import UniformTypeIdentifiers
             }
         }
         for index in snapshot.projects.indices {
-            snapshot.projects[index].attachmentVersion = attachmentsReady && attachmentsEnabled ? 1 : nil
+            snapshot.projects[index].attachmentVersion = attachmentsReady && attachmentsEnabled ? attachmentSchemaVersion : nil
             snapshot.projects[index].canUseWeb = webReady ? true : nil
             if !webReady { snapshot.projects[index].canSearchChats = nil }
             // Without that schema every update would carry it again.
@@ -935,6 +937,10 @@ import UniformTypeIdentifiers
             receiveQueueDetailRequest(packet)
             return
         }
+        if packet["kind"] == "skills_list" {
+            receiveSkillsListRequest(packet)
+            return
+        }
         guard packet["kind"] == "watch", let phone = packet["phone"], UUID(uuidString: phone) != nil else { return }
         guard packet["device"]?.lowercased() == device.lowercased(), let chat = packet["chat"],
               let record = model?.chat(chat), record.takesMessages, projects.contains(record.projectID.uuidString) else { phoneChats[phone] = nil; return }
@@ -1016,6 +1022,28 @@ import UniformTypeIdentifiers
             "data": detail.encodedJSON(),
         ]
         Task { try? await realtime.sendLive(reply) }
+    }
+    /// Sends the skills a chat of this project can use; the web composer asks when the user types `/`.
+    private func receiveSkillsListRequest(_ packet: [String: String]) {
+        guard realtime?.canSendPackets == true,
+              packet["device"]?.lowercased() == device.lowercased(),
+              let phone = packet["phone"], UUID(uuidString: phone) != nil,
+              let req = packet["req"], !req.isEmpty, req.count <= 64,
+              let requested = packet["project"], let projectID = UUID(uuidString: requested), projects.contains(projectID.uuidString),
+              let model, let project = model.state.projects.first(where: { $0.id == projectID }) else { return }
+        let agent = packet["agent"].flatMap { tag in model.agentIDs.first { model.profile($0)?.remoteAgent == tag } }
+        let syntax = agent.flatMap { SkillSuggestions.syntax(for: $0.agent) } ?? .slash
+        var reply = ["kind": "skills_list", "device": device, "project": requested, "phone": phone, "req": req]
+        if let agent { reply["agent"] = model.profile(agent)?.remoteAgent }
+        let path = project.path
+        Task { [weak self, reply] in
+            let data = await Task.detached(priority: .utility) {
+                RemoteSkillsList(SkillSuggestions.skills(syntax, projectPath: path), syntax: syntax).encodedJSON()
+            }.value
+            guard let self, self.enabled, !self.sleeping, self.projects.contains(projectID.uuidString),
+                  let realtime = self.realtime, realtime.canSendPackets else { return }
+            try? await realtime.sendLive(reply.merging(["data": data]) { $1 })
+        }
     }
     private func restartLive(_ chat: String) {
         // The packets also answer the phone's request, so it knows that the channel works.
