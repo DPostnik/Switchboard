@@ -823,7 +823,8 @@ private func fallbackPolicy(_ profile: AgentPermissionProfile) -> ClaudeLaunchPo
 }
 
 @Test func theAppsOwnKeychainItemsAreNeverGranted() {
-    for service in ["ContextDesk.MobileRemote.v1", "Switchboard.WebPush.v1", "Switchboard.BrowserImportPolicy.v1"] {
+    for service in ["ContextDesk.MobileRemote.v1", "Switchboard.WebPush.v1", "Switchboard.BrowserImportPolicy.v1",
+                    "Switchboard.DirectRemote.v1", "Switchboard.Bridge.v1"] {
         #expect(KeychainItemRule.checked(.init(service: service)) == .failure(.reserved), "\(service)")
         #expect(KeychainItemRule.checked(.init(service: service.lowercased(), account: "me")) == .failure(.reserved), "\(service)")
     }

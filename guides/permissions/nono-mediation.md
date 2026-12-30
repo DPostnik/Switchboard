@@ -77,12 +77,19 @@ Retained until 7-day Wave 7 soak completes (Wave 4A-4):
   Keychain is never granted; Reader and Editor never get it; reserved prefixes
   (`KeychainItemRule.reserved`) stay closed: provider sign-ins, browser cookie keys and the app's own
   items `Switchboard.APNs`, `Switchboard.Mail`, `ContextDesk.MobileRemote.v1` (the remote session,
-  pre-rename name), `Switchboard.WebPush.v1`, `Switchboard.BrowserImportPolicy.v1` and
+  pre-rename name), `Switchboard.WebPush.v1`, `Switchboard.BrowserImportPolicy.v1`,
   `Switchboard.SQLiteBackup` (AES-256-GCM encryption key and S3/R2 access keys for nightly SQLite
   backups; read and written only by the Switchboard host app, never passed through agents or
-  Supabase `remote_commands`).
+  Supabase `remote_commands`), `Switchboard.DirectRemote.v1` (Direct Tailscale: Web session hashes
+  and bridge keys on the Mac Studio) and `Switchboard.Bridge.v1` (the bridge key on the MacBook).
   Under `nono`, bare unquoted `security find-identity` and listed item reads pass the role hook so
   `nono` enforces the exact policy.
+- **Direct Remote surface (2026-12-30; reserved now, the server ships later):** the Direct Tailscale
+  server, its supervised `tailscale serve` child and `direct-admin.sock` belong to the Switchboard
+  host process, outside `nono`, like the existing mobile remote. Agents get no new grant.
+  - `direct-admin.sock` lies in the app data folder, which is closed to agents (invariant 4). Only
+    the user, for example over SSH with `scripts/direct-pair-code.sh`, can ask it for a pairing code.
+  - `SwitchboardBridge.app` runs on the MacBook, outside `nono`, and links neither `AppCore` nor SQLite.
 - **Project & development env files (2026-11-21, 2026-11-30, 2026-12-25):** `.env` and
   `.env.<suffix>` are denied across all granted roots via anchored Seatbelt regexes in
   `unsafe_macos_seatbelt_rules` (both session and mediated command sandboxes); `.env.example`,

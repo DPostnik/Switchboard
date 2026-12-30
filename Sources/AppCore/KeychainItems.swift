@@ -12,11 +12,12 @@ public enum KeychainItemRule {
     public static let maximumPerChange = 8
     public static let maximumLength = 128
     /// Services (case-insensitive prefixes) that are never granted: provider sign-ins, browser cookie keys and the app's own items:
-    /// Mail, APNs and Web Push keys, the remote session, the browser import policy and the backup keys.
+    /// Mail, APNs and Web Push keys, the remote session, the browser import policy, the backup keys and the Direct Tailscale keys of this Mac and of the bridge.
     public static let reserved = ["Claude Code-credentials", "Chrome Safe Storage", "Chromium Safe Storage", "Claude Safe Storage",
                                   AppIdentity.keychainAPNsService, AppIdentity.keychainMailService, AppIdentity.mobileRemoteKeychainService,
                                   AppIdentity.keychainWebPushService, AppIdentity.keychainBrowserImportPolicyService,
-                                  AppIdentity.keychainBackupService]
+                                  AppIdentity.keychainBackupService,
+                                  AppIdentity.keychainDirectRemoteService, AppIdentity.keychainBridgeService]
 
     public enum Rejection: Error, Equatable, Sendable {
         case empty, tooLong, characters, reserved

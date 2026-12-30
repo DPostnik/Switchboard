@@ -62,6 +62,58 @@ cp WatchdogRuntime/switchboard-watchdog.sh "$app/Contents/Resources/"
 cp guides/permissions/protected-paths.json "$app/Contents/Resources/"
 cp -R Skills "$app/Contents/Resources/Skills"
 cp -R .agents/skills/cross-review "$app/Contents/Resources/Skills/"
+# The Direct Tailscale server serves only this copy of the web app. Repository `Web/dist` counts only when its
+# `web-build-info.json` names the current web sources; otherwise the copy of an earlier app build is kept.
+python3 -B - "$app/Contents/Resources/WebDist" "build/.pending/$bundle_name/Contents/Resources/WebDist" "build/$bundle_name/Contents/Resources/WebDist" <<'WEBDIST'
+import hashlib
+import json
+from pathlib import Path
+import shutil
+import sys
+
+target, pending, installed = map(Path, sys.argv[1:])
+web, dist, stamp = Path('Web'), Path('Web/dist'), 'web-build-info.json'
+
+
+def source_hash():
+    """`webSourceHash`: SHA-256 over "<path>\\0<SHA-256 of the file, hex>\\n" for each web source, sorted by path."""
+    files = {web / name for name in ('index.html', 'package.json', 'package-lock.json')}
+    files.update(web.glob('tsconfig*.json'), web.glob('vite.config.*'), (web / 'public').rglob('*'), (web / 'src').rglob('*'))
+    names = sorted(path.as_posix().encode() for path in files if path.is_file() and path.name != '.DS_Store')
+    lines = (name + b'\0' + hashlib.sha256(Path(name.decode()).read_bytes()).hexdigest().encode() + b'\n' for name in names)
+    return hashlib.sha256(b''.join(lines)).hexdigest()
+
+
+def usable(folder):
+    # A link could publish a file from outside the folder.
+    return (folder / 'index.html').is_file() and not folder.is_symlink() and not any(path.is_symlink() for path in folder.rglob('*'))
+
+
+def is_current(folder):
+    try:
+        info = json.loads((folder / stamp).read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return False
+    return isinstance(info, dict) and info.get('webSourceHash') == source_hash()
+
+
+def built_at(folder):
+    # `copytree` keeps modification times, so this is the time of the web build, not of the app build.
+    path = folder / stamp
+    return (path if path.is_file() else folder / 'index.html').stat().st_mtime
+
+
+if usable(dist) and is_current(dist):
+    source = dist
+else:
+    kept = [folder for folder in (installed, pending) if usable(folder)]
+    source = max(kept, key=built_at) if kept else None  # On a tie `max` returns the first: the installed app.
+if source:
+    shutil.copytree(source, target)
+    print(f'WebDist: {source}')
+else:
+    print('warning: no current Web/dist and no earlier WebDist; building without the web app', file=sys.stderr)
+WEBDIST
 # MCP servers run under /usr/bin/python3; a source it cannot read breaks every chat at startup.
 # Parse every ChatDirectoryRuntime module under /usr/bin/python3 -B, verify server.py under -I -B
 # with both --help and a stdin JSON-RPC initialize + tools/list round-trip, start the two host command-line tools,

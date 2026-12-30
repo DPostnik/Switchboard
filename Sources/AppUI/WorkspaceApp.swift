@@ -148,7 +148,10 @@ import UserNotifications
         shutdownDeadline?.cancel(); shutdownDeadline = nil
         AppLog.lifecycle.notice("Quit cancelled: \(reason, privacy: .public)")
     }
-    func applicationWillTerminate(_ notification: Notification) { keepAwake.stop() }
+    func applicationWillTerminate(_ notification: Notification) {
+        DirectRemoteHost.shutdownOnTerminate()
+        keepAwake.stop()
+    }
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse) async {
         if NightlyTestsReport.isReport(response.notification.request.content.userInfo) {
             await MainActor.run { NightlyTestsReport.openLog() }

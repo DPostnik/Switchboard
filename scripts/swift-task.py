@@ -29,6 +29,8 @@ SHOWN_LIMIT = 60
 FAILED_TEST = re.compile(r'✘ Test (\w+)\(.*\) (?:with \d+ test cases? )?failed after')
 RAN_TESTS = re.compile(r'Test run with [1-9]\d* tests?')
 TEST_TARGETS = ('AppCoreTests', 'AppUITests')
+# Executable products and the target folder that holds each one's entry point.
+PRODUCTS = {'WorkspaceApp': 'AppMain', 'SwitchboardBridge': 'BridgeApp'}
 CHANGED_FILTER = re.compile(r'^\(\?:\^\|\[/\.\]\)\(\?:([A-Za-z0-9_|]+)\)\\\.swift:$')
 TAGGED_PATTERN = re.compile(r'^\^(' + '|'.join(TEST_TARGETS) + r')\\\.')
 # Swift comments and string literals, blanked before the tag scan so their parentheses and words do not count.
@@ -265,8 +267,8 @@ def build_only_targets(targets, filters, changed):
     """Test targets that `--build-only` compiles; an explicit --target wins. `changed` holds the files of --changed."""
     if targets:
         return tuple(target for target in TEST_TARGETS if target in targets)
-    # No test target depends on AppMain; only the build of everything compiles it.
-    if any(path.startswith('Sources/AppMain/') for path in changed):
+    # No test target depends on an executable target; only the build of everything compiles it.
+    if any(path.startswith(tuple(f'Sources/{target}/' for target in PRODUCTS.values())) for path in changed):
         return TEST_TARGETS
     needed = set(targets_for_filters(filters))
     # AppCoreTests alone would pass without compiling a changed AppUI file.
@@ -279,6 +281,32 @@ def test_build_command(swift, sdk, targets, flags):
     """Compile one test target, or everything when more than one is needed."""
     selection = ['--target', targets[0]] if len(targets) == 1 else ['--build-tests']
     return [swift, 'build', '--sdk', sdk] + selection + ['--force-resolved-versions'] + flags
+
+
+def check_pinned_dependency():
+    """The direct compile uses the SwiftPM checkout of TOMLDecoder; refuse any other revision or local edits."""
+    resolved = json.loads((ROOT / 'Package.resolved').read_text())
+    pins = resolved['pins']
+    if len(pins) != 1 or pins[0]['identity'] != 'tomldecoder' or pins[0]['state']['version'] != '0.4.5':
+        raise RuntimeError('Dependency graph changed. Update the direct build recipe or repair SwiftPM.')
+    dependency = ROOT / '.build/checkouts/TOMLDecoder'
+    if not dependency.is_dir():
+        raise RuntimeError('Pinned TOMLDecoder checkout missing. Restore SwiftPM and run swift package resolve first.')
+    if capture(['git', '-C', dependency, 'rev-parse', 'HEAD']) != pins[0]['state']['revision'] or capture(['git', '-C', dependency, 'status', '--porcelain']):
+        raise RuntimeError('TOMLDecoder checkout must be clean and match Package.resolved.')
+
+
+def direct_modules(task, product):
+    """The library modules of a direct compile, dependencies first, and their linker flags, dependents first."""
+    if product == 'SwitchboardBridge':
+        names = ['SwitchboardShared', 'BridgeCore']
+    else:
+        names = ['AgentContract', 'FringeProtocol', 'SwitchboardShared', 'AppCore', 'CodexAdapter', 'ClaudeAdapter', 'ACPAdapter',
+                 'AppTranscript', 'DirectRemote', 'AppUI']
+        if task != 'build':
+            names = ['TOMLDecoder'] + names + ['BridgeCore']
+    folders = {'TOMLDecoder': '.build/checkouts/TOMLDecoder/Sources/TOMLDecoder'}
+    return [(name, folders.get(name, f'Sources/{name}')) for name in names], [f'-l{name}' for name in reversed(names)]
 
 
 def main():
@@ -301,6 +329,8 @@ def main():
     parser.add_argument('--verbose', action='store_true', help='Stream full test output instead of failures and the summary')
     parser.add_argument('--app-build', action='store_true',
                         help='With build: the full app build of scripts/build-app.sh; one at a time on this Mac, with more heavy slots')
+    parser.add_argument('--product', choices=tuple(PRODUCTS), default='WorkspaceApp',
+                        help='With build: the executable to build (default: the app); SwitchboardBridge is the MacBook menu-bar helper')
     parser.add_argument('--release', action='store_true',
                         help='Build the app optimized (releases, packaging, performance probes). The everyday build is debug: '
                              'incremental per file and sharing its build products with the debug test build')
@@ -310,6 +340,8 @@ def main():
         parser.error('--build-only and --target need the test task')
     if args.task != 'build' and args.app_build:
         parser.error('--app-build needs the build task')
+    if args.product != 'WorkspaceApp' and (args.task != 'build' or args.app_build):
+        parser.error(f'--product {args.product} needs the build task without --app-build')
     if tag and (args.task != 'test' or args.filter or args.changed or args.target):
         parser.error(f'--{tag} selects tests by itself; do not combine it with build, --filter, --target or --changed')
     if args.target and not args.build_only and (args.filter or args.changed):
@@ -446,10 +478,10 @@ def run_task(args, filters, skips, build_jobs):
             # A debug app build passes the test build's compiler and linker flags, so both share one build directory and
             # an edit is compiled once for the app and the tests.
             shared = [] if args.release else test_swiftpm_flags
-            command = [swift, 'build', '--sdk', sdk, '-c', configuration, '--product', 'WorkspaceApp', '--force-resolved-versions'] + index_flags + shared
+            command = [swift, 'build', '--sdk', sdk, '-c', configuration, '--product', args.product, '--force-resolved-versions'] + index_flags + shared
             run(command)
             bin_path = capture([swift, 'build', '--sdk', sdk, '-c', configuration, '--show-bin-path'] + index_flags + shared)
-            clone(Path(bin_path) / 'WorkspaceApp', OUT / 'WorkspaceApp')
+            clone(Path(bin_path) / args.product, OUT / args.product)
         elif args.build_only:
             required_targets = build_only_targets(args.target, filters, changed)
             execute(test_build_command(swift, sdk, required_targets, index_flags + test_swiftpm_flags))
@@ -475,34 +507,28 @@ def run_task(args, filters, skips, build_jobs):
                 # Full-suite checks cover process fixtures with fixed deadlines; execute those serially.
                 run_tests(execute, command, filters, serial=not filters, skips=skips)
     else:
-        resolved = json.loads((ROOT / 'Package.resolved').read_text())
-        pins = resolved['pins']
-        if len(pins) != 1 or pins[0]['identity'] != 'tomldecoder' or pins[0]['state']['version'] != '0.4.5':
-            raise RuntimeError('Dependency graph changed. Update the direct build recipe or repair SwiftPM.')
-        dependency = ROOT / '.build/checkouts/TOMLDecoder'
-        if not dependency.is_dir():
-            raise RuntimeError('Pinned TOMLDecoder checkout missing. Restore SwiftPM and run swift package resolve first.')
-        if capture(['git', '-C', dependency, 'rev-parse', 'HEAD']) != pins[0]['state']['revision'] or capture(['git', '-C', dependency, 'status', '--porcelain']):
-            raise RuntimeError('TOMLDecoder checkout must be clean and match Package.resolved.')
+        if args.product == 'WorkspaceApp':  # The bridge has no external dependency.
+            check_pinned_dependency()
         # Rebuild all modules in an empty directory so compiler/SDK changes cannot reuse stale objects.
         with tempfile.TemporaryDirectory(prefix='compile-', dir=OUT) as tmp:
             work = Path(tmp)
-            base = [compiler] + jobs_flag + macro_flags + ['-sdk', sdk, '-swift-version', '6', '-target', target, '-parse-as-library', '-I', work, '-I', ROOT / 'Sources/CSQLite', '-L', work]
+            base = [compiler] + jobs_flag + macro_flags + ['-sdk', sdk, '-swift-version', '6', '-package-name', 'switchboard', '-target', target, '-parse-as-library', '-I', work, '-L', work]
             base += ['-O'] if args.task == 'build' and args.release else ['-Onone', '-enable-testing']
-            modules = [('AgentContract', 'Sources/AgentContract'), ('FringeProtocol', 'Sources/FringeProtocol'), ('AppCore', 'Sources/AppCore'), ('CodexAdapter', 'Sources/CodexAdapter'), ('ClaudeAdapter', 'Sources/ClaudeAdapter'), ('ACPAdapter', 'Sources/ACPAdapter'), ('AppTranscript', 'Sources/AppTranscript'), ('AppUI', 'Sources/AppUI')]
-            if args.task != 'build':
-                modules.insert(2, ('TOMLDecoder', '.build/checkouts/TOMLDecoder/Sources/TOMLDecoder'))
+            sqlite = ['-I', ROOT / 'Sources/CSQLite']
+            modules, libraries = direct_modules(args.task, args.product)
             for name, folder in modules:
                 if args.task == 'build' or args.verbose:
                     print(f'Compiling {name}', flush=True)
-                execute(base + ['-emit-library', '-static', '-emit-module', '-module-name', name, '-emit-module-path', work / (name + '.swiftmodule'), '-o', work / ('lib' + name + '.a')] + sources(folder))
-            libraries = ['-lAppUI', '-lACPAdapter', '-lClaudeAdapter', '-lCodexAdapter', '-lAppTranscript', '-lAppCore', '-lAgentContract', '-lFringeProtocol']
-            if args.task != 'build':
-                libraries.append('-lTOMLDecoder')
+                # Without SQLite's module map these fail to compile as soon as they import AppCore.
+                includes = [] if name in ('SwitchboardShared', 'BridgeCore') else sqlite
+                execute(base + includes + ['-emit-library', '-static', '-emit-module', '-module-name', name, '-emit-module-path', work / (name + '.swiftmodule'), '-o', work / ('lib' + name + '.a')] + sources(folder))
             if args.task == 'build':
-                run(base + ['-module-name', 'AppMain'] + sources('Sources/AppMain') + libraries + ['-o', work / 'WorkspaceApp'])
-                clone(work / 'WorkspaceApp', OUT / 'WorkspaceApp')
+                entry = PRODUCTS[args.product]
+                includes = sqlite if args.product == 'WorkspaceApp' else []
+                run(base + includes + ['-module-name', entry] + sources(f'Sources/{entry}') + libraries + ['-o', work / args.product])
+                clone(work / args.product, OUT / args.product)
             else:
+                base += sqlite
                 execute(base + test_flags + ['-emit-library', '-static', '-emit-module', '-module-name', 'TestSupport', '-emit-module-path', work / 'TestSupport.swiftmodule', '-o', work / 'libTestSupport.a'] + sources('Tests/TestSupport'))
                 execute(base + test_flags + ['-emit-library', '-static', '-emit-module', '-module-name', 'AppCoreTests', '-emit-module-path', work / 'AppCoreTests.swiftmodule', '-o', work / 'libAppCoreTests.a'] + sources('Tests/AppCoreTests'))
                 execute(base + test_flags + ['-emit-library', '-static', '-emit-module', '-module-name', 'AppUITests', '-emit-module-path', work / 'AppUITests.swiftmodule', '-o', work / 'libAppUITests.a'] + sources('Tests/AppUITests'))
@@ -520,10 +546,14 @@ def run_task(args, filters, skips, build_jobs):
         browser_resources = [ROOT / 'BrowserRuntime' / name for name in
                              ('server.py', 'broker.py', 'assist.py', 'transport.py', 'chrome_host.py', 'profiles.py', 'cdp.py', 'page_input.py', 'install.py', 'cards.js', 'page_read.js', 'page_tree.js', 'runtime.lock.json', 'README.md')]
         funes_resources = [ROOT / 'FunesRuntime' / name for name in ('server.py', 'install.py', 'runtime.lock.json', 'README.md')]
-        for path in sorted([ROOT / 'Package.swift', ROOT / 'Package.resolved', ROOT / 'app-identity.json', ROOT / 'scripts/app_identity.py'] + list((ROOT / 'Sources').rglob('*')) + list((ROOT / 'Skills').rglob('*')) + list((ROOT / '.agents/skills/cross-review').rglob('*')) + browser_resources + funes_resources + sorted((ROOT / 'ChatDirectoryRuntime').glob('*.py')) + [ROOT / 'MailRuntime/server.py']):
+        inputs = sorted([ROOT / 'Package.swift', ROOT / 'Package.resolved', ROOT / 'app-identity.json', ROOT / 'scripts/app_identity.py'] + list((ROOT / 'Sources').rglob('*')) + list((ROOT / 'Skills').rglob('*')) + list((ROOT / '.agents/skills/cross-review').rglob('*')) + browser_resources + funes_resources + sorted((ROOT / 'ChatDirectoryRuntime').glob('*.py')) + [ROOT / 'MailRuntime/server.py'])
+        if args.product == 'SwitchboardBridge':
+            inputs = [ROOT / 'Package.swift'] + [path for folder in ('BridgeApp', 'BridgeCore', 'SwitchboardShared') for path in sources(f'Sources/{folder}')]
+        for path in inputs:
             if path.is_file():
                 digest.update(str(path.relative_to(ROOT)).encode() + b'\0' + path.read_bytes())
-        (OUT / 'build-info.json').write_text(json.dumps({'builtAt': datetime.datetime.now(datetime.timezone.utc).isoformat(), 'compiler': version, 'sdk': str(sdk), 'backend': 'swiftc' if direct else 'SwiftPM', 'configuration': configuration, 'sourceSHA256': digest.hexdigest()}, indent=2) + '\n')
+        info = 'bridge-build-info.json' if args.product == 'SwitchboardBridge' else 'build-info.json'
+        (OUT / info).write_text(json.dumps({'builtAt': datetime.datetime.now(datetime.timezone.utc).isoformat(), 'compiler': version, 'sdk': str(sdk), 'backend': 'swiftc' if direct else 'SwiftPM', 'configuration': configuration, 'sourceSHA256': digest.hexdigest()}, indent=2) + '\n')
 
 
 if __name__ == '__main__':

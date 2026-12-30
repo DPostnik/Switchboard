@@ -173,7 +173,7 @@ Do not reopen these without the user. Full specifications live in the topic guid
   or Operator schedule tools) widens `off` to `read` on every provider, only for a role with network.
 - **Secrets, `.env*`, Docker, Keychain:** shared roots opt-in; named Keychain items via mediated
   `security`; Docker via `docker` set socket only; `.env*` closed globally except templates and
-  Developer read-only project dev `.env*`; HF tokens in `protectedHomePaths`; SQLite backup keys (`Switchboard.SQLiteBackup`) stay host-only in reserved Keychain, never exposed to agents or Web.
+  Developer read-only project dev `.env*`; HF tokens in `protectedHomePaths`; SQLite backup keys (`Switchboard.SQLiteBackup`) stay host-only in reserved Keychain, never exposed to agents or Web; the same holds for the Direct Tailscale keys (`Switchboard.DirectRemote.v1`, `Switchboard.Bridge.v1`), and that server runs in the host app outside `nono`.
 - **Overview coordinator (2026-12-26):** a strict `Reader` on Claude, Codex and Antigravity, whatever
   role the project has: no shell, file writes (`research/` included), connectors, extra roots, Keychain
   items, proxy credentials or `RoleAddOn` (`Chat.resolvedRole`, `Chat.permissions(in:)`). Keeps

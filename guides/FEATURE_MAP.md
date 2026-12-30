@@ -173,5 +173,5 @@ Concise index of Switchboard's user-facing screens, panels, and flows mapped to 
 | Testing discipline, tags & CI | `guides/testing.md`, `guides/ci.md`, `.swiftlint.yml` |
 | Permissions architecture & nono mediation | `guides/permissions/channel3-tools.md`, `guides/permissions/nono-mediation.md` |
 | MCP tool & prompt overhead audit/proposal | `guides/mcp-tool-audit-proposal.md`, `scripts/audit-mcp-tools.py` |
-| Localization (`L10n.text` RU/EN) & web i18n | `Sources/AppCore/Localization.swift`, `Web/src/i18n/strings.ts` |
+| Localization (`L10n.text` RU/EN) & web i18n | `Sources/SwitchboardShared/Localization.swift`, `Web/src/i18n/strings.ts` |
 | Bundled agent skills & catalog installer | `Sources/AppCore/AgentCatalogInstaller.swift`, `Sources/AppUI/AgentCatalogController.swift`, `Skills` |

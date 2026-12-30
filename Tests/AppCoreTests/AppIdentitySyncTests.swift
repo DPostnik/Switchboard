@@ -55,7 +55,8 @@ import Testing
 
     @Test func appKeychainItemsAreNeverGranted() {
         for service in [AppIdentity.mobileRemoteKeychainService, AppIdentity.keychainWebPushService,
-                        AppIdentity.keychainBrowserImportPolicyService] {
+                        AppIdentity.keychainBrowserImportPolicyService, AppIdentity.keychainDirectRemoteService,
+                        AppIdentity.keychainBridgeService] {
             #expect(KeychainItemRule.reserved.contains(service))
             #expect(KeychainItemRule.checked(.init(service: service)) == .failure(.reserved), "\(service)")
         }

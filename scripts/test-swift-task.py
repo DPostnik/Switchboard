@@ -2,8 +2,10 @@
 """Unit tests for test selection in scripts/swift-task.py."""
 import contextlib
 import fcntl
+import hashlib
 import importlib.util
 import io
+import json
 import os
 from pathlib import Path
 import re
@@ -122,6 +124,7 @@ def test_build_only_targets():
     # The selected core tests do not compile these files.
     assert select([], ['AgentCommandPolicyTests'], ['Sources/AppUI/A.swift']) == both
     assert select([], ['QueueTests'], ['Sources/AppMain/main.swift']) == both
+    assert select([], ['QueueTests'], ['Sources/BridgeApp/BridgeAppMain.swift']) == both
 
 
 class FakeHold:
@@ -188,7 +191,8 @@ def test_build_only_compiles_and_runs_nothing():
 
 def test_invalid_option_combinations_are_refused():
     for arguments in (['build', '--build-only'], ['test', '--app-build'], ['build', '--target', 'AppUITests'], ['test', '--build-only', '--target', 'Other'],
-                      ['test', '--critical', '--target', 'AppUITests'], ['test', '--target', 'AppUITests', '--filter', 'A']):
+                      ['test', '--critical', '--target', 'AppUITests'], ['test', '--product', 'SwitchboardBridge'],
+                      ['build', '--app-build', '--product', 'SwitchboardBridge'], ['build', '--product', 'Other'], ['test', '--target', 'AppUITests', '--filter', 'A']):
         with contextlib.redirect_stderr(io.StringIO()):
             try:
                 run_main(*arguments)
@@ -196,6 +200,91 @@ def test_invalid_option_combinations_are_refused():
                 assert error.code == 2, arguments
             else:
                 raise AssertionError(f'{arguments} was accepted')
+
+
+def test_direct_modules_follow_the_package_graph():
+    package = (ROOT / 'Package.swift').read_text()
+    graph = {name: re.findall(r'"(\w+)"', dependencies or '') for name, dependencies in
+             re.findall(r'\.(?:target|executableTarget|testTarget)\(name: "(\w+)"(?:, dependencies: \[([^\]]*)\])?', package)}
+    for task, product, roots in [('build', 'WorkspaceApp', ['AppMain']), ('build', 'SwitchboardBridge', ['BridgeApp']),
+                                 ('test', 'WorkspaceApp', ['AppCoreTests', 'AppUITests'])]:
+        modules, libraries = swift_task.direct_modules(task, product)
+        names = [name for name, _ in modules]
+        needed, queue = set(), list(roots)
+        while queue:
+            new = set(graph.get(queue.pop(), [])) - needed
+            needed |= new
+            queue += new
+        # CSQLite is a system library and TestSupport is compiled with the tests.
+        assert sorted(names) == sorted(needed - {'CSQLite', 'TestSupport'}), (task, product, names)
+        for index, name in enumerate(names):
+            assert set(graph.get(name, [])) - {'CSQLite'} <= set(names[:index]), f'{name} is compiled before its dependencies'
+        assert libraries == [f'-l{name}' for name in reversed(names)]
+        assert all((ROOT / folder).is_dir() for name, folder in modules if name != 'TOMLDecoder')
+    assert graph['SwitchboardShared'] == [] and graph['BridgeCore'] == ['SwitchboardShared']
+
+
+def test_each_product_keeps_its_own_binary_and_build_info():
+    for product, info, other in [('WorkspaceApp', 'build-info.json', 'bridge-build-info.json'),
+                                 ('SwitchboardBridge', 'bridge-build-info.json', 'build-info.json')]:
+        for direct in ([], ['--direct']):
+            ran, cloned, written = [], [], []
+            with mock.patch.object(swift_task, 'run', side_effect=lambda command: ran.append([str(x) for x in command])), \
+                    mock.patch.object(swift_task, 'clone', side_effect=lambda source, target: cloned.append((Path(source).name, Path(target).name))), \
+                    mock.patch.object(swift_task, 'check_pinned_dependency') as pinned, \
+                    mock.patch.object(Path, 'write_text', autospec=True, side_effect=lambda path, text: written.append(path.name)):
+                run_main('build', '--product', product, *direct)
+            assert cloned == [(product, product)]
+            assert info in written and other not in written
+            assert pinned.called == (bool(direct) and product == 'WorkspaceApp')
+            if not direct:
+                assert ran[0][ran[0].index('--product') + 1] == product
+            else:
+                compiled = {command[command.index('-module-name') + 1]: command for command in ran}
+                assert swift_task.PRODUCTS[product] in compiled
+                sqlite = {name for name, command in compiled.items() if any(part.endswith('CSQLite') for part in command)}
+                assert not sqlite & {'SwitchboardShared', 'BridgeCore', 'BridgeApp'}
+                assert ('AppCore' in sqlite) == (product == 'WorkspaceApp')
+
+
+def test_the_app_bundle_takes_only_a_trusted_web_build():
+    script = (ROOT / 'scripts/build-app.sh').read_text().split("<<'WEBDIST'\n")[1].split('\nWEBDIST\n')[0]
+    with tempfile.TemporaryDirectory() as folder:
+        root = Path(folder)
+
+        def write(path, text, age=0):
+            (root / path).parent.mkdir(parents=True, exist_ok=True)
+            (root / path).write_text(text)
+            os.utime(root / path, (1_800_000_000 - age,) * 2)
+
+        def staged():
+            swift_task.shutil.rmtree(root / 'out', ignore_errors=True)
+            subprocess.run([sys.executable, '-B', '-', 'out/WebDist', 'pending', 'installed'], input=script, cwd=root,
+                           text=True, capture_output=True, check=True)
+            page = root / 'out/WebDist/index.html'
+            return page.read_text() if page.exists() else None
+
+        (root / 'out').mkdir()
+        write('Web/index.html', 'source')
+        write('Web/src/b.ts', 'b')
+        write('Web/src/a/c.ts', 'c')
+        write('Web/README.md', 'not an input')
+        write('Web/dist/index.html', 'repository')
+        assert staged() is None  # No stamp, and no earlier build.
+        lines = ''.join(f'{name}\0{hashlib.sha256(text.encode()).hexdigest()}\n'
+                        for name, text in [('Web/index.html', 'source'), ('Web/src/a/c.ts', 'c'), ('Web/src/b.ts', 'b')])
+        write('Web/dist/web-build-info.json', json.dumps({'webSourceHash': hashlib.sha256(lines.encode()).hexdigest()}))
+        assert staged() == 'repository'
+        write('Web/src/b.ts', 'changed')
+        assert staged() is None
+        write('installed/index.html', 'installed', age=10)
+        assert staged() == 'installed'
+        write('pending/index.html', 'pending', age=20)
+        assert staged() == 'installed'
+        write('pending/index.html', 'pending', age=5)
+        assert staged() == 'pending'
+        (root / 'pending/link').symlink_to('/etc/hosts')
+        assert staged() == 'installed'
 
 
 STOPPED_TASK = """
@@ -366,6 +455,9 @@ if __name__ == '__main__':
     test_build_only_targets()
     test_build_only_compiles_and_runs_nothing()
     test_invalid_option_combinations_are_refused()
+    test_direct_modules_follow_the_package_graph()
+    test_each_product_keeps_its_own_binary_and_build_info()
+    test_the_app_bundle_takes_only_a_trusted_web_build()
     test_the_app_build_takes_more_slots_and_excludes_other_app_builds()
     test_a_busy_host_ends_the_task_with_75()
     test_a_stop_ends_the_build_and_frees_the_lock()

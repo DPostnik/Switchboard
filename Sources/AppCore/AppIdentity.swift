@@ -60,6 +60,10 @@ public enum AppIdentity {
     public static let keychainBrowserImportPolicyService = keychainPrefix + ".BrowserImportPolicy.v1"
     /// Base name without a version, like `keychainMailService`: the backup encryption key and the S3 credentials.
     public static let keychainBackupService = keychainPrefix + ".SQLiteBackup"
+    /// The Mac's Direct Tailscale secrets: Web session hashes and the bridge keys.
+    public static let keychainDirectRemoteService = keychainPrefix + ".DirectRemote.v1"
+    /// The bridge key on the MacBook. Reserved here too: the bridge may run on a Mac with agents.
+    public static let keychainBridgeService = keychainPrefix + ".Bridge.v1"
     public static let relaunchArgv0 = mcpPrefix + "-relaunch"
     public static let projectOrderUTType = bundleID + ".project-order"
     public static let chatOrderUTType = bundleID + ".chat-order"
