@@ -19,7 +19,8 @@ import UniformTypeIdentifiers
     @Published var key = ""
     @Published var email = ""
     @Published var password = ""
-    @Published var attachmentsEnabled = false { didSet { saveConfig(); requestPublication(immediate: true) } }
+    /// Originals are always accepted; the cloud takes them when `attachmentsReady`.
+    let attachmentsEnabled = true
     /// `RemoteAPI.attachmentSchemaVersion`, at most the version this build supports.
     private var attachmentSchemaVersion = 0
     private var attachmentsReady: Bool { attachmentSchemaVersion > 0 }
@@ -242,6 +243,7 @@ import UniformTypeIdentifiers
     private(set) var phoneActiveUntil: Date?
     private struct Config: Codable {
         var url: String; var key: String; var device: String
+        /// Written for older builds, where it was a choice of the user. A stored value is ignored.
         var attachmentsEnabled: Bool?
         var active: Bool?
         var quietPublishing: Bool?; var quietIntervalMinutes: Int?
@@ -255,7 +257,6 @@ import UniformTypeIdentifiers
         self.makeClient = makeClient
         if let data = try? Data(contentsOf: configFile), let config = try? JSONDecoder().decode(Config.self, from: data) {
             url = config.url; key = config.key; device = config.device
-            attachmentsEnabled = config.attachmentsEnabled ?? false
             active = config.active ?? true
             pushEnabled = config.pushEnabled ?? false; pushDetail = config.pushDetail ?? false
             pushOnlyAway = config.pushOnlyAway ?? true
@@ -1560,8 +1561,6 @@ struct MobileRemoteSettings: View {
     var body: some View {
         AppSettingsCard(L10n.text("Телефон и веб · Supabase", "Phone & web · Supabase")) {
             Group {
-            Toggle(L10n.text("Принимать оригиналы файлов", "Accept original files"), isOn: $host.attachmentsEnabled)
-                .toggleStyle(.switch).pointingHandCursor()
             TextField("Supabase URL", text: $host.url).textFieldStyle(.roundedBorder)
             SecureField(L10n.text("Публичный ключ", "Public key"), text: $host.key).textFieldStyle(.roundedBorder)
             TextField(L10n.text("Почта Supabase", "Supabase email"), text: $host.email).textFieldStyle(.roundedBorder)

@@ -179,8 +179,8 @@ def load(path):
         return None
 
 
-ALLOWED_MODULES = ("_common", "chats", "jobs", "projects", "usage", "ledger", "host_tools", "handoff", "backlog", "archive", "chat_control", "limits", "ui_actions", "host_resources", "host_locks", "self_check")
-STANDALONE_MODULES = ("_common", "host_tools", "handoff", "backlog", "archive", "chat_control", "host_resources", "host_locks", "self_check")
+ALLOWED_MODULES = ("_common", "chats", "jobs", "projects", "usage", "ledger", "host_tools", "handoff", "backlog", "archive", "chat_control", "limits", "ui_actions", "host_resources", "host_locks", "self_check", "auto_archive")
+STANDALONE_MODULES = ("_common", "host_tools", "handoff", "backlog", "archive", "chat_control", "host_resources", "host_locks", "self_check", "auto_archive")
 _SIBLING_CACHE = {}
 
 
@@ -1037,6 +1037,12 @@ def chat_archive_available(options):
     return bool(getattr(options, "chat_archive", None) and options.chat and CHAT_ID.fullmatch(options.chat))
 
 
+def auto_archive_control_available(options):
+    """Beside the app-state tools only, so never in scheduled runs or with `--references`."""
+    return bool(getattr(options, "auto_archive_control", None) and app_state_available(options)
+                and options.chat and CHAT_ID.fullmatch(options.chat))
+
+
 def _chat_control_tool(name, description, properties, required, read_only=False, idempotent=False, for_chat=True):
     chat = {"chat_id": {"type": "string", "description": "Chat ID or switchboard-chat:<ID>, not a title"}} if for_chat else {}
     reason = {} if read_only else {"reason": {"type": "string", "description": "One short sentence for the user's action log"}}
@@ -1404,6 +1410,7 @@ def handle(request, options):
                 + (SCHEDULE_WRITE_TOOLS if schedule_write_available(options) else [])
                 + ([CODING_WORKER_TOOL] if coding_worker_available(options) else [])
                 + (ARCHIVE_TOOLS if chat_archive_available(options) else [])
+                + ([load_sibling("auto_archive").TOOL] if auto_archive_control_available(options) else [])
                 + (CHAT_CONTROL_TOOLS if chat_control_available(options) else [])}
     if method == "tools/call":
         name, arguments = params.get("name"), params.get("arguments")
@@ -1425,6 +1432,10 @@ def handle(request, options):
                 if not chat_archive_available(options):
                     raise ValueError("Unknown tool")
                 result = load_sibling("archive").set_archived(options, arguments, name == "archive_chat")
+            elif name == "configure_auto_archive":
+                if not auto_archive_control_available(options):
+                    raise ValueError("Unknown tool")
+                result = load_sibling("auto_archive").call(options, arguments, load_sibling("archive").exchange)
             elif name in CHAT_CONTROL_NAMES:
                 if not chat_control_available(options):
                     raise ValueError("Unknown tool")
@@ -1597,6 +1608,8 @@ def main():
     parser.add_argument("--coding-worker",
                         help="owner-only per-chat directory enabling run_coding_worker for Antigravity chats")
     parser.add_argument("--chat-archive", help="owner-only folder for archive_chat and unarchive_chat (Overview coordinator only)")
+    parser.add_argument("--auto-archive-control",
+                        help="owner-only folder for configure_auto_archive (requires --app-state)")
     parser.add_argument("--chat-control", help="owner-only folder for the chat-control tools (current Overview coordinator only)")
     parser.add_argument("--chat-control-token-file", help="file with the token that authenticates chat-control requests")
     parser.add_argument("--autonomy-self-check", help="owner-only folder for run_autonomy_self_check (interactive Developer/Operator, own project)")

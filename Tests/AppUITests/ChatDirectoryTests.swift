@@ -321,7 +321,7 @@ func theFixWorkerControlsNeitherTheAppNorOtherChats(connection: AgentConnectionI
     defer { ChatReferences.remove(chat: chat.id) }
     let role = chat.resolvedRole(in: project, catalog: model.roleCatalog)
     let forbidden = [ChatDirectory.Flag.handoffInbox, ChatDirectory.Flag.handoffPlans, ChatDirectory.Flag.crossReviewInbox, ChatDirectory.Flag.codingWorker, ChatDirectory.Flag.appState,
-                     ChatDirectory.Flag.scheduleControl, ChatDirectory.Flag.chatArchive, ChatDirectory.Flag.chatControl]
+                     ChatDirectory.Flag.scheduleControl, ChatDirectory.Flag.chatArchive, ChatDirectory.Flag.autoArchiveControl, ChatDirectory.Flag.chatControl]
     let sent = try #require(model.chatDirectoryArguments(for: chat.id, script: directoryServer))
     for coordinator in [false, true] {
         let reserved = try #require(model.initialChatDirectoryArguments(id: chat.id, agent: connection, projectPath: root.path, permissions: role.profile(for: project),
@@ -354,7 +354,7 @@ func theBacklogWorkerControlsNothingAndOnlyReadsTheBacklog(connection: AgentConn
 
     typealias Flag = ChatDirectory.Flag
     let forbidden = [Flag.handoffInbox, Flag.handoffPlans, Flag.crossReviewInbox, Flag.planReview, Flag.chatArchive, Flag.chatControl, Flag.chatControlToken, Flag.codingWorker,
-                     Flag.appState, Flag.scheduleControl, Flag.backlogAllowWrites, Flag.autonomySelfCheck]
+                     Flag.appState, Flag.scheduleControl, Flag.backlogAllowWrites, Flag.autonomySelfCheck, Flag.autoArchiveControl]
     let role = chat.resolvedRole(in: project, catalog: model.roleCatalog), permissions = role.profile(for: project, catalog: model.roleCatalog)
     func reserved(coordinator: Bool) throws -> [String] {
         try #require(model.initialChatDirectoryArguments(id: chat.id, agent: connection, projectPath: root.path, projectID: project.id, projectName: project.name, permissions: permissions,
@@ -368,7 +368,7 @@ func theBacklogWorkerControlsNothingAndOnlyReadsTheBacklog(connection: AgentConn
     }
     // The same rights without the mark have all of it, so the checks above prove something.
     let usual = try #require(model.chatDirectoryArguments(for: plain.id, script: directoryServer))
-    for flag in [Flag.handoffInbox, Flag.handoffPlans, Flag.appState, Flag.scheduleControl, Flag.backlogAllowWrites, Flag.autonomySelfCheck] { #expect(usual.contains(flag), "\(flag)") }
+    for flag in [Flag.handoffInbox, Flag.handoffPlans, Flag.appState, Flag.scheduleControl, Flag.backlogAllowWrites, Flag.autonomySelfCheck, Flag.autoArchiveControl] { #expect(usual.contains(flag), "\(flag)") }
     #expect(!usual.contains(Flag.noRestart))
 }
 

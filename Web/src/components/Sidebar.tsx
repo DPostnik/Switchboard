@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom'
 import { language, t } from '../i18n'
 import { s } from '../i18n/strings'
 import { archiveChatPrefix, chatWaitingPrefix, commands, deleteChatPrefix, projectHiddenPrefix } from '../protocol/commands'
-import { chatLinkID, chatReferenceLink, chatReferenceText } from '../protocol/links'
+import { chatLinkID, chatReferenceLink } from '../protocol/links'
 import { chatState, needsYouCount } from '../protocol/overview'
 import { displayPastedTexts } from '../protocol/pastedText'
 import { chatKey } from '../protocol/receipts'
@@ -787,8 +787,7 @@ export function ChatContextMenu({ engine, device, chat, point, onClose }: {
   onClose: () => void
 }) {
   const closeTimer = useRef<number | null>(null)
-  const [copied, setCopied] = useState<'id' | 'ref' | null>(null)
-  const project = findProject(device, chat.project)
+  const [copied, setCopied] = useState(false)
   const supportsActions = typeof chat.keepActive === 'boolean' || typeof chat.pinned === 'boolean'
   const blocked = engine.isBlocked(chatKey(device.id, chat.id))
   const disabled = !supportsActions || blocked
@@ -842,10 +841,10 @@ export function ChatContextMenu({ engine, device, chat, point, onClose }: {
     onClose()
   }
 
-  const copy = (kind: 'id' | 'ref', text: string) => {
-    uiActions.record({ element: UIElementID.chatCopyRef, action: 'click', category: 'chat', project: chat.project, chat: chat.id, outcome: kind })
-    void navigator.clipboard?.writeText(text).then(() => {
-      setCopied(kind)
+  const copyID = () => {
+    uiActions.record({ element: UIElementID.chatCopyRef, action: 'click', category: 'chat', project: chat.project, chat: chat.id, outcome: 'id' })
+    void navigator.clipboard?.writeText(chatReferenceLink(chat.id)).then(() => {
+      setCopied(true)
       if (closeTimer.current !== null) window.clearTimeout(closeTimer.current)
       closeTimer.current = window.setTimeout(onClose, 450)
     }).catch(() => {})
@@ -854,7 +853,7 @@ export function ChatContextMenu({ engine, device, chat, point, onClose }: {
   if (confirming) return <DeleteChatSheet engine={engine} device={device} chat={chat} onClose={onClose} onDeleted={onClose} />
 
   return (
-    <ContextMenu title={chat.title || s('newChat')} label={s('chatActions')} point={point} height={canResolve ? 460 : 400} onClose={onClose}>
+    <ContextMenu title={chat.title || s('newChat')} label={s('chatActions')} point={point} height={canResolve ? 424 : 364} onClose={onClose}>
       <div className="composer-popover-list chat-menu-list">
         {canResolve && (
           <button type="button" role="menuitem" className="composer-menu-row" disabled={cannotSettle} onClick={() => settle(true)}>
@@ -904,22 +903,11 @@ export function ChatContextMenu({ engine, device, chat, point, onClose }: {
           type="button"
           role="menuitem"
           className="composer-menu-row"
-          onClick={() => copy('id', chatReferenceLink(chat.id))}
+          onClick={copyID}
         >
-          <Icon name={copied === 'id' ? 'check' : 'link'} size={14} className="composer-menu-row-icon" />
+          <Icon name={copied ? 'check' : 'link'} size={14} className="composer-menu-row-icon" />
           <span className="composer-menu-row-text">
-            <span className="composer-menu-row-title">{copied === 'id' ? s('copied') : s('copyChatID')}</span>
-          </span>
-        </button>
-        <button
-          type="button"
-          role="menuitem"
-          className="composer-menu-row"
-          onClick={() => copy('ref', chatReferenceText(chat, project?.name))}
-        >
-          <Icon name={copied === 'ref' ? 'check' : 'copy'} size={14} className="composer-menu-row-icon" />
-          <span className="composer-menu-row-text">
-            <span className="composer-menu-row-title">{copied === 'ref' ? s('copied') : s('copyChatReference')}</span>
+            <span className="composer-menu-row-title">{copied ? s('copied') : s('copyChatID')}</span>
           </span>
         </button>
         {!special && (

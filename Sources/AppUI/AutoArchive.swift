@@ -28,6 +28,50 @@ extension WorkspaceModel {
         persist()
     }
 
+    func startAutoArchiveControlWatcher() {
+        autoArchiveControlWatcher?.cancel()
+        autoArchiveControlWatcher = Self.watchWrites(to: autoArchiveControlDirectory) { [weak self] in self?.processAutoArchiveControlRequests() }
+    }
+
+    func processAutoArchiveControlRequests() {
+        guard !shuttingDown else { return }
+        for request in AutoArchiveControlInbox.take(directory: autoArchiveControlDirectory) {
+            let reply = answerAutoArchiveControl(request)
+            AppLog.lifecycle.notice("Auto-archive setting asked by \(request.sourceChatID, privacy: .public): \(reply.status.rawValue, privacy: .public), on \(reply.enabled, privacy: .public), \(reply.timeoutMinutes, privacy: .public) min")
+            do { try AutoArchiveControlInbox.answer(reply, directory: autoArchiveControlDirectory) }
+            catch { AppLog.lifecycle.error("Auto-archive answer not saved: \(error.localizedDescription, privacy: .public)") }
+        }
+    }
+
+    /// `configure_auto_archive`: the same setting as in the archive, for the chats that have the app-state tools.
+    func answerAutoArchiveControl(_ request: AutoArchiveControlRequest) -> AutoArchiveControlReply {
+        func reply(_ status: AutoArchiveControlReply.Status, _ message: String) -> AutoArchiveControlReply {
+            AutoArchiveControlReply(id: request.id, status: status, message: message, enabled: state.isAutoArchiveEnabled, timeout: state.resolvedAutoArchiveTimeout)
+        }
+        guard !shuttingDown, let source = chat(request.sourceChatID), mayConfigureAutoArchive(source) else {
+            return reply(.refused, L10n.text("Этот чат не может менять автоархивирование.", "This chat cannot change auto-archiving."))
+        }
+        if source.isCoordinator, coordinator.activeTurn?.trigger != .user { return reply(.refused, Self.coordinatorTriggerRefusal) }
+        let timeout = request.timeoutMinutes.flatMap(AutoArchiveTimeout.init(rawValue:))
+        guard request.timeoutMinutes == nil || timeout != nil else {
+            return reply(.refused, L10n.text("Такого срока нет.", "This timeout does not exist."))
+        }
+        let before = (state.isAutoArchiveEnabled, state.resolvedAutoArchiveTimeout)
+        if let enabled = request.enabled { setAutoArchiveEnabled(enabled) }
+        if let timeout { setAutoArchiveTimeout(timeout) }
+        return before == (state.isAutoArchiveEnabled, state.resolvedAutoArchiveTimeout)
+            ? reply(.unchanged, L10n.text("Настройка не изменилась.", "The setting did not change."))
+            : reply(.done, L10n.text("Настройка изменена.", "The setting is changed."))
+    }
+
+    /// The gate of `--auto-archive-control`, checked again when the request arrives: the role may have changed since the launch.
+    private func mayConfigureAutoArchive(_ chat: Chat) -> Bool {
+        guard !chat.isArchived, !chat.isScheduledRecord, chat.chatSearch != true, chat.autonomyBacklogItemKey == nil,
+              !jobLedger.runs.contains(where: { $0.threadID == chat.id && $0.status.active }),
+              !chat.isCoordinator || chat.id == coordinator.chat?.id, let project = project(chat.projectID) else { return false }
+        return ChatDirectory.appStateAllowed(roleID: chat.resolvedRole(in: project, catalog: roleCatalog).id, coordinator: chat.isCoordinator)
+    }
+
     /// Active chats eligible for auto-archiving: done (`ChatState`), inactive longer than `autoArchiveInactivityThreshold`,
     /// not pinned, protected, unread, open or running an active job, and not needed by an unfinished handoff plan, a backlog run or an event in Overview. Never the coordinator.
     func autoArchiveCandidates(now: Date = Date()) -> [String] {

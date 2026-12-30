@@ -202,7 +202,6 @@ export const strings = {
   updateMacForChatActions: [`Обнови ${APP_NAME} на Mac, чтобы управлять закреплением чатов.`, `Update ${APP_NAME} on the Mac to manage chat pinning.`],
   forAgents: ['Для агентов', 'For agents'],
   copyChatID: ['Скопировать ID чата', 'Copy chat ID'],
-  copyChatReference: ['Скопировать ссылку на чат для агента', 'Copy chat reference for an agent'],
   markNotRelevant: ['Неактуально', 'Not relevant'],
   archiveFailed: ['Не удалось архивировать', 'Could not archive'],
   settleFailed: ['Не удалось изменить статус', 'Could not change the status'],
@@ -236,7 +235,7 @@ export const strings = {
   archiveRestoring: ['Возвращаем чат из архива…', 'Restoring the chat from the archive…'],
 
   // Chat
-  newChatHeadline: ['Чем помочь с проектом?', 'How can I help with your project?'],
+  newChatHeadline: ['Новый чат в проекте', 'New chat in'],
   copy: ['Копировать', 'Copy'],
   copied: ['Скопировано', 'Copied'],
   copyCommands: ['Копировать команды', 'Copy commands'],

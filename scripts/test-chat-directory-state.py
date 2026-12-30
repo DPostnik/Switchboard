@@ -1790,6 +1790,47 @@ class ArchiveToolTests(unittest.TestCase):
                 self.module.set_archived(self.options, arguments, archived, timeout=0.1)
 
 
+class AutoArchiveToolTests(unittest.TestCase):
+    """The app's checks have Swift tests; the mailbox itself is tested with `archive.py`."""
+
+    def setUp(self):
+        self.module = load_module("_test_auto_archive", RUNTIME_DIR / "auto_archive.py")
+        self.options = SimpleNamespace(chat="c1", auto_archive_control="/inbox")
+
+    def call(self, arguments, **reply):
+        sent = []
+
+        def exchange(folder, payload, timeout, poll_interval):
+            sent.append((folder, payload))
+            return {"enabled": True, "timeoutMinutes": 60, "timeoutLabel": "1h", "message": "", **reply}
+        return self.module.call(self.options, arguments, exchange), sent
+
+    def test_the_tool_needs_the_app_state_flags(self):
+        with tempfile.TemporaryDirectory() as root:
+            def call(*extra):
+                replies, _ = run_mcp(RUNTIME_DIR / "server.py", ["--chat", "c1", "--root", root, "--auto-archive-control", root, *extra], [
+                    {"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
+                    {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "configure_auto_archive", "arguments": {"enabled": 1}}}])
+                return "configure_auto_archive" in [tool["name"] for tool in replies[1]["result"]["tools"]], replies[2]["result"]["content"][0]["text"]
+            self.assertEqual(call(), (False, "Unknown tool"))
+            self.assertEqual(call("--app-state", "--references", root + "/refs.json"), (False, "Unknown tool"))
+            self.assertEqual(call("--app-state"), (True, "enabled must be a boolean"))
+
+    def test_only_the_given_values_are_sent(self):
+        result, sent = self.call({}, status="unchanged")
+        self.assertEqual(sent, [("/inbox", {"sourceChatID": "c1"})])
+        self.assertEqual(result, {"enabled": True, "timeout_minutes": 60, "timeout_label": "1h", "status": "unchanged", "message": ""})
+        _, sent = self.call({"enabled": False, "timeout_minutes": 240}, status="done")
+        self.assertEqual(sent[0][1], {"sourceChatID": "c1", "enabled": False, "timeoutMinutes": 240})
+
+    def test_invalid_arguments_and_refusals_are_errors(self):
+        for arguments in ({"enabled": "yes"}, {"enabled": None}, {"timeout_minutes": 30}, {"timeout_minutes": "60"}, {"timeout_minutes": 60.0}, {"chat_id": "c2"}):
+            with self.assertRaises(ValueError):
+                self.call(arguments, status="done")
+        with self.assertRaisesRegex(ValueError, "not allowed"):
+            self.call({"enabled": True}, status="refused", message="not allowed")
+
+
 class CodingWorkerRequestSizeTests(unittest.TestCase):
     """The encoded request is limited in UTF-8 bytes, the same limit as `CodingWorkerRequest.maxRequestBytes`."""
 

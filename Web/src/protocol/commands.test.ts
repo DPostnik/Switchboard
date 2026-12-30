@@ -703,7 +703,7 @@ describe('stops, retries and notices of the Mac', () => {
       commands.stopCrossReview(base, 'c'), commands.retryStuckTurn(base, 'c', 't1'), commands.limitResume(base, 'c', 'arm'),
       commands.stopBackgroundTask(base, 'c', 'b1'), commands.stopBackgroundTask(base, 'c'), commands.stopCodingWorker(base, 'c'),
       commands.setTurnProgressAutoSummary(base, false), commands.dismissHostNotice(base, 'error', 'Disk full'), commands.dismissHostNotice(base, 'warning'),
-      commands.dismissHostHealthAlert(base, 'e1'),
+      commands.dismissHostHealthAlert(base, 'e1'), commands.setLanguage(base, 'en'),
     ]
     for (const row of rows) expect(() => validateCommand(row)).not.toThrow()
     expect(rows.map((row) => [row.kind, row.chat, JSON.parse(row.text)])).toEqual([
@@ -717,6 +717,7 @@ describe('stops, retries and notices of the Mac', () => {
       ['control', 'host-notice-dismiss:' + lower, { action: 'dismiss_host_notice', input: 'error', digest: 'Disk full' }],
       ['control', 'host-notice-dismiss:' + lower, { action: 'dismiss_host_notice', input: 'warning' }],
       ['control', 'host-health-dismiss:' + lower, { action: 'dismiss_host_health_alert', digest: 'e1' }],
+      ['control', 'app-language:' + lower, { action: 'set_language', language: 'en' }],
     ])
   })
 
@@ -727,6 +728,7 @@ describe('stops, retries and notices of the Mac', () => {
       changed(commands.stopCrossReview(base, 'c'), { chat: 'other' }), commands.stopBackgroundTask(base, 'c', 'x'.repeat(201)),
       changed(commands.setTurnProgressAutoSummary(base, true), { enabled: 'yes' }), changed(commands.dismissHostNotice(base, 'error'), { input: 'info' }),
       commands.dismissHostHealthAlert(base, ''), { ...commands.dismissHostHealthAlert(base, 'e1'), chat: 'host-health-dismiss:other' },
+      changed(commands.setLanguage(base, 'ru'), { language: 'de' }), { ...commands.setLanguage(base, 'ru'), chat: 'app-language:other' },
     ]) expect(() => validateCommand(bad)).toThrow(InvalidCommandError)
   })
 

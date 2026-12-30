@@ -20,8 +20,9 @@ public enum AppLanguage: String, Codable, CaseIterable, Sendable {
     }
 }
 
-/// The Mac keeps one language for the process lifetime, including background errors and
-/// notifications: changing its preference takes effect after a user-initiated restart.
+/// The Mac loads its language at launch. A change in its Settings takes effect after a user-initiated restart; a change
+/// on the web (`RemoteControl.setLanguage`) applies at once through `use(_:)`, and text that is already built or on
+/// screen can keep the old language until it is built again.
 /// The iPhone app switches live through `use(_:)` and re-renders its views.
 public enum L10n {
     private static let current = LanguageBox(AppLanguage.load())

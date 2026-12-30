@@ -468,6 +468,17 @@ extension RemoteCommand {
             objectWillChange.send()
             UserDefaults.standard.set(enabled, forKey: TurnProgress.autoSummaryPreferenceKey)
             return "submitted"
+        case RemoteControl.setLanguage:
+            try requireRemoteProject(command)
+            guard let language = control.language.flatMap(AppLanguage.init(rawValue:)) else { throw RemoteFailure.invalidCommand }
+            language.save()
+            L10n.use(language)
+            // Its entries hold text in the previous language.
+            remoteChatCache.removeAll()
+            objectWillChange.send()
+            mobileRemote.requestPublication(immediate: true)
+            directRemote.publishNow()
+            return "submitted"
         case RemoteControl.dismissHostNotice:
             try requireRemoteProject(command)
             // A newer notice than the one the user saw stays.

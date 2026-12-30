@@ -174,6 +174,9 @@ struct ChatRunState: Equatable {
     /// Owner-only inbox for the coordinator's archive requests; tests point it at a temp folder.
     var chatArchiveDirectory = ChatArchiveInbox.directory
     var chatArchiveWatcher: DispatchSourceFileSystemObject?
+    /// Owner-only inbox for `configure_auto_archive` requests; tests point it at a temp folder.
+    var autoArchiveControlDirectory = AutoArchiveControlInbox.directory
+    var autoArchiveControlWatcher: DispatchSourceFileSystemObject?
     let accountLimitsSharing = AccountLimitsSharing()
     let coordinatorStateSharing = CoordinatorStateSharing()
     /// Owner-only inbox for the coordinator's chat-control requests; tests point it at a temp folder.
@@ -1145,6 +1148,7 @@ struct ChatRunState: Equatable {
         if isAppBundle {
             userActivityClock.start()
             startChatArchiveWatcher()
+            startAutoArchiveControlWatcher()
             startChatControlWatcher()
             startAccountLimitsSharing()
             verificationObserver.start(model: self)

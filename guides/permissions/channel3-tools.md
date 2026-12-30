@@ -41,6 +41,7 @@ All channel 3 servers run outside the external boundary behind the MCP relay (`S
 | `--schedule-control` | Interactive built-in `Operator` (`scheduleWriteAllowed`, with `--app-state`) | `create_scheduled_job`, `update_scheduled_job` via `ScheduleControl` atomic mailbox, including the `allow_remote_connectors` opt-in |
 | `--coding-worker` | Interactive Antigravity built-in `Developer`/`Operator` (`codingWorkerAllowed`, enabled in settings, `useSubagents != false`, never coordinator) | `run_coding_worker` (per-chat `coding-workers/<chatID>/` outside sandbox) |
 | `--chat-archive` | Current interactive Overview coordinator only (`id == coordinator.chat?.id`) | `archive_chat`, `unarchive_chat` (`chat-archive-requests/` outside sandbox) |
+| `--auto-archive-control` | Same as `--app-state`: interactive built-in `Developer` and `Operator`, and the Overview coordinator (`appStateAllowed(roleID:coordinator:)`); never without `--app-state`, never with `--references` | `configure_auto_archive` (`auto-archive-control-requests/` outside sandbox) |
 | `--chat-control` | Current interactive Overview coordinator only (`id == coordinator.chat?.id`), with `--chat-control-token-file` | `send_chat_message`, `stop_chat`, `continue_chat`, `set_chat_model`, `list_pending_access_requests`, `decide_access_request`, `launch_handoff`, `launch_plan`, `pause_plan`, `resume_plan`, `set_plan_auto_advance`, `append_plan_step`, `update_plan_step`, `advance_plan_step` (`coordinator-chat-control-requests/` outside sandbox) |
 | `--chat-control-token-file` | Paired with `--chat-control` | `0600` file with the token of this launch and coordinator chat; read by the server at each call |
 | `--coordinator` | Overview coordinator chat | Short defaults in `list_backlog` and `inspect_chat` (`12 000` B ceiling) |
@@ -215,6 +216,12 @@ Transport and formatting flags (excluded from functional gate checks): `--chat`,
   removes the request before acting (invariant 13), refuses waiting/running/queued/scheduled-continuation
   chats and coordinators, needs a turn of the user, requires `allow_unfinished_plan_step` after user confirmation (instruction-gated;
   nothing deleted, reversible via `unarchive_chat`, event log names coordinator).
+- **Auto-archive setting (`configure_auto_archive`, `auto_archive.py`, 2026-12-30):** reads or changes the
+  app-wide switch and inactivity timeout; the only arguments are `enabled` and `timeout_minutes`
+  (20, 60, 240, 1440 or 4320). The app removes the request (`0600` in `0700`, no symlinks) before acting
+  (invariant 13), then checks the calling chat again: role by `appStateAllowed`, not archived, no active
+  scheduled run, no autonomous backlog item. The coordinator needs a turn of the user. Reversible; nothing
+  is archived by the call itself.
 - **Coordinator chat control & turn trigger (`CoordinatorChatControlHandling.swift`, `chat_control.py`,
   2026-12-25):** requests (`0600` in `0700`, outside every sandbox) carry a random 32-byte token, new
   in every launch and for every coordinator chat, and must come from `coordinator.chat?.id`. The

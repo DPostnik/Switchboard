@@ -1647,7 +1647,6 @@ private final class BlockingPublishProtocol: URLProtocol, @unchecked Sendable {
 
     let remoteHost = MobileRemoteHost(setupFile: folder.appendingPathComponent("setup.json"),
                                       configFile: folder.appendingPathComponent("config.json"))
-    remoteHost.attachmentsEnabled = true
     remoteHost.attachForTesting(model: model, api: api, device: UUID().uuidString.lowercased(), webReady: true, attachmentsReady: true)
 
     Perf.resetMainThreadIOCounts()
@@ -3028,6 +3027,37 @@ extension RemoteChatMenuFixture {
     let summaries = await projects().map(\.turnProgressAutoSummary)
     #expect(summaries == [TurnProgress.isAutoSummaryEnabled, nil])
     await fixture.close()
+}
+
+@Test @MainActor func remoteLanguageCommandSavesTheLanguage() async throws {
+    let fixture = try await RemoteChatMenuFixture(["a"]), model = fixture.model, defaults = UserDefaults.standard
+    // Other tests read the language of the process, so the command chooses the one it already has; only the saved one differs.
+    let language = L10n.language, keys = [AppLanguage.preferenceKey, "AppleLanguages"]
+    let domain = Bundle.main.bundleIdentifier ?? ProcessInfo.processInfo.processName
+    let previous = keys.map { defaults.persistentDomain(forName: domain)?[$0] }
+    defer { for (key, value) in zip(keys, previous) { defaults.set(value, forKey: key) } }
+    defaults.removeObject(forKey: AppLanguage.preferenceKey)
+    _ = await model.remoteSnapshot(projects: [fixture.id])
+    #expect(!model.remoteChatCache.isEmpty)
+    let command = try RemoteCommand.setLanguage(owner: fixture.owner, device: fixture.device, project: fixture.id, language: language)
+    #expect(try await model.executeRemote(command) == "submitted")
+    #expect(defaults.string(forKey: AppLanguage.preferenceKey) == language.rawValue && L10n.language == language && model.remoteChatCache.isEmpty)
+    #expect(try await model.executeDirectRemote(command) == "submitted")
+    var unknown = command
+    unknown.text = unknown.text.replacingOccurrences(of: "\"\(language.rawValue)\"", with: "\"de\"")
+    await #expect(throws: RemoteFailure.self) { try await model.executeRemote(unknown) }
+    #expect(L10n.language == language)
+    await fixture.close()
+}
+
+@Test @MainActor func originalsAreAcceptedWhateverAnOlderBuildStored() throws {
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let config = folder.appendingPathComponent("config.json")
+    try Data(#"{"url":"https://x.invalid","key":"k","device":"d","attachmentsEnabled":false,"active":false}"#.utf8).write(to: config)
+    let host = MobileRemoteHost(setupFile: folder.appendingPathComponent("setup.json"), configFile: config)
+    #expect(host.url == "https://x.invalid" && host.attachmentsEnabled)
 }
 
 // MARK: pages of the live channel

@@ -30,6 +30,8 @@ import { handoffCommand } from './selectors'
 import { SheetModal } from './SheetModal'
 import { useNow } from './useNow'
 
+const showVerifyBuildUI = false // shortcut: hidden per user decision 2026-12-29 (screen 6 #3); keep code
+
 interface Props {
   engine: EngineLike
   state?: EngineState
@@ -580,7 +582,7 @@ function ProposalCard({ engine, state = engine.getState(), device, chat, proposa
               />
               <span>{s('handoffAddOnUserChrome')}</span>
             </label>
-            {supportsVerifyBuild && (
+            {showVerifyBuildUI && supportsVerifyBuild && (
               <label className="handoff-checkbox">
                 <input
                   type="checkbox"
@@ -1321,7 +1323,7 @@ function PlanCard({ engine, device, chat, plan, compact = false, onOpen }: Props
                         </label>
                       )
                     })}
-                    {remainingSteps.some((step) => step.supportsVerifyBuild) && (
+                    {showVerifyBuildUI && remainingSteps.some((step) => step.supportsVerifyBuild) && (
                       <label className="handoff-checkbox">
                         <input
                           type="checkbox"
@@ -1452,7 +1454,7 @@ function PlanCard({ engine, device, chat, plan, compact = false, onOpen }: Props
                                 <span>{s(addOn.labelKey)}</span>
                               </label>
                             ))}
-                            {step.supportsVerifyBuild && (
+                            {showVerifyBuildUI && step.supportsVerifyBuild && (
                               <label className="handoff-checkbox">
                                 <input
                                   type="checkbox"
@@ -1576,7 +1578,7 @@ function PlanCard({ engine, device, chat, plan, compact = false, onOpen }: Props
                       const entry = HANDOFF_ADD_ONS.find((item) => item.id === id)
                       return entry ? <span key={id} className="handoff-plan-pill">{s(entry.labelKey)}</span> : null
                     })}
-                    {!editablePending && step.skipVerifyBuild && (
+                    {showVerifyBuildUI && !editablePending && step.skipVerifyBuild && (
                       <span className="handoff-plan-pill">{s('skipVerifyBuild')}</span>
                     )}
                     {step.commitSHA && <code>{step.commitSHA}</code>}
@@ -1637,7 +1639,7 @@ function PlanCard({ engine, device, chat, plan, compact = false, onOpen }: Props
                           <span>{s(addOn.labelKey)}</span>
                         </label>
                       ))}
-                      {step.supportsVerifyBuild && (
+                      {showVerifyBuildUI && step.supportsVerifyBuild && (
                         <label className="handoff-checkbox">
                           <input
                             type="checkbox"

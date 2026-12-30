@@ -57,6 +57,7 @@ import AgentContract
                                              scheduleControl: scheduleControl,
                                              codingWorkerDir: codingWorkerDir,
                                              chatArchiveDir: mayControl && id == coordinator.chat?.id ? chatArchiveDirectory.path : nil,
+                                             autoArchiveControlDir: appState ? autoArchiveControlDirectory.path : nil,
                                              chatControl: mayControl && id == coordinator.chat?.id ? chatControlAccess() : nil,
                                              coordinator: isCoordinator,
                                              autonomySelfCheckDir: mayControl && host != nil && ChatDirectory.autonomySelfCheckAllowed(roleID: resolvedRole?.id, coordinator: isCoordinator)
@@ -111,6 +112,7 @@ import AgentContract
                                              scheduleControl: scheduleControl,
                                              codingWorkerDir: codingWorkerDir,
                                              chatArchiveDir: coordinator && mayControl ? chatArchiveDirectory.path : nil,
+                                             autoArchiveControlDir: appState ? autoArchiveControlDirectory.path : nil,
                                              chatControl: coordinator && mayControl ? chatControlAccess() : nil,
                                              coordinator: coordinator && !scheduled,
                                              autonomySelfCheckDir: mayControl && host != nil && ChatDirectory.autonomySelfCheckAllowed(roleID: roleID, coordinator: coordinator)

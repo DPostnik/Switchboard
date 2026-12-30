@@ -36,7 +36,7 @@ interface Props {
   onCancel: () => void
 }
 
-/** A new chat as the Mac app starts one: an empty transcript with a greeting, and the composer with role & model menus. */
+/** A new chat as the Mac app starts one: an empty transcript with the project picker, and the composer with role & model menus. */
 export function NewChatForm({ engine, state, device, projects, project, onSelectProject, onOpen, onCancel }: Props) {
   const models = newChatModels(project)
   const { roles, defaultRole } = newChatRoles(project)
@@ -158,25 +158,19 @@ export function NewChatForm({ engine, state, device, projects, project, onSelect
 
   return (
     <FormPage title={s('newChatTitle')} subtitle={project?.name} onCancel={onCancel}>
-      <EmptyState
-        icon="bubbles"
-        title={s('newChatHeadline')}
-        text={project ? t(`Первое сообщение создаст новый чат в папке «${project.name}»`, `Your first message will create a new chat in “${project.name}”`) : undefined}
-      >
-        <div className="project-field">
-          <span aria-hidden="true">{s('project')}</span>
-          <ChoiceMenu
-            icon="folder"
-            label={s('project')}
-            options={projects.map((item) => ({ id: item.id, label: item.name }))}
-            value={project?.id ?? ''}
-            onChange={selectProject}
-            disabled={sending || attachments.loading}
-            direction="down"
-            triggerClassName="project-picker"
-          />
-        </div>
-      </EmptyState>
+      <div className="empty-state new-chat-empty">
+        <h2 className="empty-title">{s('newChatHeadline')}</h2>
+        <ChoiceMenu
+          icon="folder"
+          label={s('project')}
+          options={projects.map((item) => ({ id: item.id, label: item.name }))}
+          value={project?.id ?? ''}
+          onChange={selectProject}
+          disabled={sending || attachments.loading}
+          direction="down"
+          triggerClassName="project-picker"
+        />
+      </div>
       <form className="dock" onSubmit={submit} onKeyDown={cancelOnEscape(onCancel)}>
         {attachments.error && (
           <div role="alert" className="composer-status bad">
@@ -337,7 +331,7 @@ export function cancelOnEscape(onCancel: () => void) {
   }
 }
 
-/** A page with the toolbar, a centered greeting and the composer at the bottom. */
+/** A page with the toolbar, centered content and the composer at the bottom. */
 export function FormPage({ title, subtitle, onCancel, children }: { title: string; subtitle?: string; onCancel: () => void; children: ReactNode }) {
   return (
     <section className="chat">

@@ -1,5 +1,6 @@
 // Command construction and validation, mirroring RemoteCommand in MobileRemote.swift.
 // A command ID is generated once; the row is immutable once stored.
+import type { Language } from '../i18n'
 import type { LimitResumeChoice,
   ProjectAutonomyMode,
   RemoteBacklogActionID,
@@ -173,6 +174,8 @@ export const stopCodingWorkerPrefix = 'stop-coding-worker:'
 export const interactionAnswerPrefix = 'interaction-answer:'
 /** Synthetic chat columns before the lowercase project ID. */
 export const turnProgressAutoPrefix = 'turn-progress-auto:'
+/** Synthetic chat column of `set_language`, before the lowercase project ID. */
+export const appLanguagePrefix = 'app-language:'
 export const hostNoticeDismissPrefix = 'host-notice-dismiss:'
 export const hostHealthDismissPrefix = 'host-health-dismiss:'
 /** Synthetic chat column of `narrow_project_access`, before the lowercase project ID. */
@@ -203,7 +206,7 @@ const jobControls = new Map<string, { prefix: string; id: 'job' | 'request' }>([
 const projectControlPrefixes = new Map([
   ['set_turn_progress_auto_summary', turnProgressAutoPrefix], ['dismiss_host_notice', hostNoticeDismissPrefix], ['dismiss_host_health_alert', hostHealthDismissPrefix],
   ['narrow_project_access', projectNarrowPrefix], ['set_autonomy_enabled', autonomyEnabledPrefix], ['set_project_autonomy_mode', autonomyModePrefix],
-  ['set_coordinator_agent', coordinatorAgentPrefix],
+  ['set_coordinator_agent', coordinatorAgentPrefix], ['set_language', appLanguagePrefix],
 ])
 /** Synthetic chat column of `set_project_hidden`, before the lowercase project ID. */
 export const projectHiddenPrefix = 'project-hidden:'
@@ -419,6 +422,10 @@ export const commands = {
   /** Turns the Mac's own summaries of running turns on or off, for all projects. */
   setTurnProgressAutoSummary(base: Base, enabled: boolean): RemoteCommand {
     return make(base, turnProgressAutoPrefix + base.project.toLowerCase(), 'control', { text: JSON.stringify({ action: 'set_turn_progress_auto_summary', enabled }) })
+  },
+  /** Gives the Mac the interface language that the user chose here. */
+  setLanguage(base: Base, language: Language): RemoteCommand {
+    return make(base, appLanguagePrefix + base.project.toLowerCase(), 'control', { text: JSON.stringify({ action: 'set_language', language }) })
   },
   /** Clears the Mac's error or warning. `text` is the one the user saw: the Mac keeps a newer one. */
   dismissHostNotice(base: Base, notice: 'error' | 'warning', text?: string | null): RemoteCommand {
@@ -862,9 +869,9 @@ export function validateCommand(command: RemoteCommand): void {
     if (total > limits.answersTotalBytes) fail('answers size')
   } else if (answers != null) fail('answers')
   if (kind === 'control') {
-    let action: unknown, input: unknown, chat: unknown, proposalID: unknown, hidden: unknown, backupConfig: unknown, confirmed: unknown, model: unknown, effort: unknown, projectOnly: unknown, digest: unknown, enabled: unknown, cardAction: unknown, interaction: unknown, formAnswers: unknown, job: unknown, request: unknown, agent: unknown, scope: unknown
+    let action: unknown, input: unknown, chat: unknown, proposalID: unknown, hidden: unknown, backupConfig: unknown, confirmed: unknown, model: unknown, effort: unknown, projectOnly: unknown, digest: unknown, enabled: unknown, cardAction: unknown, interaction: unknown, formAnswers: unknown, job: unknown, request: unknown, agent: unknown, scope: unknown, language: unknown
     try {
-      ({ action, input, chat, proposalID, hidden, backupConfig, confirmed, model, effort, projectOnly, digest, enabled, cardAction, interaction, answers: formAnswers, job, request, agent, scope } = (JSON.parse(text) as Record<string, unknown> | null) ?? {})
+      ({ action, input, chat, proposalID, hidden, backupConfig, confirmed, model, effort, projectOnly, digest, enabled, cardAction, interaction, answers: formAnswers, job, request, agent, scope, language } = (JSON.parse(text) as Record<string, unknown> | null) ?? {})
     } catch {
       fail('control json')
     }
@@ -899,6 +906,7 @@ export function validateCommand(command: RemoteCommand): void {
     const projectPrefix = projectControlPrefixes.get(action)
     if (projectPrefix !== undefined && command.chat !== projectPrefix + command.project.toLowerCase()) fail('project control')
     if (action === 'set_turn_progress_auto_summary' && typeof enabled !== 'boolean') fail('auto summary')
+    if (action === 'set_language' && language !== 'ru' && language !== 'en') fail('language')
     if (action === 'narrow_project_access' && (!(narrowingOperations as readonly unknown[]).includes(cardAction)
       || typeof input !== 'string' || input === '' || utf8Length(input) > limits.narrowingValueBytes || asciiControlPattern.test(input))) fail('narrow project access')
     if (action === 'dismiss_host_notice' && ((input !== 'error' && input !== 'warning') || (digest !== undefined && typeof digest !== 'string'))) fail('host notice')

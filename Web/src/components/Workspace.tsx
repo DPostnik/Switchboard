@@ -325,6 +325,16 @@ export function WorkspaceShell({ engine, lang, theme, onToggleLanguage, onSignOu
     chooseProject(id)
     setView({ kind: 'project-settings', id })
   }, [chooseProject, setView])
+  // The language chosen here also becomes the language of the connected Mac.
+  // One after another: the engine drops a command while an equal one is on its way.
+  const languageSync = useRef<Promise<unknown>>(Promise.resolve())
+  const toggleLanguage = () => {
+    onToggleLanguage()
+    if (!device || !telemetryProjectID || !state.macs.has(device.id.toLowerCase())) return
+    const next = lang === 'ru' ? 'en' : 'ru'
+    languageSync.current = languageSync.current.then(() =>
+      engine.perform((owner) => commands.setLanguage({ owner, device: device.id, project: telemetryProjectID }, next)))
+  }
   const closeDrawer = useCallback(() => setDrawerOpen(false), [])
   const reach = useReachability(state, device)
   const restart = useRestart(state, device)
@@ -337,7 +347,7 @@ export function WorkspaceShell({ engine, lang, theme, onToggleLanguage, onSignOu
   let main
   // Before the sync check: signing out must work without a connection or a Mac.
   if (view.kind === 'settings') main = <SettingsPage engine={engine} lang={lang} theme={theme} push={push} connection={state.connection} reason={reason} error={state.error} device={device} devices={state.devices}
-    online={device !== undefined && state.macs.has(device.id.toLowerCase())} onChooseDevice={chooseDevice} onToggleLanguage={onToggleLanguage} onSignOut={onSignOut} />
+    online={device !== undefined && state.macs.has(device.id.toLowerCase())} onChooseDevice={chooseDevice} onToggleLanguage={toggleLanguage} onSignOut={onSignOut} />
   else if (!state.synced) main = <Page title={s('appName')}><EmptyState icon="desktop" title={state.error ? tx(state.error) : s('waitingForData')} busy={!state.error} /></Page>
   else if (!device) main = <Page title={s('appName')}><EmptyState icon="desktop" title={s('noMacs')} /></Page>
   else if (view.kind === 'new') main = <WithEngineState key="new" engine={engine} isEqual={sameFormState}>{(full) => <NewChatForm key={device.id + '|' + draftStart} engine={engine} state={full} device={device} projects={creatable} project={draftProject} onSelectProject={chooseProject} onOpen={openChat} onCancel={() => setView({ kind: 'none' })} />}</WithEngineState>

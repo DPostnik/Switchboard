@@ -101,6 +101,16 @@ describe('A plan in the queue', () => {
     expect(button('handoffPlanLaunchNow')).toBeUndefined()
   })
 
+  it('hides the verify build switch of a plan', async () => {
+    const [step] = plan().steps
+    const value = plan({ autoAdvanceEnabled: false, steps: [1, 2].map((position) => ({ ...step!, id: 'step-' + position, position, supportsVerifyBuild: true, skipVerifyBuild: true })), totalSteps: 2 })
+    await render(value)
+    await act(async () => container.querySelector<HTMLButtonElement>('button')!.click())
+    expect(document.body.textContent).toContain(step!.title)
+    expect(document.body.textContent).not.toContain(s('skipVerifyBuild'))
+    expect(document.body.textContent).not.toContain(s('skipVerifyBuildAll'))
+  })
+
   it('has no queue row once it left the queue, also while it waits for quota', async () => {
     for (const pausedReason of ['queuedQuotaWait', 'queuedCapacityWait']) {
       await render(plan({ pausedReason, pausedIsTransient: true }))

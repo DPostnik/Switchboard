@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
-import { afterEach, beforeEach, expect, it } from 'vitest'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { setLanguage } from '../i18n'
 import { s } from '../i18n/strings'
 import { PreviewEngine } from '../preview/PreviewEngine'
@@ -126,6 +126,29 @@ it('opens the sidebar drawer immediately when swiping back from a chat on mobile
   await tap('.chat-row')
   expect(location.hash.startsWith('#/chat/')).toBe(true)
   expect(isOpen()).toBe(false)
+})
+
+it('gives the language chosen in the settings to the connected Mac', async () => {
+  const chosen: unknown[] = []
+  vi.spyOn(engine, 'perform').mockImplementation(async (make) => {
+    const command = make(engine.owner)
+    if (command.chat.startsWith('app-language:')) chosen.push(JSON.parse(command.text))
+    return command
+  })
+  const show = (lang: 'en' | 'ru') => act(async () => root.render(<WorkspaceShell engine={engine} lang={lang} theme={theme} onToggleLanguage={noop} onSignOut={noop} />))
+  const choose = (lang: string) => act(async () => host.querySelector<HTMLButtonElement>(`.segmented button[lang="${lang}"]`)!.click())
+  act(() => { location.hash = '#/settings' })
+  await settle()
+  await show('en')
+  await choose('ru')
+  await show('ru')
+  await choose('en')
+  expect(chosen).toEqual([{ action: 'set_language', language: 'ru' }, { action: 'set_language', language: 'en' }])
+
+  vi.spyOn(engine, 'getState').mockReturnValue({ ...engine.getState(), macs: new Map() })
+  await show('en')
+  await choose('ru')
+  expect(chosen).toHaveLength(2)
 })
 
 it('opens the sidebar drawer when swiping back from a deep-linked chat on mobile', async () => {

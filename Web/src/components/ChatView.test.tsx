@@ -522,6 +522,7 @@ describe('clean chat and explicit project of a new chat', () => {
     await act(async () => tools[0]!.click())
     const menu = document.querySelector('[role="menu"]')!.textContent
     expect(menu).toContain(s('copyChatID'))
+    expect(menu).not.toContain('Copy chat reference')
     expect(menu).toContain(s('keepFromAutoArchive'))
     expect(menu).not.toContain("Don't answer for me")
   })
@@ -604,6 +605,8 @@ describe('clean chat and explicit project of a new chat', () => {
     await act(async () => root.render(<WorkspaceShell engine={engine} lang="en" theme={theme} onToggleLanguage={() => {}} onSignOut={() => {}} />))
     const picker = () => container.querySelector<HTMLButtonElement>('.project-picker')!
     expect(picker().textContent).toBe('super-wiki')
+    expect(container.querySelector('.new-chat-empty')!.textContent).toBe(s('newChatHeadline') + 'super-wiki')
+    expect(container.querySelectorAll('.new-chat-empty button')).toHaveLength(1)
     const field = () => container.querySelector<HTMLTextAreaElement>('textarea.composer-input')!
     await act(async () => {
       Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(field(), 'Fix it')

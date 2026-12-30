@@ -251,6 +251,12 @@ public enum AntigravityToolGuidance {
                 shape: #"unarchive_chat: {"chat_id*":""}"#
             ))
         }
+        if capabilities.autoArchiveControl {
+            specs.append(ToolSpec(
+                tool: "configure_auto_archive",
+                shape: #"configure_auto_archive: {"enabled":true,"timeout_minutes":20|60|240|1440|4320}"#
+            ))
+        }
         if capabilities.chatControl {
             specs.append(ToolSpec(
                 tool: "send_chat_message",

@@ -600,6 +600,7 @@ private func profileWithoutChatTools() -> AgentProfile {
     all.state.projects = [project]
     all.handoffPlansDirectory = fixture.root.appendingPathComponent("plans")
     all.handoffProposalDirectory = fixture.root.appendingPathComponent("proposals")
+    all.autoArchiveControlDirectory = fixture.root.appendingPathComponent("auto-archive")
     all.chatArchiveDirectory = fixture.root.appendingPathComponent("archive")
     all.chatControlDirectory = fixture.root.appendingPathComponent("control")
     let script = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
@@ -610,13 +611,13 @@ private func profileWithoutChatTools() -> AgentProfile {
         let tools = ChatDirectory.Capabilities.from(serverArguments: arguments)
         #expect(["--snapshot", "--index", "--root"].allSatisfy(arguments.contains), "\(connection)")
         #expect(tools.coreChats && tools.inspect && tools.backlogRead && tools.backlogWrite && tools.chatArchive && tools.chatControl && tools.handoff && tools.handoffPlan && !tools.codingWorker, "\(connection)")
-        #expect(tools.search && tools.crossReviewStart && tools.appState && tools.coordinator, "\(connection)")
+        #expect(tools.search && tools.crossReviewStart && tools.appState && tools.autoArchiveControl && tools.coordinator, "\(connection)")
         #expect(!tools.diagnostics && !tools.hostLog && !tools.hostRestart && !tools.scheduleWrite, "\(connection)")
         // The same profile in an ordinary Reader chat stays read-only.
         let ordinary = ChatDirectory.Capabilities.from(serverArguments: try #require(all.initialChatDirectoryArguments(
             id: "reader", agent: connection, projectPath: project.path, projectID: project.id, projectName: project.name,
             permissions: profile, roleID: AgentRoleID.reader, script: script)))
-        #expect(ordinary.backlogRead && !ordinary.backlogWrite && !ordinary.appState && !ordinary.chatArchive && !ordinary.chatControl, "\(connection)")
+        #expect(ordinary.backlogRead && !ordinary.backlogWrite && !ordinary.appState && !ordinary.autoArchiveControl && !ordinary.chatArchive && !ordinary.chatControl, "\(connection)")
     }
 }
 
@@ -885,6 +886,53 @@ private extension CoordinatorFixture {
     #expect(await fixture.eventually { exists("now.response.json") })
     let reply = try JSONDecoder().decode(ChatArchiveReply.self, from: Data(contentsOf: folder.appendingPathComponent("now.response.json")))
     #expect(reply.status == .done && model.isArchived(chat.id) && !exists("now.request.json"))
+}
+
+@Test @MainActor func autoArchiveRequestsAreTakenOnceCheckedAndAnswered() async throws {
+    let fixture = try await CoordinatorFixture(), model = fixture.model; defer { fixture.remove() }
+    let folder = fixture.root.appendingPathComponent("auto-archive")
+    model.autoArchiveControlDirectory = folder
+    var chat = try await fixture.archiveSetup()
+    chat.roleID = AgentRoleID.developer
+    model.state.chats[model.state.chats.count - 1] = chat
+    model.setAutoArchiveEnabled(true); model.setAutoArchiveTimeout(.twentyMinutes)
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    /// The answer, or nil when the request was dropped. The request file is gone in both cases.
+    func ask(_ source: String, enabled: Bool? = nil, minutes: Int? = nil, expiresIn seconds: TimeInterval = 60) throws -> AutoArchiveControlReply? {
+        let id = UUID().uuidString, request = folder.appendingPathComponent(id + ".request.json"), answer = folder.appendingPathComponent(id + ".response.json")
+        try JSONEncoder().encode(AutoArchiveControlRequest(id: id, sourceChatID: source, enabled: enabled, timeoutMinutes: minutes, expiresAt: Date().timeIntervalSince1970 + seconds)).write(to: request)
+        model.processAutoArchiveControlRequests()
+        #expect(!FileManager.default.fileExists(atPath: request.path))
+        guard let data = try? Data(contentsOf: answer) else { return nil }
+        #expect(try FileManager.default.attributesOfItem(atPath: answer.path)[.posixPermissions] as? Int == 0o600)
+        return try JSONDecoder().decode(AutoArchiveControlReply.self, from: data)
+    }
+    let read = try #require(try ask(chat.id))
+    #expect(read.status == .unchanged && read.enabled && read.timeoutMinutes == 20 && read.timeoutLabel == AutoArchiveTimeout.twentyMinutes.title())
+    let changed = try #require(try ask(chat.id, enabled: false, minutes: 240))
+    #expect(changed.status == .done && !changed.enabled && changed.timeoutMinutes == 240)
+    #expect(!model.state.isAutoArchiveEnabled && model.state.resolvedAutoArchiveTimeout == .fourHours)
+    #expect(try ask(chat.id, enabled: false)?.status == .unchanged)
+    #expect(try ask(chat.id, enabled: true, minutes: 7)?.status == .refused)
+    #expect(try ask("missing", enabled: true)?.status == .refused)
+    #expect(try ask(chat.id, enabled: true, expiresIn: -1) == nil)
+    // A role without the app-state tools, and the coordinator outside a turn of the user.
+    for role in [AgentRoleID.reader, AgentRoleID.editor, AgentRoleID.routineOperator] {
+        model.state.chats[model.state.chats.count - 1].roleID = role
+        #expect(try ask(chat.id, enabled: true)?.status == .refused, "\(role)")
+    }
+    let own = try #require(fixture.coordinator.chat).id
+    #expect(try ask(own, enabled: true)?.status == .refused)
+    #expect(!model.state.isAutoArchiveEnabled)
+    fixture.beginUserTurn()
+    #expect(try ask(own, enabled: true)?.status == .done)
+    #expect(model.state.isAutoArchiveEnabled && model.state.resolvedAutoArchiveTimeout == .fourHours)
+    // A symlinked request is never read.
+    let outside = fixture.root.appendingPathComponent("outside.json"), link = folder.appendingPathComponent("link.request.json")
+    try JSONEncoder().encode(AutoArchiveControlRequest(id: "link", sourceChatID: own, enabled: false, expiresAt: Date().timeIntervalSince1970 + 60)).write(to: outside)
+    try FileManager.default.createSymbolicLink(at: link, withDestinationURL: outside)
+    model.processAutoArchiveControlRequests()
+    #expect(model.state.isAutoArchiveEnabled)
 }
 
 // MARK: Queue

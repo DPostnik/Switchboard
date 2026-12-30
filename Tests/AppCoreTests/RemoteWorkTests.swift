@@ -395,6 +395,7 @@ private func archivedChat(_ index: Int = 0, snippet: String? = nil) -> RemoteArc
         (try .setTurnProgressAutoSummary(owner: "o", device: "d", project: project, enabled: false), "turn-progress-auto:" + column, "set_turn_progress_auto_summary"),
         (try .dismissHostNotice(owner: "o", device: "d", project: project, notice: "error", text: "x"), "host-notice-dismiss:" + column, "dismiss_host_notice"),
         (try .dismissHostHealthAlert(owner: "o", device: "d", project: project, id: "e"), "host-health-dismiss:" + column, "dismiss_host_health_alert"),
+        (try .setLanguage(owner: "o", device: "d", project: project, language: .english), "app-language:" + column, "set_language"),
     ]
     for (command, chat, action) in commands {
         try command.validate()

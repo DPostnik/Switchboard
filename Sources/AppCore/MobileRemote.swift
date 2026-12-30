@@ -3639,6 +3639,11 @@ public struct RemoteCommand: Codable, Identifiable, Sendable {
         try control(RemoteControl(action: RemoteControl.setTurnProgressAutoSummary, enabled: enabled),
                     column: RemoteControl.turnProgressAutoSummaryPrefix + project.lowercased(), owner: owner, device: device, project: project)
     }
+    /// Gives the Mac the language that the user chose on the web.
+    public static func setLanguage(owner: String, device: String, project: String, language: AppLanguage) throws -> Self {
+        try control(RemoteControl(action: RemoteControl.setLanguage, language: language.rawValue),
+                    column: RemoteControl.setLanguagePrefix + project.lowercased(), owner: owner, device: device, project: project)
+    }
     /// Turns the coordinator's autonomy off. The Mac refuses `enabled`, which only a confirmed `DirectDangerousAction.enableAutonomy` may set.
     public static func setAutonomyEnabled(owner: String, device: String, project: String, enabled: Bool) throws -> Self {
         try control(RemoteControl(action: RemoteControl.setAutonomyEnabled, enabled: enabled),
@@ -3849,6 +3854,9 @@ public struct RemoteCommand: Codable, Identifiable, Sendable {
                       let answers = control.answers?.values, answers.values.allSatisfy({ $0.utf8.count <= RemoteInteraction.answerBytes }) else { throw RemoteFailure.invalidCommand }
             case RemoteControl.setTurnProgressAutoSummary:
                 guard control.enabled != nil, chat == RemoteControl.turnProgressAutoSummaryPrefix + project.lowercased() else { throw RemoteFailure.invalidCommand }
+            case RemoteControl.setLanguage:
+                guard control.language.flatMap(AppLanguage.init(rawValue:)) != nil,
+                      chat == RemoteControl.setLanguagePrefix + project.lowercased() else { throw RemoteFailure.invalidCommand }
             case RemoteControl.dismissHostNotice:
                 guard let notice = control.input, [RemoteControl.errorNotice, RemoteControl.warningNotice].contains(notice),
                       chat == RemoteControl.dismissHostNoticePrefix + project.lowercased() else { throw RemoteFailure.invalidCommand }
@@ -4154,6 +4162,10 @@ public struct RemoteControl: Codable, Sendable, Equatable {
     public static let setTurnProgressAutoSummary = "set_turn_progress_auto_summary"
     /// Synthetic chat column prefix (`turn-progress-auto:<lowercase project ID>`).
     public static let turnProgressAutoSummaryPrefix = "turn-progress-auto:"
+    /// Changes the Mac's interface language to `language`.
+    public static let setLanguage = "set_language"
+    /// Synthetic chat column prefix (`app-language:<lowercase project ID>`).
+    public static let setLanguagePrefix = "app-language:"
     /// Clears the Mac's notice `input`; `digest` is the text the user saw.
     public static let dismissHostNotice = "dismiss_host_notice"
     /// Synthetic chat column prefix (`host-notice-dismiss:<lowercase project ID>`).
@@ -4243,8 +4255,10 @@ public struct RemoteControl: Codable, Sendable, Equatable {
     public var agent: String?
     /// A project ID or `allProjectsScope` for `hand_off_autonomous_tasks`.
     public var scope: String?
-    public init(action: String, job: String? = nil, card: String? = nil, cardAction: String? = nil, digest: String? = nil, input: String? = nil, request: String? = nil, itemKey: String? = nil, chat: String? = nil, typing: Bool? = nil, disabled: Bool? = nil, resolved: Bool? = nil, events: [RemoteUIActionEvent]? = nil, eventID: String? = nil, answers: [Int]? = nil, proposalID: String? = nil, hidden: Bool? = nil, backupConfig: RemoteBackupConfig? = nil, confirmed: Bool? = nil, bodyLoaded: Bool? = nil, model: String? = nil, effort: String? = nil, projectOnly: Bool? = nil, enabled: Bool? = nil, interaction: String? = nil, formAnswers: [String: String]? = nil, agent: String? = nil, scope: String? = nil) {
-        self.interaction = interaction; self.agent = agent; self.scope = scope
+    /// `AppLanguage` for `set_language`.
+    public var language: String?
+    public init(action: String, job: String? = nil, card: String? = nil, cardAction: String? = nil, digest: String? = nil, input: String? = nil, request: String? = nil, itemKey: String? = nil, chat: String? = nil, typing: Bool? = nil, disabled: Bool? = nil, resolved: Bool? = nil, events: [RemoteUIActionEvent]? = nil, eventID: String? = nil, answers: [Int]? = nil, proposalID: String? = nil, hidden: Bool? = nil, backupConfig: RemoteBackupConfig? = nil, confirmed: Bool? = nil, bodyLoaded: Bool? = nil, model: String? = nil, effort: String? = nil, projectOnly: Bool? = nil, enabled: Bool? = nil, interaction: String? = nil, formAnswers: [String: String]? = nil, agent: String? = nil, scope: String? = nil, language: String? = nil) {
+        self.interaction = interaction; self.agent = agent; self.scope = scope; self.language = language
         self.action = action; self.job = job; self.card = card; self.cardAction = cardAction; self.digest = digest; self.input = input; self.request = request; self.itemKey = itemKey; self.chat = chat; self.typing = typing; self.disabled = disabled; self.resolved = resolved; self.events = events; self.eventID = eventID; self.answers = answers.map(Answers.options) ?? formAnswers.map(Answers.values); self.proposalID = proposalID; self.hidden = hidden; self.backupConfig = backupConfig; self.confirmed = confirmed; self.bodyLoaded = bodyLoaded; self.model = model; self.effort = effort; self.projectOnly = projectOnly; self.enabled = enabled
     }
 }

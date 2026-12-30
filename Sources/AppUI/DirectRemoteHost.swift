@@ -321,6 +321,7 @@ enum DirectRemoteSystemEvent: Equatable, Sendable {
         return .init(host: effectiveSSHHost.isEmpty ? nil : effectiveSSHHost, user: effectiveSSHUser, hostPublicKey: sshHostPublicKey)
     }
     func observe(_ event: AgentEvent, thread: String?) { content?.observe(event, thread: thread) }
+    func publishNow() { content?.publishNow() }
 
     /// The first attempt and one more after each delay.
     private func bind(_ run: Int) async {
@@ -649,6 +650,10 @@ enum DirectRemoteSystemEvent: Equatable, Sendable {
         for chat in Set(watched.values) { requestLive(chat) }
         requestPublication()
     }
+    func publishNow() {
+        isDirty = true
+        requestPublication(delay: .zero)
+    }
     private func requestPublication(delay: Duration = publicationInterval) {
         // Without an open page nobody waits for the event; the next request builds the snapshot.
         guard !tabs.isEmpty else { return }
@@ -886,8 +891,7 @@ enum DirectRemoteSystemEvent: Equatable, Sendable {
         if let index = log.firstIndex(where: { $0.id == command.id }) { log[index].status = result }
         saveLog(command)
         send(DirectEventsPacket(type: DirectEventsPacket.changed, payload: ["entity": "command", "device": device, "id": command.id, "status": result]), nil)
-        isDirty = true
-        requestPublication(delay: .zero)
+        publishNow()
     }
 
     private func execute(_ command: RemoteCommand) async throws -> String {
@@ -924,8 +928,7 @@ enum DirectRemoteSystemEvent: Equatable, Sendable {
         guard let model else { return .failure(.unavailable) }
         let result = await model.executeDirectDangerousAction(request, sessionID: sessionID)
         if case .success = result {
-            isDirty = true
-            requestPublication(delay: .zero)
+            publishNow()
         }
         return result
     }
