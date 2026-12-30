@@ -149,6 +149,15 @@ struct SemanticMemoryTests {
         #expect(second.exportedChats == 0)
         #expect(second.skippedChats == 1)
 
+        // A chat the caller did not read again keeps its export; without it the chat counts as deleted.
+        let mark = SemanticMemoryExporter.loadWatermarks(at: paths.watermarksURL)[chatID]
+        #expect(SemanticMemoryExporter.isCurrent(mark, scopeDirectory: "project-a", updatedAt: sourceA.updatedAt))
+        #expect(!SemanticMemoryExporter.isCurrent(mark, scopeDirectory: "shared-acedia", updatedAt: sourceA.updatedAt))
+        #expect(!SemanticMemoryExporter.isCurrent(mark, scopeDirectory: "project-a", updatedAt: sourceA.updatedAt + 1))
+        let untouched = try SemanticMemoryExporter.sync(sources: [], unchanged: [chatID: "project-a"], paths: paths)
+        #expect(untouched.removedChats == 0 && untouched.pendingScopes == ["project-a"])
+        #expect(FileManager.default.fileExists(atPath: exportedFileA.path))
+
         // Moving the project to a new scope removes the old export file.
         let sourceB = SemanticMemoryExporter.ChatSource(
             chatID: chatID, projectID: projectID, projectPath: "/tmp/repo",

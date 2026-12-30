@@ -475,6 +475,8 @@ struct ChatRunState: Equatable {
     /// Local cross-agent semantic memory (`huggingface/funes`) background indexer and status.
     lazy var semanticMemoryIndexer = SemanticMemoryIndexer(paths: SemanticMemoryPaths(appDataRoot: Locations.root))
     var semanticMemorySyncTask: Task<Void, Never>?
+    /// Chats changed while a sync was waiting or running; another one follows it.
+    var semanticMemoryChangedDuringSync = false
     @Published var semanticMemoryStatus = SemanticMemoryRuntimeStatus()
     /// The chats as the last completed index run saw them; an unchanged list skips the run.
     var chatIndexedInfos: [ChatSearchIndex.ChatInfo]?

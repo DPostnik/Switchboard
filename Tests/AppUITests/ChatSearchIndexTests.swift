@@ -175,6 +175,22 @@ private func fragileDate() -> Date {
     #expect(model.chatIndexedInfos?.first?.title == "Second title")
 }
 
+/// A working chat reports a change every 15 s; replacing the waiting sync each time meant that memory was never indexed.
+@Test @MainActor func chatActivityNeverPostponesAWaitingMemorySync() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let model = WorkspaceModel(store: AppStore(file: root.appendingPathComponent("store.sqlite")), summaryResources: nil)
+    model.semanticMemoryChatsChanged()
+    #expect(model.semanticMemorySyncTask == nil) // off by default
+    model.state.semanticMemoryEnabled = true
+    model.scheduleSemanticMemorySync(debounceSeconds: 600)
+    let waiting = try #require(model.semanticMemorySyncTask)
+    defer { model.semanticMemorySyncTask?.cancel() }
+    model.semanticMemoryChatsChanged()
+    #expect(!waiting.isCancelled && model.semanticMemorySyncTask == waiting && model.semanticMemoryChangedDuringSync)
+}
+
 @Test func chatIndexReturnsTheBestRowPerChatWithASnippet() async throws {
     let root = try temporaryRoot(); defer { try? FileManager.default.removeItem(at: root) }
     let index = ChatSearchIndex(file: root.appendingPathComponent(ChatSearchIndex.fileName))

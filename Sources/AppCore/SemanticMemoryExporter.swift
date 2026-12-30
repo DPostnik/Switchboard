@@ -191,14 +191,20 @@ public enum SemanticMemoryExporter {
         return output
     }
 
+    /// Whether the chat was exported to this scope since its last change, so its transcript need not be read again.
+    public static func isCurrent(_ mark: Watermark?, scopeDirectory: String, updatedAt: Date) -> Bool {
+        mark?.scopeDirectory == scopeDirectory && mark?.updatedAt == updatedAt.timeIntervalSince1970
+    }
+
     /// Incrementally exports changed chats to their scope's `exports/` directory and removes stale exports
-    /// for chats that were deleted or moved to a different scope.
-    public static func sync(sources: [ChatSource], paths: SemanticMemoryPaths) throws -> ExportSummary {
+    /// for chats that were deleted or moved to a different scope. `unchanged` maps chats the caller did not read, because
+    /// their watermark is current (`isCurrent`), to their scope.
+    public static func sync(sources: [ChatSource], unchanged: [String: String] = [:], paths: SemanticMemoryPaths) throws -> ExportSummary {
         let fm = FileManager.default
         try fm.createDirectory(at: paths.root, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         var watermarks = loadWatermarks(at: paths.watermarksURL)
         var summary = ExportSummary()
-        let activeIDs = Set(sources.map(\.chatID))
+        let activeIDs = Set(sources.map(\.chatID)).union(unchanged.keys)
         let decoder = JSONDecoder()
 
         for source in sources {
@@ -206,6 +212,8 @@ public enum SemanticMemoryExporter {
             if let existing = watermarks[source.chatID],
                existing.scopeDirectory == source.scopeDirectory,
                existing.contentHash == contentHash {
+                watermarks[source.chatID] = Watermark(scopeDirectory: existing.scopeDirectory,
+                                                      updatedAt: source.updatedAt.timeIntervalSince1970, contentHash: contentHash)
                 summary.skippedChats += 1
                 continue
             }
@@ -261,7 +269,7 @@ public enum SemanticMemoryExporter {
         }
 
         try saveWatermarks(watermarks, at: paths.watermarksURL)
-        summary.pendingScopes = Set(sources.map(\.scopeDirectory)).filter { scope in
+        summary.pendingScopes = Set(sources.map(\.scopeDirectory)).union(unchanged.values).filter { scope in
             fm.fileExists(atPath: paths.pendingIndexMarker(directoryName: scope).path)
                 || (fm.fileExists(atPath: paths.exportsDirectory(directoryName: scope).path) && !paths.hasIndex(directoryName: scope))
         }

@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Fix semantic memory never indexing while any chat was working: chat activity no longer restarts the wait, and each pass reads only the chats that changed instead of every transcript.
+
 - Switchboard Web: switch between multiple waiting cards (approvals, forms, handoffs) in one chat, show approval reasons and Mac permission warnings in RU/EN, load truncated approval details (>32,000 chars) and large forms (>8 questions/12 options/16,000 chars, up to 32 requests per chat, secret fields still Mac-only) on demand with host-verified digests, expand and act on message queues beyond 10 items, return queued plans to the queue or launch them manually (fixing stuck waiting-plan states), and run non-browser-assist Mac-only Overview card actions over Direct Tailscale behind the one-time confirmation gate.
 
 - Semantic memory: Settings → Advanced lists every project with its memory group, agents can propose groups and the global switch in one settings request (applied only on your click), and chats are no longer skipped for good when indexing was deferred, failed, interrupted, or ran before the install.

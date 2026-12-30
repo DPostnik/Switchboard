@@ -79,9 +79,7 @@ extension WorkspaceModel {
                 self?.chatIndexTask = nil
                 self?.chatIndexedInfos = completed ? infos : nil
                 self?.chatIndexedFingerprint = completed ? fingerprint : nil
-                if completed, self?.state.isSemanticMemoryEnabled == true {
-                    self?.scheduleSemanticMemorySync()
-                }
+                if completed { self?.semanticMemoryChatsChanged() }
             }
         }
     }

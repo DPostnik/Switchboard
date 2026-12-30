@@ -115,8 +115,16 @@ import AgentContract
         }
     }
 
-    /// Schedules a debounced export + background `funes index` pass (does not hold app restart).
-    func scheduleSemanticMemorySync(debounceSeconds: Double = 90) {
+    /// A working chat reports a change every 15 s, so this never replaces a waiting or running sync: that would postpone
+    /// indexing for as long as any chat works.
+    func semanticMemoryChatsChanged() {
+        guard state.isSemanticMemoryEnabled else { return }
+        guard semanticMemorySyncTask == nil else { semanticMemoryChangedDuringSync = true; return }
+        scheduleSemanticMemorySync(debounceSeconds: 600)
+    }
+
+    /// Schedules an export + background `funes index` pass and replaces a waiting one (does not hold app restart).
+    func scheduleSemanticMemorySync(debounceSeconds: Double) {
         guard state.isSemanticMemoryEnabled else { return }
         semanticMemorySyncTask?.cancel()
         semanticMemorySyncTask = Task { [weak self] in
@@ -143,9 +151,21 @@ import AgentContract
             !chat.isCoordinator && !chat.isWakeupAudit && chat.chatSearch != true
                 && chat.autonomyBacklogItemKey == nil && chat.nativeSession != nil
         }
+        semanticMemoryChangedDuringSync = false
+        let watermarksURL = semanticMemoryPaths.watermarksURL
+        let watermarks = await Task.detached(priority: .utility) { SemanticMemoryExporter.loadWatermarks(at: watermarksURL) }.value
         var sources: [SemanticMemoryExporter.ChatSource] = []
-        for start in stride(from: 0, to: candidates.count, by: 8) {
-            let batch = Array(candidates[start..<min(start + 8, candidates.count)])
+        var unchanged: [String: String] = [:]
+        let changed = candidates.filter { chat in
+            guard let project = projectsByID[chat.projectID],
+                  let scope = project.resolvedMemoryScope.directoryName(projectID: project.id) else { return false }
+            guard SemanticMemoryExporter.isCurrent(watermarks[chat.id], scopeDirectory: scope, updatedAt: chat.updated) else { return true }
+            unchanged[chat.id] = scope
+            return false
+        }
+        for start in stride(from: 0, to: changed.count, by: 8) {
+            guard !Task.isCancelled else { return }
+            let batch = Array(changed[start..<min(start + 8, changed.count)])
             let blobs = (try? await store.transcriptBlobs(conversationIDs: batch.map(\.id))) ?? [:]
             for chat in batch {
                 guard let project = projectsByID[chat.projectID],
@@ -166,10 +186,13 @@ import AgentContract
         let paths = semanticMemoryPaths
         let exportSummary: SemanticMemoryExporter.ExportSummary
         do {
-            exportSummary = try await Task.detached(priority: .utility) {
-                try SemanticMemoryExporter.sync(sources: sources, paths: paths)
+            exportSummary = try await Task.detached(priority: .utility) { [sources, unchanged] in
+                try SemanticMemoryExporter.sync(sources: sources, unchanged: unchanged, paths: paths)
             }.value
+            AppLog.lifecycle.notice("Semantic memory: \(exportSummary.exportedChats, privacy: .public) chats exported, \(unchanged.count, privacy: .public) unchanged, \(exportSummary.pendingScopes.count, privacy: .public) groups to index")
         } catch {
+            AppLog.lifecycle.error("Semantic memory export failed: \(error.localizedDescription, privacy: .public)")
+            finishSemanticMemorySync(retryAfter: nil)
             semanticMemoryStatus.state = .error
             semanticMemoryStatus.message = error.localizedDescription
             return
@@ -177,6 +200,7 @@ import AgentContract
         let scopesToIndex = exportSummary.pendingScopes.sorted()
         guard !scopesToIndex.isEmpty else {
             refreshSemanticMemoryStatus()
+            finishSemanticMemorySync(retryAfter: nil)
             return
         }
         semanticMemoryStatus.state = .indexing
@@ -187,6 +211,7 @@ import AgentContract
         for scope in scopesToIndex {
             guard !Task.isCancelled, state.isSemanticMemoryEnabled else { break }
             let outcome = await semanticMemoryIndexer.indexScope(directoryName: scope, bypassLoadCheck: bypassLoadCheck)
+            AppLog.lifecycle.notice("Semantic memory index of \(scope, privacy: .public): \(String(describing: outcome), privacy: .public)")
             switch outcome {
             case .deferredBusy:
                 deferred = true
@@ -210,9 +235,17 @@ import AgentContract
                                        "Indexing deferred: Mac is busy with another heavy task.")
         }
         semanticMemoryStatus = status
+        finishSemanticMemorySync(retryAfter: retry ? 300 : nil)
+    }
+
+    private func finishSemanticMemorySync(retryAfter: Double?) {
         // A cancelled run was replaced by a newer one, which picks up the same pending scopes.
-        if retry, !Task.isCancelled {
-            scheduleSemanticMemorySync(debounceSeconds: 300)
+        guard !Task.isCancelled else { return }
+        semanticMemorySyncTask = nil
+        if let retryAfter {
+            scheduleSemanticMemorySync(debounceSeconds: retryAfter)
+        } else if semanticMemoryChangedDuringSync {
+            semanticMemoryChatsChanged()
         }
     }
 }
