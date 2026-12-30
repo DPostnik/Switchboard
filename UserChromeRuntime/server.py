@@ -31,7 +31,7 @@ VERSION = 1
 RUNTIME_REVISION = 9
 # Extension feature revision (hello `revision`, absent before 2). Arguments newer than the connected
 # extension are refused with a reload hint before dispatch instead of failing inside it.
-EXTENSION_REVISION = 5
+EXTENSION_REVISION = 6
 REVISION_2_ACTIONS = {'double_click', 'triple_click', 'right_click', 'scroll_to', 'set_value'}
 MAX_FRAME = 900000
 INLINE_UPLOAD_BYTES = 512000
@@ -983,6 +983,8 @@ def approved_file(project, path, max_bytes=MAX_UPLOAD_BYTES):
 
 def required_revision(operation, params, upload_bytes=0):
     """Lowest extension revision that understands these arguments."""
+    if (operation == 'open' and 'active' in params) or (operation in ('read', 'screenshot') and 'activate' in params):
+        return 6
     if operation == 'input' and params.get('action') == 'batch':
         return 5
     if operation == 'upload' and ('x' in params or 'y' in params or upload_bytes > INLINE_UPLOAD_BYTES):
@@ -1310,10 +1312,12 @@ def tool_schema(operation):
     wait = {'type': 'number', 'minimum': 0.1, 'maximum': 10, 'description': 'Optional pause in seconds before observing, for loading pages.'}
     fields = {
         'status': {}, 'list': {},
-        'open': {'url': {'type': 'string', 'description': 'HTTP(S) URL for a new background tab in this chat group.'}},
+        'open': {'url': {'type': 'string', 'description': 'HTTP(S) URL for a new background tab in this chat group.'},
+                 'active': {'type': 'boolean', 'description': 'Optional: set true to activate the new tab in its Chrome window (for video/WebGL or sites that stall in background tabs). Default false.'}},
         'select': {'tabId': {'type': 'integer'}, 'userSelected': {'type': 'boolean', 'description': 'True only when the user asked to control this existing tab. Omit when resuming a tab already leased to this chat.'}},
         'read': dict(common,
                      waitSeconds=wait,
+                     activate={'type': 'boolean', 'description': 'Optional: set true to activate this tab in its Chrome window before observing (for pages that stall while visibilityState is hidden).'},
                      mode={'type': 'string', 'enum': ['full', 'controls', 'text'],
                            'description': 'Response shape: controls (compact form controls without body text), text (paginated body text without controls), or full (default).'},
                      maxTextChars={'type': 'integer', 'minimum': 0, 'maximum': 24000,
@@ -1332,6 +1336,7 @@ def tool_schema(operation):
                      controlsOffset={'type': 'integer', 'minimum': 0,
                                      'description': 'Start index into matching controls for pagination (use nextControlsOffset).'}),
         'screenshot': {'waitSeconds': wait,
+                       'activate': {'type': 'boolean', 'description': 'Optional: set true to activate this tab in its Chrome window before capturing (for pages that stall while visibilityState is hidden).'},
                        'clip': {'type': 'object', 'description': 'Zoom: a region {x,y,width,height} in pixels of the latest full screenshot, captured at higher resolution. Input coordinates stay pixels of the full screenshot.',
                                 'properties': {k: {'type': 'number'} for k in ('x', 'y', 'width', 'height')},
                                 'required': ['x', 'y', 'width', 'height'], 'additionalProperties': False}},

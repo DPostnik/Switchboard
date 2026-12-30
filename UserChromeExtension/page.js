@@ -124,7 +124,8 @@ export function observePage(args) {
     }).filter(Boolean).sort((a, b) => b.score - a.score || a.order - b.order).slice(0, 50)
       .map(({control, score}) => ({...control, score: Math.round(score * 100) / 100}));
   }
-  return {url: location.href, title: document.title.slice(0, 500), documentToken: state.token, text,
+  return {url: location.href, title: document.title.slice(0, 500), documentToken: state.token,
+    visibilityState: document.visibilityState || 'visible', text,
     controls: found, alerts,
     matches: query ? text.toLowerCase().indexOf(query.toLowerCase()) : undefined,
     frames: [...document.querySelectorAll('iframe,frame')].slice(0, 50).map(el => ({ref: ref(el), src: el.src})),

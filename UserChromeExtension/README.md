@@ -68,14 +68,18 @@ Operations and parameters:
 
 - `status`, `list`: no tab lease. List returns only titles, URLs, IDs and leased state;
   it does not read page bodies. Output is bounded to 300 website tabs.
-- `open`: `{url}`. Creates an inactive tab in a `normal` Chrome window (never a PWA
-  or popup window; creates a background `normal` window when none exists) and places
-  it in the chat's Switchboard group, closing the new tab if grouping fails.
+- `open`: `{url,active?:false}`. Creates an inactive tab in a `normal` Chrome window
+  (never a PWA or popup window; creates a background `normal` window when none exists)
+  and places it in the chat's Switchboard group, closing the new tab if grouping fails.
+  Pass `active:true` (revision 6) to open the tab active in its normal window for
+  video/WebGL/SPA pages that stall while `document.visibilityState === 'hidden'`.
 - `select`: `{tabId,userSelected:true}`. Coordinator must verify the user's explicit
   request. Existing tabs stay in their original groups and remain open.
 - `read`, `find`, `verify`: optional `{frameId,query}`; find requires nonempty query;
-  read also takes `waitSeconds` (0.1-10, a pause before observing).
-  Returns bounded page text, controls with `ref`, `documentToken`, URL, `alerts`
+  read also takes `waitSeconds` (0.1-10, a pause before observing) and optional
+  `activate:true` (revision 6, activates an inactive tab in its Chrome window before
+  waiting/observing without foregrounding the OS window).
+  Returns bounded page text, `visibilityState`, controls with `ref`, `documentToken`, URL, `alerts`
   (`role=alert`, `aria-live=assertive`) and frame IDs. Open shadow roots are walked.
   Controls carry form state: `value` (bounded; selected option labels, chosen file
   names), `checked`, `required`, `invalid`, `error` (`aria-errormessage` or the
@@ -91,13 +95,19 @@ Operations and parameters:
   documentToken,viewport:{width,height}}`. The extension keeps the latest full
   screenshot's pixel mapping per tab for input by `x,y`. `clip:{x,y,width,height}` in
   pixels of that screenshot returns a zoomed region (`zoom`) at up to native
-  resolution and keeps the mapping. Optional `waitSeconds` as for read.
+  resolution and keeps the mapping. Optional `waitSeconds` and `activate:true` (revision 6)
+  as for read.
   Rejects output over 700,000 base64 characters.
-Reads, screenshots, pointer/key/scroll input, and file uploads all execute in the
+By default, reads, screenshots, pointer/key/scroll input, and file uploads execute in the
 background without calling `chrome.tabs.update({active: true})` or foregrounding the
 Chrome window, using isolated-world DOM actions with a CDP `userGesture` so the user's
-active app, window, tab, and cursor are never stolen. Out-of-process cross-origin iframe
-coordinate clicks require the tab to already be active (`active_tab_required`).
+active app, window, tab, and cursor are never stolen. On debugger attach, the extension
+also enables best-effort CDP focus emulation (`Emulation.setFocusEmulationEnabled`) and
+active page lifecycle (`Page.setWebLifecycleState`, re-applied after top-level navigations)
+to reduce background throttling without stealing focus. When a site still stalls while
+hidden, callers may opt in to `open({active:true})` or `read`/`screenshot({activate:true})`.
+Out-of-process cross-origin iframe coordinate clicks still require the tab to already be
+active (`active_tab_required`).
 
 - `input`: `{action,expectedURL,documentToken,frameId?,ref?|x,y,...}`. Arguments are
   validated before Chrome is touched.

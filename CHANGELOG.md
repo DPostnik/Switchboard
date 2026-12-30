@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- User Chrome extension and runtime (revision 6): enable CDP focus emulation (`Emulation.setFocusEmulationEnabled`) and active page lifecycle (`Page.setWebLifecycleState`) on attached tabs, report `visibilityState` in page observations, and expose opt-in `open({active: true})` and `read`/`screenshot({activate: true})` in `switchboard_user_chrome` for sites and video pages that stall in background tabs.
+
 - Grant all sandboxed chats default read-only access to shared skills (`~/.agents/skills`, `~/.claude/skills`, `~/.codex/skills`) without manual per-project `extra_roots`.
 
 - Switchboard Web & Mac parity polish: sync the Web language switch to the Mac host so Mac-generated texts switch too, remove "Copy chat reference for an agent" from the chat menu (keeping "Copy chat ID"), simplify the empty new-chat placeholder without prompt buttons, hide the "Skip verify build" switch in handoff and plan cards, add the `configure_auto_archive` agent tool to toggle auto-archive and change its timeout without UI, and always accept original files once the cloud schema supports them (removing the Mac toggle).

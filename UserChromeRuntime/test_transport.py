@@ -1074,6 +1074,51 @@ class Transport(unittest.TestCase):
         _, res = self.execute_fake(batch_req, {'performed': 'batch', 'completed': 1, 'total': 1})
         self.assertEqual(res['result']['completed'], 1)
 
+    def test_background_tab_activation_schema_and_revision_6_gate(self):
+        self.assertEqual(server.EXTENSION_REVISION, 6)
+        open_schema = server.tool_schema('open')['inputSchema']['properties']['params']['properties']
+        read_schema = server.tool_schema('read')['inputSchema']['properties']['params']['properties']
+        shot_schema = server.tool_schema('screenshot')['inputSchema']['properties']['params']['properties']
+        self.assertEqual(open_schema['active']['type'], 'boolean')
+        self.assertEqual(read_schema['activate']['type'], 'boolean')
+        self.assertEqual(shot_schema['activate']['type'], 'boolean')
+
+        self.assertEqual(server.required_revision('open', {'url': 'https://example.test'}), 1)
+        self.assertEqual(server.required_revision('open', {'url': 'https://example.test', 'active': True}), 6)
+        self.assertEqual(server.required_revision('read', {}), 1)
+        self.assertEqual(server.required_revision('read', {'activate': True}), 6)
+        self.assertEqual(server.required_revision('screenshot', {}), 1)
+        self.assertEqual(server.required_revision('screenshot', {'activate': True}), 6)
+
+        _, opened = self.execute_fake(self.request('open', 'open-bg', url='https://example.test'), {'tabId': 26})
+        lease = opened['result']['leaseId']
+        self.coordinator.links['profile']['revision'] = 5
+
+        open_active = self.request('open', 'open-act-1', url='https://example.test', active=True)
+        read_active = self.request('read', 'read-act-1', activate=True)
+        read_active['leaseId'] = lease
+        shot_active = self.request('screenshot', 'shot-act-1', activate=True)
+        shot_active['leaseId'] = lease
+
+        for req, raw_id in ((open_active, 'open-act-1'), (read_active, 'read-act-1'), (shot_active, 'shot-act-1')):
+            with self.assertRaisesRegex(server.Rejected, 'extension_update_required'):
+                self.coordinator.execute(req)
+            self.assertIsNone(self.coordinator.database.execute('SELECT 1 FROM actions WHERE id=?',
+                              (server.scoped_action_id('chat', raw_id),)).fetchone())
+
+        self.coordinator.links['profile']['revision'] = 6
+        wire_open, out_open = self.execute_fake(open_active, {'tabId': 27})
+        self.assertTrue(wire_open['params']['active'])
+        self.assertEqual(out_open['result']['tabId'], 27)
+
+        wire_read, out_read = self.execute_fake(read_active, {'text': 'ok', 'visibilityState': 'visible'})
+        self.assertTrue(wire_read['params']['activate'])
+        self.assertEqual(out_read['result']['visibilityState'], 'visible')
+
+        wire_shot, out_shot = self.execute_fake(shot_active, {'base64': 'abc', 'width': 10, 'height': 10})
+        self.assertTrue(wire_shot['params']['activate'])
+        self.assertEqual(out_shot['result']['width'], 10)
+
 
 class MigrationAndShaping(unittest.TestCase):
     def test_actions_migration_creates_backup_duplicates_legacy_and_is_rollback_safe(self):
@@ -1198,7 +1243,7 @@ class MigrationAndShaping(unittest.TestCase):
                     {'name': 'switchboard_user_chrome_list', 'arguments': {'actionId': 'list-1'}},
                     {'name': 'switchboard_user_chrome_list', 'arguments': {'actionId': 123}},
                     {'name': 'switchboard_user_chrome_list', 'arguments': {'actionId': True}},
-                    {'name': 'switchboard_user_chrome_read', 'arguments': {'leaseId': 'l1', 'params': {'mode': 'controls', 'maxTextChars': 999, 'maxControls': 50.0, 'waitSeconds': 1}}},
+                    {'name': 'switchboard_user_chrome_read', 'arguments': {'leaseId': 'l1', 'params': {'mode': 'controls', 'maxTextChars': 999, 'maxControls': 50.0, 'waitSeconds': 1, 'activate': True}}},
                     {'name': 'switchboard_user_chrome_read', 'arguments': {'leaseId': 'l1', 'params': {'mode': 'controls', 'maxControls': True}}},
                     {'name': 'switchboard_user_chrome_read', 'arguments': {'leaseId': 'l1', 'params': {'mode': 'controls', 'maxControls': 50.5}}},
                     {'name': 'switchboard_user_chrome_read', 'arguments': {'leaseId': 'l1', 'params': {'mode': 'bogus'}}},
@@ -1217,7 +1262,7 @@ class MigrationAndShaping(unittest.TestCase):
                 # mode=controls ignores maxTextChars, accepts 50.0, strips shaping keys, and sets controlsOnly.
                 self.assertFalse(r1[4]['result'].get('isError', False))
                 forwarded = json.loads(r1[4]['result']['content'][0]['text'])
-                self.assertEqual(forwarded['params'], {'waitSeconds': 1, 'controlsOnly': True})
+                self.assertEqual(forwarded['params'], {'waitSeconds': 1, 'activate': True, 'controlsOnly': True})
                 # bool, non-integer float, invalid mode rejected with invalid_params.
                 self.assertEqual(r1[5]['result']['content'][0]['text'], 'invalid_params')
                 self.assertEqual(r1[6]['result']['content'][0]['text'], 'invalid_params')

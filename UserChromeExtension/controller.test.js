@@ -1708,6 +1708,122 @@ test('non-beforeunload dialogs and beforeunload outside explicit close are never
   assert.ok(chrome.tabsById.has(10));
 });
 
+test('attach enables CDP focus emulation and active lifecycle without activating tabs, and re-applies lifecycle on navigation', async () => {
+  const chrome = mockChrome();
+  const controller = await paired(chrome);
+  await select(controller);
+  await controller.dispatch(request(controller, 'read', {}, {leaseId: 'lease1'}));
+  assert.ok(chrome.calls.some(x => x[0] === 'cdp' && x[1] === 'Emulation.setFocusEmulationEnabled' && x[2]?.enabled === true));
+  assert.ok(chrome.calls.some(x => x[0] === 'cdp' && x[1] === 'Page.setWebLifecycleState' && x[2]?.state === 'active'));
+  assert.equal(chrome.calls.some(x => x[0] === 'update'), false);
+
+  // Top-level navigation re-applies active lifecycle; subframe navigation does not.
+  chrome.calls.length = 0;
+  controller.onDebuggerEvent({tabId: 10}, 'Page.frameNavigated', {frame: {id: 'child1', parentId: 'frame1'}});
+  assert.equal(chrome.calls.some(x => x[0] === 'cdp' && x[1] === 'Page.setWebLifecycleState'), false);
+  controller.onDebuggerEvent({tabId: 10}, 'Page.frameNavigated', {frame: {id: 'frame1'}});
+  assert.ok(chrome.calls.some(x => x[0] === 'cdp' && x[1] === 'Page.setWebLifecycleState' && x[2]?.state === 'active'));
+
+  // Unsupported wake commands on older Chrome versions do not fail attach or read.
+  const chrome2 = mockChrome();
+  const originalSend = chrome2.debugger.sendCommand;
+  chrome2.debugger.sendCommand = async (target, method, params) => {
+    if (method === 'Emulation.setFocusEmulationEnabled' || method === 'Page.setWebLifecycleState') {
+      throw new Error('Method not found');
+    }
+    return originalSend(target, method, params);
+  };
+  const controller2 = await paired(chrome2);
+  await select(controller2);
+  const res = await controller2.dispatch(request(controller2, 'read', {}, {leaseId: 'lease1'}));
+  assert.equal(res.tabId, 10);
+});
+
+test('open supports optional active: true while defaulting to background tabs and validating active', async () => {
+  const chrome = mockChrome();
+  const controller = await paired(chrome);
+  await assert.rejects(
+    controller.dispatch(request(controller, 'open', {url: 'https://example.org/bad', active: 'yes'}, {leaseId: 'lease-bad'})),
+    /invalid_params/
+  );
+  assert.equal(chrome.calls.length, 0);
+
+  const bg = await controller.dispatch(request(controller, 'open', {url: 'https://example.org/bg'}, {leaseId: 'lease-bg'}));
+  assert.equal(chrome.calls.find(x => x[0] === 'create' && x[1].url === 'https://example.org/bg')[1].active, false);
+  assert.equal(chrome.tabsById.get(bg.tabId).active, false);
+
+  const fg = await controller.dispatch(request(controller, 'open', {url: 'https://example.org/fg', active: true}, {leaseId: 'lease-fg'}));
+  assert.equal(chrome.calls.find(x => x[0] === 'create' && x[1].url === 'https://example.org/fg')[1].active, true);
+  assert.equal(chrome.tabsById.get(fg.tabId).active, true);
+});
+
+test('read and screenshot support optional activate: true before observing and validate activate', async () => {
+  const chrome = mockChrome();
+  chrome.tabsById.get(10).active = false;
+  const controller = await paired(chrome);
+  await select(controller);
+
+  await assert.rejects(
+    controller.dispatch(request(controller, 'read', {activate: 1}, {leaseId: 'lease1'})),
+    /invalid_params/
+  );
+  assert.equal(chrome.calls.some(x => x[0] === 'update'), false);
+
+  // Default read does not activate an inactive tab.
+  await controller.dispatch(request(controller, 'read', {}, {leaseId: 'lease1'}));
+  assert.equal(chrome.calls.some(x => x[0] === 'update'), false);
+
+  // Explicit activate: true activates the tab before observing.
+  chrome.calls.length = 0;
+  await controller.dispatch(request(controller, 'read', {activate: true}, {leaseId: 'lease1'}));
+  const updateIdx = chrome.calls.findIndex(x => x[0] === 'update' && x[1] === 10 && x[2]?.active === true);
+  const evalIdx = chrome.calls.findIndex(x => x[0] === 'cdp' && x[1] === 'Runtime.evaluate' && pageFunction(x[2]?.expression) === 'observePage');
+  assert.ok(updateIdx >= 0 && evalIdx > updateIdx);
+
+  // Already-active tab does not call tabs.update again.
+  chrome.calls.length = 0;
+  await controller.dispatch(request(controller, 'read', {activate: true}, {leaseId: 'lease1'}));
+  assert.equal(chrome.calls.some(x => x[0] === 'update'), false);
+
+  // Screenshot with activate: true also activates an inactive tab before capture.
+  chrome.tabsById.get(10).active = false;
+  chrome.calls.length = 0;
+  await controller.dispatch(request(controller, 'screenshot', {activate: true}, {leaseId: 'lease1'}));
+  const shotUpdateIdx = chrome.calls.findIndex(x => x[0] === 'update' && x[1] === 10 && x[2]?.active === true);
+  const shotIdx = chrome.calls.findIndex(x => x[0] === 'cdp' && x[1] === 'Page.captureScreenshot');
+  assert.ok(shotUpdateIdx >= 0 && shotIdx > shotUpdateIdx);
+});
+
+test('observePage reports document visibilityState', () => {
+  const prevDoc = globalThis.document;
+  const prevNode = globalThis.Node;
+  const prevNodeFilter = globalThis.NodeFilter;
+  const prevLocation = globalThis.location;
+  const prevStyle = globalThis.getComputedStyle;
+  globalThis.Node = {ELEMENT_NODE: 1, TEXT_NODE: 3};
+  globalThis.NodeFilter = {SHOW_ELEMENT: 1, SHOW_TEXT: 4};
+  globalThis.location = {href: 'https://replay.dropbox.com/share/demo'};
+  globalThis.getComputedStyle = () => ({display: 'block', visibility: 'visible'});
+  globalThis.document = {
+    title: 'Dropbox Replay', body: {}, visibilityState: 'hidden',
+    createTreeWalker: () => ({nextNode: () => null}),
+    querySelectorAll: () => [],
+    getElementById: () => null
+  };
+  try {
+    assert.equal(observePage({}).visibilityState, 'hidden');
+    globalThis.document.visibilityState = 'visible';
+    assert.equal(observePage({}).visibilityState, 'visible');
+  } finally {
+    globalThis.document = prevDoc;
+    globalThis.Node = prevNode;
+    globalThis.NodeFilter = prevNodeFilter;
+    globalThis.location = prevLocation;
+    globalThis.getComputedStyle = prevStyle;
+    delete globalThis.__switchboard_page_v1__;
+  }
+});
+
 test('manifest, locales and native host match app-identity.json', () => {
   const load = path => JSON.parse(readFileSync(new URL(path, import.meta.url), 'utf8'));
   const {display, stableIds} = load('../app-identity.json');

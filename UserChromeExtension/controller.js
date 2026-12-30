@@ -4,7 +4,7 @@ export const HOST = 'local.daniil.switchboard.browser';
 export const VERSION = 1;
 // Feature revision of the extension's operations within wire version 1. The coordinator rejects
 // arguments newer than the connected extension with a reload hint instead of a vague failure.
-export const REVISION = 5;
+export const REVISION = 6;
 const INPUT_ACTIONS = new Set(['click', 'double_click', 'triple_click', 'right_click', 'type', 'key', 'scroll', 'scroll_to', 'set_value', 'dialog', 'batch']);
 const BATCH_STEP_ACTIONS = new Set(['click', 'type', 'key', 'set_value']);
 const POINTER = {click: ['left', 1], double_click: ['left', 2], triple_click: ['left', 3], right_click: ['right', 1]};
@@ -365,7 +365,13 @@ export class Controller {
       this.fileChooserWaiters.get(tabId)?.(null);
       this.fileChooserWaiters.delete(tabId);
       const lease = this.leaseForTab(tabId);
-      if (lease) delete lease.stagedUpload;
+      if (lease) {
+        delete lease.stagedUpload;
+        if (this.attached.has(tabId)) {
+          // Full navigations can reset Chrome's page lifecycle state on background tabs.
+          void this.chrome.debugger.sendCommand({tabId}, 'Page.setWebLifecycleState', {state: 'active'}).catch(() => {});
+        }
+      }
       if (lease?.overlay) {
         lease.overlay.contextId = undefined;
         lease.overlay.point = undefined;
@@ -499,7 +505,7 @@ export class Controller {
     const existingDialog = this.dialogs.get(tabId);
     if (!this.attached.has(tabId)) {
       try {
-        await this.attach(lease, live);
+        await this.attach(lease, live, {wake: false});
       } catch (error) {
         if (error.code === 'revoked') throw error;
         // Best effort: if the tab cannot attach (e.g. debugger conflict), still attempt to close it.
@@ -522,7 +528,7 @@ export class Controller {
       }
     }
   }
-  async openTab(url, preferredWindowId, live) {
+  async openTab(url, preferredWindowId, live, {active = false} = {}) {
     const windows = await this.chrome.windows.getAll({windowTypes: ['normal']});
     this.assertLive(live);
     const normalWindows = windows.filter(win => win.type === 'normal' && !win.incognito && Number.isInteger(win.id));
@@ -531,7 +537,7 @@ export class Controller {
       || normalWindows.find(win => win.state !== 'minimized')
       || normalWindows[0];
     if (target) {
-      return this.chrome.tabs.create({url, active: false, windowId: target.id});
+      return this.chrome.tabs.create({url, active, windowId: target.id});
     }
     const createdWindow = await this.chrome.windows.create({url, type: 'normal', focused: false});
     this.assertLive(live);
@@ -546,6 +552,7 @@ export class Controller {
     if (!identifier(request.leaseId) || this.stopped.has(request.leaseId)) throw fail('invalid_lease');
     const created = request.operation === 'open';
     if (created ? !websiteURL(p.url) : !Number.isInteger(p.tabId)) throw fail('explicit_tab_selection_required');
+    if (created && p.active !== undefined && typeof p.active !== 'boolean') throw fail('invalid_params');
     const requested = this.leases.get(request.leaseId);
     if (requested && (created || requested.tabId !== p.tabId || requested.chatId !== request.chatId)) throw fail('lease_exists');
     if (!created && !requested && p.userSelected !== true) throw fail('explicit_tab_selection_required');
@@ -565,7 +572,7 @@ export class Controller {
       }
     }
     let tab;
-    if (created) tab = await this.openTab(p.url, preferredWindowId, live);
+    if (created) tab = await this.openTab(p.url, preferredWindowId, live, {active: p.active === true});
     else tab = await this.chrome.tabs.get(p.tabId);
     this.assertLive(live);
     if (tab.incognito || !websiteURL(tab.url || p.url)) throw fail('unsupported_page');
@@ -622,7 +629,7 @@ export class Controller {
       if (this.dialogWaiters.get(lease.tabId) === opened) this.dialogWaiters.delete(lease.tabId);
     }
   }
-  async attach(lease, live) {
+  async attach(lease, live, {wake = true} = {}) {
     const {tabId} = lease;
     this.assertLive(live, lease);
     if (this.attaching.has(tabId)) return this.attaching.get(tabId);
@@ -630,9 +637,24 @@ export class Controller {
     const attachment = (async () => {
       await this.attachDebugger(lease, live);
       await this.command(lease, live, 'Page.enable');
+      if (wake) await this.wakeBackgroundTab(lease, live);
     })();
     this.attaching.set(tabId, attachment);
     try { await attachment; } finally { this.attaching.delete(tabId); }
+  }
+  // Keep leased background tabs active and focused in Blink without switching Chrome tabs or OS focus.
+  async wakeBackgroundTab(lease, live) {
+    for (const [method, params] of [
+      ['Emulation.setFocusEmulationEnabled', {enabled: true}],
+      ['Page.setWebLifecycleState', {state: 'active'}]
+    ]) {
+      try {
+        await this.command(lease, live, method, params);
+      } catch (error) {
+        if (error.code === 'revoked') throw error;
+        // Best-effort: unsupported targets or older Chrome versions must not fail debugger attach.
+      }
+    }
   }
   async attachDebugger(lease, live) {
     const {tabId} = lease;
@@ -930,6 +952,9 @@ export class Controller {
     if (request.operation === 'upload') validateUpload(p);
     if (['read', 'screenshot'].includes(request.operation) && p.waitSeconds !== undefined &&
         !(Number.isFinite(p.waitSeconds) && p.waitSeconds >= 0.1 && p.waitSeconds <= 10)) throw fail('invalid_wait_seconds');
+    if (['read', 'screenshot'].includes(request.operation) && p.activate !== undefined && typeof p.activate !== 'boolean') {
+      throw fail('invalid_params');
+    }
     const tab = await this.chrome.tabs.get(lease.tabId);
     if (!websiteURL(tab.url)) throw fail('unsupported_page');
     if (p.expectedURL && p.expectedURL !== tab.url) throw fail('stale_navigation');
@@ -943,6 +968,11 @@ export class Controller {
       if (typeof p.accept !== 'boolean' || (p.promptText && (typeof p.promptText !== 'string' || p.promptText.length > 5000))) throw fail('invalid_dialog');
       await this.command(lease, live, 'Page.handleJavaScriptDialog', {accept: p.accept, promptText: p.promptText || ''});
       return {handled: true};
+    }
+    if (['read', 'screenshot'].includes(request.operation) && p.activate === true && !tab.active) {
+      // Explicit opt-in for pages (e.g. video/WebGL players) that stall while document.visibilityState === 'hidden'.
+      await this.chrome.tabs.update(lease.tabId, {active: true});
+      this.assertLive(live, lease);
     }
     if (p.waitSeconds !== undefined) {
       // A bounded pause before observing, for pages that are still loading or animating.
