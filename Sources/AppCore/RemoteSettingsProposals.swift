@@ -61,12 +61,14 @@ extension SettingsProposalReview {
                      text("Это постоянное изменение настроек проекта для всех его чатов, а не разрешение одной команды. Новые права применяются при следующем запуске агента. Чат получит твоё решение и продолжит работу.",
                           "This permanently changes project settings for all its chats, rather than approving one command. New permissions apply at the next agent launch. The chat receives your decision and continues.")]
         if let reason { lines += [text("Причина: ", "Reason: ") + reason] }
+        if let semanticMemory { lines += ["", (semanticMemory ? "+ " : "− ") + Self.semanticMemoryLine(semanticMemory, language: language)] }
         for diff in projects {
             lines += ["", text("Проект: ", "Project: ") + diff.name]
             if let sandbox = diff.sandbox {
                 lines += [sandbox ? text("+ Включить песочницу команд", "+ Enable command sandbox")
                                   : text("! Выключить песочницу команд: доступ ко всему Mac", "! Disable command sandbox: access to the whole Mac")]
             }
+            if let scope = diff.memoryScope { lines += ["+ " + Self.memoryScopeLine(scope, language: language)] }
             for id in diff.addPresets { lines += [text("+ Набор доступа: ", "+ Access set: ") + id] }
             for id in diff.removePresets { lines += [text("− Набор доступа: ", "− Access set: ") + id] }
             for root in diff.addFolders {

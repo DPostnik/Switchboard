@@ -213,6 +213,61 @@ struct SemanticMemoryTests {
         #expect(recordedEnv["FUNES_HOME"] == paths.funesHome(directoryName: "personal").path)
     }
 
+    @Test("Exports stay pending until an index run covers them")
+    func pendingScopesSurviveSkippedRuns() async throws {
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("funes-pending-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: tmp) }
+        let paths = SemanticMemoryPaths(appDataRoot: tmp)
+        let fm = FileManager.default
+        func source(_ text: String) throws -> SemanticMemoryExporter.ChatSource {
+            let date = Date(timeIntervalSince1970: 1_780_000_000)
+            let snapshot = AgentTranscriptSnapshot(
+                conversation: ConversationID("chat:1"),
+                source: AgentSessionReference(connection: .appClaude, nativeID: "sess-1"),
+                revision: "1", capturedAt: date, completeness: .complete,
+                items: [AgentTranscriptItem(id: "u:1", kind: .user, text: text)]
+            )
+            return .init(chatID: "chat:1", projectID: UUID(), projectPath: "/tmp/repo", scopeDirectory: "personal",
+                         harness: "Claude", updatedAt: date, transcriptData: try JSONEncoder().encode(snapshot))
+        }
+        let first = try source("first")
+        let idle: SemanticMemoryIndexer.LoadProbe = { SemanticMemoryLoadSnapshot(heavyTasks: 0, liveCPUPercent: 1) }
+
+        // Enabled before the install: the chat is exported, but nothing can index it.
+        #expect(try SemanticMemoryExporter.sync(sources: [first], paths: paths).pendingScopes == ["personal"])
+        let notInstalled = SemanticMemoryIndexer(paths: paths, loadProbe: idle, runner: { _, _, _ in (0, "") })
+        #expect(await notInstalled.indexScope(directoryName: "personal") == .skippedNotInstalled)
+
+        try fm.createDirectory(at: paths.binaryURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("#!/bin/sh\nexit 0\n".utf8).write(to: paths.binaryURL)
+        try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: paths.binaryURL.path)
+        try fm.createDirectory(at: paths.funesHome(directoryName: "personal").appendingPathComponent("memory/chunks.lance"),
+                               withIntermediateDirectories: true)
+
+        // Busy and failed runs keep the unchanged chat pending.
+        let busy = SemanticMemoryIndexer(paths: paths, loadProbe: { SemanticMemoryLoadSnapshot(heavyTasks: 1, liveCPUPercent: 1) },
+                                         runner: { _, _, _ in (0, "") })
+        #expect(await busy.indexScope(directoryName: "personal") == .deferredBusy)
+        let failing = SemanticMemoryIndexer(paths: paths, loadProbe: idle, runner: { _, _, _ in (1, "boom") })
+        #expect(await failing.indexScope(directoryName: "personal") == .failed("boom"))
+        let retried = try SemanticMemoryExporter.sync(sources: [first], paths: paths)
+        #expect(retried.exportedChats == 0)
+        #expect(retried.pendingScopes == ["personal"])
+
+        // An export that lands during a successful run stays pending for the next one.
+        let second = try source("second")
+        let overlapping = SemanticMemoryIndexer(paths: paths, loadProbe: idle, runner: { _, _, _ in
+            _ = try SemanticMemoryExporter.sync(sources: [second], paths: paths)
+            return (0, "")
+        })
+        #expect(await overlapping.indexScope(directoryName: "personal") == .indexed(scopeDirectory: "personal"))
+        #expect(try SemanticMemoryExporter.sync(sources: [second], paths: paths).pendingScopes == ["personal"])
+
+        let ok = SemanticMemoryIndexer(paths: paths, loadProbe: idle, runner: { _, _, _ in (0, "") })
+        #expect(await ok.indexScope(directoryName: "personal") == .indexed(scopeDirectory: "personal"))
+        #expect(try SemanticMemoryExporter.sync(sources: [second], paths: paths).pendingScopes.isEmpty)
+    }
+
     @Test("SwitchboardMCPServers wires switchboard_memory across Claude, Codex, and ACP and reserves name")
     func mcpServerWiring() throws {
         let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("funes-mcp-\(UUID().uuidString)")

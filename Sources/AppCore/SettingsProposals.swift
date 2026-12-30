@@ -18,6 +18,8 @@ public struct SettingsProposal: Codable, Sendable {
         /// Named Keychain items (`KeychainItemRule`): exact service and optional account, never a pattern.
         public var addKeychainItems: [AgentPermissionProfile.KeychainItem]?
         public var removeKeychainItems: [AgentPermissionProfile.KeychainItem]?
+        /// The project's semantic memory group (`SemanticMemoryScope.proposed`).
+        public var memoryScope: String?
         public init(project: String) { self.project = project }
     }
     /// The proposing chat's session ID. Agent-written, so it is read only for a file in the inbox root (sessions started
@@ -26,6 +28,8 @@ public struct SettingsProposal: Codable, Sendable {
     public var chat: String?
     public var reason: String?
     public var changes: [Change]
+    /// The app-wide semantic memory switch; it belongs to no project.
+    public var semanticMemory: Bool?
     public init(chat: String? = nil, reason: String? = nil, changes: [Change]) { self.chat = chat; self.reason = reason; self.changes = changes }
 }
 
@@ -45,9 +49,12 @@ public struct SettingsProposalReview: Identifiable, Equatable, Sendable {
         /// Checked items (`KeychainItemRule.checked`) the project does not have yet, and listed items to remove.
         public var addKeychainItems: [AgentPermissionProfile.KeychainItem] = []
         public var removeKeychainItems: [AgentPermissionProfile.KeychainItem] = []
-        public var isEmpty: Bool {
-            sandbox == nil && addPresets.isEmpty && removePresets.isEmpty && addFolders.isEmpty && removeFolders.isEmpty
-                && addCommands.isEmpty && removeCommands.isEmpty && addKeychainItems.isEmpty && removeKeychainItems.isEmpty
+        public var memoryScope: SemanticMemoryScope?
+        public var isEmpty: Bool { memoryScope == nil && !changesAccess }
+        /// Whether anything besides the memory group changes, so running workers of the project hold outdated rights.
+        public var changesAccess: Bool {
+            !(sandbox == nil && addPresets.isEmpty && removePresets.isEmpty && addFolders.isEmpty && removeFolders.isEmpty
+                && addCommands.isEmpty && removeCommands.isEmpty && addKeychainItems.isEmpty && removeKeychainItems.isEmpty)
         }
     }
     /// The file's path relative to the inbox: `<name>.json` in the root, `<folder>/<name>.json` in a chat's folder.
@@ -59,6 +66,9 @@ public struct SettingsProposalReview: Identifiable, Equatable, Sendable {
     public var folder: String?
     public var reason: String?
     public var projects: [ProjectDiff]
+    /// The new state of the app-wide semantic memory switch; nil when it does not change.
+    public var semanticMemory: Bool?
+    public var changesNothing: Bool { projects.isEmpty && semanticMemory == nil }
     /// Parts that were dropped, in the user's language (unknown project, relative path, unknown set).
     public var skipped: [String]
     /// At least one change named a known project. With no diff and nothing skipped, the request asks for settings that
@@ -82,6 +92,13 @@ public struct SettingsProposalReview: Identifiable, Equatable, Sendable {
             namesKnownProject = true
             var diff = projects.first { $0.projectID == project.id } ?? ProjectDiff(projectID: project.id, name: project.name)
             if let sandbox = change.sandbox, sandbox != project.usesCommandSandbox { diff.sandbox = sandbox }
+            if let raw = change.memoryScope {
+                if let scope = SemanticMemoryScope.proposed(raw) {
+                    diff.memoryScope = scope == project.resolvedMemoryScope ? nil : scope
+                } else {
+                    skipped.append(L10n.text("Неизвестная группа памяти: \(raw.prefix(60))", "Unknown memory group: \(raw.prefix(60))"))
+                }
+            }
             let presets = Set(project.accessPresets ?? [])
             for id in change.addPresets ?? [] {
                 guard AccessPresetCatalog.preset(id) != nil else { skipped.append(L10n.text("Неизвестный набор: \(id.prefix(40))", "Unknown set: \(id.prefix(40))")); continue }
@@ -134,6 +151,7 @@ public struct SettingsProposalReview: Identifiable, Equatable, Sendable {
             if let index = projects.firstIndex(where: { $0.projectID == project.id }) { projects[index] = diff } else { projects.append(diff) }
         }
         self.projects = projects.filter { !$0.isEmpty }
+        if let enabled = proposal.semanticMemory, enabled != state.isSemanticMemoryEnabled { semanticMemory = enabled }
         self.skipped = skipped
     }
 
@@ -165,6 +183,16 @@ public struct SettingsProposalReview: Identifiable, Equatable, Sendable {
             }
         }
         return result
+    }
+
+    public static func memoryScopeLine(_ scope: SemanticMemoryScope, language: AppLanguage = L10n.language) -> String {
+        L10n.text("Группа памяти: ", "Memory group: ", language: language) + scope.displayName(language: language)
+    }
+    public static func semanticMemoryLine(_ enabled: Bool, language: AppLanguage = L10n.language) -> String {
+        enabled
+            ? L10n.text("Включить семантическую память: агенты смогут искать по чатам всех проектов своей группы",
+                        "Turn semantic memory on: agents can search the chats of every project in their group", language: language)
+            : L10n.text("Выключить семантическую память", "Turn semantic memory off", language: language)
     }
 
     /// Shown on a global review (no requesting chat): nothing continues the task after the decision.
@@ -218,11 +246,16 @@ extension SavedState {
     /// Applies a reviewed proposal; returns whether anything changed.
     @discardableResult public mutating func apply(_ review: SettingsProposalReview, now: Date = Date()) -> Bool {
         var changed = false
+        if let enabled = review.semanticMemory, enabled != isSemanticMemoryEnabled {
+            semanticMemoryEnabled = enabled ? true : nil
+            changed = true
+        }
         for diff in review.projects {
             guard let index = projects.firstIndex(where: { $0.id == diff.projectID }) else { continue }
             let previous = projects[index]
             var project = previous
             if let sandbox = diff.sandbox { project.commandSandbox = sandbox ? nil : false }
+            if let scope = diff.memoryScope { project.memoryScope = scope == .isolated ? nil : scope }
             var presets = (project.accessPresets ?? []).filter { !diff.removePresets.contains($0) }
             presets += diff.addPresets.filter { !presets.contains($0) }
             project.accessPresets = AccessPresetCatalog.all.map(\.id).filter(presets.contains)
@@ -375,7 +408,7 @@ public enum SettingsProposalInbox {
                 discard(); continue
             }
             let review = SettingsProposalReview(id: id(file), proposal: proposal, state: state, folder: file.folder, author: author)
-            if review.projects.isEmpty && review.skipped.isEmpty { discard(review.namesKnownProject ? .alreadyGranted : .unusable); continue }
+            if review.changesNothing && review.skipped.isEmpty { discard(review.namesKnownProject ? .alreadyGranted : .unusable); continue }
             result.append(review)
         }
         return result
@@ -401,7 +434,7 @@ public enum SettingsProposalInbox {
     /// The JSON shape of a proposal, as the instructions and the `unusable` continuation show it.
     public static func format(sharedChatVariable: String? = nil) -> String {
         let chat = sharedChatVariable.map { #""chat": "<$"# + $0 + #">", "# } ?? ""
-        return "{" + chat + #""reason": "...", "changes": [{"project": "<project path or name>", "addPresets": ["vercel"], "removePresets": [], "addFolders": [{"path": "~/path", "writable": false}], "removeFolders": [], "addCommands": ["zsh scripts/build.sh"], "removeCommands": [], "addKeychainItems": [{"service": "example-api", "account": "me"}], "removeKeychainItems": [], "sandbox": true}]}"#
+        return "{" + chat + #""reason": "...", "changes": [{"project": "<project path or name>", "addPresets": ["vercel"], "removePresets": [], "addFolders": [{"path": "~/path", "writable": false}], "removeFolders": [], "addCommands": ["zsh scripts/build.sh"], "removeCommands": [], "addKeychainItems": [{"service": "example-api", "account": "me"}], "removeKeychainItems": [], "memoryScope": "shared:work", "sandbox": true}], "semanticMemory": true}"#
     }
     /// How a chat writes a proposal, shared by every provider whose sessions can write to the inbox. Without
     /// `sharedChatVariable` the variable names the chat's own folder and the app knows the author, so the format has no
@@ -412,10 +445,11 @@ public enum SettingsProposalInbox {
         let author = sharedChatVariable.map { variable in "- The `chat` field is REQUIRED: put the value of `$\(variable)` there. Without it the app does not know which chat asks, and the task will not continue by itself after the user decides." } ?? "- This folder belongs to this chat: the app knows which chat asks, so no `chat` field is needed."
         let shellRules = shellEnabled ? "\n" + [boundaryCommandRule(), keychainItemRule(), gitBoundaryRule()].joined(separator: "\n") : ""
         return """
-            Project settings in Switchboard (the command sandbox, access sets, folders outside the project, commands outside the sandbox, Keychain items) are changed only by the user. When the task needs access that is missing, or the user asks to change these settings, propose the change:
+            Project settings in Switchboard (the command sandbox, access sets, folders outside the project, commands outside the sandbox, Keychain items, semantic memory groups) are changed only by the user. When the task needs access that is missing, or the user asks to change these settings, propose the change:
             - Write one JSON file into the folder "$\(environmentKey)" (writable inside the sandbox), for example "$\(environmentKey)/<short-name>.json". Format: \(format). Omit fields you do not need; one file may cover several projects. Keep `reason` within \(SettingsProposalReview.maximumText) characters; the rest is cut.
             \(author)
             - Sets: \(presets).
+            - `memoryScope` is the project's semantic memory group: `isolated`, `personal`, `shared:<name>` or `off`; projects in one group search each other's chats. `semanticMemory` turns semantic memory on or off for the whole app. Propose either only when the user asks.
             \(folderBoundaryRule())\(shellRules)
             - The app shows the user the list of changes in this chat; only the user applies them. Tell the user the proposal waits for their decision. Propose only what the task needs; commands outside the sandbox get access to the whole Mac.
             - When the user decides, this chat receives a message from the app. Until then continue the independent part of the task.

@@ -3,9 +3,12 @@ import AppCore
 import AppTranscript
 
 /// Settings → Advanced → Semantic Memory: global opt-in toggle, one-time SHA-256-pinned `funes`
-/// runtime & offline model weights installer, and indexing status.
+/// runtime & offline model weights installer, indexing status, and the memory group of every project.
 struct SemanticMemorySettingsView: View {
     @ObservedObject var model: WorkspaceModel
+    @State private var newGroup = ""
+    /// Groups named here that no project uses yet; a group is stored only through the projects assigned to it.
+    @State private var addedGroups: Set<String> = []
 
     private var enabledBinding: Binding<Bool> {
         Binding(
@@ -15,6 +18,77 @@ struct SemanticMemorySettingsView: View {
     }
 
     var body: some View {
+        VStack(alignment: .leading, spacing: .ui(16)) {
+            runtimeCard
+            projectGroupsCard
+        }
+        .onAppear { model.refreshSemanticMemoryStatus() }
+    }
+
+    private var projects: [Project] {
+        model.state.projects.filter { !$0.isRemoved }
+            .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+    }
+
+    private var scopeChoices: [SemanticMemoryScope] {
+        let used = model.state.projects.compactMap { project -> String? in
+            if case .shared(let slug) = project.resolvedMemoryScope { return slug }
+            return nil
+        }
+        return [.isolated, .personal] + addedGroups.union(used).sorted().map(SemanticMemoryScope.shared) + [.off]
+    }
+
+    private var projectGroupsCard: some View {
+        AppSettingsCard(L10n.text("Группы проектов", "Project groups")) {
+            Text(L10n.text(
+                "Проекты одной группы ищут по чатам друг друга. Расставь группы до включения памяти: перенос не удаляет уже проиндексированные чаты из старой группы.",
+                "Projects in one group search each other's chats. Set the groups before you turn memory on: moving a project does not remove chats already indexed in its old group."
+            ))
+            .font(.ui(.callout)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+
+            HStack(spacing: .ui(8)) {
+                TextField(L10n.text("Новая группа (например, work)", "New group (e.g. work)"), text: $newGroup)
+                    .textFieldStyle(.roundedBorder).font(.ui(.callout))
+                    .onSubmit(addGroup)
+                Button(L10n.text("Добавить", "Add"), action: addGroup)
+                    .buttonStyle(AppButtonStyle(compact: true))
+                    .disabled(SemanticMemoryScope.normalizedSharedSlug(newGroup) == nil)
+            }
+            if !newGroup.isEmpty && SemanticMemoryScope.normalizedSharedSlug(newGroup) == nil {
+                Text(L10n.text("Допустимы строчные латинские буквы, цифры, - и _ (1–48 символов).",
+                               "Use lowercase ASCII letters, digits, - or _ (1–48 characters)."))
+                    .font(.ui(.caption)).foregroundStyle(AppPalette.attentionInk)
+            }
+
+            ForEach(projects) { project in
+                HStack(spacing: .ui(8)) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(project.name).font(.ui(.callout).weight(.medium)).foregroundStyle(AppPalette.ink)
+                        Text((project.path as NSString).abbreviatingWithTildeInPath)
+                            .font(.ui(.caption)).foregroundStyle(AppPalette.muted)
+                            .truncationMode(.middle)
+                    }
+                    .lineLimit(1)
+                    Spacer(minLength: .ui(8))
+                    Picker(project.name, selection: Binding(
+                        get: { project.resolvedMemoryScope },
+                        set: { model.updateProjectMemoryScope(project.id, scope: $0) }
+                    )) {
+                        ForEach(scopeChoices, id: \.self) { Text($0.displayName()).tag($0) }
+                    }
+                    .labelsHidden().pickerStyle(.menu).fixedSize()
+                }
+            }
+        }
+    }
+
+    private func addGroup() {
+        guard let slug = SemanticMemoryScope.normalizedSharedSlug(newGroup) else { return }
+        addedGroups.insert(slug)
+        newGroup = ""
+    }
+
+    private var runtimeCard: some View {
         AppSettingsCard(L10n.text("Семантическая память (funes)", "Semantic memory (funes)")) {
             Text(L10n.text(
                 "Локальный поиск по смыслу по завершённым чатам Claude Code, Codex и Antigravity без затрат на LLM. По умолчанию выключено. Когда включено, каждый проект хранится в своей изолированной папке; общие скоупы (personal, acedia и др.) задаются в настройках проекта. Координатор Обзора имеет доступ только на чтение к скоупу personal.",
@@ -66,7 +140,6 @@ struct SemanticMemorySettingsView: View {
             ))
             .font(.ui(.caption)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         }
-        .onAppear { model.refreshSemanticMemoryStatus() }
     }
 
     private var statusPanel: some View {

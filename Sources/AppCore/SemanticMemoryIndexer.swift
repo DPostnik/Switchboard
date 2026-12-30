@@ -87,7 +87,7 @@ public actor SemanticMemoryIndexer {
         let hubDir = paths.hfHomeURL.appendingPathComponent("hub", isDirectory: true)
         let modelsReady = (try? fm.contentsOfDirectory(atPath: hubDir.path))?.contains(where: { $0.hasPrefix("models--") }) == true
         let scopeCount = ((try? fm.contentsOfDirectory(atPath: paths.scopesRootURL.path)) ?? []).filter { name in
-            fm.fileExists(atPath: paths.funesHome(directoryName: name).appendingPathComponent("memory/chunks.lance").path)
+            paths.hasIndex(directoryName: name)
         }.count
         let state: SemanticMemoryRuntimeStatus.State
         if !enabled {
@@ -140,6 +140,8 @@ public actor SemanticMemoryIndexer {
         isIndexing = true
         defer { isIndexing = false }
 
+        let marker = paths.pendingIndexMarker(directoryName: directoryName)
+        let coveredExport = try? Data(contentsOf: marker)
         let homeDir = paths.funesHome(directoryName: directoryName)
         try? fm.createDirectory(at: homeDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         let env = Self.offlineEnvironment(funesHome: homeDir, hfHome: paths.hfHomeURL)
@@ -148,6 +150,10 @@ public actor SemanticMemoryIndexer {
             let result = try await runner("/usr/bin/nice", args, env)
             if result.exitCode == 0 {
                 lastIndexedAt = Date()
+                // An export written during the run replaced the marker and still needs its own run.
+                if let coveredExport, (try? Data(contentsOf: marker)) == coveredExport {
+                    try? fm.removeItem(at: marker)
+                }
                 return .indexed(scopeDirectory: directoryName)
             }
             return .failed(result.stderr.trimmingCharacters(in: .whitespacesAndNewlines))

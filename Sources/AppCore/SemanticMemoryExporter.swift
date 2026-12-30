@@ -69,6 +69,8 @@ public enum SemanticMemoryExporter {
 
     public struct ExportSummary: Equatable, Sendable {
         public var exportedScopes: Set<String> = []
+        /// Active scopes that still need a successful index run, including ones an earlier run deferred or failed.
+        public var pendingScopes: Set<String> = []
         public var exportedChats: Int = 0
         public var skippedChats: Int = 0
         public var removedChats: Int = 0
@@ -237,6 +239,9 @@ public enum SemanticMemoryExporter {
             try jsonlData.write(to: tempURL, options: .atomic)
             try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: tempURL.path)
             _ = try fm.replaceItemAt(finalURL, withItemAt: tempURL)
+            // Written before the watermark: a watermark alone would hide this export from every later index run.
+            try Data(UUID().uuidString.utf8).write(
+                to: paths.pendingIndexMarker(directoryName: source.scopeDirectory), options: .atomic)
 
             watermarks[source.chatID] = Watermark(
                 scopeDirectory: source.scopeDirectory,
@@ -256,6 +261,10 @@ public enum SemanticMemoryExporter {
         }
 
         try saveWatermarks(watermarks, at: paths.watermarksURL)
+        summary.pendingScopes = Set(sources.map(\.scopeDirectory)).filter { scope in
+            fm.fileExists(atPath: paths.pendingIndexMarker(directoryName: scope).path)
+                || (fm.fileExists(atPath: paths.exportsDirectory(directoryName: scope).path) && !paths.hasIndex(directoryName: scope))
+        }
         return summary
     }
 

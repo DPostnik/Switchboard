@@ -34,7 +34,7 @@ fifth.
 | 1 | Inside the boundary | Ordinary work: granted roots, shell, builds, tests, project `.mcp.json` | OS sandbox compiled from role + project settings | `zsh scripts/test.sh`, `swift build`, edits |
 | 2 | Mediated command | Commands needing Keychain, credentials, or own network policy | `nono` broker per command (access set + argument allow-list) | `codesign`, `security find-identity`, `gh`, `git push` |
 | 3 | App-owned tool | App/host state: browser, chats, user Chrome, mail, diagnostics, log, restart | Switchboard outside boundary behind MCP relay; per-chat scope | `browser_*`, `inspect_chat`, `project_diagnostics` |
-| 4 | Settings proposal | Grants the user has not approved yet | The user | `addFolders`, `addPresets`, `addCommands`, `addKeychainItems` |
+| 4 | Settings proposal | Grants the user has not approved yet | The user | `addFolders`, `addPresets`, `addCommands`, `addKeychainItems`, `memoryScope`, `semanticMemory` |
 
 - Channel 1 is default; agent-editable code/scripts always run in channel 1. Channel 2 is never a
   shell/interpreter; Keychain-capable commands (`security`) enforce an argument allow-list

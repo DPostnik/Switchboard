@@ -91,8 +91,9 @@ import AgentContract
         // Decided before the change, for the requesting chat's kind only: app-side facts, never the proposal's text.
         let outcome = SettingsProposalOutcome.afterApply(review, notes: chat == nil ? [] : proposalBoundaryNotes(review))
         if state.apply(review) {
-            for project in review.projects { stopCodingWorkers(forProject: project.projectID, reason: .permissionRevoked) }
+            for project in review.projects where project.changesAccess { stopCodingWorkers(forProject: project.projectID, reason: .permissionRevoked) }
             persist()
+            if review.semanticMemory != nil || review.projects.contains(where: { $0.memoryScope != nil }) { semanticMemorySettingsChanged() }
             AppLog.lifecycle.notice("Applied settings proposal \(id, privacy: .public) for \(review.projects.count, privacy: .public) projects")
         }
         finishSettingsProposal(id, chat: chat, outcome: outcome)

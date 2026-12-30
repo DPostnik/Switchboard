@@ -646,6 +646,30 @@ private func keychainReview(_ project: Project, add: [AgentPermissionProfile.Key
     #expect(SettingsProposalOutcome.afterApply(review, notes: []) == .applied)
 }
 
+@Test func semanticMemoryGroupsAndSwitchApplyFromOneReview() throws {
+    var state = sampleState()
+    var app = SettingsProposal.Change(project: "app"); app.memoryScope = "shared:work"
+    var site = SettingsProposal.Change(project: "site"); site.memoryScope = "off"
+    var proposal = SettingsProposal(changes: [app, site])
+    proposal.semanticMemory = true
+    let review = SettingsProposalReview(id: "m.json", proposal: proposal, state: state, home: "/Users/me")
+    #expect(review.projects.map(\.memoryScope) == [.shared("work"), .off] && review.semanticMemory == true)
+    #expect(review.projects.allSatisfy { !$0.changesAccess })
+    let details = review.remoteDetails(language: .english)
+    #expect(details.contains("Memory group: Shared: work") && details.contains("Turn semantic memory on"))
+    let changed = state.apply(review)
+    #expect(changed && state.isSemanticMemoryEnabled && state.projects.map(\.resolvedMemoryScope) == [.shared("work"), .off])
+    #expect(state.projects[0].accessPresets == ["github"])
+    #expect(SettingsProposalReview(id: "m.json", proposal: proposal, state: state, home: "/Users/me").changesNothing)
+
+    // An unknown group is refused, never read as another group; the switch alone is a change without projects.
+    app.memoryScope = "everyone"
+    var next = SettingsProposal(changes: [app])
+    next.semanticMemory = false
+    let refused = SettingsProposalReview(id: "n.json", proposal: next, state: state, home: "/Users/me")
+    #expect(refused.projects.isEmpty && refused.skipped.count == 1 && refused.semanticMemory == false && !refused.changesNothing)
+}
+
 @Test func keychainItemsStopAtTheProjectAndChangeLimits() {
     var project = Project(path: "/tmp/kc-limits"); project.accessPresets = []
     project.keychainItems = (1...15).map { .init(service: "s\($0)") }

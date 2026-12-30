@@ -26,12 +26,23 @@ public enum SemanticMemoryScope: Hashable, Sendable {
         return trimmed
     }
 
-    public var displayName: String {
+    public func displayName(language: AppLanguage = L10n.language) -> String {
         switch self {
-        case .isolated: return L10n.text("Изолированный (только этот проект)", "Isolated (this project only)")
-        case .personal: return L10n.text("Личный (personal)", "Personal (personal)")
-        case .shared(let slug): return L10n.text("Общий: \(slug)", "Shared: \(slug)")
-        case .off: return L10n.text("Выключено", "Off")
+        case .isolated: return L10n.text("Изолированный (только этот проект)", "Isolated (this project only)", language: language)
+        case .personal: return L10n.text("Личный (personal)", "Personal (personal)", language: language)
+        case .shared(let slug): return L10n.text("Общий: \(slug)", "Shared: \(slug)", language: language)
+        case .off: return L10n.text("Выключено", "Off", language: language)
+        }
+    }
+
+    /// The scope a settings proposal names: `isolated`, `personal`, `off` or `shared:<slug>`. Unlike stored state, an
+    /// unknown value is refused, never read as `isolated`.
+    public static func proposed(_ raw: String) -> SemanticMemoryScope? {
+        switch raw {
+        case "isolated": return .isolated
+        case "personal": return .personal
+        case "off": return .off
+        default: return raw.hasPrefix("shared:") ? normalizedSharedSlug(String(raw.dropFirst(7))).map(SemanticMemoryScope.shared) : nil
         }
     }
 
@@ -141,6 +152,15 @@ public struct SemanticMemoryPaths: Sendable, Equatable {
 
     public func exportsDirectory(directoryName: String) -> URL {
         scopeRoot(directoryName: directoryName).appendingPathComponent("exports", isDirectory: true)
+    }
+
+    /// Present while the scope has exports that no successful `funes index` run has covered yet.
+    public func pendingIndexMarker(directoryName: String) -> URL {
+        scopeRoot(directoryName: directoryName).appendingPathComponent(".index-pending")
+    }
+
+    public func hasIndex(directoryName: String) -> Bool {
+        FileManager.default.fileExists(atPath: funesHome(directoryName: directoryName).appendingPathComponent("memory/chunks.lance").path)
     }
 
     public func exportFile(directoryName: String, chatID: String) -> URL {

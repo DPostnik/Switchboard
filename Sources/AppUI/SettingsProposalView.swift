@@ -44,7 +44,7 @@ struct SettingsProposalView: View {
                 Button(L10n.text("Отклонить", "Reject"), role: .cancel) { model.rejectSettingsProposal(review.id); dismiss() }
                     .buttonStyle(AppButtonStyle(kind: .secondary)).keyboardShortcut(.cancelAction)
                 Button(L10n.text("Применить", "Apply")) { model.applySettingsProposal(review.id); dismiss() }
-                    .buttonStyle(AppButtonStyle(kind: .primary)).disabled(review.projects.isEmpty)
+                    .buttonStyle(AppButtonStyle(kind: .primary)).disabled(review.changesNothing)
             }
             .padding(.horizontal, .ui(16)).padding(.vertical, .ui(12))
             .background(AppPalette.canvas)
@@ -62,6 +62,7 @@ struct SettingsProposalChanges: View {
     var notes: [SettingsProposalBoundaryNote] = []
 
     var body: some View {
+        if let enabled = review.semanticMemory { line(enabled ? "+" : "−", SettingsProposalReview.semanticMemoryLine(enabled)) }
         ForEach(review.projects, id: \.projectID) { diff in projectCard(diff) }
         if !review.skipped.isEmpty {
             VStack(alignment: .leading, spacing: .ui(3)) {
@@ -79,6 +80,7 @@ struct SettingsProposalChanges: View {
                                                   : L10n.text("Выключить песочницу команд: команды увидят весь Mac", "Turn the command sandbox off: commands will see the whole Mac"),
                      warning: !sandbox)
             }
+            if let scope = diff.memoryScope { line("+", SettingsProposalReview.memoryScopeLine(scope)) }
             ForEach(diff.addPresets, id: \.self) { id in
                 line("+", L10n.text("Набор: ", "Set: ") + (AccessPresetCatalog.preset(id)?.title ?? id))
             }
@@ -183,7 +185,7 @@ struct SettingsProposalCard: View {
                 Spacer(minLength: 0)
                 Button(L10n.text("Отклонить", "Reject")) { model.rejectSettingsProposal(review.id) }.buttonStyle(AppButtonStyle())
                 Button(L10n.text("Применить", "Apply")) { model.applySettingsProposal(review.id) }
-                    .buttonStyle(AppButtonStyle(kind: .primary)).disabled(review.projects.isEmpty)
+                    .buttonStyle(AppButtonStyle(kind: .primary)).disabled(review.changesNothing)
             }
         }
         .controlSize(.large).padding(16).background(AppPalette.attentionWash, in: RoundedRectangle(cornerRadius: 14))

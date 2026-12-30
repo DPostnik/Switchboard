@@ -50,13 +50,17 @@ import AgentContract
         guard state.semanticMemoryEnabled != next else { return }
         state.semanticMemoryEnabled = next
         persist()
-        if !enabled {
+        semanticMemorySettingsChanged()
+    }
+
+    /// After the global switch or a project's group changed in saved state.
+    func semanticMemorySettingsChanged() {
+        refreshSemanticMemoryStatus()
+        if state.isSemanticMemoryEnabled {
+            scheduleSemanticMemorySync(debounceSeconds: 5)
+        } else {
             semanticMemorySyncTask?.cancel()
             semanticMemorySyncTask = nil
-        }
-        refreshSemanticMemoryStatus()
-        if enabled {
-            scheduleSemanticMemorySync(debounceSeconds: 5)
         }
     }
 
@@ -66,9 +70,7 @@ import AgentContract
         guard state.projects[index].memoryScope != normalized else { return }
         state.projects[index].memoryScope = normalized
         persist()
-        if state.isSemanticMemoryEnabled {
-            scheduleSemanticMemorySync(debounceSeconds: 5)
-        }
+        semanticMemorySettingsChanged()
     }
 
     func refreshSemanticMemoryStatus() {
@@ -172,7 +174,7 @@ import AgentContract
             semanticMemoryStatus.message = error.localizedDescription
             return
         }
-        let scopesToIndex = exportSummary.exportedScopes.sorted()
+        let scopesToIndex = exportSummary.pendingScopes.sorted()
         guard !scopesToIndex.isEmpty else {
             refreshSemanticMemoryStatus()
             return
@@ -180,6 +182,7 @@ import AgentContract
         semanticMemoryStatus.state = .indexing
         semanticMemoryStatus.message = nil
         var deferred = false
+        var retry = false
         var lastError: String?
         for scope in scopesToIndex {
             guard !Task.isCancelled, state.isSemanticMemoryEnabled else { break }
@@ -187,9 +190,12 @@ import AgentContract
             switch outcome {
             case .deferredBusy:
                 deferred = true
+                retry = true
+            case .skippedAlreadyRunning:
+                retry = true
             case .failed(let msg):
                 lastError = msg
-            case .indexed, .skippedEmpty, .skippedNotInstalled, .skippedAlreadyRunning:
+            case .indexed, .skippedEmpty, .skippedNotInstalled:
                 break
             }
         }
@@ -204,5 +210,9 @@ import AgentContract
                                        "Indexing deferred: Mac is busy with another heavy task.")
         }
         semanticMemoryStatus = status
+        // A cancelled run was replaced by a newer one, which picks up the same pending scopes.
+        if retry, !Task.isCancelled {
+            scheduleSemanticMemorySync(debounceSeconds: 300)
+        }
     }
 }

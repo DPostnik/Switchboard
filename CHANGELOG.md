@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Semantic memory: Settings → Advanced lists every project with its memory group, agents can propose groups and the global switch in one settings request (applied only on your click), and chats are no longer skipped for good when indexing was deferred, failed, interrupted, or ran before the install.
+
 - Fix `AgentServers` and `ProcessSweeper` missing Next.js and other `process.title` / `setproctitle` child servers whose `KERN_PROCARGS2` `argv` buffer is zero-padded before `envp`, so agent-started dev servers appear automatically in the Direct Tailscale dev-server strip and open in 1 click without manual Bridge port confirmation; clarify the Bridge menu-bar location in the non-agent port confirmation banner.
 
 - Switchboard Web: add the Project settings page (opened from the project menu, with live settings search) to manage a project's default chat role, Mail and My Chrome add-ons, granted folders (add, write access, remove), access sets, and moved project folder path; widening rights and relocating folders require Direct Tailscale one-time confirmation while narrowing works on both transports and host folder paths stay off Supabase.
