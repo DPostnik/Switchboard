@@ -479,11 +479,24 @@ export interface RemoteInteraction {
 
 export interface RemoteQueuedMessage {
   id: string
+  /** The start of the message when `truncated`; the full text comes from `Engine.fetchQueueMessageText`. */
   text: string
   truncated?: boolean | null
   command?: string | null
   claimed?: boolean | null
   origin?: MessageOrigin | null
+}
+
+/** Full text of one queued message, loaded from the Mac on demand (`queue_detail`). */
+export interface RemoteQueuedMessageDetail {
+  id?: string | null
+  text?: string | null
+  /** The version of `text` that an edit names, so the Mac refuses it when the message changed since. */
+  baseHash?: string | null
+  /** The message is too long for a live packet; `text` is absent. */
+  truncated?: boolean | null
+  /** The message is no longer in the queue. */
+  notFound?: boolean | null
 }
 
 export interface RemoteTurnProgressStep {

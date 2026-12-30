@@ -137,6 +137,11 @@ export function applyDelta(delta: RemoteSnapshotDelta, previous: RemoteDevice | 
 
 See the [Supabase Realtime docs](https://supabase.com/docs/guides/realtime) for channel limits.`
 
+const longQueuedText = Array.from({ length: 14 }, (_, index) => `${index + 1}. Check step ${index + 1} of the queue scenario and write down what the Mac shows.`).join('\n')
+
+/** Full texts of the queued messages that the snapshot cuts, by queue ID. */
+export const previewQueueTexts: Record<string, string> = { 'queue-6': longQueuedText, 'queue-9': longQueuedText }
+
 const searchAnswer = `Found three chats about the deploy:
 
 - [Vercel deploy for the web client](switchboard-chat:web:44444444-4444-4444-8444-444444444444) — October 30, set up the project and the rewrites.
@@ -285,11 +290,13 @@ const chats: RemoteChat[] = [
     ],
     approvals: [],
     queue: [
-      { id: 'queue-1', text: 'После тестов обнови CHANGELOG и опиши поведение очереди при перезапуске.', claimed: true },
+      { id: 'queue-1', text: 'После тестов обнови CHANGELOG и опиши поведение очереди при перезапуске.' },
       { id: 'queue-2', text: 'Добавь тест: сообщение с телефона во время паузы очереди.', command: 'cmd-phone-1' },
       { id: 'queue-3', text: 'И проверь длинные сообщения: больше 1 000 000 байт должны отклоняться ещё в браузере, до отправки в облако.' },
+      { id: 'queue-6', text: longQueuedText.slice(0, 500), truncated: true },
+      { id: 'queue-7', text: 'В конце пришли короткий отчёт.' },
     ],
-    queueCount: 4, canQueue: true, canInterrupt: true, settings: settings(), web: true, webMessages: 2,
+    canQueue: true, canInterrupt: true, settings: settings(), web: true, webMessages: 2,
   },
   {
     id: 'web:88888888-8888-4888-8888-888888888888', project: switchboard, title: 'Archive search: Vercel deploy', running: false, chatSearch: true,
@@ -340,6 +347,21 @@ const chats: RemoteChat[] = [
       { id: 'queue-5', text: 'Then run the web tests.', command: 'cmd-phone-2' },
     ],
     queueCount: 2, canQueue: true, settings: settings(), web: true, webMessages: 2,
+  },
+  {
+    id: 'web:cccccccc-cccc-4ccc-8ccc-cccccccccccc', project: switchboard, title: 'Paused queue with a long message', running: false, state: { section: 'progress', reason: 'queued' },
+    messages: [
+      { id: 'z1', role: 'user', text: 'Review the queue panel.' },
+      { id: 'z2', role: 'assistant', text: 'The review was stopped before the end.' },
+    ],
+    approvals: [], queuePaused: true, queueWaitReasonCode: 'queuePaused', queueWaitingSince: ago(300),
+    queue: [
+      { id: 'queue-8', text: 'Finish the review.' },
+      { id: 'queue-9', text: longQueuedText.slice(0, 500), truncated: true },
+      { id: 'queue-10', text: 'Check the phone layout.', command: 'cmd-phone-3' },
+      { id: 'queue-11', text: 'Write a short summary.' },
+    ],
+    canQueue: true, settings: settings(), web: true, webMessages: 2,
   },
   {
     id: 'web:bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb', project: switchboard, title: 'Chat with a deleted worktree', running: false,

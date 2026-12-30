@@ -123,4 +123,15 @@ describe('live text', () => {
     expect(parseLivePacket({ device, chat: 'c', kind: 'work_detail', phone: 'not-uuid', req: 'r1', target: 'task', id: 't1', data: '{}' })).toBeNull()
     expect(parseLivePacket({ device, chat: 'c', kind: 'work_detail', phone, req: 'r1', target: 'unknown', id: 't1', data: '{}' })).toBeNull()
   })
+
+  it('parses queue_detail packets', () => {
+    const packet = { device, chat: 'c', kind: 'queue_detail', phone: '33333333-3333-4333-8333-333333333333', req: 'r1', id: 'q-1' }
+    const detail = { id: 'q-1', text: 'Full\ntext', baseHash: 'abc' }
+    expect(parseLivePacket({ ...packet, data: JSON.stringify(detail) })).toEqual({ ...packet, detail })
+    expect(parseLivePacket({ ...packet, data: '{"notFound":true}' })).toEqual({ ...packet, detail: { notFound: true } })
+    expect(parseLivePacket({ ...packet, req: '', data: '{}' })).toBeNull()
+    expect(parseLivePacket({ ...packet, phone: 'not-uuid', data: '{}' })).toBeNull()
+    expect(parseLivePacket({ ...packet, data: '{bad-json' })).toBeNull()
+    expect(parseLivePacket({ ...packet, data: JSON.stringify({ text: 'x'.repeat(48_000) }) })).toBeNull()
+  })
 })

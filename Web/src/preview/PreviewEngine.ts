@@ -1,13 +1,13 @@
 // Dev-only stand-in for the sync engine: commands change the sample data in memory and never leave the page.
 import type { EngineLike } from '../components/engineLike'
 import type { AttachmentUpload } from '../protocol/attachment'
-import { commands, isQueueControlText, validateCommand } from '../protocol/commands'
+import { commands, isQueueControlText, queueEditFullPrefix, queuePromoteAllPrefix, queuePromotePrefix, queueSendAllNowPrefix, queueSendNowPrefix, validateCommand } from '../protocol/commands'
 import { chatKey, receiptKey } from '../protocol/receipts'
-import type { RemoteBacklogCard, RemoteBackupConfig, RemoteBackupStatus, RemoteChat, RemoteCommand, RemoteDevice, RemoteOverviewCard, RemoteWorkDetail } from '../protocol/types'
+import type { RemoteBacklogCard, RemoteBackupConfig, RemoteBackupStatus, RemoteChat, RemoteCommand, RemoteDevice, RemoteOverviewCard, RemoteQueuedMessageDetail, RemoteWorkDetail } from '../protocol/types'
 import { mergeTranscript } from '../protocol/messages'
 import { isMessageCommand, retryCommand, trackOutgoing } from '../protocol/outgoing'
 import { idleVoice, settledOutgoing, type EngineState } from '../sync/engine'
-import { previewOwner, previewState } from './fixtures'
+import { previewOwner, previewQueueTexts, previewState } from './fixtures'
 
 /** Backlog actions that start work on the Mac; the others settle the card. */
 const startingActions = new Set(['deliver', 'retry', 'fixMerge', 'resume', 'retryPublish'])
@@ -205,6 +205,26 @@ export class PreviewEngine implements EngineLike {
     }
   }
 
+  private queueTexts = new Map(Object.entries(previewQueueTexts))
+
+  async fetchQueueMessageText(_device: string, chat: string, id: string): Promise<RemoteQueuedMessageDetail> {
+    if (!this.state.macs.size) throw new Error('mac_offline')
+    await new Promise((resolve) => setTimeout(resolve, 400))
+    const item = this.chat(chat)?.queue?.find((value) => value.id === id)
+    if (!item) return { id, notFound: true }
+    return { id, text: this.queueTexts.get(id) ?? item.text, baseHash: 'preview' }
+  }
+
+  /** Takes one queued message, or all of them, out of the queue and returns the text to send. */
+  private takeQueued(chatID: string, id: string | null): string {
+    const taken = (this.chat(chatID)?.queue ?? []).filter((item) => id === null || item.id === id)
+    this.updateChat(chatID, (chat) => {
+      const queue = (chat.queue ?? []).filter((item) => !taken.includes(item))
+      return { ...chat, queue: queue.length ? queue : null, queueCount: null, queuePaused: null, queueWaitReasonCode: null, queueWaitingSince: null }
+    })
+    return taken.map((item) => this.queueTexts.get(item.id) ?? item.text).join('\n\n')
+  }
+
   /** What the Mac would do with the command, simulated on the sample data. */
   private apply(command: RemoteCommand): void {
     const now = new Date().toISOString()
@@ -217,14 +237,30 @@ export class PreviewEngine implements EngineLike {
         setTimeout(() => this.updateChat(command.chat, (chat) => ({ ...chat, running: false, activity: null, messages: [...chat.messages, message('assistant', 'Sample answer from the preview. **Nothing was sent** to a Mac.')] })), 2500)
         break
       case 'queue':
+        if (command.text.startsWith(queueEditFullPrefix)) {
+          const [id = '', , ...lines] = command.text.slice(queueEditFullPrefix.length).split('\n')
+          const text = lines.join('\n')
+          this.queueTexts.set(id, text)
+          this.updateChat(command.chat, (chat) => ({
+            ...chat, queue: chat.queue?.map((item) => (item.id === id ? { ...item, text: text.slice(0, 500), truncated: text.length > 500 ? true : null } : item)),
+          }))
+          break
+        }
+        if (command.text.startsWith(queueSendNowPrefix) || command.text === queueSendAllNowPrefix) {
+          const id = command.text === queueSendAllNowPrefix ? null : command.text.slice(queueSendNowPrefix.length)
+          return this.apply({ ...command, kind: 'send', text: this.takeQueued(command.chat, id) })
+        }
         if (isQueueControlText(command.text)) break
         // The Mac sends a queued message at once when the chat is idle.
         if (!this.chat(command.chat)?.running) return this.apply({ ...command, kind: 'send' })
         this.updateChat(command.chat, (chat) => ({ ...chat, queue: [...(chat.queue ?? []), { id: 'q-' + command.id, text: command.text, command: command.id }], queueCount: (chat.queueCount ?? chat.queue?.length ?? 0) + 1 }))
         break
-      case 'interrupt':
-        this.updateChat(command.chat, (chat) => ({ ...chat, runningSince: now, messages: [...chat.messages, message('user', command.text)] }))
+      case 'interrupt': {
+        const text = command.text === queuePromoteAllPrefix ? this.takeQueued(command.chat, null)
+          : command.text.startsWith(queuePromotePrefix) ? this.takeQueued(command.chat, command.text.slice(queuePromotePrefix.length)) : command.text
+        this.updateChat(command.chat, (chat) => ({ ...chat, runningSince: now, messages: [...chat.messages, message('user', text)] }))
         break
+      }
       case 'stop':
         this.updateChat(command.chat, (chat) => ({ ...chat, running: false, activity: null }))
         break

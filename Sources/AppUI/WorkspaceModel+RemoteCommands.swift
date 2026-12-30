@@ -721,7 +721,7 @@ import AgentContract
         }
         // Before the connection check: the refusal and the kept text must reach the client also while the agent is offline.
         if ["send", "queue", "interrupt"].contains(command.kind),
-           ![RemoteCommand.queueRemovePrefix, RemoteCommand.queueEditPrefix, RemoteCommand.queuePromotePrefix].contains(where: { command.text.hasPrefix($0) }),
+           !RemoteCommand.isQueuedMessageActionText(command.text),
            state.chats.contains(where: { $0.id == command.chat && $0.projectID.uuidString == command.project && $0.takesMessages }),
            isWorktreeMissing(forChat: command.chat) {
             markChatWorktreeMissing(command.chat, attempted: command.text)
@@ -819,12 +819,31 @@ import AgentContract
                 guard let split = payload.firstIndex(of: "\n") else { throw RemoteFailure.invalidCommand }
                 let targetID = String(payload[..<split])
                 let updatedText = String(payload[payload.index(after: split)...])
-                guard !targetID.isEmpty, !updatedText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-                      queuedMessages.contains(where: { $0.id == targetID && $0.threadID == chat.id }),
-                      !queuedMessageIsClaimed(targetID) else { throw RemoteFailure.invalidCommand }
-                let change = editQueuedMessage(targetID, text: updatedText, threadID: chat.id)
-                guard change == .applied || change == .unchanged else { throw RemoteFailure.invalidCommand }
-                try await store.save(state)
+                // The client saw only the first `textLimit` characters of a longer message: this edit would lose the rest.
+                guard let existing = queuedMessages.first(where: { $0.id == targetID && $0.threadID == chat.id }),
+                      existing.text.count <= RemoteQueuedMessage.textLimit else { throw RemoteFailure.invalidCommand }
+                return try await applyRemoteQueueEdit(existing, text: updatedText)
+            }
+            if command.text.hasPrefix(RemoteCommand.queueEditFullPrefix) {
+                let parts = command.text.dropFirst(RemoteCommand.queueEditFullPrefix.count)
+                    .split(separator: "\n", maxSplits: 2, omittingEmptySubsequences: false).map(String.init)
+                guard (command.photos ?? []).isEmpty, parts.count == 3,
+                      let existing = queuedMessages.first(where: { $0.id == parts[0] && $0.threadID == chat.id }),
+                      RemoteQueuedMessage.textHash(existing.text) == parts[1] else { throw RemoteFailure.invalidCommand }
+                return try await applyRemoteQueueEdit(existing, text: parts[2])
+            }
+            if command.text.hasPrefix(RemoteCommand.queueSendNowPrefix) {
+                let targetID = String(command.text.dropFirst(RemoteCommand.queueSendNowPrefix.count))
+                guard (command.photos ?? []).isEmpty, canSendRemoteQueueNow(chat.id),
+                      queuedMessages.contains(where: { $0.id == targetID && $0.threadID == chat.id }) else { throw RemoteFailure.invalidCommand }
+                await sendQueuedMessageNow(targetID)
+                AppLog.delivery.notice("Remote client sent a queued message now in chat \(chat.id, privacy: .public)")
+                return "submitted"
+            }
+            if command.text == RemoteCommand.queueSendAllNowPrefix {
+                guard (command.photos ?? []).isEmpty, canSendRemoteQueueNow(chat.id) else { throw RemoteFailure.invalidCommand }
+                await sendAllQueuedMessagesNow(threadID: chat.id)
+                AppLog.delivery.notice("Remote client sent the whole queue now in chat \(chat.id, privacy: .public)")
                 return "submitted"
             }
             if command.text.hasPrefix(RemoteCommand.queueRemovePrefix), (command.photos ?? []).isEmpty {
@@ -860,6 +879,7 @@ import AgentContract
             let id: String
             let previousQueue = state.queuedMessages
             let promotedExisting: Bool
+            var merged: [QueuedMessage] = []
             if command.text.hasPrefix(RemoteCommand.queuePromotePrefix), (command.photos ?? []).isEmpty {
                 let targetID = String(command.text.dropFirst(RemoteCommand.queuePromotePrefix.count))
                 guard let existing = queuedMessages.first(where: { $0.id == targetID && $0.threadID == chat.id }),
@@ -867,6 +887,19 @@ import AgentContract
                 id = existing.id
                 promotedExisting = true
                 state.queuedMessages = [existing] + queuedMessages.filter { $0.id != existing.id }
+            } else if command.text == RemoteCommand.queuePromoteAllPrefix {
+                merged = queue(for: chat.id)
+                let claimed = claimedQueueIDs
+                guard (command.photos ?? []).isEmpty, let first = merged.first, let last = merged.last,
+                      merged.allSatisfy({ !claimed.contains($0.id) }) else { throw RemoteFailure.invalidCommand }
+                // Combined as in `sendAllQueuedMessagesNow`.
+                id = "local-user:" + UUID().uuidString
+                promotedExisting = false
+                if let edit = queueEdit, merged.contains(where: { $0.id == edit.id }) { queueEdit = nil }
+                state.queuedMessages = [QueuedMessage(id: id, threadID: chat.id, projectID: first.projectID,
+                                                      text: merged.map(\.text).joined(separator: "\n\n"), model: last.model, effort: last.effort,
+                                                      origin: merged.allSatisfy { $0.origin == first.origin } ? first.origin : nil)]
+                    + queuedMessages.filter { $0.threadID != chat.id }
             } else {
                 id = Self.phoneQueuePrefix + command.id.lowercased()
                 promotedExisting = false
@@ -880,9 +913,11 @@ import AgentContract
             runs[chat.id, default: ChatRunState()].priorityMessageID = id
             pauseQueue(chat.id, owner: .user)
             do {
-                if promotedExisting { try await store.save(state) } else { try await saveRemoteQueued(id) }
+                if promotedExisting || !merged.isEmpty { try await store.save(state) } else { try await saveRemoteQueued(id) }
             } catch {
                 if promotedExisting { state.queuedMessages = previousQueue }
+                // Only while the combined message still waits: one the drain already took must not go out again in parts.
+                if !merged.isEmpty { state.queuedMessages = queuedMessages.flatMap { $0.id == id ? merged : [$0] } }
                 if runs[chat.id]?.priorityMessageID == id {
                     runs[chat.id, default: ChatRunState()].priorityMessageID = nil
                     if wasPaused { pauseQueue(chat.id, owner: .user) } else { releaseQueue(chat.id) }
@@ -949,6 +984,21 @@ import AgentContract
             return "submitted"
         default: throw RemoteFailure.invalidCommand
         }
+    }
+    private func applyRemoteQueueEdit(_ message: QueuedMessage, text: String) async throws -> String {
+        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              !queuedMessageIsClaimed(message.id) else { throw RemoteFailure.invalidCommand }
+        let change = editQueuedMessage(message.id, text: text, threadID: message.threadID)
+        guard change == .applied || change == .unchanged else { throw RemoteFailure.invalidCommand }
+        try await store.save(state)
+        return "submitted"
+    }
+    /// An idle chat with a waiting, unclaimed queue. The caller has checked that the agent is connected and signed in.
+    private func canSendRemoteQueueNow(_ chat: String) -> Bool {
+        let messages = queue(for: chat), claimed = claimedQueueIDs, run = runs[chat] ?? ChatRunState()
+        return !messages.isEmpty && !run.running && !run.sending && run.priorityMessageID == nil
+            && messages.allSatisfy { !claimed.contains($0.id) }
+            && !codingWorkerHoldsChat(chat) && !isWorktreeMissing(forChat: chat)
     }
     /// Writes the state with a phone message just put in the desktop queue, before the command is acknowledged. When the
     /// write fails and the message still waits, it is taken out again and the command is rejected: nothing was queued or

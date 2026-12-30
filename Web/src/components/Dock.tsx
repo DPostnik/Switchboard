@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from 'react'
+import { useRef, useState, type ReactNode } from 'react'
 import { language, t, tx } from '../i18n'
 import { s, type StringKey } from '../i18n/strings'
 import { allowChatDecision, allowTurnDecision, commands, isValidAnswers, projectSettingsDecision, queueClearChatPrefix, queueRetryChatPrefix, validateAnswers } from '../protocol/commands'
@@ -6,7 +6,7 @@ import { uiActions, UIElementID } from '../telemetry/uiActions'
 import { chatKey } from '../protocol/receipts'
 import { deliveryPhase, waitsInQueue } from '../protocol/outgoing'
 import { displayPastedTexts } from '../protocol/pastedText'
-import type { QueueWaitReasonCode, RemoteApproval, RemoteChat, RemoteDevice, RemoteHandoffPlan, RemoteInteraction, RemoteQuestion } from '../protocol/types'
+import type { QueueWaitReasonCode, RemoteApproval, RemoteChat, RemoteDevice, RemoteHandoffPlan, RemoteInteraction, RemoteQuestion, RemoteQueuedMessageDetail } from '../protocol/types'
 import { describeError } from '../sync/errors'
 import type { EngineState } from '../sync/engine'
 import type { EngineLike } from './engineLike'
@@ -322,25 +322,36 @@ const queueWaitText: Record<QueueWaitReasonCode, StringKey> = {
 }
 const retryableWaits = new Set<string>(['queuePaused', 'agentOffline', 'authRequired', 'queueWaiting'] satisfies QueueWaitReasonCode[])
 
+/** The user can release the paused queue of an idle chat ("Resume"). */
+function canResumeQueue(chat: RemoteChat): boolean {
+  return chat.queuePaused === true && !chat.running && !chat.readOnly && chat.canQueue === true
+}
+
+/** Last command and busy state of a `control` command about the chat's queue. */
+function queueControl(engine: EngineLike, state: EngineState, device: RemoteDevice, chat: RemoteChat, prefix: string) {
+  const key = chatKey(device.id, prefix + chat.id)
+  const sent = latestOwnCommand(state, device.id, prefix + chat.id)
+  return { key, sent, busy: engine.isBlocked(key) || sent?.status === 'pending' || sent?.status === 'claimed' }
+}
+
 /** Why the queue does not move, with the ways out: Retry where it can help, and Clear queue. */
 function QueueWait({ engine, state, device, chat, reason }: { engine: EngineLike; state: EngineState; device: RemoteDevice; chat: RemoteChat; reason: string }) {
+  // "Resume" in the header sends the same command, so only its result shows here.
+  const resumes = reason === 'queuePaused' && canResumeQueue(chat)
   const controls = [
-    ...(retryableWaits.has(reason) ? [{ prefix: queueRetryChatPrefix, label: s('retryQueue'), make: commands.retryQueue }] : []),
+    ...(retryableWaits.has(reason) ? [{ prefix: queueRetryChatPrefix, label: s(resumes ? 'resumeQueue' : 'retryQueue'), make: commands.retryQueue }] : []),
     ...(chat.queue?.some((item) => !item.claimed) ? [{ prefix: queueClearChatPrefix, label: s('clearQueue'), make: commands.clearQueue }] : []),
-  ].map((control) => {
-    const key = chatKey(device.id, control.prefix + chat.id)
-    const sent = latestOwnCommand(state, device.id, control.prefix + chat.id)
-    return { ...control, key, sent, busy: engine.isBlocked(key) || sent?.status === 'pending' || sent?.status === 'claimed' }
-  })
+  ].map((control) => ({ ...control, ...queueControl(engine, state, device, chat, control.prefix) }))
+  const buttons = controls.filter(({ prefix }) => !(resumes && prefix === queueRetryChatPrefix))
   const busy = controls.some((control) => control.busy)
   // The queue itself shows the result of a delivered command.
   const reported = controls.filter(({ sent }) => sent && sent.status !== 'submitted')
   return (
     <div className="queue-wait">
-      <p className="queue-wait-hint">{s(Object.hasOwn(queueWaitText, reason) ? queueWaitText[reason as QueueWaitReasonCode] : 'queueWaitUnknown')}</p>
-      {!chat.readOnly && controls.length > 0 && (
+      <p className="queue-wait-hint">{s(resumes ? 'queueWaitResume' : Object.hasOwn(queueWaitText, reason) ? queueWaitText[reason as QueueWaitReasonCode] : 'queueWaitUnknown')}</p>
+      {!chat.readOnly && buttons.length > 0 && (
         <div className="queue-wait-actions">
-          {controls.map(({ prefix, label, make }) => (
+          {buttons.map(({ prefix, label, make }) => (
             <button key={prefix} type="button" className="button" disabled={busy}
               onClick={() => void engine.perform((owner) => make({ owner, device: device.id, project: chat.project }, chat.id))}>{label}</button>
           ))}
@@ -356,8 +367,13 @@ function QueueWait({ engine, state, device, chat, reason }: { engine: EngineLike
 
 /** The chat's desktop queue, with messages from the browser or phone still on their way. */
 function QueueList({ engine, state, device, chat }: { engine: EngineLike; state: EngineState; device: RemoteDevice; chat: RemoteChat }) {
-  const [editingID, setEditingID] = useState<string | null>(null)
+  /** The open editor: the full text it started from and, for a truncated row, the version the Mac must still have. */
+  const [editing, setEditing] = useState<{ id: string; original: string; baseHash: string | null } | null>(null)
   const [draft, setDraft] = useState('')
+  const [loadingID, setLoadingID] = useState<string | null>(null)
+  const [editError, setEditError] = useState<{ id: string; text: StringKey } | null>(null)
+  /** Counts Edit clicks, so a late reply never opens an editor the user has left. */
+  const editRequest = useRef(0)
   const queued = chat.queue ?? []
   const sending = [
     ...unlistedQueueCommands(state, device.id, chat).map((command) => ({ command, note: commandStatusText(command) })),
@@ -371,63 +387,118 @@ function QueueList({ engine, state, device, chat }: { engine: EngineLike; state:
   const blocked = engine.isBlocked(key)
   const canPromote = chat.canInterrupt === true && Boolean(chat.turn) && !chat.readOnly
   const base = { owner: engine.owner, device: device.id, project: chat.project }
-  const shown = 3
   const rows = [
-    ...queued.slice(0, Math.max(1, shown - sending.length)).map((item) => ({
-      id: item.id, queuedID: item.id, text: item.text, note: item.claimed ? s('queuedSending') : null, remote: Boolean(item.command), claimed: Boolean(item.claimed), origin: item.origin,
+    ...queued.map((item) => ({
+      id: item.id, queuedID: item.id, text: item.text, truncated: item.truncated === true, note: item.claimed ? s('queuedSending') : null, remote: Boolean(item.command), claimed: Boolean(item.claimed), origin: item.origin,
     })),
-    ...sending.map(({ command, note }) => ({ id: 'command:' + command.id, queuedID: null as string | null, text: displayPastedTexts(command.text), note, remote: true, claimed: true, origin: null })),
+    ...sending.map(({ command, note }) => ({ id: 'command:' + command.id, queuedID: null as string | null, text: displayPastedTexts(command.text), truncated: false, note, remote: true, claimed: true, origin: null })),
   ]
   // The recovery card in place of the composer explains a missing worktree.
   const waitReason = isWorktreeMissing(chat) ? null : chat.queueWaitReasonCode || (chat.queuePaused ? 'queuePaused' : null)
   const title = chat.queuePaused ? s('queuePaused') : t(`В очереди · ${total}`, `Queued · ${total}`)
 
-  const saveEdit = (queuedID: string, original: string) => {
-    const next = draft
-    if (next.trim() === '' || next === original) {
-      setEditingID(null)
-      return
-    }
-    setEditingID(null)
-    void engine.perform(() => commands.editQueued(base, chat.id, queuedID, next))
+  const anyClaimed = queued.some((item) => item.claimed)
+  const canSendNow = !chat.running && chat.canQueue === true && !chat.readOnly && !anyClaimed
+  const canSendAll = queued.length > 1 && !chat.readOnly && !anyClaimed
+  const resume = queueControl(engine, state, device, chat, queueRetryChatPrefix)
+
+  const openEdit = (id: string, original: string, baseHash: string | null) => {
+    setEditing({ id, original, baseHash })
+    setDraft(original)
   }
+  const startEdit = async (row: { queuedID: string; text: string; truncated: boolean }) => {
+    const request = ++editRequest.current
+    const id = row.queuedID
+    setEditError(null)
+    setLoadingID(null)
+    if (!row.truncated) return openEdit(id, row.text, null)
+    setEditing(null)
+    setLoadingID(id)
+    let detail: RemoteQueuedMessageDetail | null = null
+    try {
+      detail = await engine.fetchQueueMessageText?.(device.id, chat.id, id) ?? null
+    } catch {
+      // Reported below, as an answer without the text is.
+    }
+    if (request !== editRequest.current) return
+    setLoadingID(null)
+    if (detail && !detail.truncated && !detail.notFound && typeof detail.text === 'string' && detail.baseHash) openEdit(id, detail.text, detail.baseHash)
+    else setEditError({ id, text: detail?.notFound ? 'queueTextGone' : detail?.truncated ? 'queueTextTooLong' : 'queueTextFailed' })
+  }
+  const saveEdit = (row: { truncated: boolean }) => {
+    if (!editing) return
+    if (draft.trim() !== '' && draft !== editing.original) {
+      // The message grew on the Mac while its short text was open here: saving would lose the rest.
+      if (row.truncated && !editing.baseHash) return setEditError({ id: editing.id, text: 'queueTextChanged' })
+      void engine.perform(() => commands.editQueued(base, chat.id, editing.id, draft, editing.baseHash))
+    }
+    setEditing(null)
+    setEditError(null)
+  }
+  const cancelEdit = () => {
+    setEditing(null)
+    setEditError(null)
+  }
+
+  const isOpen = (row: { queuedID: string | null; claimed: boolean }) => editing !== null && editing.id === row.queuedID && !row.claimed
 
   return (
     <section className="queue" aria-label={title}>
-      <div className="queue-head">{title}</div>
+      <div className="queue-head">
+        <span className="queue-title">{title}</span>
+        {canResumeQueue(chat) && (
+          <button type="button" className="queue-action" disabled={resume.busy} onClick={() => void engine.perform(() => commands.retryQueue(base, chat.id))}>
+            <Icon name="play" size={13} />
+            {s('resumeQueue')}
+          </button>
+        )}
+        {canSendAll && canPromote && (
+          <button type="button" className="queue-action" disabled={blocked} onClick={() => void engine.perform(() => commands.interruptAllQueued(base, chat.id, chat.turn!))}>
+            <Icon name="interrupt" size={13} />
+            {s('interruptAndSendAll')}
+          </button>
+        )}
+        {canSendAll && !canPromote && canSendNow && (
+          <button type="button" className="queue-action" disabled={blocked} onClick={() => void engine.perform(() => commands.sendAllQueuedNow(base, chat.id))}>
+            <Icon name="arrowUp" size={13} />
+            {s('sendAllQueuedNow')}
+          </button>
+        )}
+      </div>
       {waitReason && <QueueWait engine={engine} state={state} device={device} chat={chat} reason={waitReason} />}
-      <ul className="queue-list">
+      <ul className={'queue-list' + (rows.some((row) => isOpen(row)) ? ' editing' : '')}>
         {rows.map((row) => {
-          const isEditing = editingID !== null && editingID === row.queuedID && !row.claimed
+          const isEditing = isOpen(row)
+          const loading = loadingID !== null && loadingID === row.queuedID
           return (
             <li key={row.id} className={'queue-row' + (isEditing ? ' editing' : '')}>
               {isEditing && row.queuedID ? (
                 <div className="queue-edit-form">
                   <textarea
                     className="field-input queue-edit-input"
-                    rows={2}
+                    rows={editing?.baseHash ? 7 : 2}
                     enterKeyHint="enter"
                     value={draft}
                     onChange={(event) => setDraft(event.target.value)}
                     onKeyDown={(event) => {
                       if (event.key === 'Escape') {
                         event.preventDefault()
-                        setEditingID(null)
+                        cancelEdit()
                       } else if (shouldSubmitOnEnter(event)) {
                         event.preventDefault()
-                        saveEdit(row.queuedID!, row.text)
+                        saveEdit(row)
                       }
                     }}
                     disabled={blocked}
                     aria-label={s('edit')}
                   />
                   <div className="queue-edit-actions">
-                    <button type="button" className="button text" onClick={() => setEditingID(null)}>{s('cancel')}</button>
+                    <button type="button" className="button text" onClick={cancelEdit}>{s('cancel')}</button>
                     <button
                       type="button"
                       className="button primary"
-                      disabled={blocked || draft.trim() === '' || draft === row.text}
-                      onClick={() => saveEdit(row.queuedID!, row.text)}
+                      disabled={blocked || draft.trim() === '' || draft === editing?.original}
+                      onClick={() => saveEdit(row)}
                     >
                       {s('save')}
                     </button>
@@ -461,18 +532,28 @@ function QueueList({ engine, state, device, chat }: { engine: EngineLike; state:
                           <span className="chip-label-desktop">{s('interruptAndSend')}</span>
                         </button>
                       )}
+                      {!canPromote && canSendNow && (
+                        <button
+                          type="button"
+                          className="queue-action"
+                          disabled={blocked}
+                          aria-label={s('sendQueuedNow')}
+                          title={s('sendQueuedNow')}
+                          onClick={() => void engine.perform(() => commands.sendQueuedNow(base, chat.id, row.queuedID!))}
+                        >
+                          <Icon name="arrowUp" size={13} />
+                          <span className="chip-label-desktop">{s('sendQueuedNow')}</span>
+                        </button>
+                      )}
                       <button
                         type="button"
                         className="icon-button small"
-                        disabled={blocked}
-                        aria-label={s('edit')}
-                        title={s('edit')}
-                        onClick={() => {
-                          setEditingID(row.queuedID)
-                          setDraft(row.text)
-                        }}
+                        disabled={blocked || loading}
+                        aria-label={s(loading ? 'queueTextLoading' : 'edit')}
+                        title={s(loading ? 'queueTextLoading' : 'edit')}
+                        onClick={() => void startEdit({ queuedID: row.queuedID!, text: row.text, truncated: row.truncated })}
                       >
-                        <Icon name="pencil" size={13} />
+                        {loading ? <span className="spinner small" aria-hidden="true" /> : <Icon name="pencil" size={13} />}
                       </button>
                       <button
                         type="button"
@@ -488,6 +569,8 @@ function QueueList({ engine, state, device, chat }: { engine: EngineLike; state:
                   ) : null}
                 </>
               )}
+              {loading && !row.claimed && <div className="status-line" role="status">{s('queueTextLoading')}</div>}
+              {editError !== null && editError.id === row.queuedID && <div className="status-line bad" role="alert">{s(editError.text)}</div>}
             </li>
           )
         })}

@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Fix Switchboard Web cutting queued messages longer than 500 characters when you edit them: the editor now loads the full text from the Mac, which refuses edits made from a cut or outdated text. The Web queue also lists every message and adds Resume, Send now, Send all now, and Interrupt and send all.
+
 - Add nightly local and encrypted S3/Cloudflare R2 SQLite backups for all four Switchboard databases (`metadata.sqlite`, `chat-index.sqlite`, `capability-ledger.sqlite`, `autonomy-ledger.sqlite`) with 5 daily + 2 weekly retention, AES-256-GCM host-Keychain encryption, SigV4 upload/rotation, `--backup-*` CLI commands, and Web Settings status/controls.
 
 - Fix the Web image viewer opening the wrong picture in chats with more than 16 images: a click now opens the clicked image, and the gallery steps through all of them.

@@ -1236,9 +1236,13 @@ button:disabled { cursor: default; }
 
 /* QueuePanel */
 .queue { display: flex; flex-direction: column; gap: 6px; }
-.queue-head { font-size: var(--fs-caption); color: var(--muted); padding: 0 2px; }
+.queue-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: var(--fs-caption); color: var(--muted); padding: 0 2px; }
+.queue-title { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
 .queue-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; max-height: 180px; overflow-y: auto; }
-.queue-row { display: flex; align-items: center; gap: 10px; padding: 9px 12px; border-radius: 12px; background: var(--subtle); border: 1px solid var(--border); animation: slide-up-in 0.16s cubic-bezier(0.2, 0.8, 0.2, 1); }
+.queue-list.editing { max-height: 280px; }
+.queue-row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 9px 12px; border-radius: 12px; background: var(--subtle); border: 1px solid var(--border); animation: slide-up-in 0.16s cubic-bezier(0.2, 0.8, 0.2, 1); }
+/* Below the message or its editor, on its own line. */
+.queue-row > .status-line { flex-basis: 100%; min-width: 0; }
 .queue-origin { color: var(--muted-icon); display: inline-flex; }
 .queue-text { flex: 1; min-width: 0; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow-wrap: anywhere; white-space: pre-wrap; }
 .queue-note { flex: none; font-size: var(--fs-caption); color: var(--muted); }
@@ -1596,7 +1600,7 @@ button:disabled { cursor: default; }
   .action-card { padding: 12px 13px; }
   .action-buttons { flex-direction: column-reverse; }
   .action-buttons .button { width: 100%; min-height: 38px; }
-  .queue-wait-actions .button, .worktree-missing .action-buttons .button { min-height: 44px; }
+  .queue-head .queue-action, .queue-wait-actions .button, .worktree-missing .action-buttons .button { min-height: 44px; }
   .handoff-controls .chip,
   .handoff-plan-review-controls .chip { max-width: 100%; }
   .handoff-plan-step-toggle { min-height: 36px; }

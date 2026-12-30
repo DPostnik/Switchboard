@@ -924,11 +924,15 @@ import UniformTypeIdentifiers
         endedReplies[thread, default: []] += reply.packets(finished: true)
         AppLog.remote.info("Live message ended: chat \(thread, privacy: .public)")
     }
-    /// A phone shows another chat, missed a packet, or asks for one sub-agent/task's details on demand.
+    /// A phone shows another chat, missed a packet, or asks for a sub-agent's, task's or queued message's details on demand.
     private func receiveLive(_ packet: [String: String]) {
         guard enabled, !sleeping else { return }
         if packet["kind"] == "work_detail" {
             receiveWorkDetailRequest(packet)
+            return
+        }
+        if packet["kind"] == "queue_detail" {
+            receiveQueueDetailRequest(packet)
             return
         }
         guard packet["kind"] == "watch", let phone = packet["phone"], UUID(uuidString: phone) != nil else { return }
@@ -990,6 +994,28 @@ import UniformTypeIdentifiers
             ]
             try? await realtime.sendLive(reply)
         }
+    }
+    /// Sends one queued message's full text to the web client that wants to edit it; the snapshot has only its start.
+    private func receiveQueueDetailRequest(_ packet: [String: String]) {
+        guard let realtime, realtime.canSendPackets,
+              packet["device"]?.lowercased() == device.lowercased(),
+              let phone = packet["phone"], UUID(uuidString: phone) != nil,
+              let chat = packet["chat"],
+              let req = packet["req"], !req.isEmpty, req.count <= 64,
+              let id = packet["id"], !id.isEmpty, id.count <= 200,
+              let model, let record = model.chat(chat), record.takesMessages,
+              projects.contains(record.projectID.uuidString) else { return }
+        let detail = RemoteQueuedMessageDetail(id: id, text: model.queue(for: chat).first { $0.id == id }?.text)
+        let reply: [String: String] = [
+            "kind": "queue_detail",
+            "device": device,
+            "chat": chat,
+            "phone": phone,
+            "req": req,
+            "id": id,
+            "data": detail.encodedJSON(),
+        ]
+        Task { try? await realtime.sendLive(reply) }
     }
     private func restartLive(_ chat: String) {
         // The packets also answer the phone's request, so it knows that the channel works.

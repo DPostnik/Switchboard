@@ -97,7 +97,13 @@ export const allowTurnDecision = 'allow-turn'
 export const allowChatDecision = 'allow-chat'
 export const queuePromotePrefix = 'queue-promote:'
 export const queueEditPrefix = 'queue-edit:'
+/** `queue-edit-v2:<id>\n<baseHash>\n<text>`: an edit of the full text, refused when the message changed since. */
+export const queueEditFullPrefix = 'queue-edit-v2:'
 export const queueRemovePrefix = 'queue-remove:'
+export const queueSendNowPrefix = 'queue-send-now:'
+/** Whole texts of the commands about all queued messages of a chat. */
+export const queuePromoteAllPrefix = 'queue-promote-all'
+export const queueSendAllNowPrefix = 'queue-send-all-now'
 export const chatKeepActivePrefix = 'chat-keep-active:'
 export const chatPinPrefix = 'chat-pin:'
 export const chatSkipVerifyBuildPrefix = 'chat-skip-verify-build:'
@@ -244,7 +250,8 @@ export function handoffCommandProposalID(command: Pick<RemoteCommand, 'kind' | '
 }
 
 export function isQueueControlText(text: string): boolean {
-  return text.startsWith(queuePromotePrefix) || text.startsWith(queueEditPrefix) || text.startsWith(queueRemovePrefix)
+  return [queuePromotePrefix, queueEditPrefix, queueEditFullPrefix, queueRemovePrefix, queueSendNowPrefix].some((prefix) => text.startsWith(prefix))
+    || text === queuePromoteAllPrefix || text === queueSendAllNowPrefix
     || isChatStateControlText(text) || isChatReadControlText(text) || isAttentionControlText(text) || isProgressRefreshControlText(text)
     || isCrossReviewDismissControlText(text) || isHandoffControlText(text)
 }
@@ -282,9 +289,21 @@ export const commands = {
   interruptQueued(base: Base, chat: string, turn: string, queuedID: string): RemoteCommand {
     return make(base, chat, 'interrupt', { text: queuePromotePrefix + queuedID, turn })
   },
-  /** Edits an existing unclaimed queued message on the Mac. */
-  editQueued(base: Base, chat: string, queuedID: string, text: string): RemoteCommand {
-    return make(base, chat, 'queue', { text: queueEditPrefix + queuedID + '\n' + text })
+  /** Combines all queued messages into one, interrupts `turn`, and sends it next. */
+  interruptAllQueued(base: Base, chat: string, turn: string): RemoteCommand {
+    return make(base, chat, 'interrupt', { text: queuePromoteAllPrefix, turn })
+  },
+  /** Sends an existing queued message now; the chat must be idle. */
+  sendQueuedNow(base: Base, chat: string, queuedID: string): RemoteCommand {
+    return make(base, chat, 'queue', { text: queueSendNowPrefix + queuedID })
+  },
+  /** Combines all queued messages into one and sends it now; the chat must be idle. */
+  sendAllQueuedNow(base: Base, chat: string): RemoteCommand {
+    return make(base, chat, 'queue', { text: queueSendAllNowPrefix })
+  },
+  /** Edits an existing unclaimed queued message on the Mac. A `truncated` message needs the `baseHash` that came with its full text. */
+  editQueued(base: Base, chat: string, queuedID: string, text: string, baseHash?: string | null): RemoteCommand {
+    return make(base, chat, 'queue', { text: baseHash ? queueEditFullPrefix + queuedID + '\n' + baseHash + '\n' + text : queueEditPrefix + queuedID + '\n' + text })
   },
   /** Removes an existing unclaimed queued message on the Mac. */
   removeQueued(base: Base, chat: string, queuedID: string): RemoteCommand {

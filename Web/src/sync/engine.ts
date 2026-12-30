@@ -30,7 +30,7 @@ import {
 } from '../protocol/outgoing'
 import { channelName, parseInvalidation, presenceRole, presentMacs, type MacRestart } from '../protocol/realtime'
 import { changedChats, mergeFetched, pruneReadCompletions, replaceDevice } from '../protocol/snapshot'
-import type { RemoteChat, RemoteCommand, RemoteDevice, RemoteWorkDetail, WebMessage } from '../protocol/types'
+import type { RemoteChat, RemoteCommand, RemoteDevice, RemoteQueuedMessageDetail, RemoteWorkDetail, WebMessage } from '../protocol/types'
 import { dismissChatTurnNotifications } from '../pwa'
 import { DictationCapture, DictationCaptureError } from './dictationCapture'
 import { describeError } from './errors'
@@ -170,6 +170,12 @@ const activeChatWindowMs = 120_000
 const probeBackoffMs = [30_000, 60_000, 120_000] as const
 const maxSelectiveFetchIDs = 200
 const maxPrefetchQueue = 8
+
+interface DetailWaiter<Detail> {
+  resolve: (detail: Detail) => void
+  reject: (error: Error) => void
+  timer: ReturnType<typeof setTimeout>
+}
 /** Time for a reordered packet to arrive before the text is requested again. */
 const liveGapMs = 400
 /** The Mac answers a request at once; after `liveAttempts` without an answer the text comes from the database again. */
@@ -335,7 +341,8 @@ export class Engine {
   private liveRetryTimer: ReturnType<typeof setTimeout> | null = null
   private liveTimer: ReturnType<typeof setTimeout> | null = null
   private liveGapTimer: ReturnType<typeof setTimeout> | null = null
-  private workDetailWaiters = new Map<string, { resolve: (detail: RemoteWorkDetail) => void; reject: (error: Error) => void; timer: ReturnType<typeof setTimeout> }>()
+  private workDetailWaiters = new Map<string, DetailWaiter<RemoteWorkDetail>>()
+  private queueDetailWaiters = new Map<string, DetailWaiter<RemoteQueuedMessageDetail>>()
   private hiddenTimer: ReturnType<typeof setTimeout> | null = null
   private stopped = true
   private cleanup: (() => void)[] = []
@@ -533,7 +540,7 @@ export class Engine {
     if (this.hiddenTimer) clearTimeout(this.hiddenTimer)
     this.clearLiveTimers()
     this.clearLiveRetry()
-    this.rejectWorkDetailWaiters('stopped')
+    this.rejectDetailWaiters('stopped')
     this.clearProbeTimer()
     this.resolveReplicationReady?.()
     this.resolveReplicationReady = null
@@ -1218,54 +1225,67 @@ export class Engine {
     this.liveGapTimer = null
   }
 
-  private rejectWorkDetailWaiters(reason: string): void {
-    for (const waiter of this.workDetailWaiters.values()) {
-      clearTimeout(waiter.timer)
-      waiter.reject(new Error(reason))
+  private rejectDetailWaiters(reason: string): void {
+    for (const waiters of [this.workDetailWaiters, this.queueDetailWaiters]) {
+      for (const waiter of waiters.values()) {
+        clearTimeout(waiter.timer)
+        waiter.reject(new Error(reason))
+      }
+      waiters.clear()
     }
-    this.workDetailWaiters.clear()
   }
 
   /** Requests on-demand transcript or output for one sub-agent or background task over the live channel. */
   fetchWorkDetail(device: string, chat: string, target: 'subagent' | 'task', id: string): Promise<RemoteWorkDetail> {
+    return this.requestDetail(this.workDetailWaiters, device, { kind: 'work_detail', chat, target, id })
+  }
+
+  /** Requests the full text of one queued message over the live channel; the snapshot carries only its start. */
+  fetchQueueMessageText(device: string, chat: string, id: string): Promise<RemoteQueuedMessageDetail> {
+    return this.requestDetail(this.queueDetailWaiters, device, { kind: 'queue_detail', chat, id })
+  }
+
+  private requestDetail<Detail>(waiters: Map<string, DetailWaiter<Detail>>, device: string, request: Record<string, string>): Promise<Detail> {
     const channel = this.voiceChannel
     const deviceID = device.toLowerCase()
     if (!channel || !this.voiceSubscribed || !this.state.macs.has(deviceID)) {
       return Promise.reject(new Error('mac_offline'))
     }
     const req = newCommandID()
-    return new Promise<RemoteWorkDetail>((resolve, reject) => {
+    return new Promise<Detail>((resolve, reject) => {
       const timer = setTimeout(() => {
-        this.workDetailWaiters.delete(req)
+        waiters.delete(req)
         reject(new Error('timeout'))
       }, 6000)
-      this.workDetailWaiters.set(req, { resolve, reject, timer })
+      waiters.set(req, { resolve, reject, timer })
       void channel.send({
         type: 'broadcast',
         event: 'live',
-        payload: { kind: 'work_detail', phone: this.tab, device: deviceID, chat, req, target, id },
+        payload: { ...request, phone: this.tab, device: deviceID, req },
       }).catch((error) => {
-        const waiter = this.workDetailWaiters.get(req)
+        const waiter = waiters.get(req)
         if (!waiter) return
         clearTimeout(waiter.timer)
-        this.workDetailWaiters.delete(req)
+        waiters.delete(req)
         reject(error instanceof Error ? error : new Error('send_failed'))
       })
     })
   }
 
+  private settleDetail<Detail>(waiters: Map<string, DetailWaiter<Detail>>, packet: { phone: string; req: string; detail: Detail }): void {
+    if (packet.phone !== this.tab.toLowerCase()) return
+    const waiter = waiters.get(packet.req)
+    if (!waiter) return
+    clearTimeout(waiter.timer)
+    waiters.delete(packet.req)
+    waiter.resolve(packet.detail)
+  }
+
   private receiveLive(payload: unknown): void {
     const packet = parseLivePacket(payload)
     if (!packet) return
-    if (packet.kind === 'work_detail') {
-      if (packet.phone !== this.tab.toLowerCase()) return
-      const waiter = this.workDetailWaiters.get(packet.req)
-      if (!waiter) return
-      clearTimeout(waiter.timer)
-      this.workDetailWaiters.delete(packet.req)
-      waiter.resolve(packet.detail)
-      return
-    }
+    if (packet.kind === 'work_detail') return this.settleDetail(this.workDetailWaiters, packet)
+    if (packet.kind === 'queue_detail') return this.settleDetail(this.queueDetailWaiters, packet)
     if (!this.isWatched(packet.device, packet.chat)) return
     if (this.liveTimer) clearTimeout(this.liveTimer)
     this.liveTimer = null

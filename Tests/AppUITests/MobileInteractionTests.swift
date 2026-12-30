@@ -137,6 +137,20 @@ private func interaction(_ kind: AgentInteraction.Kind) -> AgentInteraction {
     let editQueued = RemoteCommand.editQueued(owner: owner, device: device, project: project, chat: "c", queuedID: "q-1", text: "Updated")
     try editQueued.validate()
     #expect(editQueued.kind == "queue" && RemoteCommand.isQueueControlText(editQueued.text))
+    let editFull = RemoteCommand.editQueuedFull(owner: owner, device: device, project: project, chat: "c", queuedID: "q-1", baseHash: "h", text: "New\ntext")
+    #expect(editFull.kind == "queue" && editFull.text == "queue-edit-v2:q-1\nh\nNew\ntext")
+    let promoteAll = RemoteCommand.interruptAllQueued(owner: owner, device: device, project: project, chat: "c", turn: "turn-1")
+    #expect(promoteAll.kind == "interrupt" && promoteAll.text == "queue-promote-all" && promoteAll.turn == "turn-1")
+    let sendNow = RemoteCommand.sendQueuedNow(owner: owner, device: device, project: project, chat: "c", queuedID: "q-1")
+    #expect(sendNow.kind == "queue" && sendNow.text == "queue-send-now:q-1")
+    let sendAllNow = RemoteCommand.sendAllQueuedNow(owner: owner, device: device, project: project, chat: "c")
+    #expect(sendAllNow.kind == "queue" && sendAllNow.text == "queue-send-all-now")
+    for command in [editFull, promoteAll, sendNow, sendAllNow] {
+        try command.validate()
+        #expect(RemoteCommand.isQueueControlText(command.text))
+    }
+    // A message that only starts like the command is an ordinary message.
+    #expect(!RemoteCommand.isQueueControlText("queue-promote-all fails for me"))
     let removeQueued = RemoteCommand.removeQueued(owner: owner, device: device, project: project, chat: "c", queuedID: "q-1")
     try removeQueued.validate()
     #expect(removeQueued.kind == "queue" && RemoteCommand.isQueueControlText(removeQueued.text))
@@ -321,6 +335,115 @@ private func interaction(_ kind: AgentInteraction.Kind) -> AgentInteraction {
         model.finishActiveTurn(threadID: "t", turnID: "v3", status: .completed, hasError: false)
         await #expect(throws: RemoteFailure.self) { try await model.executeRemote(RemoteCommand.interruptAndSend(owner: owner, device: device, project: command.project, chat: "t", turn: "v3", text: "Late")) }
         #expect(try await turnStarts(connection).count == 3)
+    }
+}
+
+@Test func queuedMessageDetailCarriesTheFullTextOrRefusesIt() throws {
+    func decoded(_ detail: RemoteQueuedMessageDetail) throws -> RemoteQueuedMessageDetail {
+        let json = detail.encodedJSON()
+        #expect(json.utf8.count <= RemoteQueuedMessageDetail.maxEncodedBytes)
+        return try JSONDecoder().decode(RemoteQueuedMessageDetail.self, from: Data(json.utf8))
+    }
+    #expect(RemoteQueuedMessage.textHash("abc") == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
+    let long = String(repeating: "я/", count: 5_000)
+    let full = try decoded(RemoteQueuedMessageDetail(id: "q", text: long))
+    #expect(full.id == "q" && full.text == long && full.baseHash == RemoteQueuedMessage.textHash(long) && full.truncated == nil && full.notFound == nil)
+    let gone = try decoded(RemoteQueuedMessageDetail(id: "q", text: nil))
+    #expect(gone.notFound == true && gone.text == nil && gone.baseHash == nil)
+    // Too long as text, and short enough as text but not once its line breaks are escaped.
+    for text in [String(repeating: "x", count: 40_001), String(repeating: "\n", count: 30_000)] {
+        let refused = try decoded(RemoteQueuedMessageDetail(id: "q", text: text))
+        #expect(refused.truncated == true && refused.text == nil && refused.baseHash == nil)
+    }
+}
+
+@Test @MainActor func remoteEditNeverCutsALongQueuedMessage() async throws {
+    try await withWorkingChat { model, _, _, project in
+        let owner = UUID().uuidString, device = UUID().uuidString, projectID = project.id.uuidString
+        _ = try await model.executeRemote(RemoteCommand(owner: owner, device: device, project: projectID, chat: "t", kind: "send", text: "First"))
+        let long = String(repeating: "x", count: RemoteQueuedMessage.textLimit) + " tail"
+        func message(_ id: String, _ text: String) -> QueuedMessage {
+            QueuedMessage(id: id, threadID: "t", projectID: project.id, text: text, model: "fixture-model", effort: "medium")
+        }
+        model.state.queuedMessages = [message("long", long), message("short", "Short")]
+        func edit(_ id: String, _ text: String) -> RemoteCommand {
+            .editQueued(owner: owner, device: device, project: projectID, chat: "t", queuedID: id, text: text)
+        }
+        func editFull(_ hash: String, _ text: String) -> RemoteCommand {
+            .editQueuedFull(owner: owner, device: device, project: projectID, chat: "t", queuedID: "long", baseHash: hash, text: text)
+        }
+        await #expect(throws: RemoteFailure.self) { try await model.executeRemote(edit("long", String(long.prefix(RemoteQueuedMessage.textLimit)))) }
+        #expect(try await model.executeRemote(edit("short", "Edited")) == "submitted")
+        #expect(model.queuedMessages.map(\.text) == [long, "Edited"])
+        let hash = RemoteQueuedMessage.textHash(long)
+        await #expect(throws: RemoteFailure.self) { try await model.executeRemote(editFull(RemoteQueuedMessage.textHash("other"), "Lost")) }
+        await #expect(throws: RemoteFailure.self) { try await model.executeRemote(editFull(hash, " ")) }
+        #expect(model.queuedMessages.first?.text == long)
+        #expect(try await model.executeRemote(editFull(hash, "\n" + long + "\nmore")) == "submitted")
+        #expect(model.queuedMessages.map(\.text) == ["\n" + long + "\nmore", "Edited"])
+        // The text changed since: the same base is stale.
+        await #expect(throws: RemoteFailure.self) { try await model.executeRemote(editFull(hash, "Stale")) }
+        model.runs["t", default: ChatRunState()].priorityMessageID = "long"
+        let current = RemoteQueuedMessage.textHash("\n" + long + "\nmore")
+        await #expect(throws: RemoteFailure.self) { try await model.executeRemote(editFull(current, "Claimed")) }
+        #expect(model.queuedMessages.first?.text == "\n" + long + "\nmore")
+    }
+}
+
+@Test @MainActor func remoteSendNowActsOnlyOnAnIdleChat() async throws {
+    try await withWorkingChat { model, connection, _, project in
+        let owner = UUID().uuidString, device = UUID().uuidString, projectID = project.id.uuidString
+        _ = try await model.executeRemote(RemoteCommand(owner: owner, device: device, project: projectID, chat: "t", kind: "send", text: "First"))
+        model.state.queuedMessages = ["a", "b", "c"].map { QueuedMessage(id: $0, threadID: "t", projectID: project.id, text: $0, model: "fixture-model", effort: "medium") }
+        let sendB = RemoteCommand.sendQueuedNow(owner: owner, device: device, project: projectID, chat: "t", queuedID: "b")
+        let sendAll = RemoteCommand.sendAllQueuedNow(owner: owner, device: device, project: projectID, chat: "t")
+        // Busy: neither may interrupt the turn.
+        for command in [sendB, sendAll] { await #expect(throws: RemoteFailure.self) { try await model.executeRemote(command) } }
+        model.finishActiveTurn(threadID: "t", turnID: "v1", status: .cancelled, hasError: false)
+        #expect(model.isQueuePaused(threadID: "t"))
+        await #expect(throws: RemoteFailure.self) {
+            try await model.executeRemote(RemoteCommand.sendQueuedNow(owner: owner, device: device, project: projectID, chat: "t", queuedID: "gone"))
+        }
+        model.authenticated = false
+        await #expect(throws: RemoteFailure.self) { try await model.executeRemote(sendB) }
+        model.authenticated = true
+        #expect(try await model.executeRemote(sendB) == "submitted")
+        try await settle(model) { try await turnStarts(connection).count == 2 && !model.isSending(threadID: "t") }
+        // The chosen message goes first; the drain joins the rest of the released queue to it, as after "Send now" on the Mac.
+        #expect(InterruptedTurnNote.stripped(try #require(try await turnStarts(connection).last)) == "b\n\na\n\nc")
+        #expect(model.queuedMessages.isEmpty)
+        model.finishActiveTurn(threadID: "t", turnID: "v2", status: .cancelled, hasError: false)
+        model.state.queuedMessages = ["a", "c"].map { QueuedMessage(id: $0, threadID: "t", projectID: project.id, text: $0, model: "fixture-model", effort: "medium") }
+        #expect(try await model.executeRemote(sendAll) == "submitted")
+        try await settle(model) { try await turnStarts(connection).count == 3 && !model.isSending(threadID: "t") }
+        #expect(InterruptedTurnNote.stripped(try #require(try await turnStarts(connection).last)) == "a\n\nc")
+        #expect(model.queuedMessages.isEmpty)
+        model.finishActiveTurn(threadID: "t", turnID: "v3", status: .completed, hasError: false)
+        await #expect(throws: RemoteFailure.self) { try await model.executeRemote(sendAll) }
+    }
+}
+
+@Test @MainActor func remoteInterruptAndSendAllCombinesTheQueueInOrder() async throws {
+    try await withWorkingChat { model, connection, _, project in
+        let owner = UUID().uuidString, device = UUID().uuidString, projectID = project.id.uuidString
+        _ = try await model.executeRemote(RemoteCommand(owner: owner, device: device, project: projectID, chat: "t", kind: "send", text: "First"))
+        func promoteAll(_ turn: String) -> RemoteCommand { .interruptAllQueued(owner: owner, device: device, project: projectID, chat: "t", turn: turn) }
+        await #expect(throws: RemoteFailure.self) { try await model.executeRemote(promoteAll("v1")) }
+        let other = QueuedMessage(id: "other", threadID: "other", projectID: project.id, text: "Other chat", model: "fixture-model", effort: "medium")
+        model.state.queuedMessages = [other] + ["one", "two", "three"].map { QueuedMessage(id: $0, threadID: "t", projectID: project.id, text: $0, model: "fixture-model", effort: "medium") }
+        await #expect(throws: RemoteFailure.self) { try await model.executeRemote(promoteAll("v0")) }
+        #expect(model.queue(for: "t").count == 3)
+        #expect(try await model.executeRemote(promoteAll("v1")) == "submitted")
+        let waiting = model.queue(for: "t")
+        #expect(waiting.map(\.text) == ["one\n\ntwo\n\nthree"] && model.priorityMessageID(for: "t") == waiting.first?.id)
+        #expect(model.queue(for: "other") == [other])
+        let interrupts = try await connection.request("test/requests").array.filter { $0["method"].string == "turn/interrupt" }
+        #expect(interrupts.count == 1)
+        await #expect(throws: RemoteFailure.self) { try await model.executeRemote(promoteAll("v1")) }
+        model.finishActiveTurn(threadID: "t", turnID: "v1", status: .cancelled, hasError: false)
+        try await settle(model) { try await turnStarts(connection).count == 2 && !model.isSending(threadID: "t") }
+        #expect(InterruptedTurnNote.stripped(try #require(try await turnStarts(connection).last)) == "one\n\ntwo\n\nthree")
+        #expect(model.queue(for: "t").isEmpty)
     }
 }
 

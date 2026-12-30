@@ -3,7 +3,7 @@
 // the text (`at`, in UTF-16 units) and its `run`; a newer run repeats a message from the start or begins the next one.
 import { isUUID } from './commands'
 import type { TranscriptMessage } from './messages'
-import type { RemoteBackgroundTask, RemoteChat, RemoteSubagent, RemoteWorkDetail, WebMessage } from './types'
+import type { RemoteBackgroundTask, RemoteChat, RemoteQueuedMessageDetail, RemoteSubagent, RemoteWorkDetail, WebMessage } from './types'
 
 interface LivePart {
   at: number
@@ -53,11 +53,22 @@ export interface LiveWorkDetailPacket {
   detail: RemoteWorkDetail
 }
 
+export interface LiveQueueDetailPacket {
+  kind: 'queue_detail'
+  device: string
+  chat: string
+  phone: string
+  req: string
+  id: string
+  detail: RemoteQueuedMessageDetail
+}
+
 export type LivePacket =
   | LiveTextPacket
   | (LiveActivity & { kind: 'activity'; device: string; chat: string })
   | LiveWorkPacket
   | LiveWorkDetailPacket
+  | LiveQueueDetailPacket
 
 export interface LiveText {
   message: string
@@ -100,15 +111,16 @@ export function parseLivePacket(payload: unknown): LivePacket | null {
       return null
     }
   }
-  if (kind === 'work_detail') {
+  if (kind === 'work_detail' || kind === 'queue_detail') {
     if (typeof phone !== 'string' || !isUUID(phone) || typeof req !== 'string' || !req || req.length > 64) return null
-    if (target !== 'subagent' && target !== 'task') return null
     if (typeof id !== 'string' || !id || id.length > 200) return null
     if (typeof data !== 'string' || !data || data.length > maxLiveJSONBytes) return null
     try {
-      const detail = JSON.parse(data) as RemoteWorkDetail
+      const detail = JSON.parse(data) as RemoteWorkDetail & RemoteQueuedMessageDetail
       if (!detail || typeof detail !== 'object') return null
-      return { kind, ...targetChat, phone: phone.toLowerCase(), req, target, id, detail }
+      const reply = { ...targetChat, phone: phone.toLowerCase(), req, id, detail }
+      if (kind === 'queue_detail') return { kind, ...reply }
+      return target === 'subagent' || target === 'task' ? { kind, ...reply, target } : null
     } catch {
       return null
     }

@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import AgentContract
 import Security
@@ -1942,6 +1943,37 @@ public struct RemoteQueuedMessage: Codable, Identifiable, Sendable, Equatable {
         self.text = String(text.prefix(Self.textLimit))
         if text.count > Self.textLimit { truncated = true }
     }
+    /// SHA-256 of the UTF-8 text in lowercase hex: the version of a message that a full-text edit started from.
+    public static func textHash(_ text: String) -> String {
+        SHA256.hash(data: Data(text.utf8)).map { String(format: "%02x", $0) }.joined()
+    }
+}
+/// On-demand full text (`kind: "queue_detail"`) of one queued message. `truncated` means that the text does not fit
+/// one live packet, so it is left out and the message can be edited only on the Mac.
+public struct RemoteQueuedMessageDetail: Codable, Sendable, Equatable {
+    public static let maxTextBytes = 40_000
+    /// The web client drops a longer live payload (`maxLiveJSONBytes`).
+    public static let maxEncodedBytes = 48_000
+    public var id: String?
+    public var text: String?
+    public var baseHash: String?
+    public var truncated: Bool?
+    public var notFound: Bool?
+    /// `text` is the message's full text; nil when it is no longer in the queue.
+    public init(id: String, text: String?) {
+        self.id = id
+        guard let text else { notFound = true; return }
+        guard text.utf8.count <= Self.maxTextBytes else { truncated = true; return }
+        self.text = text
+        baseHash = RemoteQueuedMessage.textHash(text)
+    }
+    /// JSON escapes can make a text within `maxTextBytes` too long for a packet; such a text is reported as `truncated`.
+    public func encodedJSON() -> String {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .withoutEscapingSlashes
+        if let data = try? encoder.encode(self), data.count <= Self.maxEncodedBytes { return String(decoding: data, as: UTF8.self) }
+        return #"{"truncated":true}"#
+    }
 }
 /// Web client chats (`docs/web-client-plan.md`). Their full text lives in `remote_web_messages`; the cloud keeps a chat
 /// for `retention` after its last activity, the Mac keeps it for good.
@@ -2093,6 +2125,15 @@ public struct RemoteCommand: Codable, Identifiable, Sendable {
     public static let queuePromotePrefix = "queue-promote:"
     /// Prefix of a `queue` command's `text` that edits an existing desktop queued message (`queue-edit:<id>\n<text>`).
     public static let queueEditPrefix = "queue-edit:"
+    /// Prefix of a `queue` command's `text` that replaces the full text of a queued message, only while the Mac still has
+    /// the text the edit started from (`queue-edit-v2:<id>\n<RemoteQueuedMessage.textHash>\n<text>`).
+    public static let queueEditFullPrefix = "queue-edit-v2:"
+    /// Prefix of a `queue` command's `text` that sends a queued message now in an idle chat (`queue-send-now:<id>`).
+    public static let queueSendNowPrefix = "queue-send-now:"
+    /// Whole `text` of an `interrupt` command that combines the chat's queue into one message and sends it next.
+    public static let queuePromoteAllPrefix = "queue-promote-all"
+    /// Whole `text` of a `queue` command that combines the queue of an idle chat into one message and sends it now.
+    public static let queueSendAllNowPrefix = "queue-send-all-now"
     /// Prefix of a `queue` command's `text` that removes an existing desktop queued message (`queue-remove:<id>`).
     public static let queueRemovePrefix = "queue-remove:"
     /// Prefix of a `queue` command's `text` that sets a chat's auto-archive protection (`chat-keep-active:1` or `0`).
@@ -2127,9 +2168,14 @@ public struct RemoteCommand: Codable, Identifiable, Sendable {
     public static let handoffPlanStageNextPrefix = "handoff-plan-stage-next:"
     /// Prefix of a `queue` command's `text` that updates a pending step's model/effort/add-ons (`handoff-plan-step-config:<json>`).
     public static let handoffPlanStepConfigPrefix = "handoff-plan-step-config:"
+    /// True when `text` acts on messages that already wait in the chat's desktop queue.
+    public static func isQueuedMessageActionText(_ text: String) -> Bool {
+        [queuePromotePrefix, queueEditPrefix, queueEditFullPrefix, queueRemovePrefix, queueSendNowPrefix].contains { text.hasPrefix($0) }
+            || text == queuePromoteAllPrefix || text == queueSendAllNowPrefix
+    }
     /// True when a `queue` or `interrupt` command's `text` is a control directive rather than a new queued message.
     public static func isQueueControlText(_ text: String) -> Bool {
-        text.hasPrefix(queuePromotePrefix) || text.hasPrefix(queueEditPrefix) || text.hasPrefix(queueRemovePrefix)
+        isQueuedMessageActionText(text)
             || text.hasPrefix(chatKeepActivePrefix) || text.hasPrefix(chatPinPrefix) || text.hasPrefix(chatSkipVerifyBuildPrefix) || text.hasPrefix(chatReadPrefix)
             || text.hasPrefix(attentionResolvePrefix) || text.hasPrefix(progressRefreshPrefix)
             || text.hasPrefix(crossReviewDismissPrefix)
@@ -2215,7 +2261,24 @@ public struct RemoteCommand: Codable, Identifiable, Sendable {
     public static func interruptQueued(owner: String, device: String, project: String, chat: String, turn: String, queuedID: String) -> Self {
         Self(owner: owner, device: device, project: project, chat: chat, kind: "interrupt", text: queuePromotePrefix + queuedID, turn: turn)
     }
-    /// Edits the text of an existing unclaimed queued message (`queuedID`).
+    /// Combines all queued messages, interrupts the observed `turn`, and sends them next as one message.
+    public static func interruptAllQueued(owner: String, device: String, project: String, chat: String, turn: String) -> Self {
+        Self(owner: owner, device: device, project: project, chat: chat, kind: "interrupt", text: queuePromoteAllPrefix, turn: turn)
+    }
+    /// Sends an existing queued message (`queuedID`) now; the chat must be idle.
+    public static func sendQueuedNow(owner: String, device: String, project: String, chat: String, queuedID: String) -> Self {
+        Self(owner: owner, device: device, project: project, chat: chat, kind: "queue", text: queueSendNowPrefix + queuedID)
+    }
+    /// Sends all queued messages now as one message; the chat must be idle.
+    public static func sendAllQueuedNow(owner: String, device: String, project: String, chat: String) -> Self {
+        Self(owner: owner, device: device, project: project, chat: chat, kind: "queue", text: queueSendAllNowPrefix)
+    }
+    /// Replaces the full text of a queued message whose current text still has `baseHash`.
+    public static func editQueuedFull(owner: String, device: String, project: String, chat: String, queuedID: String, baseHash: String, text: String) -> Self {
+        Self(owner: owner, device: device, project: project, chat: chat, kind: "queue", text: queueEditFullPrefix + queuedID + "\n" + baseHash + "\n" + text)
+    }
+    /// Edits the text of an existing unclaimed queued message (`queuedID`). The Mac refuses it for a message longer than
+    /// `RemoteQueuedMessage.textLimit`, whose published text is cut; `editQueuedFull` edits those.
     public static func editQueued(owner: String, device: String, project: String, chat: String, queuedID: String, text: String) -> Self {
         Self(owner: owner, device: device, project: project, chat: chat, kind: "queue", text: queueEditPrefix + queuedID + "\n" + text)
     }
