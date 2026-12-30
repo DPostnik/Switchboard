@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from 'react'
+import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { language, t, tx } from '../i18n'
 import { s, sourcesTitle } from '../i18n/strings'
@@ -15,6 +15,7 @@ import { dismissChatTurnNotifications } from '../pwa'
 import { creationListingMs, type EngineState } from '../sync/engine'
 import { uiActions, UIElementID } from '../telemetry/uiActions'
 import { Composer, returnToDraft } from './Composer'
+import { CompactionDivider, compactionsByMessage } from './ContextIndicator'
 import { AgentPlanCard } from './AgentPlanCard'
 import { isActivePlan } from '../protocol/overview'
 import { DeliveryNotice, Dock, isWorktreeMissing } from './Dock'
@@ -74,6 +75,8 @@ interface Props {
   chatID: string
   covered?: boolean
   onOpen: (id: string) => void
+  /** Opens the new chat form for a project. */
+  onNewChat?: (project: string) => void
   /** Starts a new coordinator conversation in the page around this chat; without it the chat shows the form itself. */
   onNewCoordinator?: () => void
 }
@@ -102,7 +105,7 @@ function sameChatViewState(key: string) {
     )
 }
 
-export function ChatView({ engine, state: stateProp, device, chatID, covered = false, onOpen, onNewCoordinator }: Props) {
+export function ChatView({ engine, state: stateProp, device, chatID, covered = false, onOpen, onNewChat, onNewCoordinator }: Props) {
   const key = chatKey(device.id, chatID)
   const selectedState = useEngineSelector(engine, (s) => s, sameChatViewState(key))
   const state = stateProp ?? selectedState
@@ -173,7 +176,7 @@ export function ChatView({ engine, state: stateProp, device, chatID, covered = f
     )
   }
   const newCoordinator = coordinator && (onNewCoordinator ?? (findCoordinatorHome(device) ? start.open : undefined))
-  return <OpenChat engine={engine} state={state} device={device} chat={chat} covered={covered} onOpen={onOpen} onNewCoordinator={newCoordinator} />
+  return <OpenChat engine={engine} state={state} device={device} chat={chat} covered={covered} onOpen={onOpen} onNewChat={onNewChat} onNewCoordinator={newCoordinator} />
 }
 
 /** The agent's display name and provider mark from the chat's model, as the author line of the Mac transcript. */
@@ -222,7 +225,10 @@ export function runMarkdownAction(event: MouseEvent, messages: readonly Transcri
   return true
 }
 
-function OpenChat({ engine, state, device, chat, covered, onOpen, onNewCoordinator }: { engine: EngineLike; state: EngineState; device: RemoteDevice; chat: RemoteChat; covered: boolean; onOpen: (id: string) => void; onNewCoordinator?: () => void }) {
+/** Messages of a chat in one snapshot (`MobileRemoteHost`). */
+const snapshotMessageLimit = 20
+
+function OpenChat({ engine, state, device, chat, covered, onOpen, onNewChat, onNewCoordinator }: { engine: EngineLike; state: EngineState; device: RemoteDevice; chat: RemoteChat; covered: boolean; onOpen: (id: string) => void; onNewChat?: (project: string) => void; onNewCoordinator?: () => void }) {
   // Only a published chat: the Mac does not answer for any other.
   useEffect(() => {
     engine.watch(device.id, chat.id)
@@ -239,6 +245,9 @@ function OpenChat({ engine, state, device, chat, covered, onOpen, onNewCoordinat
     () => withOutgoing(published, outgoing.filter((item) => outgoingKey(item) === key), chat, (item) => deliveryPhase(item, { receipts, undelivered, inFlight })),
     [published, outgoing, receipts, undelivered, inFlight, chat, key],
   )
+  // Without a count from the web table, the page has the snapshot's last messages only.
+  const complete = chat.webMessages != null ? stored.length >= chat.webMessages && stored.length < 500 : stored.length < snapshotMessageLimit
+  const compactions = useMemo(() => compactionsByMessage(chat.compactions, messages.map((message) => message.id), complete), [chat.compactions, messages, complete])
   const lastActive = state.lastActive[device.id]?.[chat.id] ?? chat.updated ?? undefined
   const expiry = chat.web === true ? expiryDate(lastActive) : null
   const showExpiry = expiry && expiry.getTime() > Date.now()
@@ -548,6 +557,7 @@ function OpenChat({ engine, state, device, chat, covered, onOpen, onNewCoordinat
     chat.handoffPlan,
     chat.crossReview,
     chat.plan,
+    chat.compactions,
     chat.progress?.updatedAt,
     chat.progress?.current,
     chat.progress?.steps?.length,
@@ -730,14 +740,18 @@ function OpenChat({ engine, state, device, chat, covered, onOpen, onNewCoordinat
             {loading && <p className="transcript-note" role="status"><span className="pulse-dot" aria-hidden="true" /> {s('loadingMessages')}</p>}
             {web?.error && <p className="transcript-note error">{tx(web.error)}</p>}
             {messages.length === 0 && !loading && <p className="transcript-note">{s('emptyChat')}</p>}
+            {compactions.leading.map((marker) => <CompactionDivider key={marker.id} marker={marker} />)}
             {messages.map((message, index) => (
-              <Message key={message.id} message={message} links={linkRender} original={downloadOriginal}
-                onImageLoad={onImageLoad}
-                onOpenImage={openImage}
-                streaming={chat.running && index === messages.length - 1 && message.role !== 'user'}
-                author={message.role !== 'user' && (index === 0 || messages[index - 1].role === 'user') ? author : null}
-                authorProvider={authorProvider} lang={currentLang}
-                delivery={message.outgoing && <Delivery engine={engine} state={state} item={message.outgoing} worktreeMissing={isWorktreeMissing(chat)} />} />
+              <Fragment key={message.id}>
+                <Message message={message} links={linkRender} original={downloadOriginal}
+                  onImageLoad={onImageLoad}
+                  onOpenImage={openImage}
+                  streaming={chat.running && index === messages.length - 1 && message.role !== 'user'}
+                  author={message.role !== 'user' && (index === 0 || messages[index - 1].role === 'user') ? author : null}
+                  authorProvider={authorProvider} lang={currentLang}
+                  delivery={message.outgoing && <Delivery engine={engine} state={state} item={message.outgoing} worktreeMissing={isWorktreeMissing(chat)} />} />
+                {compactions.after.get(message.id)?.map((marker) => <CompactionDivider key={marker.id} marker={marker} />)}
+              </Fragment>
             ))}
             {chat.audioJobs && chat.audioJobs.length > 0 && (
               <div className="job-list">
@@ -788,7 +802,7 @@ function OpenChat({ engine, state, device, chat, covered, onOpen, onNewCoordinat
           <Icon name="arrowDown" />
         </button>
       </div>
-      <ChatDock engine={engine} state={state} device={device} chat={chat} lang={currentLang} onOpen={onOpen} />
+      <ChatDock engine={engine} state={state} device={device} chat={chat} lang={currentLang} onOpen={onOpen} onNewChat={onNewChat} />
       {lightbox && lightboxImages && (
         <ChatImageLightbox
           images={lightboxImages}
@@ -856,7 +870,7 @@ export function DiagramLightbox({ text, onClose }: { text: string; onClose: () =
   )
 }
 
-interface DockProps { engine: EngineLike; state: EngineState; device: RemoteDevice; chat: RemoteChat; lang: string; onOpen: (id: string) => void }
+interface DockProps { engine: EngineLike; state: EngineState; device: RemoteDevice; chat: RemoteChat; lang: string; onOpen: (id: string) => void; onNewChat?: (project: string) => void }
 
 function sameDockProps(
   prev: DockProps,
@@ -868,6 +882,7 @@ function sameDockProps(
     prev.chat === next.chat &&
     prev.lang === next.lang &&
     prev.onOpen === next.onOpen &&
+    prev.onNewChat === next.onNewChat &&
     prev.state.commands === next.state.commands &&
     prev.state.own === next.state.own &&
     prev.state.macs === next.state.macs &&
@@ -880,10 +895,10 @@ function sameDockProps(
   )
 }
 
-const ChatDock = memo(function ChatDock({ engine, state, device, chat, onOpen }: DockProps) {
+const ChatDock = memo(function ChatDock({ engine, state, device, chat, onOpen, onNewChat }: DockProps) {
   return (
     <Dock engine={engine} state={state} device={device} chat={chat} onOpen={onOpen}>
-      <Composer engine={engine} state={state} device={device} chat={chat} onOpen={onOpen} />
+      <Composer engine={engine} state={state} device={device} chat={chat} onOpen={onOpen} onNewChat={onNewChat} />
     </Dock>
   )
 }, sameDockProps)

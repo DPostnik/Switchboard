@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Add chat context usage, compaction, new-chat nudge, and default model settings to Switchboard Web: show host-computed context percentage, token/cache breakdown, an inline auto-compaction warning with a duplicate-safe Compact button (refused while running), the high-context new-chat suggestion strip, transcript compaction dividers, and per-project or global default model actions in the model menu.
+
 - Unify handoff and multi-step plan cards in Switchboard Web and expand Overview, Project, and Decisions: launch from collapsed handoff cards, see previous-step summary/notes during countdown, open created chats and source/child handoff links, open step chats, repair stuck steps, skip/return steps, inspect and dequeue queued plans, close plans, group "In progress" by project with plan progress chips, resolve autonomy events, view recently resolved items, copy chat links from Overview cards, load full project card bodies and backlog source text/files on demand, hide failure incidents, and replace the in-card coordinator prompt with "Discuss in new chat".
 
 - Bring the Web sidebar closer to the Mac: projects show the Git branch, a missing folder and background work and can be hidden or returned to the list, chats show their agent and why they wait, `Show more` loads the older chats of a project, wide windows get Back and Forward buttons, and `switchboard-chat:` links open old and archived chats from any chat.

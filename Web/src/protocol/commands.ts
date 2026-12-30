@@ -148,11 +148,15 @@ export const queueRetryChatPrefix = 'queue-retry:'
 export const queueClearChatPrefix = 'queue-clear:'
 export const archiveChatPrefix = 'archive-chat:'
 export const deleteChatPrefix = 'delete-chat:'
+export const compactChatPrefix = 'compact-chat:'
 const chatControlPrefixes = new Map([
   ['retry_queue', queueRetryChatPrefix], ['clear_queue', queueClearChatPrefix], ['archive_chat', archiveChatPrefix], ['delete_chat', deleteChatPrefix],
+  ['compact_chat', compactChatPrefix],
 ])
 /** Synthetic chat column of `set_project_hidden`, before the lowercase project ID. */
 export const projectHiddenPrefix = 'project-hidden:'
+/** Synthetic chat column of `set_default_model`, before the lowercase project ID. */
+export const defaultModelPrefix = 'default-model:'
 export const progressRefreshPrefix = 'progress-refresh:'
 export const crossReviewDismissPrefix = 'cross-review-dismiss:'
 export const handoffDismissPrefix = 'handoff-dismiss:'
@@ -333,6 +337,16 @@ export const commands = {
   /** Archives an idle chat (`RemoteChat.canArchive`). */
   archiveChat(base: Base, chat: string): RemoteCommand {
     return make(base, archiveChatPrefix + chat, 'control', { text: JSON.stringify({ action: 'archive_chat', chat }) })
+  },
+  /** Compacts the context of an idle chat (`RemoteChatContext.canCompact`). */
+  compactChat(base: Base, chat: string): RemoteCommand {
+    return make(base, compactChatPrefix + chat, 'control', { text: JSON.stringify({ action: 'compact_chat', chat }) })
+  },
+  /** Makes `model` the default of new chats: the project's, or every project's when `projectOnly` is false. */
+  setDefaultModel(base: Base, model: string, effort: string | null | undefined, projectOnly: boolean): RemoteCommand {
+    return make(base, defaultModelPrefix + base.project.toLowerCase(), 'control', {
+      text: JSON.stringify({ action: 'set_default_model', model, ...(effort ? { effort } : {}), projectOnly }),
+    })
   },
   /** Deletes an active or archived chat for good. `confirmed` says that the user confirmed it; the Mac refuses the command without it. */
   deleteChat(base: Base, chat: string, confirmed: boolean): RemoteCommand {
@@ -701,9 +715,9 @@ export function validateCommand(command: RemoteCommand): void {
     if (total > limits.answersTotalBytes) fail('answers size')
   } else if (answers != null) fail('answers')
   if (kind === 'control') {
-    let action: unknown, input: unknown, chat: unknown, proposalID: unknown, hidden: unknown, backupConfig: unknown, confirmed: unknown
+    let action: unknown, input: unknown, chat: unknown, proposalID: unknown, hidden: unknown, backupConfig: unknown, confirmed: unknown, model: unknown, effort: unknown, projectOnly: unknown
     try {
-      ({ action, input, chat, proposalID, hidden, backupConfig, confirmed } = (JSON.parse(text) as Record<string, unknown> | null) ?? {})
+      ({ action, input, chat, proposalID, hidden, backupConfig, confirmed, model, effort, projectOnly } = (JSON.parse(text) as Record<string, unknown> | null) ?? {})
     } catch {
       fail('control json')
     }
@@ -717,6 +731,10 @@ export function validateCommand(command: RemoteCommand): void {
       || typeof hidden !== 'boolean')) fail('handoff hidden')
     if (action === 'set_project_hidden' && (typeof hidden !== 'boolean'
       || command.chat !== projectHiddenPrefix + command.project.toLowerCase())) fail('project hidden')
+    if (action === 'set_default_model' && (command.chat !== defaultModelPrefix + command.project.toLowerCase()
+      || typeof projectOnly !== 'boolean'
+      || typeof model !== 'string' || model.trim() === '' || utf8Length(model) > limits.modelBytes
+      || (effort != null && (typeof effort !== 'string' || utf8Length(effort) > limits.effortBytes)))) fail('default model')
     const chatPrefix = chatControlPrefixes.get(action)
     if (chatPrefix !== undefined && (typeof chat !== 'string' || chat === '' || command.chat !== chatPrefix + chat)) fail('chat control')
     if (action === 'delete_chat' && confirmed !== true) fail('unconfirmed delete')

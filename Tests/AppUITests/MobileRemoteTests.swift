@@ -872,7 +872,7 @@ private actor CompactionStubAgent: AgentIntegration {
     func compact(_ session: AgentSessionReference, context: AgentContext) async -> AgentResult<Void> {
         guard capabilities.contains(.contextCompaction) else { return .rejected(.unsupported(.contextCompaction)) }
         compactCalls.append(session)
-        return .success(())
+        return changeResult
     }
     func rename(_ session: AgentSessionReference, title: String, context: AgentContext) async -> AgentResult<Void> { .success(()) }
     func setArchived(_ archived: Bool, session: AgentSessionReference, context: AgentContext) async -> AgentResult<Void> {
@@ -986,6 +986,158 @@ private actor CompactionStubAgent: AgentIntegration {
     await model.compactCurrentChat()
     #expect(await slashStub.compactCalls.isEmpty)
     #expect(await slashStub.submittedPrompts == ["/compact"])
+    await model.shutdown()
+}
+
+/// Codex with context compaction and Antigravity without it, both connected; no chat is open.
+@MainActor private func remoteContextFixture(_ folder: URL) async throws
+    -> (model: WorkspaceModel, project: Project, codex: CompactionStubAgent, agy: AgentConnectionID) {
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    var agyProfile = AgentIntegrationFactory.antigravityProfile
+    agyProfile.installation = nil
+    var codexProfile = AgentIntegrationFactory.codexProfile
+    codexProfile.installation = nil
+    let codex = CompactionStubAgent(connection: .originalCodex, capabilities: [.interactiveSessions, .modelDiscovery, .contextCompaction], models: [
+        AgentModelInfo(id: "gpt-6.2-sol", displayName: "GPT-6.2 Sol", isDefault: true, defaultEffort: "medium", efforts: ["low", "medium", "high"]),
+    ])
+    let agy = CompactionStubAgent(connection: agyProfile.connection, capabilities: [.interactiveSessions, .modelDiscovery], models: [
+        AgentModelInfo(id: "gemini-4-neon", displayName: "Gemini Neon", isDefault: false, defaultEffort: "high", efforts: ["low", "medium", "high"]),
+    ])
+    let model = WorkspaceModel(agents: [
+        AgentRegistration(profile: codexProfile, integration: codex, home: folder.appendingPathComponent("codex"),
+                          generationHome: folder.appendingPathComponent("codex"), generationExecutable: nil),
+        AgentRegistration(profile: agyProfile, integration: agy, home: folder.appendingPathComponent("agy"),
+                          generationHome: folder.appendingPathComponent("agy"), generationExecutable: nil),
+    ], store: AppStore(file: folder.appendingPathComponent("state.sqlite")),
+       capabilityLedger: CapabilityLedger(file: folder.appendingPathComponent("ledger.sqlite")),
+       summaryResources: nil, summaryHome: folder.appendingPathComponent("codex"),
+       jobStore: JobStore(file: folder.appendingPathComponent("jobs.json")))
+    let project = Project(path: folder.path)
+    model.state.projects = [project]
+    await model.connect(.originalCodex)
+    await model.connect(agyProfile.connection)
+    return (model, project, codex, agyProfile.connection)
+}
+
+@Test @MainActor func remoteCompactRunsOnceAndOnlyForAnIdleChat() async throws {
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent("remote-compact-" + UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let (model, project, codex, _) = try await remoteContextFixture(folder)
+    let session = AgentSessionReference(connection: .originalCodex, nativeID: "native-1")
+    let chat = Chat(session: session, projectID: project.id, title: "Idle", model: "gpt-6.2-sol")
+    model.state.chats = [chat]
+    func command(project id: String = project.id.uuidString) throws -> RemoteCommand {
+        try .compactChat(owner: "o", device: "d", project: id, chat: chat.id)
+    }
+    func refused(_ command: RemoteCommand) async -> Bool {
+        do { _ = try await model.executeRemote(command); return false }
+        catch RemoteFailure.invalidCommand { return true }
+        catch { return false }
+    }
+
+    model.runs[chat.id, default: ChatRunState()].running = true
+    #expect(await refused(try command()))
+    model.runs[chat.id] = ChatRunState()
+    model.runs[chat.id]?.sending = true
+    #expect(await refused(try command()))
+    model.runs[chat.id] = ChatRunState()
+    model.state.queuedMessages = [QueuedMessage(id: "q", threadID: chat.id, projectID: project.id, text: "Next", model: "gpt-6.2-sol", effort: "medium")]
+    #expect(await refused(try command()))
+    model.state.queuedMessages = []
+    #expect(await refused(try command(project: UUID().uuidString)))
+    #expect(await codex.compactCalls.isEmpty)
+
+    // Two requests at once: one compaction.
+    let request = try command(), duplicate = try command()
+    async let first = refused(request)
+    async let second = refused(duplicate)
+    let results = await [first, second]
+    #expect(results.filter { $0 }.count == 1)
+    #expect(await codex.compactCalls == [session])
+    #expect(model.canCompactChat(chat.id) && model.chatID == nil)
+
+    // A lost answer is reported as unknown and not repeated.
+    await codex.loseAnswers(true)
+    do {
+        _ = try await model.executeRemote(try command())
+        Issue.record("A lost answer was reported as success")
+    } catch RemoteFailure.uncertain {}
+    #expect(await codex.compactCalls.count == 2)
+    await model.shutdown()
+}
+
+@Test @MainActor func remoteDefaultModelAppliesToTheProjectOrToAllProjects() async throws {
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent("remote-default-" + UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let (model, project, _, agy) = try await remoteContextFixture(folder)
+    model.state.defaultConnection = agy
+    model.state.model = "old"
+    func set(_ id: String, effort: String?, projectOnly: Bool) async throws -> String {
+        try await model.executeRemote(.setDefaultModel(owner: "o", device: "d", project: project.id.uuidString, model: id, effort: effort, projectOnly: projectOnly))
+    }
+    await #expect(throws: RemoteFailure.self) { try await set("unknown", effort: nil, projectOnly: true) }
+    await #expect(throws: RemoteFailure.self) { try await set("gpt-6.2-sol", effort: "extreme", projectOnly: true) }
+    #expect(model.state.projects[0].chatModels == nil && model.state.model == "old")
+
+    let codexKey = AgentConnectionID.originalCodex.agent.rawValue
+    #expect(try await set("gpt-6.2-sol", effort: "high", projectOnly: true) == "submitted")
+    #expect(model.state.projects[0].chatModels?[codexKey] == ModelChoice(model: "gpt-6.2-sol", effort: "high"))
+    #expect(model.state.model == "old" && model.state.defaultConnection == agy)
+
+    #expect(try await set("gpt-6.2-sol", effort: "low", projectOnly: false) == "submitted")
+    #expect(model.state.projects[0].chatModels == nil)
+    #expect(model.state.model == "gpt-6.2-sol" && model.draftEffort == "low" && model.state.defaultConnection == .originalCodex)
+    let published = try #require(await model.remoteSnapshot(projects: [project.id.uuidString]).projects.first?.newChatModels?.first)
+    #expect(published.id == "gpt-6.2-sol")
+    await model.shutdown()
+}
+
+@Test @MainActor func remoteSnapshotPublishesContextNudgeAndCompactions() async throws {
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent("remote-context-" + UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let (model, project, _, agy) = try await remoteContextFixture(folder)
+    let source = AgentSessionReference(connection: agy, nativeID: "native-2")
+    let open = Chat(session: AgentSessionReference(connection: .originalCodex, nativeID: "native-1"), projectID: project.id, title: "Open", model: "gpt-6.2-sol")
+    var stored = Chat(session: source, projectID: project.id, title: "Stored", model: "gemini-4-neon")
+    let now = Date()
+    stored.codingWorker = CodingWorkerState(id: "w", goal: "g", model: "m", effort: "high", maxTurns: 1, timeoutSeconds: 1, status: .completed,
+                                            currentTurn: 1, startedAt: now, updatedAt: now)
+    model.state.chats = [open, stored]
+    try await model.store.save(model.state)
+    model.chatID = open.id
+    var compaction = TranscriptItem(id: "c", kind: "compaction", text: "", phase: "inProgress")
+    compaction.compaction = ContextCompaction(before: 100, after: 20, trigger: "manual")
+    let items = [TranscriptItem(id: "u", kind: "user", text: "Go"), compaction, TranscriptItem(id: "a", kind: "assistant", text: "Done")]
+    model.items = items
+    try await model.store.saveTranscript(LocalHistory.snapshot(conversation: stored.conversationID, source: source, items: items))
+    func published(_ id: String) async throws -> RemoteChat {
+        let cached = await model.remoteSnapshot(projects: [project.id.uuidString])
+        #expect(await model.remoteSnapshot(projects: [project.id.uuidString], useCache: false) == cached)
+        return try #require(cached.chats.first { $0.id == id })
+    }
+
+    let marker = RemoteCompactionMarker(id: "c", afterMessageID: "u", before: 100, after: 20, trigger: "manual", inProgress: true)
+    #expect(try await published(open.id).compactions == [marker])
+    #expect(try await published(stored.id).compactions == [marker])
+    #expect(try await published(stored.id).context == nil)
+    #expect(try await published(stored.id).messages.map(\.id) == ["u", "a"])
+    // A store without a cached transcript reads the markers from the file.
+    await model.store.flushTranscripts()
+    let reader = AppStore(file: folder.appendingPathComponent("state.sqlite"))
+    #expect(try await reader.recentMessagesAndPlan(conversationID: stored.id, limit: 20).compactions == [marker])
+
+    // The nudge follows the bar of the Mac: the same tokens, agent, worker and dismissal.
+    let usage = UsageSnapshot(last: HighContextNudgePolicy.contextThresholdTokens, window: 1_000_000)
+    model.activity.replaceUsage([open.id: usage, stored.id: usage])
+    let context = try #require(try await published(stored.id).context)
+    #expect(context.percent == 25 && context.canCompact == true && context.nudgeNewChat == true && context.nudgeTokensText == "250k")
+    #expect(try await published(open.id).context?.nudgeNewChat == nil)
+    model.runs[stored.id, default: ChatRunState()].running = true
+    let working = try #require(try await published(stored.id).context)
+    #expect(working.canCompact == nil && working.nudgeNewChat == nil)
+    model.runs[stored.id] = ChatRunState()
+    model.dismissHighContextNudge(for: stored.id)
+    #expect(try await published(stored.id).context?.nudgeNewChat == nil)
     await model.shutdown()
 }
 

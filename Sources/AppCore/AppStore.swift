@@ -808,20 +808,22 @@ public actor AppStore {
     public func recentMessages(conversationID id: String, limit: Int) throws -> [TranscriptItem] {
         try recentMessagesAndPlan(conversationID: id, limit: limit).messages
     }
-    /// `recentMessages` plus the chat's latest plan with its turn, read in the same pass.
+    /// `recentMessages` plus the chat's latest plan with its turn and its compaction markers, read in the same pass.
     public func recentMessagesAndPlan(conversationID id: String, limit: Int) throws
-        -> (messages: [TranscriptItem], plan: (plan: AgentPlan, turnID: String?)?) {
+        -> (messages: [TranscriptItem], plan: (plan: AgentPlan, turnID: String?)?, compactions: [RemoteCompactionMarker]) {
         try withDatabase { conn in
             let latestPlan: (plan: AgentPlan, turnID: String?)?
             let messages: [(id: String, kind: String, text: String, turn: String?, origin: MessageOrigin?)]
+            let compactions: [RemoteCompactionMarker]
             if let entry = transcripts[id] {
                 try checkIdentity(conn, conversationID: id, source: entry.snapshot.source)
                 latestPlan = entry.items.map { AgentPlan.latest(in: $0) }
                     ?? AgentPlan.latest(in: entry.snapshot.items.lazy.compactMap(\.presentation))
                 messages = entry.items?.map { ($0.id, $0.kind, $0.text, $0.turnID, $0.origin) }
                     ?? entry.snapshot.items.map { ($0.id, $0.presentation?.kind ?? $0.kind.rawValue, $0.text, $0.presentation?.turnID, $0.presentation?.origin) }
+                compactions = RemoteCompactionMarker.extract(from: entry.items ?? LocalHistory.items(entry.snapshot))
             } else {
-                guard let data = try bytes(conn: conn, key: "transcript:" + id) else { return ([], nil) }
+                guard let data = try bytes(conn: conn, key: "transcript:" + id) else { return ([], nil, []) }
                 let light = try JSONDecoder().decode(MessagesOnly.self, from: data)
                 guard light.version == AgentTranscriptSnapshot.schemaVersion, light.conversation.value == id else { throw ConversationIdentity.invalidStorage }
                 try checkIdentity(conn, conversationID: id, source: light.source)
@@ -830,18 +832,23 @@ public actor AppStore {
                     return (plan, presentation.turnID)
                 }.first
                 messages = light.items.map { ($0.id, $0.presentation?.kind ?? $0.kind, $0.text, $0.presentation?.turnID, $0.presentation?.origin) }
+                compactions = RemoteCompactionMarker.extract(from: light.items.map { entry in
+                    var item = TranscriptItem(id: entry.id, kind: entry.presentation?.kind ?? entry.kind, text: "", phase: entry.presentation?.phase)
+                    item.compaction = entry.presentation?.compaction
+                    return item
+                })
             }
             let recent = messages.filter { $0.kind == "user" || $0.kind == "assistant" }.suffix(limit).map { message in
                 // Stored text as it is (the initializer would strip an interrupted-turn note from user text).
                 var item = TranscriptItem(id: message.id, kind: message.kind, text: "", origin: message.origin); item.text = message.text; item.turnID = message.turn
                 return item
             }
-            return (recent, latestPlan)
+            return (recent, latestPlan, compactions)
         }
     }
     private struct MessagesOnly: Decodable {
         struct Item: Decodable {
-            struct Presentation: Decodable { let kind: String; let turnID: String?; let origin: MessageOrigin?; let plan: AgentPlan? }
+            struct Presentation: Decodable { let kind: String; let turnID: String?; let origin: MessageOrigin?; let plan: AgentPlan?; let phase: String?; let compaction: ContextCompaction? }
             let id: String
             let kind: String
             let text: String

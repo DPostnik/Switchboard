@@ -709,7 +709,7 @@ export function OverviewPage({ engine, state, device, covered = false, onOpen, o
             ),
             trailing: <button type="button" className="button small" onClick={() => onOpen(besideChat.id)}>{s('expandChat')}</button>,
           } : { keepsFocus: review !== null, trailing: <button type="button" className="button text small" onClick={() => hideCoordinator(true)}>{s('hidePanel')}</button> }}>
-            {besideChat ? <ChatView key={besideChat.id} engine={engine} device={device} chatID={besideChat.id} covered={covered} onOpen={onOpen} /> : coordinatorChat}
+            {besideChat ? <ChatView key={besideChat.id} engine={engine} device={device} chatID={besideChat.id} covered={covered} onOpen={onOpen} onNewChat={onNewChat} /> : coordinatorChat}
           </PanelContext.Provider>
         </aside>
       )}

@@ -70,3 +70,26 @@ extension ContextCompaction {
         return changed
     }
 }
+
+/// Context shares and thresholds of the Mac's context indicator and of `RemoteChatContext`.
+public enum ContextUsageThresholds {
+    /// The indicator turns amber from this share of the context window.
+    public static let highFraction = 0.8
+    /// From this share of the window, offer a one-click compact shortcut beside the indicator.
+    public static let suggestCompactFraction = 0.65
+
+    /// Whole percent of the window in use; nil until the window is known.
+    public static func percent(_ usage: UsageSnapshot?) -> Int? { usage?.contextFraction.map(wholePercent) }
+    /// Whole percent of the conversation's input read from the prompt cache.
+    public static func cachedPercent(_ usage: UsageSnapshot?) -> Int? {
+        guard let input = usage?.input, let cached = usage?.cached, input > 0 else { return nil }
+        return wholePercent(min(1, max(0, Double(cached) / Double(input))))
+    }
+    /// True once occupied context crosses the soft compaction suggestion threshold.
+    public static func shouldSuggestCompact(_ usage: UsageSnapshot?) -> Bool {
+        (usage?.contextFraction ?? 0) >= suggestCompactFraction
+    }
+    public static func isHigh(_ usage: UsageSnapshot?) -> Bool { (usage?.contextFraction ?? 0) >= highFraction }
+
+    private static func wholePercent(_ fraction: Double) -> Int { Int((fraction * 100).rounded()) }
+}

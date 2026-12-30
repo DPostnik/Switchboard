@@ -85,9 +85,13 @@ extension WorkspaceModel {
     /// Saves the composer's current model and effort as the default of new chats: the project's, or the app's (which
     /// also clears the project's own, so the project follows it).
     func saveCurrentModelAsDefault(projectOnly: Bool) {
-        let agent = currentAgent, choice = ModelChoice(model: currentModel, effort: currentEffort)
-        guard let project = selectedChat?.projectID ?? projectID,
-              let index = state.projects.firstIndex(where: { $0.id == project }) else { return }
+        guard let project = selectedChat?.projectID ?? projectID else { return }
+        saveDefaultModel(agent: currentAgent, model: currentModel, effort: currentEffort, projectID: project, projectOnly: projectOnly)
+    }
+    /// The app's default also makes `agent` the one new chats start with.
+    func saveDefaultModel(agent: AgentConnectionID, model: String, effort: String, projectID project: UUID, projectOnly: Bool) {
+        guard let index = state.projects.firstIndex(where: { $0.id == project }) else { return }
+        let choice = ModelChoice(model: model, effort: effort)
         if projectOnly {
             state.projects[index].setChatModel(choice, agent: agent.agent.rawValue)
         } else {
@@ -95,6 +99,11 @@ extension WorkspaceModel {
             else if traits(agent).contains(.sessionModels) { setDefaultModelSetting(choice.model ?? "", agent: agent) }
             else { state.model = choice.model ?? ""; draftEffort = choice.effort ?? "medium" }
             state.projects[index].setChatModel(ModelChoice(), agent: agent.agent.rawValue)
+            if state.defaultConnection != agent, isRegistered(agent), agentState(agent).installed {
+                // Browser profiles belong to one agent, as in `selectAgent`.
+                newChatBrowserProfiles.removeAll()
+                state.defaultConnection = agent
+            }
         }
         newChatModelChoices[project]?[agent.agent.rawValue] = nil
         persist()

@@ -1,7 +1,7 @@
 import { memo, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type RefObject } from 'react'
 import { language } from '../i18n'
 import { s } from '../i18n/strings'
-import { archiveChatPrefix, commands, limits, utf8Length } from '../protocol/commands'
+import { archiveChatPrefix, commands, compactChatPrefix, defaultModelPrefix, limits, utf8Length } from '../protocol/commands'
 import { uiActions, UIElementID } from '../telemetry/uiActions'
 import { appendDictatedText } from '../protocol/dictation'
 import { displayPastedTexts, expandPastedTexts, withPastedTexts } from '../protocol/pastedText'
@@ -12,6 +12,7 @@ import type { RemoteChat, RemoteChatOptions, RemoteCommand, RemoteDevice } from 
 import type { EngineState, VoiceState } from '../sync/engine'
 import { AttachmentBar } from './AttachmentBar'
 import { ModelMenu, RoleMenu, addOnIcon, addOnTitle, effortLabel } from './ComposerMenus'
+import { ContextBar, HighContextNudge } from './ContextIndicator'
 import { DeliveryNotice, isWorktreeMissing } from './Dock'
 import type { EngineLike } from './engineLike'
 import { dropImageMarkers } from '../protocol/inlineImages'
@@ -219,7 +220,32 @@ function WorktreeMissingRecovery({ engine, state, device, chat, pasted, onSent, 
   )
 }
 
-export function Composer({ engine, state, device, chat, onOpen }: { engine: EngineLike; state: EngineState; device: RemoteDevice; chat: RemoteChat; onOpen: (id: string) => void }) {
+/** Delivery and result of the latest `control` command in a synthetic chat column; nothing once the Mac accepted it. */
+export function ControlStatus({ engine, state, device, column, label }: { engine: EngineLike; state: EngineState; device: RemoteDevice; column: string; label: string }) {
+  const [dismissed, setDismissed] = useState<string | null>(null)
+  const command = latestOwnCommand(state, device.id, column)
+  const tone = command && statusTone(command.status)
+  return (
+    <>
+      {command && tone === 'wait' && <div className="composer-note" role="status">{label}: {commandStatusText(command)}</div>}
+      {command && tone === 'bad' && dismissed !== command.id && (
+        <div className="composer-status bad" role="status">
+          <span>{label}: {commandStatusText(command)}</span>
+          <button type="button" className="icon-button small" onClick={() => setDismissed(command.id)} aria-label={s('dismiss')} title={s('dismiss')}>
+            <Icon name="close" size={12} />
+          </button>
+        </div>
+      )}
+      <DeliveryNotice engine={engine} state={state} keyValue={chatKey(device.id, column)} />
+    </>
+  )
+}
+
+export function Composer({ engine, state, device, chat, onOpen, onNewChat }: {
+  engine: EngineLike; state: EngineState; device: RemoteDevice; chat: RemoteChat; onOpen: (id: string) => void
+  /** Opens the new chat form for a project. */
+  onNewChat?: (project: string) => void
+}) {
   const key = chatKey(device.id, chat.id)
   const [savedDraft, storeDraft] = useDraft(key)
   const sending = state.inFlight.has(key)
@@ -333,6 +359,10 @@ export function Composer({ engine, state, device, chat, onOpen }: { engine: Engi
   // One round control, as on the Mac: stop while a response runs and nothing can be sent, otherwise send or queue.
   const stops = chat.running && (!hasContent || !primary)
   const base = { owner: engine.owner, device: device.id, project: chat.project }
+  const compactColumn = compactChatPrefix + chat.id
+  const compactBlocked = engine.isBlocked(chatKey(device.id, compactColumn)) || state.commands.some((command) =>
+    command.chat === compactColumn && command.device.toLowerCase() === device.id.toLowerCase() && ['pending', 'claimed'].includes(command.status))
+  const defaultColumn = defaultModelPrefix + chat.project.toLowerCase()
 
   const submit = async (action: Action) => {
     const text = draft
@@ -420,6 +450,8 @@ export function Composer({ engine, state, device, chat, onOpen }: { engine: Engi
         </div>
       )}
       <CommandLine state={state} device={device} chat={chat} lang={language()} />
+      <ControlStatus engine={engine} state={state} device={device} column={compactColumn} label={s('compactContext')} />
+      <ControlStatus engine={engine} state={state} device={device} column={defaultColumn} label={s('defaultModel')} />
       <VoiceBanner voice={state.voice} active={voiceActiveHere} />
       {chat.running && !primary && hasContent && <div className="composer-note">{s('busyNoQueue')}</div>}
       {tooLong && <div className="composer-note bad" role="alert">{s('textTooLong')}</div>}
@@ -431,6 +463,7 @@ export function Composer({ engine, state, device, chat, onOpen }: { engine: Engi
           </button>
         </div>
       )}
+      <HighContextNudge key={'nudge|' + key} chatKey={key} chat={chat} onNewChat={onNewChat} />
       <div className={'composer' + (attachments.dragging ? ' dragging' : '')}>
         {attachments.dragging && (
           <div className="drop-overlay" role="status">
@@ -490,7 +523,8 @@ export function Composer({ engine, state, device, chat, onOpen }: { engine: Engi
             </>
           )}
           <div className="composer-chips">
-            <ChatChips engine={engine} device={device} chat={chat} disabled={blocked} lang={language()} />
+            <ChatChips engine={engine} device={device} chat={chat} disabled={blocked}
+              defaultBlocked={engine.isBlocked(chatKey(device.id, defaultColumn))} lang={language()} />
           </div>
           <span className="composer-spacer" />
           <div className="composer-actions">
@@ -530,6 +564,7 @@ export function Composer({ engine, state, device, chat, onOpen }: { engine: Engi
           </div>
         </div>
       </div>
+      <ContextBar key={'context|' + key} chat={chat} compactBlocked={compactBlocked} onCompact={() => void engine.perform(() => commands.compactChat(base, chat.id))} />
     </div>
   )
 }
@@ -538,7 +573,7 @@ const showVerifyBuildUI = false // shortcut: hidden per user decision 2026-12-29
 
 /** The chat's role and model chips: editable via `configure` when idle and allowed by the Mac, read-only otherwise.
  *  `lang` only re-renders the memoized chips when the interface language changes. */
-const ChatChips = memo(function ChatChips({ engine, device, chat, disabled }: { engine: EngineLike; device: RemoteDevice; chat: RemoteChat; disabled: boolean; lang: string }) {
+const ChatChips = memo(function ChatChips({ engine, device, chat, disabled, defaultBlocked }: { engine: EngineLike; device: RemoteDevice; chat: RemoteChat; disabled: boolean; defaultBlocked: boolean; lang: string }) {
   const settings = chat.settings
   if (!settings) return null
   const project = findProject(device, chat.project)
@@ -621,7 +656,12 @@ const ChatChips = memo(function ChatChips({ engine, device, chat, disabled }: { 
           </span>
         ) : null}
         {editableModel ? (
-          <ModelMenu models={models} value={modelID} effort={currentEffort} onApply={onModelApply} disabled={disabled} />
+          <ModelMenu models={models} value={modelID} effort={currentEffort} onApply={onModelApply} disabled={disabled}
+            defaultScope={project && !chat.coordinator ? {
+              projectName: project.name,
+              onMakeDefault: (projectOnly, nextModel, _agent, nextEffort) => void engine.perform(() => commands.setDefaultModel(base, nextModel, nextEffort, projectOnly)),
+              disabled: defaultBlocked,
+            } : undefined} />
         ) : modelID ? (
           <span className="chip chip-model" title={hint}>
             <ProviderIcon provider={provider} size={13} tinted />

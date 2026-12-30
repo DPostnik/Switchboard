@@ -114,7 +114,7 @@ struct ChatRunState: Equatable {
         didSet { sidebarInputsRevision &+= 1 }
     }
     /// Chat ID -> last stored messages and latest plan sent to the phone, keyed by store revision and native session.
-    var remoteHistoryCache: [String: (revision: Int, session: AgentSessionReference?, messages: [TranscriptItem], plan: RemoteChatPlan?)] = [:]
+    var remoteHistoryCache: [String: (revision: Int, session: AgentSessionReference?, messages: [TranscriptItem], plan: RemoteChatPlan?, compactions: [RemoteCompactionMarker])] = [:]
     /// Chat ID -> cached `RemoteChat` snapshot entry, keyed by every input field of `RemoteChat`.
     var remoteChatCache: [String: (key: RemoteChatCacheKey, value: RemoteChat)] = [:]
     /// Chat ID -> the latest stored messages of a web chat in full (`WebChats.messageLimit`), keyed the same way.
@@ -205,6 +205,21 @@ struct ChatRunState: Equatable {
     @Published var dismissedHighContextChatIDs: Set<String> = []
     func dismissHighContextNudge(for chatID: String) {
         dismissedHighContextChatIDs.insert(chatID)
+    }
+    /// The context size ("250k") the "start a new chat" nudge names; nil while the nudge is not shown.
+    func highContextNudgeTokens(for chat: Chat) -> String? {
+        guard let lastTokens = activity.usage[chat.id]?.last,
+              HighContextNudgePolicy.shouldShow(
+                  agent: chat.nativeSession?.connection.agent,
+                  isCoordinator: chat.isCoordinator,
+                  isScheduled: chat.isScheduledRecord || chat.scheduledJobID != nil,
+                  isArchived: chat.isArchived,
+                  isWorking: isBusy(threadID: chat.id) || isSending(threadID: chat.id) || isCodingWorkerActive(chatID: chat.id),
+                  lastContextTokens: lastTokens,
+                  workers: chat.allCodingWorkers,
+                  isDismissed: dismissedHighContextChatIDs.contains(chat.id)
+              ) else { return nil }
+        return HighContextNudgePolicy.formattedTokens(lastTokens)
     }
     var turnProgressRevealDelay: Duration = .seconds(20)
     var turnProgressInitialDelay: Duration = .seconds(45)
@@ -976,11 +991,19 @@ struct ChatRunState: Equatable {
     }
     /// True when the open chat has a started session and is idle enough to compact its context.
     var canCompactCurrentChat: Bool {
-        guard let thread = chatID, let chat = chat(thread), chat.nativeSession != nil else { return false }
-        return !chat.hasNoEngineSession && chatIsAvailable(thread) && chat.takesMessages
-            && !isChangingChat(thread) && currentAgentConnected && currentAgentAuthenticated
-            && roleRefusal.isEmpty && selectedProject != nil && !busy && !sending && !loadingChat
-            && !shuttingDown && visibleQueue.isEmpty && currentAction == nil
+        guard let thread = chatID else { return false }
+        return !loadingChat && canCompactChat(thread)
+    }
+    /// Chats whose compaction request is on its way; set before the first suspension, so a second request is refused.
+    private var compactingChats: Set<String> = []
+    /// True when the chat, open or not, has a started session and is idle enough to compact its context.
+    func canCompactChat(_ thread: String) -> Bool {
+        guard let chat = chat(thread), chat.nativeSession != nil, project(chat.projectID) != nil else { return false }
+        return !compactingChats.contains(thread) && !isBusy(threadID: thread) && !isSending(threadID: thread)
+            && !chat.hasNoEngineSession && chatIsAvailable(thread) && chat.takesMessages
+            && !isChangingChat(thread) && chatConnected(thread) && chatAuthenticated(thread) && !shuttingDown
+            && !queuedMessages.contains(where: { $0.threadID == thread }) && !pending.contains(where: { $0.threadID == thread })
+            && roleRefusal(for: chat).isEmpty
     }
     private func supportsRPCCompaction(_ thread: String) -> Bool {
         guard let connection = connectionOfChat(thread) else { return false }
@@ -2125,8 +2148,14 @@ struct ChatRunState: Equatable {
     /// Role properties the current agent needs and the current role lacks; the agent would refuse the turn, so the
     /// composer says so and does not send.
     var roleRefusal: [AgentRoleRequirement] {
+        if let chat = selectedChat { return roleRefusal(for: chat) }
         guard let project = state.projects.first(where: { $0.id == projectID }) else { return [] }
-        return agentState(currentAgent).descriptor?.permissions.unmet(currentRole.profile(for: project, addOns: currentAddOns, sharedRoots: sharedRoots, coordinator: selectedChatIsStrictReader, catalog: roleCatalog)) ?? []
+        return agentState(currentAgent).descriptor?.permissions.unmet(currentRole.profile(for: project, addOns: currentAddOns, sharedRoots: sharedRoots, catalog: roleCatalog)) ?? []
+    }
+    func roleRefusal(for chat: Chat) -> [AgentRoleRequirement] {
+        guard let project = project(chat.projectID) else { return [] }
+        return agentState(chat.nativeSession?.connection).descriptor?.permissions
+            .unmet(chat.permissions(in: project, catalog: roleCatalog, sharedRoots: sharedRoots)) ?? []
     }
     var roleRefusalNotice: String {
         let names = roleRefusal.map(Self.requirementTitle).joined(separator: ", ")
@@ -2282,16 +2311,26 @@ struct ChatRunState: Equatable {
         return await deliver(text: text, project: project, threadID: threadID, localID: localID, selectedModel: model, selectedEffort: effort,
                              origin: origin, coordinatorActionID: coordinatorActionID)
     }
-    /// Compacts the open chat's context via RPC when the engine advertises `.contextCompaction`, or `/compact` otherwise.
     func compactCurrentChat() async {
-        guard canCompactCurrentChat, let thread = chatID, let project = selectedProject else { return }
-        await cancelScheduledQuota(in: thread); dropLimitResume(thread)
+        guard canCompactCurrentChat, let thread = chatID else { return }
+        await compactChat(thread)
+    }
+    /// Compacts the chat's context via RPC when the engine advertises `.contextCompaction`, or `/compact` otherwise.
+    /// Returns whether the agent accepted the request.
+    @discardableResult
+    func compactChat(_ thread: String) async -> Bool {
+        guard canCompactChat(thread), let chat = chat(thread), let project = project(chat.projectID) else { return false }
+        compactingChats.insert(thread)
+        defer { compactingChats.remove(thread) }
+        await cancelScheduledQuota(in: thread)
+        // A message may have started a turn during the wait.
+        guard !isBusy(threadID: thread), !isSending(threadID: thread) else { return false }
+        dropLimitResume(thread)
         noteUserActivityInChatForHandoffPlan(thread)
         guard supportsRPCCompaction(thread) else {
             let localID = "local-user:" + UUID().uuidString
-            _ = await deliver(text: "/compact", project: project, threadID: thread, localID: localID,
-                          selectedModel: currentModel, selectedEffort: currentEffort)
-            return
+            return await deliver(text: "/compact", project: project, threadID: thread, localID: localID,
+                                 selectedModel: dispatchModel(chat), selectedEffort: dispatchEffort(chat)).isAcceptedOrQueued
         }
         runs[thread, default: ChatRunState()].sending = true
         activity.setStatus(L10n.text("Сжимает контекст…", "Compacting context…"), for: thread)
@@ -2305,7 +2344,7 @@ struct ChatRunState: Equatable {
             let session = try sessionForChat(thread)
             if !loadedThreads.contains(thread) {
                 let workingDirectory = workingDirectory(forChat: thread) ?? project.path
-                let baseAccess = chat(thread)?.permissions(in: accessProject(project, for: chat(thread)), catalog: roleCatalog, sharedRoots: sharedRoots)
+                let baseAccess = self.chat(thread)?.permissions(in: accessProject(project, for: self.chat(thread)), catalog: roleCatalog, sharedRoots: sharedRoots)
                     ?? project.chatRole(roleCatalog).profile(for: project, addOns: [], sharedRoots: sharedRoots, catalog: roleCatalog)
                 let access = RemoteAttachmentInbox.access(baseAccess, project: project.id, projectPath: workingDirectory, chat: thread)
                 let userChromeGrant = try await UserChromeControl.shared.grant(chat: thread, projectRoot: workingDirectory,
@@ -2319,8 +2358,10 @@ struct ChatRunState: Equatable {
                 loadedThreads.insert(thread)
             }
             try await client.compact(session)
+            return true
         } catch {
             self.error = error.localizedDescription
+            return false
         }
     }
     /// `worktree` is the new chat's own worktree (only with `threadID == nil`); an existing chat keeps its own folder.

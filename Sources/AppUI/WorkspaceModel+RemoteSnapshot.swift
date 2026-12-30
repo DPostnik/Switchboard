@@ -51,6 +51,8 @@ struct RemoteChatCacheKey: Equatable {
     var handoffParent: RemoteHandoffLink?
     var handoffChildren: [RemoteHandoffLink]?
     var handoffProposalID: String?
+    var context: RemoteChatContext?
+    var compactions: [RemoteCompactionMarker]?
 }
 
 @MainActor extension WorkspaceModel {
@@ -105,8 +107,10 @@ struct RemoteChatCacheKey: Equatable {
             activeSnapshotIDs.insert(chat.id)
             let messages: [TranscriptItem]
             let plan: RemoteChatPlan?
+            let compactions: [RemoteCompactionMarker]
             if chat.id == chatID {
                 messages = items
+                compactions = RemoteCompactionMarker.extract(from: items)
                 plan = AgentPlan.latest(in: items).flatMap { RemoteChatPlan(plan: $0.plan, turnID: $0.turnID) }
             } else {
                 // Publication runs on every model change; decode stored transcripts only when they changed.
@@ -114,11 +118,13 @@ struct RemoteChatCacheKey: Equatable {
                 if let cached = remoteHistoryCache[chat.id], cached.revision == revision, cached.session == chat.nativeSession {
                     messages = cached.messages
                     plan = cached.plan
+                    compactions = cached.compactions
                 } else {
                     let stored = try? await store.recentMessagesAndPlan(conversationID: chat.id, limit: 20)
                     messages = stored?.messages ?? []
                     plan = stored?.plan.flatMap { RemoteChatPlan(plan: $0.plan, turnID: $0.turnID) }
-                    remoteHistoryCache[chat.id] = (revision, chat.nativeSession, messages, plan)
+                    compactions = stored?.compactions ?? []
+                    remoteHistoryCache[chat.id] = (revision, chat.nativeSession, messages, plan, compactions)
                 }
             }
             let chatPending = pendingByChat[chat.id] ?? []
@@ -245,6 +251,11 @@ struct RemoteChatCacheKey: Equatable {
             let waitReason = queueWaitReason(for: chat.id), worktreeMissing = waitReason == .worktreeMissing
             let work = remoteWorkState(chat, worktreeMissing: worktreeMissing, pending: chatPending, queued: chatQueued, claimed: claimed, run: run ?? ChatRunState())
             let canArchive = canRemoteArchiveChat(chat, worktreeMissing: worktreeMissing)
+            let context = activity.usage[chat.id].flatMap { usage -> RemoteChatContext? in
+                let nudge = highContextNudgeTokens(for: chat)
+                return RemoteChatContext(usage: usage, canCompact: canCompactChat(chat.id), nudgeNewChat: nudge != nil, nudgeTokensText: nudge,
+                                         formatDate: Self.remoteTimestampFormatter.string(from:))
+            }
             let cacheKey = RemoteChatCacheKey(
                 chat: chat,
                 isWebVisible: isWebVisible,
@@ -284,7 +295,9 @@ struct RemoteChatCacheKey: Equatable {
                 restartWaiting: stateContext.signals.restart.contains(chat.id) ? true : nil,
                 handoffParent: remoteChatID(chat.handoffParentChatID, shared: projects).flatMap(self.chat).map(Self.remoteHandoffLink),
                 handoffChildren: handoffChildren[chat.id].map { $0.suffix(RemoteHandoffLink.chatLimit).map(Self.remoteHandoffLink) },
-                handoffProposalID: handoffProposalIDByChat[chat.id]
+                handoffProposalID: handoffProposalIDByChat[chat.id],
+                context: context,
+                compactions: compactions.isEmpty ? nil : compactions
             )
             if useCache, let cached = remoteChatCache[chat.id], cached.key == cacheKey {
                 chats.append(cached.value)
@@ -356,6 +369,8 @@ struct RemoteChatCacheKey: Equatable {
             remote.handoffParentChatTitle = cacheKey.handoffParent?.title
             remote.handoffChildren = cacheKey.handoffChildren
             remote.handoffProposalID = cacheKey.handoffProposalID
+            remote.context = cacheKey.context
+            remote.compactions = cacheKey.compactions
             if useCache {
                 remoteChatCache[chat.id] = (cacheKey, remote)
             }

@@ -287,6 +287,12 @@ function withState(value: RemoteChat): RemoteChat {
   return { ...chat, state }
 }
 
+/** Nearly full: the Mac warns about automatic compaction, offers to compact and advises a new chat. */
+const highContext: RemoteChat['context'] = {
+  percent: 86, last: 860_400, window: 1_000_000, input: 5_240_000, cached: 4_716_000, cachedPercent: 90, output: 61_300, measuredAt: ago(120),
+  lastRequestAt: ago(3_400), cacheTTL: 3_600, high: true, suggestCompact: true, canCompact: true, nudgeNewChat: true, nudgeTokensText: '860k',
+}
+
 const chats: RemoteChat[] = [
   {
     id: planChatID, project: switchboard, title: 'Веб-клиент: план паритета', running: false,
@@ -389,7 +395,10 @@ const chats: RemoteChat[] = [
       { id: 's1', role: 'user', text: 'Find the chat where we set up the Vercel deploy in October' },
       { id: 's2', role: 'assistant', text: searchAnswer },
     ],
-    approvals: [], settings: settings('claude-sonnet', 'reader'), web: true, webMessages: 2,
+    approvals: [], settings: settings('claude-sonnet', 'reader'), context: {
+      percent: 68, last: 136_000, window: 200_000, input: 940_000, cached: 799_000, cachedPercent: 85, output: 12_800, measuredAt: ago(300),
+      lastRequestAt: ago(300), cacheTTL: 3_600, suggestCompact: true, canCompact: true,
+    }, web: true, webMessages: 2,
   },
   {
     id: 'web:99999999-9999-4999-8999-999999999999', project: wiki, title: 'Sync layer: deltas, receipts and retention', running: false, supportsPhotos: true, agent: 'antigravity',
@@ -410,7 +419,11 @@ const chats: RemoteChat[] = [
       { id: 'l3', role: 'user', text: 'Thanks. Keep the 15-day retention.' },
       { id: 'l4', role: 'assistant', text: 'Done: retention stays at **15 days** after the last activity.' },
     ],
-    approvals: [], settings: settings(), web: true, webMessages: 4,
+    approvals: [], settings: settings(), web: true, webMessages: 4, context: highContext,
+    compactions: [
+      { id: 'compact-1', afterMessageID: 'l2', before: 912_000, after: 48_000, trigger: 'auto' },
+      { id: 'compact-2', afterMessageID: 'l4', before: 120_400 },
+    ],
   },
   {
     id: 'mac-hidden-project-chat', project: archiveSite, title: 'Landing page copy review', running: false, agent: 'claude', unread: true,
@@ -432,6 +445,7 @@ const chats: RemoteChat[] = [
       { id: 'queue-5', text: 'Then run the web tests.', command: 'cmd-phone-2' },
     ],
     queueCount: 2, canQueue: true, settings: settings(), web: true, webMessages: 2,
+    context: { last: 45_000, measuredAt: ago(900) },
   },
   {
     id: 'web:cccccccc-cccc-4ccc-8ccc-cccccccccccc', project: switchboard, title: 'Paused queue with a long message', running: false, state: { section: 'progress', reason: 'queued' },

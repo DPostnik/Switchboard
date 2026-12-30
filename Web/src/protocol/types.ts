@@ -1053,6 +1053,10 @@ export interface RemoteChat {
   handoffChildren?: RemoteHandoffLink[] | null
   /** The card that started this chat, so the page that launched it can open the chat. */
   handoffProposalID?: string | null
+  /** Context use of the chat; absent on older hosts and until its agent reports token counts. */
+  context?: RemoteChatContext | null
+  /** The latest context compactions, oldest first; absent when there are none and on older hosts. */
+  compactions?: RemoteCompactionMarker[] | null
   /** Compact current state of sub-agents in this chat; absent when empty or on older hosts. */
   subagents?: RemoteSubagent[] | null
   /** Compact current state of background tasks in this chat; absent when empty or on older hosts. */
@@ -1069,6 +1073,44 @@ export interface RemoteChat {
   limitContinueAt?: string | null
   /** True when the chat waits for the app restart. */
   restartWaiting?: boolean | null
+}
+
+/** Context use of a chat with the Mac's own percentages and thresholds. A flag is true or absent. */
+export interface RemoteChatContext {
+  /** Share of the window in use; absent while the window is unknown. */
+  percent?: number | null
+  /** Tokens in use, and the size of the window. */
+  last?: number | null
+  window?: number | null
+  /** Token totals of the conversation; `cached` is part of `input`. */
+  input?: number | null
+  cached?: number | null
+  cachedPercent?: number | null
+  output?: number | null
+  measuredAt: string
+  /** The prompt cache expires `cacheTTL` seconds after this time. */
+  lastRequestAt?: string | null
+  cacheTTL?: number | null
+  high?: boolean | null
+  suggestCompact?: boolean | null
+  /** The Mac accepts `commands.compactChat` for this chat now. */
+  canCompact?: boolean | null
+  /** Suggest a new chat for the next task, naming `nudgeTokensText` tokens. */
+  nudgeNewChat?: boolean | null
+  nudgeTokensText?: string | null
+}
+
+/** A context compaction, placed after the message `afterMessageID`. */
+export interface RemoteCompactionMarker {
+  id: string
+  /** The last message before the compaction; absent when there is none. The page may not list it. */
+  afterMessageID?: string | null
+  /** Context tokens before and after, when known. */
+  before?: number | null
+  after?: number | null
+  /** The engine's own value, such as `auto` or `manual`. */
+  trigger?: string | null
+  inProgress?: boolean | null
 }
 
 export interface RemoteSnapshot {

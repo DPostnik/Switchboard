@@ -266,3 +266,80 @@ private func archivedChat(_ index: Int = 0, snippet: String? = nil) -> RemoteArc
     let cutBody = try JSONDecoder().decode(RemoteOverviewCardBody.self, from: Data(body.utf8))
     #expect(cutBody.digest == "d" && cutBody.truncated == true && cutBody.body?.isEmpty == false)
 }
+
+@Test func remoteChatContextUsesTheSharedThresholds() throws {
+    func context(_ usage: UsageSnapshot?, nudge: String? = nil) -> RemoteChatContext? {
+        RemoteChatContext(usage: usage, canCompact: true, nudgeNewChat: nudge != nil, nudgeTokensText: nudge, formatDate: { "\(Int($0.timeIntervalSince1970))" })
+    }
+    #expect(context(nil) == nil)
+    #expect(context(UsageSnapshot(lastRequestAt: Date(), cacheTTL: 300)) == nil)
+
+    let below = try #require(context(UsageSnapshot(last: 649, window: 1_000)))
+    #expect(below.percent == 65 && below.suggestCompact == nil && below.high == nil && below.canCompact == true)
+    let suggested = try #require(context(UsageSnapshot(last: 650, window: 1_000)))
+    #expect(suggested.suggestCompact == true && suggested.high == nil)
+    let high = try #require(context(UsageSnapshot(last: 800, window: 1_000)))
+    #expect(high.percent == 80 && high.suggestCompact == true && high.high == true)
+
+    let noWindow = try #require(context(UsageSnapshot(last: 900_000), nudge: "900k"))
+    #expect(noWindow.percent == nil && noWindow.last == 900_000 && noWindow.suggestCompact == nil && noWindow.high == nil)
+    #expect(noWindow.nudgeNewChat == true && noWindow.nudgeTokensText == "900k")
+
+    let measured = Date(timeIntervalSince1970: 100)
+    let full = try #require(context(UsageSnapshot(last: 1, window: 10, input: 200, cached: 150, output: 5, measuredAt: measured,
+                                                  lastRequestAt: measured.addingTimeInterval(-10), cacheTTL: 300)))
+    #expect(full.cachedPercent == 75 && full.input == 200 && full.cached == 150 && full.output == 5)
+    #expect(full.measuredAt == "100" && full.lastRequestAt == "90" && full.cacheTTL == 300)
+    #expect(try JSONDecoder().decode(RemoteChatContext.self, from: JSONEncoder().encode(full)) == full)
+}
+
+@Test func remoteCompactionMarkersFollowTheMessageBeforeThem() {
+    func compaction(_ id: String, phase: String = "completed", _ value: ContextCompaction? = nil) -> TranscriptItem {
+        var item = TranscriptItem(id: id, kind: "compaction", text: "", phase: phase)
+        item.compaction = value
+        return item
+    }
+    let items = [compaction("c0"), TranscriptItem(id: "u1", kind: "user", text: "Go"), TranscriptItem(id: "a1", kind: "assistant", text: "Done"),
+                 TranscriptItem(id: "t1", kind: "tool", text: "ls"), compaction("c1", ContextCompaction(before: 120_000, after: 30_000, trigger: "auto")),
+                 TranscriptItem(id: "u2", kind: "user", text: "More"), compaction("c2", phase: "inProgress")]
+    #expect(RemoteCompactionMarker.extract(from: items) == [
+        .init(id: "c0"),
+        .init(id: "c1", afterMessageID: "a1", before: 120_000, after: 30_000, trigger: "auto"),
+        .init(id: "c2", afterMessageID: "u2", inProgress: true),
+    ])
+    let many = RemoteCompactionMarker.extract(from: (0..<25).map { compaction("m\($0)") })
+    #expect(many.count == RemoteCompactionMarker.chatLimit && many.first?.id == "m5" && many.last?.id == "m24")
+}
+
+@Test func remoteCompactAndDefaultModelCommandsValidate() throws {
+    let project = UUID().uuidString
+    let compact = try RemoteCommand.compactChat(owner: "o", device: "d", project: project, chat: "c1")
+    try compact.validate()
+    #expect(compact.chat == "compact-chat:c1")
+    #expect(try compact.control() == RemoteControl(action: "compact_chat", chat: "c1"))
+    var broken = compact
+    broken.chat = "compact-chat:c2"
+    #expect(throws: RemoteFailure.self) { try broken.validate() }
+    for text in [#"{"action":"compact_chat"}"#, #"{"action":"compact_chat","chat":""}"#] {
+        broken = compact
+        broken.chat = "compact-chat:"; broken.text = text
+        #expect(throws: RemoteFailure.self) { try broken.validate() }
+    }
+
+    func setDefault(_ model: String, effort: String? = nil) throws -> RemoteCommand {
+        try RemoteCommand.setDefaultModel(owner: "o", device: "d", project: project, model: model, effort: effort, projectOnly: true)
+    }
+    let valid = try setDefault(String(repeating: "m", count: 200), effort: String(repeating: "e", count: 64))
+    try valid.validate()
+    #expect(valid.chat == "default-model:" + project.lowercased())
+    try setDefault("m").validate()
+    for command in [try setDefault(" "), try setDefault(String(repeating: "m", count: 201)), try setDefault("m", effort: String(repeating: "e", count: 65))] {
+        #expect(throws: RemoteFailure.self) { try command.validate() }
+    }
+    broken = valid
+    broken.chat = "default-model:" + UUID().uuidString.lowercased()
+    #expect(throws: RemoteFailure.self) { try broken.validate() }
+    broken = valid
+    broken.text = #"{"action":"set_default_model","model":"m"}"#
+    #expect(throws: RemoteFailure.self) { try broken.validate() }
+}

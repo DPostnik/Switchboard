@@ -311,6 +311,33 @@ export const strings = {
 
   // New chat and archive search
   newChatTitle: ['Новый чат', 'New chat'],
+  forNewChats: ['Для новых чатов', 'For new chats'],
+  makeDefaultEverywhere: ['Сделать по умолчанию во всех проектах', 'Make default in all projects'],
+  defaultModel: ['Модель по умолчанию', 'Default model'],
+
+  // Context and tokens, worded as on the Mac
+  context: ['Контекст', 'Context'],
+  contextTitle: ['Контекст и токены', 'Context and tokens'],
+  contextInUse: ['Занято', 'In use'],
+  contextWindow: ['Окно', 'Window'],
+  contextConversation: ['За разговор', 'This conversation'],
+  contextInput: ['Вход', 'Input'],
+  contextCached: ['из кэша', 'cached'],
+  contextOutput: ['Выход', 'Output'],
+  promptCache: ['Кэш промпта', 'Prompt cache'],
+  promptCacheLeft: ['Осталось', 'Left'],
+  promptCacheCold: ['Остыл', 'Expired'],
+  promptCacheExpired: ['Кэш остыл', 'Cache expired'],
+  promptCacheHelp: ['Пока кэш промпта тёплый, следующее сообщение перечитывает разговор дёшево. Потом оно заново оплачивает весь контекст.', 'While the prompt cache is warm, the next message re-reads the conversation cheaply. After that, it pays for the whole context again.'],
+  contextFootnote: ['Процент — оценка, а не порог сжатия. Кэш входит во вход. Это не расход лимита подписки.', 'The percentage is an estimate, not the compaction threshold. Cached tokens are part of input. This is not subscription usage.'],
+  autoCompactSoon: ['Скоро автосжатие', 'Auto-compact soon'],
+  autoCompactHint: ['Когда окно заполнится, агент сожмёт контекст сам, и часть деталей может пропасть.', 'When the window fills up, the agent compacts the context itself, and some details can be lost.'],
+  compact: ['Сжать', 'Compact'],
+  compactContext: ['Сжать контекст', 'Compact context'],
+  compactingContext: ['Сжимает контекст…', 'Compacting context…'],
+  contextCompacted: ['Контекст сжат', 'Context compacted'],
+  compactedAutomatically: ['автоматически', 'automatic'],
+  compactedManually: ['вручную', 'manual'],
   model: ['Модель', 'Model'],
   reasoning: ['Рассуждение', 'Reasoning'],
   effortNone: ['Без рассуждения', 'None'],
@@ -945,6 +972,11 @@ export function roleRefusalNotice(agent: string, role: string, unmet: readonly s
     `${agent} не работает с ролью «${role}»: роли нужны ${names}. Выбери другую роль, например «${suggested}».`,
     `${agent} does not run with the ${role} role: the role needs ${names}. Choose another role, for example ${suggested}.`,
   )
+}
+
+/** The model menu's row that makes the chosen model the project's default, worded as on the Mac. */
+export function makeDefaultInProject(name: string): string {
+  return t(`Сделать по умолчанию в проекте «${name}»`, `Make default in project “${name}”`)
 }
 
 /** The header of a plan checklist, worded as on the Mac. */

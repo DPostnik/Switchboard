@@ -869,6 +869,10 @@ public struct RemoteChat: Codable, Identifiable, Sendable, Equatable {
     public var handoffChildren: [RemoteHandoffLink]?
     /// The card that started this chat since the Mac app's launch, so the client that launched it can open the chat.
     public var handoffProposalID: String?
+    /// Context use of the chat; nil on older hosts and until its agent reports token counts.
+    public var context: RemoteChatContext?
+    /// The latest context compactions, oldest first, at most `RemoteCompactionMarker.chatLimit`; nil when none or on older hosts.
+    public var compactions: [RemoteCompactionMarker]?
     public static let activityLimit = 160
     public init(id: String, project: String, title: String, running: Bool, messages: [RemoteMessage], approvals: [RemoteApproval], turn: String? = nil) { self.id = id; self.project = project; self.title = title; self.running = running; self.messages = messages; self.approvals = approvals; self.turn = turn; supportsPhotos = true }
     public static var readOnlyNotice: String {
@@ -916,6 +920,78 @@ extension RemoteChat {
         return seconds >= 60
             ? L10n.text("\(seconds / 60) мин \(seconds % 60) с", "\(seconds / 60)m \(seconds % 60)s")
             : L10n.text("\(seconds) с", "\(seconds)s")
+    }
+}
+/// Context use of a `RemoteChat` with the Mac's own percentages and thresholds (`ContextUsageThresholds`).
+/// A flag is true or absent.
+public struct RemoteChatContext: Codable, Sendable, Equatable {
+    /// Share of the window in use; nil while the window is unknown.
+    public var percent: Int?
+    /// Tokens in use, and the size of the window.
+    public var last: Int?
+    public var window: Int?
+    /// Token totals of the conversation; `cached` is part of `input`.
+    public var input: Int?
+    public var cached: Int?
+    public var cachedPercent: Int?
+    public var output: Int?
+    public var measuredAt: String
+    /// The prompt cache expires `cacheTTL` seconds after this time.
+    public var lastRequestAt: String?
+    public var cacheTTL: Int?
+    public var high: Bool?
+    public var suggestCompact: Bool?
+    /// The Mac accepts `RemoteControl.compactChat` for this chat now.
+    public var canCompact: Bool?
+    /// Suggest a new chat for the next task (`HighContextNudgePolicy`), naming `nudgeTokensText` tokens.
+    public var nudgeNewChat: Bool?
+    public var nudgeTokensText: String?
+
+    /// Nil when the agent reported no token counts.
+    public init?(usage: UsageSnapshot?, canCompact: Bool, nudgeNewChat: Bool, nudgeTokensText: String?, formatDate: (Date) -> String) {
+        guard let usage, usage.last != nil || usage.window != nil || usage.input != nil || usage.output != nil else { return nil }
+        percent = ContextUsageThresholds.percent(usage)
+        last = usage.last; window = usage.window
+        input = usage.input; cached = usage.cached; output = usage.output
+        cachedPercent = ContextUsageThresholds.cachedPercent(usage)
+        measuredAt = formatDate(usage.measuredAt)
+        lastRequestAt = usage.lastRequestAt.map(formatDate)
+        cacheTTL = usage.cacheTTL.flatMap { Int(exactly: $0.rounded()) }
+        high = ContextUsageThresholds.isHigh(usage) ? true : nil
+        suggestCompact = ContextUsageThresholds.shouldSuggestCompact(usage) ? true : nil
+        self.canCompact = canCompact ? true : nil
+        self.nudgeNewChat = nudgeNewChat ? true : nil
+        self.nudgeTokensText = nudgeNewChat ? nudgeTokensText : nil
+    }
+}
+/// A context compaction in a `RemoteChat`, placed after the message `afterMessageID`.
+public struct RemoteCompactionMarker: Codable, Identifiable, Sendable, Equatable {
+    public static let chatLimit = 20
+    public var id: String
+    /// The last user or agent message before the compaction; nil when there is none. The snapshot may no longer list it.
+    public var afterMessageID: String?
+    /// Context tokens before and after, when known.
+    public var before: Int?
+    public var after: Int?
+    /// `ContextCompaction.trigger`.
+    public var trigger: String?
+    public var inProgress: Bool?
+    public init(id: String, afterMessageID: String? = nil, before: Int? = nil, after: Int? = nil, trigger: String? = nil, inProgress: Bool? = nil) {
+        self.id = id; self.afterMessageID = afterMessageID; self.before = before; self.after = after
+        self.trigger = trigger; self.inProgress = inProgress
+    }
+    public static func extract(from items: [TranscriptItem]) -> [RemoteCompactionMarker] {
+        var markers: [RemoteCompactionMarker] = [], message: String?
+        for item in items {
+            switch item.kind {
+            case "user", "assistant": message = item.id
+            case "compaction":
+                markers.append(.init(id: item.id, afterMessageID: message, before: item.compaction?.before, after: item.compaction?.after,
+                                     trigger: item.compaction?.trigger, inProgress: item.phase == "inProgress" ? true : nil))
+            default: break
+            }
+        }
+        return Array(markers.suffix(chatLimit))
     }
 }
 /// A bounded live progress snapshot published inside a running `RemoteChat` (optional; ignored by older clients).
@@ -2952,6 +3028,16 @@ public struct RemoteCommand: Codable, Identifiable, Sendable {
     public static func archiveChat(owner: String, device: String, project: String, chat: String) throws -> Self {
         try chatControl(RemoteControl.archiveChat, prefix: RemoteControl.archiveChatPrefix, owner: owner, device: device, project: project, chat: chat)
     }
+    /// Compacts the context of an idle chat (`RemoteChatContext.canCompact`).
+    public static func compactChat(owner: String, device: String, project: String, chat: String) throws -> Self {
+        try chatControl(RemoteControl.compactChat, prefix: RemoteControl.compactChatPrefix, owner: owner, device: device, project: project, chat: chat)
+    }
+    /// Makes `model` the default of new chats: the project's, or every project's when `projectOnly` is false.
+    public static func setDefaultModel(owner: String, device: String, project: String, model: String, effort: String?, projectOnly: Bool) throws -> Self {
+        let control = RemoteControl(action: RemoteControl.setDefaultModel, model: model, effort: effort, projectOnly: projectOnly)
+        return Self(owner: owner, device: device, project: project, chat: RemoteControl.defaultModelPrefix + project.lowercased(), kind: controlKind,
+                    text: String(decoding: try JSONEncoder().encode(control), as: UTF8.self))
+    }
     /// Deletes a chat for good (`RemoteChat.canDelete`). `confirmed` says that the user confirmed it; the Mac refuses the command without it.
     public static func deleteChat(owner: String, device: String, project: String, chat: String, confirmed: Bool) throws -> Self {
         let control = RemoteControl(action: RemoteControl.deleteChat, chat: chat, confirmed: confirmed)
@@ -3101,6 +3187,12 @@ public struct RemoteCommand: Codable, Identifiable, Sendable {
                 _ = try config.validated()
             case RemoteControl.setProjectHidden:
                 guard control.hidden != nil, chat == RemoteControl.projectHiddenPrefix + project.lowercased() else { throw RemoteFailure.invalidCommand }
+            case RemoteControl.compactChat:
+                guard let target = control.chat, !target.isEmpty, chat == RemoteControl.compactChatPrefix + target else { throw RemoteFailure.invalidCommand }
+            case RemoteControl.setDefaultModel:
+                guard chat == RemoteControl.defaultModelPrefix + project.lowercased(), control.projectOnly != nil,
+                      let model = control.model, !model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, model.utf8.count <= Self.modelBytes,
+                      (control.effort?.utf8.count ?? 0) <= Self.effortBytes else { throw RemoteFailure.invalidCommand }
             default: break
             }
             guard approval == nil, turn == nil, (photos ?? []).isEmpty, settings == nil else { throw RemoteFailure.invalidCommand }
@@ -3305,6 +3397,14 @@ public struct RemoteControl: Codable, Sendable, Equatable {
     public static let setProjectHidden = "set_project_hidden"
     /// Synthetic chat column prefix (`project-hidden:<lowercase project ID>`).
     public static let projectHiddenPrefix = "project-hidden:"
+    /// Compacts the context of `chat`, which must be idle, without queued messages or pending requests.
+    public static let compactChat = "compact_chat"
+    /// Synthetic chat column prefix (`compact-chat:<chatID>`).
+    public static let compactChatPrefix = "compact-chat:"
+    /// Makes `model` with `effort` the default of new chats: the command's project only, or all projects (`projectOnly`).
+    public static let setDefaultModel = "set_default_model"
+    /// Synthetic chat column prefix (`default-model:<lowercase project ID>`).
+    public static let defaultModelPrefix = "default-model:"
     public var action: String
     public var job: String?
     public var card: String?
@@ -3315,7 +3415,7 @@ public struct RemoteControl: Codable, Sendable, Equatable {
     public var request: String?
     /// `AutonomyBacklogWorkItem.itemKey`.
     public var itemKey: String?
-    /// Target chat ID for `presence_heartbeat`, `set_idle_takeover_opt_out`, `dismiss_chat_waiting`, `answer_chat_question`, `retry_queue`, `clear_queue`, `archive_chat`, or `delete_chat`; the replaced chat for `start_coordinator`.
+    /// Target chat ID for `presence_heartbeat`, `set_idle_takeover_opt_out`, `dismiss_chat_waiting`, `answer_chat_question`, `retry_queue`, `clear_queue`, `archive_chat`, `compact_chat`, or `delete_chat`; the replaced chat for `start_coordinator`.
     public var chat: String?
     /// True when the remote user is actively typing in `chat`.
     public var typing: Bool?
@@ -3339,8 +3439,12 @@ public struct RemoteControl: Codable, Sendable, Equatable {
     public var confirmed: Bool?
     /// For `card_action`: the client showed the card's whole body from `RemoteOverviewCardBody` for this `digest`.
     public var bodyLoaded: Bool?
-    public init(action: String, job: String? = nil, card: String? = nil, cardAction: String? = nil, digest: String? = nil, input: String? = nil, request: String? = nil, itemKey: String? = nil, chat: String? = nil, typing: Bool? = nil, disabled: Bool? = nil, resolved: Bool? = nil, events: [RemoteUIActionEvent]? = nil, eventID: String? = nil, answers: [Int]? = nil, proposalID: String? = nil, hidden: Bool? = nil, backupConfig: RemoteBackupConfig? = nil, confirmed: Bool? = nil, bodyLoaded: Bool? = nil) {
-        self.action = action; self.job = job; self.card = card; self.cardAction = cardAction; self.digest = digest; self.input = input; self.request = request; self.itemKey = itemKey; self.chat = chat; self.typing = typing; self.disabled = disabled; self.resolved = resolved; self.events = events; self.eventID = eventID; self.answers = answers; self.proposalID = proposalID; self.hidden = hidden; self.backupConfig = backupConfig; self.confirmed = confirmed; self.bodyLoaded = bodyLoaded
+    /// New default for `set_default_model`; without `effort` the Mac keeps its default level when the model has it.
+    public var model: String?
+    public var effort: String?
+    public var projectOnly: Bool?
+    public init(action: String, job: String? = nil, card: String? = nil, cardAction: String? = nil, digest: String? = nil, input: String? = nil, request: String? = nil, itemKey: String? = nil, chat: String? = nil, typing: Bool? = nil, disabled: Bool? = nil, resolved: Bool? = nil, events: [RemoteUIActionEvent]? = nil, eventID: String? = nil, answers: [Int]? = nil, proposalID: String? = nil, hidden: Bool? = nil, backupConfig: RemoteBackupConfig? = nil, confirmed: Bool? = nil, bodyLoaded: Bool? = nil, model: String? = nil, effort: String? = nil, projectOnly: Bool? = nil) {
+        self.action = action; self.job = job; self.card = card; self.cardAction = cardAction; self.digest = digest; self.input = input; self.request = request; self.itemKey = itemKey; self.chat = chat; self.typing = typing; self.disabled = disabled; self.resolved = resolved; self.events = events; self.eventID = eventID; self.answers = answers; self.proposalID = proposalID; self.hidden = hidden; self.backupConfig = backupConfig; self.confirmed = confirmed; self.bodyLoaded = bodyLoaded; self.model = model; self.effort = effort; self.projectOnly = projectOnly
     }
 }
 public enum RemoteFailure: Error, LocalizedError {

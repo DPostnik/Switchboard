@@ -10,33 +10,15 @@ import AgentContract
         let options = command.settings?.options
         // The command carries only a model ID; the Mac resolves its agent (the first registered one that offers the model).
         // Older phones without options mean the agent whose chats the phone configures.
-        let agent = options.map { option in agentIDs.first { remoteReady($0) && remoteNewChatModels($0).contains { $0.id == option.model } } } ?? remoteSettingsAgent
+        let agent = options.map { remoteAgent(offering: $0.model) } ?? remoteSettingsAgent
         guard let agent, remoteReady(agent), let client = client(agent) else { throw RemoteFailure.invalidCommand }
         let model: String, effort: String, route = RequestRoute.direct
-        if traits(agent).contains(.catalogModels), let options {
+        if let options {
             model = options.model
-            if let requestedEffort = options.effort {
-                guard modelCatalog(agent)?.isDispatchableEffort(requestedEffort) == true else { throw RemoteFailure.invalidCommand }
-                effort = requestedEffort
-            } else {
-                effort = resolvedDefaultEffort(agent, project: project.id)
-            }
+            effort = try remoteEffort(options.effort, model: options.model, agent: agent, project: project.id)
         } else {
-            let chosen = try options.map { try remoteModel($0, agent: agent) }
-            model = chosen?.id ?? resolvedDefaultModel(agent, project: project.id)
-            if let requestedEffort = options?.effort {
-                guard let chosen, chosen.efforts.contains(requestedEffort) || requestedEffort == chosen.defaultEffort else {
-                    throw RemoteFailure.invalidCommand
-                }
-                effort = requestedEffort
-            } else {
-                let preferred = resolvedDefaultEffort(agent, project: project.id)
-                if let chosen, !chosen.efforts.isEmpty, !chosen.efforts.contains(preferred) {
-                    effort = chosen.defaultEffort
-                } else {
-                    effort = preferred
-                }
-            }
+            model = resolvedDefaultModel(agent, project: project.id)
+            effort = resolvedDefaultEffort(agent, project: project.id)
         }
         let explicitRole = try remoteRole(options)
         let role = explicitRole ?? project.chatRole(roleCatalog)
@@ -72,6 +54,25 @@ import AgentContract
                       selectedModel: model, selectedEffort: effort)
         if outcome.isAcceptedOrQueued { generateChatTitle(chat.id, firstMessage: command.text, model: model, route: route) }
         return outcome.isAcceptedOrQueued ? "submitted" : "uncertain"
+    }
+    /// The first registered ready agent that offers the model; a command carries only the model's ID.
+    private func remoteAgent(offering model: String) -> AgentConnectionID? {
+        agentIDs.first { remoteReady($0) && remoteNewChatModels($0).contains { $0.id == model } }
+    }
+    /// The requested effort when the model takes it, else the project's default level or, if the model lacks that, the model's own.
+    private func remoteEffort(_ requested: String?, model: String, agent: AgentConnectionID, project: UUID) throws -> String {
+        let preferred = resolvedDefaultEffort(agent, project: project)
+        if traits(agent).contains(.catalogModels) {
+            guard let requested else { return preferred }
+            guard modelCatalog(agent)?.isDispatchableEffort(requested) == true else { throw RemoteFailure.invalidCommand }
+            return requested
+        }
+        let info = try remoteModel(RemoteChatOptions(model: model), agent: agent)
+        if let requested {
+            guard info.efforts.contains(requested) || requested == info.defaultEffort else { throw RemoteFailure.invalidCommand }
+            return requested
+        }
+        return info.efforts.isEmpty || info.efforts.contains(preferred) ? preferred : info.defaultEffort
     }
     /// App actions outside chats. Each one checks its own object; an unknown action is rejected.
     private func runRemoteControl(_ command: RemoteCommand) async throws -> String {
@@ -323,6 +324,21 @@ import AgentContract
             guard canArchiveChat(id) else { throw RemoteFailure.invalidCommand }
             guard await setChatArchived(id, archived: true, revealArchive: false, source: .remote, openRestored: false) else { throw RemoteFailure.uncertain }
             if chatID == id { leaveRemovedChat() }
+            return "submitted"
+        case RemoteControl.compactChat:
+            let id = try remoteControlChat(command, control, prefix: RemoteControl.compactChatPrefix)
+            guard canCompactChat(id) else { throw RemoteFailure.invalidCommand }
+            guard await compactChat(id) else { throw RemoteFailure.uncertain }
+            return "submitted"
+        case RemoteControl.setDefaultModel:
+            guard let model = control.model, let projectOnly = control.projectOnly,
+                  command.chat == RemoteControl.defaultModelPrefix + command.project.lowercased(),
+                  state.remoteProjectIDs.contains(command.project),
+                  let project = state.projects.first(where: { $0.id.uuidString == command.project && !$0.isRemoved }),
+                  let agent = remoteAgent(offering: model) else { throw RemoteFailure.invalidCommand }
+            let effort = try remoteEffort(control.effort, model: model, agent: agent, project: project.id)
+            saveDefaultModel(agent: agent, model: model, effort: effort, projectID: project.id, projectOnly: projectOnly)
+            try await store.save(state)
             return "submitted"
         case RemoteControl.deleteChat:
             guard control.confirmed == true, let id = control.chat, command.chat == RemoteControl.deleteChatPrefix + id,

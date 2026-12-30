@@ -1,17 +1,17 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent, type KeyboardEvent, type ReactNode } from 'react'
 import { t } from '../i18n'
 import { roleRefusalNotice, s } from '../i18n/strings'
-import { commands, limits, utf8Length } from '../protocol/commands'
+import { commands, defaultModelPrefix, limits, utf8Length } from '../protocol/commands'
 import { appendDictatedText } from '../protocol/dictation'
 import { dropImageMarkers } from '../protocol/inlineImages'
 import { withPastedTexts } from '../protocol/pastedText'
-import { creationKey } from '../protocol/receipts'
+import { chatKey, creationKey } from '../protocol/receipts'
 import { agentTitle, newChatModels, newChatRoles, sameAddOnSet, toggleAddOn } from '../protocol/snapshot'
 import type { RemoteDevice, RemoteProject } from '../protocol/types'
 import type { EngineState } from '../sync/engine'
 import { uiActions, UIElementID } from '../telemetry/uiActions'
 import { AttachmentBar } from './AttachmentBar'
-import { VoiceBanner, VoiceButton, useAutosize } from './Composer'
+import { ControlStatus, VoiceBanner, VoiceButton, useAutosize } from './Composer'
 import { ChoiceMenu, ModelMenu, RoleMenu, modelGroupKey } from './ComposerMenus'
 import { DeliveryNotice } from './Dock'
 import { EmptyState } from './EmptyState'
@@ -198,6 +198,7 @@ export function NewChatForm({ engine, state, device, projects, project, onSelect
         )}
         {tooLong && <div className="composer-note bad" role="alert">{s('textTooLong')}</div>}
         {key && <DeliveryNotice engine={engine} state={state} keyValue={key} />}
+        {project && <ControlStatus engine={engine} state={state} device={device} column={defaultModelPrefix + project.id.toLowerCase()} label={s('defaultModel')} />}
         <VoiceBanner voice={state.voice} active={voiceActiveHere} />
         {blocked && key && state.receipts.blocking(key) && <div className="composer-note">{s('creationPending')}</div>}
         <div className={'composer' + (attachments.dragging ? ' dragging' : '')}>
@@ -291,6 +292,12 @@ export function NewChatForm({ engine, state, device, projects, project, onSelect
                   setEffortChoice(nextEffort)
                 }}
                 disabled={blocked || models.length === 0}
+                defaultScope={project && {
+                  projectName: project.name,
+                  onMakeDefault: (projectOnly, id, _agent, nextEffort) => void engine.perform((owner) =>
+                    commands.setDefaultModel({ owner, device: device.id, project: project.id }, id, nextEffort, projectOnly)),
+                  disabled: engine.isBlocked(chatKey(device.id, defaultModelPrefix + project.id.toLowerCase())),
+                }}
               />
             </div>
             <span className="composer-spacer" />

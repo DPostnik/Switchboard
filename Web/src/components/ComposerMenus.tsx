@@ -1,6 +1,6 @@
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from 'react'
 import { createPortal } from 'react-dom'
-import { s } from '../i18n/strings'
+import { makeDefaultInProject, s } from '../i18n/strings'
 import { agentTitle } from '../protocol/snapshot'
 import type { RemoteAddOnOption, RemoteModelOption, RemoteRoleOption } from '../protocol/types'
 import { Icon, type IconName } from './Icon'
@@ -9,13 +9,13 @@ import { isCoarsePointer, useMediaQuery } from './useMediaQuery'
 
 export const mobileSheetQuery = '(max-width: 640px)'
 
-function blurActiveInputOnTouch() {
+export function blurActiveInputOnTouch() {
   if (!isCoarsePointer()) return
   const active = document.activeElement
   if (active instanceof HTMLTextAreaElement || active instanceof HTMLInputElement) active.blur()
 }
 
-function usePopoverDismiss(
+export function usePopoverDismiss(
   open: boolean,
   root: RefObject<HTMLDivElement | null>,
   popover: RefObject<HTMLDivElement | null>,
@@ -47,7 +47,7 @@ function usePopoverDismiss(
 
 /** Renders a popover in `document.body` via portal so overflow/scroll containers (like `.composer-chips` on iOS)
  *  never clip it. On narrow screens (`<= 640px`), renders a full-width bottom sheet with a dimmed backdrop. */
-function MenuPortal({
+export function MenuPortal({
   open,
   trigger,
   popoverRef,
@@ -56,6 +56,7 @@ function MenuPortal({
   label,
   direction = 'up',
   width,
+  role = 'menu',
   onClose,
   children,
 }: {
@@ -67,6 +68,7 @@ function MenuPortal({
   label: string
   direction?: 'up' | 'down'
   width: number
+  role?: 'menu' | 'dialog'
   onClose: () => void
   children: ReactNode
 }) {
@@ -110,7 +112,7 @@ function MenuPortal({
         className={'composer-popover ' + className + (mobile ? ' composer-sheet' : '')}
         style={mobile ? undefined : style}
         id={id}
-        role="menu"
+        role={role}
         aria-label={label}
       >
         {mobile && (
@@ -353,6 +355,13 @@ export function effortLabel(value: string): string {
   }
 }
 
+/** Makes the menu's choice the default of new chats: the project's, or every project's when `projectOnly` is false. */
+export interface DefaultModelScope {
+  projectName: string
+  onMakeDefault: (projectOnly: boolean, model: string, agent: string | null, effort: string | null) => void
+  disabled?: boolean
+}
+
 /** Unified model, provider & reasoning effort popover mirroring Switchboard's native ModelChip + AgentToggle. */
 export function ModelMenu({
   models,
@@ -362,6 +371,7 @@ export function ModelMenu({
   onChange,
   onEffortChange,
   onApply,
+  defaultScope,
   disabled = false,
 }: {
   models: readonly RemoteModelOption[]
@@ -371,10 +381,13 @@ export function ModelMenu({
   onChange?: (id: string, agent?: string | null) => void
   onEffortChange?: (effort: string) => void
   onApply?: (id: string, agent: string | null, effort: string | null) => void
+  defaultScope?: DefaultModelScope
   disabled?: boolean
 }) {
   const [open, setOpen] = useState(false)
   const [draft, setDraft] = useState<{ id: string; agent: string | null; effort: string | null } | null>(null)
+  /** `projectOnly` of the default just saved; null after another choice. */
+  const [savedDefault, setSavedDefault] = useState<boolean | null>(null)
   const root = useRef<HTMLDivElement>(null)
   const popover = useRef<HTMLDivElement>(null)
   const trigger = useRef<HTMLButtonElement>(null)
@@ -417,6 +430,7 @@ export function ModelMenu({
       agent: committed.activeModel ? modelGroupKey(committed.activeModel) : agent,
       effort: committedEffort,
     })
+    setSavedDefault(null)
     setOpen(true)
   }
 
@@ -427,12 +441,13 @@ export function ModelMenu({
       ? null
       : (currentEffort && nextEfforts.includes(currentEffort) ? currentEffort : (item.defaultEffort ?? nextEfforts[0] ?? null))
     setDraft({ id: item.id, agent: itemKey, effort: nextEffort })
+    setSavedDefault(null)
   }
 
+  const targetModel = shownModel?.id ?? draft?.id ?? value
+  const targetAgent = shownModel ? modelGroupKey(shownModel) : (draft?.agent ?? agent)
+  const targetEffort = efforts.length > 0 ? shownEffort : null
   const commit = () => {
-    const targetModel = shownModel?.id ?? draft?.id ?? value
-    const targetAgent = shownModel ? modelGroupKey(shownModel) : (draft?.agent ?? agent)
-    const targetEffort = efforts.length > 0 ? shownEffort : null
     if (onApply) {
       onApply(targetModel, targetAgent, targetEffort)
     } else {
@@ -524,11 +539,14 @@ export function ModelMenu({
                       role="menuitemradio"
                       aria-checked={selected}
                       className={'effort-option' + (selected ? ' selected' : '')}
-                      onClick={() => setDraft((prev) => ({
-                        id: prev?.id ?? shownModel?.id ?? value,
-                        agent: prev?.agent ?? (shownModel ? modelGroupKey(shownModel) : agent),
-                        effort: level,
-                      }))}
+                      onClick={() => {
+                        setDraft((prev) => ({
+                          id: prev?.id ?? shownModel?.id ?? value,
+                          agent: prev?.agent ?? (shownModel ? modelGroupKey(shownModel) : agent),
+                          effort: level,
+                        }))
+                        setSavedDefault(null)
+                      }}
                     >
                       {effortLabel(level)}
                     </button>
@@ -542,6 +560,28 @@ export function ModelMenu({
               {s('confirm')}
             </button>
           </div>
+          {defaultScope && (
+            <>
+              <div className="composer-popover-divider" role="separator" />
+              <div className="composer-popover-head">{s('forNewChats')}</div>
+              {[true, false].map((projectOnly) => (
+                <button
+                  key={String(projectOnly)}
+                  type="button"
+                  role="menuitem"
+                  className="composer-menu-row default-model-row"
+                  disabled={defaultScope.disabled}
+                  onClick={() => {
+                    defaultScope.onMakeDefault(projectOnly, targetModel, targetAgent, targetEffort)
+                    setSavedDefault(projectOnly)
+                  }}
+                >
+                  <span className="composer-menu-row-title">{projectOnly ? makeDefaultInProject(defaultScope.projectName) : s('makeDefaultEverywhere')}</span>
+                  {savedDefault === projectOnly && <Icon name="check" size={13} className="composer-menu-row-check" />}
+                </button>
+              ))}
+            </>
+          )}
         </MenuPortal>
       )}
     </div>

@@ -448,7 +448,7 @@ export class PreviewEngine implements EngineLike {
         }
         break
       case 'control': {
-        const { action, job, card, cardAction, chat: target, digest: seen, backupConfig, hidden, eventID, proposalID } = JSON.parse(command.text) as { eventID?: string; proposalID?: string; hidden?: boolean; backupConfig?: RemoteBackupConfig; action: string; job?: string; card?: string; cardAction?: string; chat?: string; digest?: string }
+        const { action, job, card, cardAction, chat: target, digest: seen, backupConfig, hidden, eventID, proposalID, model, effort, projectOnly } = JSON.parse(command.text) as { model?: string; effort?: string; projectOnly?: boolean; eventID?: string; proposalID?: string; hidden?: boolean; backupConfig?: RemoteBackupConfig; action: string; job?: string; card?: string; cardAction?: string; chat?: string; digest?: string }
         if (action === 'run_backup_now') {
           this.updateBackup((status) => ({ ...status, running: true, lastError: null }))
           setTimeout(() => this.updateBackup((status) => {
@@ -495,6 +495,32 @@ export class PreviewEngine implements EngineLike {
           if (!chat || chat.running) return this.setStatus(command.id, 'rejected')
           this.archive = [{ ...chat, updated: now }, ...this.archive]
           this.updateChat(target, () => null)
+          break
+        }
+        if (action === 'compact_chat' && target) {
+          const chat = this.chat(target)
+          if (!chat || chat.running || !chat.context?.canCompact) return this.setStatus(command.id, 'rejected')
+          const marker = { id: 'compact-' + command.id, afterMessageID: chat.messages.at(-1)?.id, trigger: 'manual' }
+          const before = chat.context.last ?? 0, after = Math.round(before / 10)
+          const place = (value: RemoteChat, patch: object) => [...(value.compactions ?? []).filter((item) => item.id !== marker.id), { ...marker, ...patch }]
+          this.updateChat(target, (value) => ({
+            ...value, running: true, runningSince: now, context: value.context && { ...value.context, canCompact: null }, compactions: place(value, { inProgress: true }),
+          }))
+          setTimeout(() => this.updateChat(target, (value) => ({
+            ...value, running: false, compactions: place(value, { before, after }),
+            context: value.context && {
+              ...value.context, last: after, percent: value.context.window ? Math.round((after / value.context.window) * 100) : null,
+              high: null, suggestCompact: null, canCompact: true, nudgeNewChat: null, nudgeTokensText: null, measuredAt: new Date().toISOString(),
+            },
+          })), 1500)
+          break
+        }
+        if (action === 'set_default_model' && model) {
+          for (const { id } of this.state.devices.flatMap((device) => device.snapshot.projects)) {
+            if (projectOnly && id !== command.project) continue
+            this.updateProject(id, (project) => (project.settings
+              ? { ...project, settings: { ...project.settings, options: { ...project.settings.options, model, effort } } } : project))
+          }
           break
         }
         if (action === 'delete_chat' && target) {

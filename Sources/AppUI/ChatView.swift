@@ -886,13 +886,13 @@ struct UsageDetail: View {
                 if let fraction = usage?.contextFraction {
                     Text(fraction.formatted(.percent.precision(.fractionLength(0)).locale(L10n.locale)))
                         .font(.ui(.headline)).monospacedDigit()
-                        .foregroundStyle(fraction >= ContextRing.highFraction ? AppPalette.attention : .primary)
+                        .foregroundStyle(ContextUsageThresholds.isHigh(usage) ? AppPalette.attention : .primary)
                 }
             }
             if let usage {
                 if let fraction = usage.contextFraction {
                     ProgressView(value: fraction)
-                        .tint(fraction >= ContextRing.highFraction ? AppPalette.attention : AppPalette.accent)
+                        .tint(ContextUsageThresholds.isHigh(usage) ? AppPalette.attention : AppPalette.accent)
                 }
                 Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 6) {
                     row(L10n.text("Занято", "In use"), usage.last)
@@ -917,7 +917,7 @@ struct UsageDetail: View {
                         Label(L10n.text("Сжать контекст", "Compact context"), systemImage: "arrow.down.right.and.arrow.up.left")
                             .frame(maxWidth: .infinity)
                     }
-                    .buttonStyle(AppButtonStyle(kind: ContextRing.shouldSuggestCompact(usage) ? .wash : .secondary, compact: true))
+                    .buttonStyle(AppButtonStyle(kind: ContextUsageThresholds.shouldSuggestCompact(usage) ? .wash : .secondary, compact: true))
                     .pointingHandCursor()
                 }
             } else { Text(L10n.text("Показатели появятся после ответа \(agentName).", "Metrics will appear after \(agentName) responds.")) }
@@ -928,8 +928,8 @@ struct UsageDetail: View {
 
     private func cachedLabel(_ usage: UsageSnapshot) -> String {
         let label = L10n.text("из кэша", "cached")
-        guard let input = usage.input, let cached = usage.cached, input > 0 else { return label }
-        let share = (Double(cached) / Double(input)).formatted(.percent.precision(.fractionLength(0)).locale(L10n.locale))
+        guard let percent = ContextUsageThresholds.cachedPercent(usage) else { return label }
+        let share = (Double(percent) / 100).formatted(.percent.precision(.fractionLength(0)).locale(L10n.locale))
         return "\(label) · \(share)"
     }
 
@@ -956,20 +956,7 @@ struct HighContextNudgeBar: View {
 
     var body: some View {
         let _ = themeStore.theme
-        let lastTokens = model.activity.usage[chat.id]?.last
-        let isWorking = model.isBusy(threadID: chat.id) || model.isSending(threadID: chat.id) || model.isCodingWorkerActive(chatID: chat.id)
-        if let lastTokens,
-           HighContextNudgePolicy.shouldShow(
-               agent: chat.nativeSession?.connection.agent,
-               isCoordinator: chat.isCoordinator,
-               isScheduled: chat.isScheduledRecord || chat.scheduledJobID != nil,
-               isArchived: chat.isArchived,
-               isWorking: isWorking,
-               lastContextTokens: lastTokens,
-               workers: chat.allCodingWorkers,
-               isDismissed: model.dismissedHighContextChatIDs.contains(chat.id)
-           ) {
-            let formatted = HighContextNudgePolicy.formattedTokens(lastTokens)
+        if let formatted = model.highContextNudgeTokens(for: chat) {
             HStack(spacing: .ui(8)) {
                 Image(systemName: "gauge.medium")
                     .foregroundStyle(AppPalette.attention)

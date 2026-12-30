@@ -487,6 +487,7 @@ describe('handoff plan commands', () => {
     ['retry_queue', 'queue-retry:', commands.retryQueue],
     ['clear_queue', 'queue-clear:', commands.clearQueue],
     ['archive_chat', 'archive-chat:', commands.archiveChat],
+    ['compact_chat', 'compact-chat:', commands.compactChat],
   ] as const)('validates %s against its chat column', (action, prefix, make) => {
     const command = make(base, 'chat-1')
     expect(command.kind).toBe('control')
@@ -509,6 +510,24 @@ describe('handoff plan commands', () => {
       invalid({ ...command, chat: 'project-hidden:other' })
       invalid({ ...command, text: JSON.stringify({ action: 'set_project_hidden' }) })
     }
+  })
+
+  it('validates set_default_model as the Mac does', () => {
+    const column = 'default-model:' + base.project.toLowerCase()
+    const command = commands.setDefaultModel(base, 'opus', 'high', true)
+    expect([command.kind, command.chat]).toEqual(['control', column])
+    expect(JSON.parse(command.text)).toEqual({ action: 'set_default_model', model: 'opus', effort: 'high', projectOnly: true })
+    validateCommand(command)
+    const everywhere = commands.setDefaultModel(base, 'm'.repeat(200), null, false)
+    expect(JSON.parse(everywhere.text)).toEqual({ action: 'set_default_model', model: 'm'.repeat(200), projectOnly: false })
+    validateCommand(everywhere)
+    validateCommand(commands.setDefaultModel(base, 'opus', 'e'.repeat(64), true))
+    invalid(commands.setDefaultModel(base, ' ', null, true))
+    invalid(commands.setDefaultModel(base, 'ж'.repeat(101), null, true))
+    invalid(commands.setDefaultModel(base, 'opus', 'e'.repeat(65), true))
+    invalid({ ...command, chat: 'default-model:other' })
+    invalid({ ...command, text: JSON.stringify({ action: 'set_default_model', model: 'opus' }) })
+    invalid({ ...command, text: JSON.stringify({ action: 'set_default_model', projectOnly: true }) })
   })
 
   it('sends delete_chat only with a confirmation', () => {

@@ -117,15 +117,8 @@ struct ContextRing: View {
     var onCompact: (() -> Void)? = nil
     @State private var showingDetails = false
 
-    /// The indicator turns amber from this share of the context window.
-    static let highFraction = 0.8
-    /// From this share of the window, offer a one-click compact shortcut beside the indicator.
-    static let suggestCompactFraction = 0.65
-
     /// True once occupied context crosses the soft compaction suggestion threshold.
-    static func shouldSuggestCompact(_ usage: UsageSnapshot?) -> Bool {
-        (usage?.contextFraction ?? 0) >= suggestCompactFraction
-    }
+    static func shouldSuggestCompact(_ usage: UsageSnapshot?) -> Bool { ContextUsageThresholds.shouldSuggestCompact(usage) }
 
     /// Short summary for the tooltip and VoiceOver: the context share (or "no data") and the cache time.
     static func summary(_ usage: UsageSnapshot?, cache: PromptCacheState?, language: AppLanguage = L10n.language) -> String {
@@ -143,7 +136,7 @@ struct ContextRing: View {
     var body: some View {
         HStack(spacing: .ui(6)) {
             if Self.shouldSuggestCompact(usage), let onCompact {
-                let high = (usage?.contextFraction ?? 0) >= Self.highFraction
+                let high = ContextUsageThresholds.isHigh(usage)
                 Button(action: onCompact) {
                     HStack(spacing: .ui(3)) {
                         Image(systemName: "arrow.down.right.and.arrow.up.left").font(.ui(.caption2))
@@ -174,11 +167,11 @@ struct ContextRing: View {
 
     /// Percentage text ("6%"), as in the details; nil until the window is known.
     static func percent(_ usage: UsageSnapshot?) -> String? {
-        usage?.contextFraction.map { "\(Int(($0 * 100).rounded()))%" }
+        ContextUsageThresholds.percent(usage).map { "\($0)%" }
     }
 
     private func label(cache: PromptCacheState?) -> some View {
-        let high = (usage?.contextFraction ?? 0) >= Self.highFraction
+        let high = ContextUsageThresholds.isHigh(usage)
         let text: String = if let percent = Self.percent(usage) {
             L10n.text("Контекст \(percent)", "Context \(percent)")
         } else if let last = usage?.last {
