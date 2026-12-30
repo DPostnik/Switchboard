@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Stopped chats now show a one-click Continue button in the chat dock and Overview on both Mac and Web so you can resume where the agent stopped without typing a manual message.
+
 - Switchboard Web: add the Routines page from the sidebar and Overview for all projects, with All/Active/Paused filters, schedule rules, on-demand instructions and run history (including collapsed skipped checks and failure reasons for runs without a chat), Run now with duplicate-start protection, On/Pause, Stop, Delete with confirmation, quota-wait check/cancel controls, and actionable scheduler error messages.
 
 - Semantic memory: use a multilingual model, so Russian chats are searchable by meaning (the model downloads once and existing indexes rebuild themselves), fix indexing that hung forever on groups with many chats, and show how many fragments are processed.

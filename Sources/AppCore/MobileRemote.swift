@@ -1192,6 +1192,8 @@ public struct RemoteChat: Codable, Identifiable, Sendable, Equatable {
     public var turnSummaries: [RemoteTurnSummary]?
     /// True when the running turn is stuck and the Mac accepts `RemoteControl.retryStuckTurn` for it now; nil otherwise.
     public var canRetryStuckTurn: Bool?
+    /// True when the idle chat stopped (last turn cancelled) and can be resumed with a one-click Continue action; nil otherwise and on older hosts.
+    public var stopped: Bool?
     /// Set while the idle chat stopped on a usage limit; nil otherwise and on older hosts.
     public var limitResume: RemoteLimitResume?
     /// The chat's latest coding workers, newest first; nil when none or on older hosts.

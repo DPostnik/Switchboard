@@ -474,6 +474,7 @@ struct ChatView: View {
             if let chat = model.selectedChat { CrossReviewBar(model: model, chatID: chat.id, columnWidth: columnWidth) }
             if let chat = model.selectedChat { TurnStallBanner(model: model, chatID: chat.id, columnWidth: columnWidth) }
             if let chat = model.selectedChat { LimitResumeBar(model: model, chat: chat, columnWidth: columnWidth) }
+            if let chat = model.selectedChat { StoppedChatBar(model: model, chat: chat, columnWidth: columnWidth) }
             if let chat = model.selectedChat { HighContextNudgeBar(model: model, chat: chat, columnWidth: columnWidth) }
             if model.selectedChatIsArchived, let chat = model.selectedChat {
                 HStack {
@@ -804,6 +805,36 @@ struct SendButton: View {
             .animation(.easeOut(duration: 0.12), value: canSend)
             .help(stops ? L10n.text("Остановить ответ", "Stop response") : running ? L10n.text("Добавить в очередь · Enter. Shift+Enter — новая строка", "Add to queue · Enter. Shift+Enter for a new line") : L10n.text("Отправить · Enter. Shift+Enter — новая строка", "Send · Enter. Shift+Enter for a new line"))
             .accessibilityLabel(stops ? L10n.text("Остановить ответ", "Stop response") : L10n.text("Отправить сообщение", "Send message"))
+    }
+}
+
+/// One-click continuation strip for a chat whose last turn was stopped.
+struct StoppedChatBar: View {
+    @ObservedObject var model: WorkspaceModel
+    let chat: Chat
+    let columnWidth: CGFloat
+
+    var body: some View {
+        if model.canContinueStoppedChat(chat.id) {
+            HStack(alignment: .center, spacing: .ui(12)) {
+                Label(L10n.text("Ответ остановлен.", "Response stopped."), systemImage: "pause.circle")
+                    .foregroundStyle(.secondary)
+                Spacer(minLength: 0)
+                Button {
+                    Task { await model.continueStoppedChat(chat.id) }
+                } label: {
+                    Label(L10n.text("Продолжить", "Continue"), systemImage: "play.fill")
+                }
+                .buttonStyle(AppButtonStyle(kind: .primary, compact: true))
+                .fixedSize()
+                .disabled(!model.canSendContinueStoppedChat(chat.id))
+                .help(L10n.text("Продолжить с того места, где агент остановился",
+                                "Continue from where the agent stopped"))
+            }
+            .font(.ui(.callout))
+            .frame(maxWidth: columnWidth, alignment: .leading)
+            .padding(.horizontal, .ui(24)).padding(.vertical, .ui(8))
+        }
     }
 }
 

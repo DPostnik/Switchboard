@@ -2931,6 +2931,36 @@ extension RemoteChatMenuFixture {
     await fixture.close()
 }
 
+@Test @MainActor func remoteStoppedChatPublishesStoppedFlagAndClearsWhenNotResumable() async throws {
+    let fixture = try await RemoteChatMenuFixture(["a"]), model = fixture.model
+    #expect(model.canContinueStoppedChat("a") == false)
+    #expect(try await fixture.published("a").stopped == nil)
+
+    fixture.update("a") { $0.lastTurnOutcome = .cancelled }
+    #expect(model.canContinueStoppedChat("a") == true)
+    #expect(try await fixture.published("a").stopped == true)
+
+    // Running hides the stopped continuation affordance.
+    fixture.startTurn("a", "t")
+    #expect(model.canContinueStoppedChat("a") == false)
+    #expect(try await fixture.published("a").stopped == nil)
+    model.runs["a"] = nil
+    #expect(try await fixture.published("a").stopped == true)
+
+    // A usage-limit stop owns its own continuation bar.
+    fixture.update("a") { $0.limitResume = LimitResume(resetsAt: nil) }
+    #expect(model.canContinueStoppedChat("a") == false)
+    #expect(try await fixture.published("a").stopped == nil)
+    fixture.update("a") { $0.limitResume = nil }
+    #expect(try await fixture.published("a").stopped == true)
+
+    // A completed turn is no longer stopped.
+    fixture.update("a") { $0.lastTurnOutcome = .completed }
+    #expect(model.canContinueStoppedChat("a") == false)
+    #expect(try await fixture.published("a").stopped == nil)
+    await fixture.close()
+}
+
 @Test @MainActor func remoteStopsOneRunningBackgroundTaskOrAll() async throws {
     let fixture = try await RemoteChatMenuFixture(["a"]), model = fixture.model
     func stop(_ task: String?) async throws -> String {

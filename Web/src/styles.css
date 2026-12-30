@@ -1354,6 +1354,12 @@ button.turn-action-row:hover { color: var(--ink); }
 .limit-resume-actions .button { min-height: 28px; padding: 4px 12px; font-size: var(--fs-caption); }
 .limit-resume > .status-line, .limit-resume > .banner { flex-basis: 100%; min-width: 0; }
 
+.stopped-chat { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; padding: 0 2px; font-size: var(--fs-caption); color: var(--muted); }
+.stopped-chat > .icon { flex: none; }
+.stopped-chat-text { flex: 1 1 180px; min-width: 0; }
+.stopped-chat-actions { display: flex; align-items: center; gap: 4px; margin-left: auto; }
+.stopped-chat-actions .button { display: inline-flex; align-items: center; gap: 6px; min-height: 28px; padding: 4px 12px; font-size: var(--fs-caption); }
+
 /* QueuePanel */
 .queue { display: flex; flex-direction: column; gap: 6px; }
 .queue-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: var(--fs-caption); color: var(--muted); padding: 0 2px; }

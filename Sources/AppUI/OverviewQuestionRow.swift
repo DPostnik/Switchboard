@@ -247,6 +247,18 @@ struct OverviewQuestionRow: View {
                     .accessibilityHint(L10n.text("Отправляет этот текст в чат", "Sends this text to the chat"))
             }
         }
+        if model.canContinueStoppedChat(chat.id), options.isEmpty {
+            Button {
+                guard !sending else { return }
+                sending = true
+                Task { _ = await model.continueStoppedChat(chat.id); sending = false }
+            } label: {
+                Label(L10n.text("Продолжить", "Continue"), systemImage: "play.fill")
+            }
+            .buttonStyle(AppButtonStyle(kind: .primary, compact: true)).fixedSize()
+            .disabled(sending || !model.canSendContinueStoppedChat(chat.id))
+            .help(L10n.text("Продолжить с того места, где агент остановился", "Continue from where the agent stopped"))
+        }
         Button(L10n.text("Открыть чат", "Open chat")) { Task { await model.openChat(chat) } }
             .buttonStyle(AppButtonStyle(compact: true)).foregroundStyle(AppPalette.ink).fixedSize()
         if canSettle, options.isEmpty {

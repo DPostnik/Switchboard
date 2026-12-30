@@ -3046,6 +3046,42 @@ struct ChatRunState: Equatable {
                        frictionSignal: .turnInterrupted, chatID: currentRunKey)
         await interruptThread(currentRunKey)
     }
+    /// True when the idle chat stopped (last turn cancelled) and can be continued in one click.
+    func canContinueStoppedChat(_ threadID: String) -> Bool {
+        guard let chat = chat(threadID),
+              chat.lastTurnOutcome == .cancelled,
+              !chat.isArchived, !chat.isScheduledRecord, chat.takesMessages,
+              chat.turnInFlightID == nil, chat.limitResume == nil,
+              chat.crossReview?.status != .paused,
+              !isBusy(threadID: threadID), !isSending(threadID: threadID),
+              !isWorktreeMissing(forChat: threadID), !codingWorkerHoldsChat(threadID),
+              !queuedMessages.contains(where: { $0.threadID == threadID }),
+              !pending.contains(where: { $0.threadID == threadID }) else { return false }
+        return true
+    }
+    /// True when the Continue button is both visible and ready to send immediately.
+    func canSendContinueStoppedChat(_ threadID: String) -> Bool {
+        canContinueStoppedChat(threadID) && !shuttingDown && chatConnected(threadID) && chatAuthenticated(threadID)
+    }
+    /// Resumes a stopped chat in one click without requiring the user to type a continuation message.
+    @discardableResult
+    func continueStoppedChat(_ threadID: String) async -> DeliveryOutcome {
+        guard canSendContinueStoppedChat(threadID),
+              let chat = chat(threadID), let project = project(chat.projectID) else { return .rejected }
+        userActivityClock.recordLocalActivity()
+        recordUIAction(elementID: UIElementID.chatContinueStopped, action: .click, category: .chat,
+                       projectID: project.id, chatID: threadID)
+        await cancelScheduledQuota(in: threadID)
+        dropLimitResume(threadID)
+        noteUserActivityInChatForHandoffPlan(threadID)
+        noteUserJoined(threadID)
+        noteCoordinatorUserTurn(threadID)
+        if queuePauseOwner(threadID: threadID) == .coordinator { releaseQueue(threadID) }
+        guard canSendContinueStoppedChat(threadID) else { return .rejected }
+        let localID = "local-user:" + UUID().uuidString
+        return await deliver(text: LimitResume.message(), project: project, threadID: threadID, localID: localID,
+                             selectedModel: dispatchModel(chat), selectedEffort: dispatchEffort(chat), afterInterrupt: true)
+    }
     /// Starts a job with this "done when" criterion, or changes the criterion of the open one. The agent receives it
     /// with the next message (`ChatJobNote`). Returns false for an empty criterion or an unknown chat.
     @discardableResult

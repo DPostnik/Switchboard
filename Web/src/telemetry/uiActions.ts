@@ -149,6 +149,7 @@ export const UIElementID = {
   chatSend: 'chat.send',
   chatQueue: 'chat.queue',
   chatInterrupt: 'chat.interrupt',
+  chatContinueStopped: 'chat.continue_stopped',
   chatModelSelect: 'chat.model.select',
   chatRoleSelect: 'chat.role.select',
   chatEffortSelect: 'chat.effort.select',

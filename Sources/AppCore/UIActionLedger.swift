@@ -132,6 +132,7 @@ public enum UIElementID {
     public static let chatSend = "chat.send"
     public static let chatQueue = "chat.queue"
     public static let chatInterrupt = "chat.interrupt"
+    public static let chatContinueStopped = "chat.continue_stopped"
     public static let chatArchive = "chat.archive"
     public static let chatModelSelect = "chat.model.select"
     public static let chatRoleSelect = "chat.role.select"

@@ -12,7 +12,7 @@ import type { EngineState } from '../sync/engine'
 import { ChatView } from './ChatView'
 import { ChoiceMenu } from './ComposerMenus'
 import { DecisionsModal } from './DecisionsModal'
-import { DeliveryNotice, Dock } from './Dock'
+import { canContinueStoppedChat, DeliveryNotice, Dock } from './Dock'
 import { EmptyState } from './EmptyState'
 import type { EngineLike } from './engineLike'
 import { HandoffCard, useOpenLaunchedChat } from './HandoffCard'
@@ -290,6 +290,8 @@ export function OverviewPage({ engine, state, device, covered = false, onOpen, o
     const question = where.reason === 'reply' ? where.question : null
     const quickOptions = question && !question.reply ? question.options : []
     const canSettle = needsUser(category) && (where.reason === 'reply' || where.reason === 'failed' || where.reason === 'coordinatorPaused')
+    const canContinue = canContinueStoppedChat(chat) && !asks && quickOptions.length === 0
+    const continueBlocked = canContinue && (!online || engine.isBlocked(chatKey(device.id, chat.id)))
     const dismissProgress = canSettle ? progressOf(chatWaitingPrefix + chat.id) : 'idle'
     const answerProgress = quickOptions.length > 0 ? progressOf(chatAnswerPrefix + chat.id) : 'idle'
     const unread = category === 'done' && isChatUnread(chat, state.readCompletions[chatKey(device.id, chat.id)])
@@ -329,7 +331,17 @@ export function OverviewPage({ engine, state, device, covered = false, onOpen, o
             {(asks || quickOptions.length > 0) && !inReview && (
               <button type="button" className="button small primary" onClick={() => openReview({ category, project: page?.project, key })}>{s('answerCard')}</button>
             )}
-            {openButton(chat.id, false, chat.project, 'openChat', needsUser(category) && !asks && quickOptions.length === 0)}
+            {canContinue && (
+              <button type="button" className="button small primary" disabled={continueBlocked} title={s('continueStoppedHint')}
+                onClick={() => {
+                  uiActions.record({ element: UIElementID.chatContinueStopped, action: 'click', category: 'chat', project: chat.project, chat: chat.id, outcome: 'overview' })
+                  void perform((base) => commands.send(base, chat.id, s('continueStoppedPrompt'), chat.turn), chat.project)
+                }}>
+                <Icon name="play" size={11} />
+                <span>{s('continueStopped')}</span>
+              </button>
+            )}
+            {openButton(chat.id, false, chat.project, 'openChat', needsUser(category) && !asks && quickOptions.length === 0 && !canContinue)}
             {canSettle && (
               <button type="button" className="button small" disabled={!online || dismissProgress === 'busy'}
                 onClick={() => {

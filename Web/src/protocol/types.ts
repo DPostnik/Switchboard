@@ -1391,6 +1391,8 @@ export interface RemoteChat {
   codingWorkers?: RemoteCodingWorker[] | null
   /** Set while the idle chat stopped on a usage limit; absent otherwise and on older hosts. */
   limitResume?: RemoteLimitResume | null
+  /** True when the idle chat stopped (last turn cancelled) and can be resumed with one click; absent otherwise and on older hosts. */
+  stopped?: boolean | null
   /** Absent on older hosts. */
   state?: RemoteChatState | null
   /** The Mac accepts `commands.archiveChat` for this chat now; absent on older hosts and for a chat that is never archived this way. */

@@ -28,6 +28,19 @@ export function isWorktreeMissing(chat: RemoteChat): boolean {
   return chat.worktreeMissing === true || chat.queueWaitReasonCode === 'worktreeMissing'
 }
 
+/** True when the chat is idle after a stopped turn and can be continued with one click. */
+export function canContinueStoppedChat(chat: RemoteChat): boolean {
+  return chat.stopped === true
+    && !chat.running
+    && !chat.readOnly
+    && !isWorktreeMissing(chat)
+    && !chat.limitResume
+    && chat.crossReview?.status !== 'paused'
+    && (chat.queueCount ?? chat.queue?.length ?? 0) === 0
+    && chat.approvals.length === 0
+    && (chat.interactions?.length ?? 0) === 0
+}
+
 interface WaitingCard {
   id: string
   label: string
@@ -121,6 +134,7 @@ export function Dock({ engine, state, device, chat, onOpen, children }: { engine
       )}
       <ChatWorkBar engine={engine} state={state} device={device} chat={chat} />
       {chat.limitResume && !chat.running && !chat.readOnly && <LimitResumeBar key={chat.id} engine={engine} device={device} chat={chat} resume={chat.limitResume} />}
+      {canContinueStoppedChat(chat) && <StoppedChatBar key={'stopped|' + chat.id} engine={engine} state={state} device={device} chat={chat} />}
       <QueueList key={'queue:' + chat.id} engine={engine} state={state} device={device} chat={chat} />
       {children}
     </div>
@@ -151,6 +165,38 @@ function LimitResumeBar({ engine, device, chat, resume }: { engine: EngineLike; 
         </button>
       </div>
       <ControlNotice engine={engine} control={control} />
+    </div>
+  )
+}
+
+/** One-click continuation strip for a chat whose last turn was stopped. */
+function StoppedChatBar({ engine, state, device, chat }: { engine: EngineLike; state: EngineState; device: RemoteDevice; chat: RemoteChat }) {
+  const key = chatKey(device.id, chat.id)
+  const blocked = engine.isBlocked(key)
+  const sending = state.inFlight.has(key)
+  const base = { owner: engine.owner, device: device.id, project: chat.project }
+  const continueChat = () => {
+    if (blocked) return
+    uiActions.record({ element: UIElementID.chatContinueStopped, action: 'click', category: 'chat', project: chat.project, chat: chat.id })
+    void engine.perform(() => commands.send(base, chat.id, s('continueStoppedPrompt'), chat.turn))
+  }
+  return (
+    <div className="stopped-chat" role="group" aria-label={s('continueStopped')}>
+      <Icon name="pause" size={14} />
+      <span className="stopped-chat-text">{s('responseStopped')}</span>
+      <div className="stopped-chat-actions">
+        <button
+          type="button"
+          className="button primary"
+          disabled={blocked}
+          aria-busy={sending || undefined}
+          onClick={continueChat}
+          title={s('continueStoppedHint')}
+        >
+          <Icon name="play" size={11} />
+          <span>{s('continueStopped')}</span>
+        </button>
+      </div>
     </div>
   )
 }

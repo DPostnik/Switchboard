@@ -1141,7 +1141,8 @@ extension RemoteCommand {
             let prompt = try command.photoPrompt(directory: Locations.root.appendingPathComponent("mobile-photos", isDirectory: true))
             coordinator.registerTrigger(.user, for: "local-user:remote:" + command.id, chatID: chat.id)
             let outcome = await deliver(text: prompt, project: project, threadID: chat.id,
-                          localID: "local-user:remote:" + command.id, selectedModel: chat.model, selectedEffort: chat.effort ?? "")
+                          localID: "local-user:remote:" + command.id, selectedModel: chat.model, selectedEffort: chat.effort ?? "",
+                          afterInterrupt: chat.lastTurnOutcome == .cancelled)
             return outcome.isAcceptedOrQueued ? "submitted" : "uncertain"
         case "queue":
             // The desktop queue: like a message typed while the chat works, it runs after the current turn, in queue order.
