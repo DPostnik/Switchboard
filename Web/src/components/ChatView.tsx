@@ -53,7 +53,7 @@ import { MermaidBlock } from './MermaidBlock'
 import { hasMermaidFence, splitMarkdownMermaid } from './mermaid'
 import { ProviderIcon, providerOf, type ProviderKind } from './ProviderIcon'
 import { collectInlineImageIndices, copyText, imageRefHash, renderMarkdown, runMarkdownAction, type ChatLinkRender, type InlineImageLookup } from './markdown'
-import { extractWebSources, sourcesThreshold } from './markdownHelpers'
+import { extractWebSources, mentionsShellCode, sourcesThreshold } from './markdownHelpers'
 import { chatOutgoing, deliveryText, latestOwnCommand, pendingCreations } from './selectors'
 import { ChatContextMenu, chatMenuWidth } from './Sidebar'
 import { SheetModal } from './SheetModal'
@@ -577,7 +577,7 @@ function OpenChat({ engine, state, device, chat, covered, onOpen, onNewChat, onN
   }
 
   const onTranscriptClick = (event: MouseEvent<HTMLDivElement>) => {
-    if (runMarkdownAction(event, messagesRef.current, setDiagram)) return
+    if (runMarkdownAction(event, messagesRef.current, setDiagram, (command) => void bridge?.open(chat.id, { kind: 'terminal', command }))) return
     const target = event.target as HTMLElement
     const inlineImage = target.closest('button[data-inline-image]') as HTMLButtonElement | null
     if (inlineImage) {
@@ -1732,7 +1732,7 @@ export const Message = memo(function Message({ message, links: allLinks = null, 
   // Messages without chat links keep the cached block render.
   const links = allLinks && /switchboard-chat:/i.test(message.text) ? allLinks : null
   const pages = localhost && mentionsLocalhost(message.text) ? localhost : null
-  const files = fileLinks && mentionsFileLink(message.text)
+  const files = fileLinks && (mentionsFileLink(message.text) || mentionsShellCode(message.text))
   // Link and copy labels change with the restore state and the language; the HTML is rebuilt when they do.
   const labels = links ? collectLabels(message.text, links).join('|') : ''
   const lang = langProp ?? language()

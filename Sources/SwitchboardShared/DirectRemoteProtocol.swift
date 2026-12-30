@@ -63,6 +63,12 @@ public enum DirectRemoteProtocol {
 extension DirectRemoteProtocol {
     /// Control characters could forge terminal output or end a shell command early.
     public static func hasControlCharacters(_ text: String) -> Bool { text.unicodeScalars.contains { $0.value < 0x20 || $0.value == 0x7F } }
+
+    /// A command that may wait at a terminal prompt: the only control characters are line breaks and tabs.
+    public static func isTerminalCommand(_ text: String) -> Bool {
+        text.utf8.count <= 16 * 1024 && text.contains { !$0.isWhitespace }
+            && !hasControlCharacters(String(text.unicodeScalars.filter { $0 != "\n" && $0 != "\t" }))
+    }
 }
 
 /// The format of pairing codes.
@@ -614,11 +620,13 @@ public struct DirectBridgeOpenRequest: Codable, Equatable, Sendable {
     public var col: Int?
     /// Required for an editor.
     public var editor: DirectRemoteEditor?
+    /// Terminal only: text for the prompt. It runs only when the user presses Return.
+    public var command: String?
 
     public init(bridgeDeviceId: UUID, kind: DirectBridgeOpenKind, chatId: String? = nil, port: UInt16? = nil, path: String? = nil,
-                line: Int? = nil, col: Int? = nil, editor: DirectRemoteEditor? = nil) {
+                line: Int? = nil, col: Int? = nil, editor: DirectRemoteEditor? = nil, command: String? = nil) {
         self.bridgeDeviceId = bridgeDeviceId; self.kind = kind; self.chatId = chatId; self.port = port; self.path = path
-        self.line = line; self.col = col; self.editor = editor
+        self.line = line; self.col = col; self.editor = editor; self.command = command
     }
 }
 
@@ -643,11 +651,13 @@ public struct DirectBridgeOpenCommand: Codable, Equatable, Sendable {
     public var editor: DirectRemoteEditor?
     /// For a terminal and an editor.
     public var ssh: DirectSSHTarget?
+    /// Terminal only: text for the prompt, not to be run.
+    public var command: String?
 
     public init(requestId: UUID = UUID(), kind: DirectBridgeOpenKind, port: UInt16? = nil, path: String? = nil, line: Int? = nil, col: Int? = nil,
-                editor: DirectRemoteEditor? = nil, ssh: DirectSSHTarget? = nil) {
+                editor: DirectRemoteEditor? = nil, ssh: DirectSSHTarget? = nil, command: String? = nil) {
         self.requestId = requestId; self.kind = kind; self.port = port; self.path = path
-        self.line = line; self.col = col; self.editor = editor; self.ssh = ssh
+        self.line = line; self.col = col; self.editor = editor; self.ssh = ssh; self.command = command
     }
 }
 
@@ -677,15 +687,19 @@ public struct DirectBridgeOpenAck: Codable, Equatable, Sendable {
     public var status: DirectBridgeOpenStatus
     /// The reason of `ssh_failed`.
     public var sshStatus: DirectSSHPreflightStatus?
-    public init(requestId: UUID, status: DirectBridgeOpenStatus, sshStatus: DirectSSHPreflightStatus? = nil) {
-        self.requestId = requestId; self.status = status; self.sshStatus = sshStatus
+    /// The terminal got the command. Missing from a bridge that is too old to know commands.
+    public var hasCommand: Bool?
+    public init(requestId: UUID, status: DirectBridgeOpenStatus, sshStatus: DirectSSHPreflightStatus? = nil, hasCommand: Bool? = nil) {
+        self.requestId = requestId; self.status = status; self.sshStatus = sshStatus; self.hasCommand = hasCommand
     }
 }
 
 public struct DirectBridgeTerminalTarget: Codable, Equatable, Sendable {
     public var ssh: DirectSSHTarget
     public var cwd: String
-    public init(ssh: DirectSSHTarget, cwd: String) { self.ssh = ssh; self.cwd = cwd }
+    /// Text for the prompt, not to be run.
+    public var command: String?
+    public init(ssh: DirectSSHTarget, cwd: String, command: String? = nil) { self.ssh = ssh; self.cwd = cwd; self.command = command }
 }
 
 public enum DirectPreviewPortStatus: String, Codable, CaseIterable, Sendable {

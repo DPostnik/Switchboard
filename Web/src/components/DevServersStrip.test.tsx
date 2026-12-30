@@ -8,7 +8,7 @@ import { s } from '../i18n/strings'
 import type { DirectBridgeOpenResult, DirectBridgeStatus } from '../protocol/directTransport'
 import type { RemoteChat, RemoteTurnDetail } from '../protocol/types'
 import { DevServersStrip } from './DevServersStrip'
-import { DirectBridgeProvider, type BridgeTransport } from './DirectBridgeContext'
+import { DirectBridgeProvider, useDirectBridge, type BridgeTransport } from './DirectBridgeContext'
 import type { EngineLike } from './engineLike'
 import { SettingsPage } from './SettingsPage'
 import type { ThemeController } from './theme'
@@ -171,6 +171,7 @@ describe('terminal and editor', () => {
     await show(online([]), <><DirectChatActions chatID={chat} /><DevServersStrip chatID={chat} /></>)
     await press(s('openTerminal'))
     expect(transport.openOnBridge).toHaveBeenLastCalledWith({ bridgeDeviceId: bridge.id, kind: 'terminal', chatId: chat })
+    expect(text()).not.toContain(s('bridgeCommandSkipped'))
     await press('Open the chat folder in VS Code')
     expect(transport.openOnBridge).toHaveBeenLastCalledWith({ bridgeDeviceId: bridge.id, kind: 'editor', chatId: chat, editor: 'vscode' })
     transport.openOnBridge.mockResolvedValue({ status: 'timeout' })
@@ -181,6 +182,21 @@ describe('terminal and editor', () => {
     transport.openOnBridge.mockResolvedValue({ status: 'ssh_failed', sshStatus: 'ssh_auth_failed' })
     await press(s('openTerminal'))
     expect(text()).toContain(s('sshAuthFailed'))
+  })
+
+  it('sends the command of a shell block and reports a bridge that dropped it', async () => {
+    const Block = () => {
+      const direct = useDirectBridge()!
+      return <button type="button" onClick={() => void direct.open(chat, { kind: 'terminal', command: 'ls' })}>run</button>
+    }
+    await show(online([]), <><Block /><DevServersStrip chatID={chat} /></>)
+    transport.openOnBridge.mockResolvedValue({ status: 'opened', hasCommand: true })
+    await press('run')
+    expect(transport.openOnBridge).toHaveBeenLastCalledWith({ bridgeDeviceId: bridge.id, kind: 'terminal', chatId: chat, command: 'ls' })
+    expect(text()).not.toContain(s('bridgeCommandSkipped'))
+    transport.openOnBridge.mockResolvedValue({ status: 'opened' })
+    await press('run')
+    expect(text()).toContain(s('bridgeCommandSkipped'))
   })
 
   it('opens one file of an action, but not a shortened path', async () => {

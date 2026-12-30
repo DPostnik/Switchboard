@@ -161,6 +161,7 @@ const noticeKeys = new Map<string, StringKey>([
   ['approval_required', 'bridgeApprovalRequired'], ['denied', 'bridgeDenied'], ['port_denied', 'bridgeDenied'], ['timeout', 'bridgeTimeout'], ['rate_limited', 'bridgeRateLimited'],
   ['tunnel_limit', 'bridgeTunnelLimit'], ['bridge_offline', 'bridgeOffline'], ['bridge_unlinked', 'bridgeUnlinkedNotice'], ['bridge_update_required', 'bridgeUpdateNotice'],
   ['outside_root', 'bridgeOutsideRoot'], ['not_found', 'bridgeNotFound'], ['ssh_unavailable', 'bridgeSSHUnavailable'], ['link_failed', 'bridgeLinkFailed'],
+  ['command_skipped', 'bridgeCommandSkipped'],
 ])
 
 function noticeText({ status, target, sshStatus, mapping }: BridgeNotice, bridge: DirectBridge): string {

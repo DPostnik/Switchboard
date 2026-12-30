@@ -82,6 +82,31 @@ import TestSupport
         #expect(command.filter { $0 == "'" }.count == 2 && !command.contains("\\"))
     }
 
+    /// The text reaches the line editor of zsh unchanged and does not run.
+    @Test(.tags(.critical)) func aCommandWaitsAtThePrompt() throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: "it's \(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let text = "touch ran; echo 'it''s' \"$HOME\" \\\n\t&& ls"
+        let remote = try SSHTerminalLauncher.remoteCommand(cwd: folder.path, command: text)
+        #expect(remote.filter { $0 == "'" }.count == 2 && !remote.contains("\\"))
+        // Its own session: with a terminal of the test run, zsh would read from that one.
+        let program = """
+        import subprocess, sys
+        text = b'read -rz line; print -r -- "CMD<$line>"; print -r -- "PWD<$PWD>"\\nexit\\n'
+        subprocess.run(["/bin/sh", "-c", sys.argv[1]], input=text, start_new_session=True)
+        """
+        func run(_ shell: String) throws -> String {
+            try Self.output("/usr/bin/python3", ["-I", "-c", program, remote], environment: ["HOME": folder.path, "PATH": "/usr/bin:/bin", "TERM": "dumb", "SHELL": shell])
+        }
+        let printed = try run("/bin/zsh")
+        #expect(printed.contains("CMD<\(text)>"))
+        #expect(printed.contains("PWD<") && printed.contains(folder.lastPathComponent))
+        #expect(try run("/bin/bash").contains(text))
+        #expect(!FileManager.default.fileExists(atPath: folder.appending(path: "ran").path))
+        #expect(throws: SSHTerminalError.invalidTarget) { try SSHTerminalLauncher.remoteCommand(cwd: "/tmp", command: "ls\u{1B}[2J") }
+    }
+
     @Test(.tags(.critical)) func valuesThatCouldChangeTheCommandAreRefused() async throws {
         for cwd in ["/a\nb", "/a\r\nb", "/a\0b", "/a\u{7F}", "/a\u{1B}[2J", "relative", ""] {
             #expect(throws: SSHTerminalError.invalidTarget) { try SSHTerminalLauncher.remoteCommand(cwd: cwd) }

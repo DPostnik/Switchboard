@@ -191,8 +191,8 @@ import UserNotifications
             }
         case .terminal:
             guard let ssh = command.ssh, let cwd = command.path else { return ack(.denied) }
-            switch await openTerminal(DirectBridgeTerminalTarget(ssh: ssh, cwd: cwd), preflightTimeout: Self.relayedPreflightTimeout) {
-            case .opened: return ack(.opened)
+            switch await openTerminal(DirectBridgeTerminalTarget(ssh: ssh, cwd: cwd, command: command.command), preflightTimeout: Self.relayedPreflightTimeout) {
+            case .opened: return DirectBridgeOpenAck(requestId: command.requestId, status: .opened, hasCommand: command.command == nil ? nil : true)
             case .appNotFound: return ack(.appNotFound)
             case .sshFailed(let status): return ack(.sshFailed, status)
             case .denied: return ack(.denied)

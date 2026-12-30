@@ -114,7 +114,8 @@ actor BridgeRelayHandler {
     }
 
     private static func command(_ body: DirectBridgeOpenRequest, _ backend: (any DirectRemoteBackend)?) async throws(Refusal) -> DirectBridgeOpenCommand {
-        guard body.line ?? 1 > 0, body.col ?? 1 > 0, body.col == nil || body.line != nil else { throw .badRequest }
+        guard body.line ?? 1 > 0, body.col ?? 1 > 0, body.col == nil || body.line != nil,
+              body.command == nil || body.kind == .terminal else { throw .badRequest }
         switch body.kind {
         case .preview:
             guard let port = body.port, port > 0 else { throw .badRequest }
@@ -124,9 +125,9 @@ actor BridgeRelayHandler {
             }
             return DirectBridgeOpenCommand(kind: .preview, port: port, path: body.path)
         case .terminal:
-            guard let chat = body.chatId, body.path == nil else { throw .badRequest }
+            guard let chat = body.chatId, body.path == nil, body.command.map(DirectRemoteProtocol.isTerminalCommand) ?? true else { throw .badRequest }
             let (root, ssh) = try await place(chat, backend)
-            return DirectBridgeOpenCommand(kind: .terminal, path: root, ssh: ssh)
+            return DirectBridgeOpenCommand(kind: .terminal, path: root, ssh: ssh, command: body.command)
         case .editor:
             guard let chat = body.chatId, let editor = body.editor else { throw .badRequest }
             let (root, ssh) = try await place(chat, backend)

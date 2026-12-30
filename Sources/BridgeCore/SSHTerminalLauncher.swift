@@ -130,9 +130,29 @@ public struct SSHTerminalLauncher: Sendable {
 
     /// Runs in the login shell of the Mac Studio, which may be fish: between the single quotes there is no quote and no backslash,
     /// so every shell passes the text on to `/bin/sh` unchanged.
-    static func remoteCommand(cwd: String) throws(SSHTerminalError) -> String {
+    static func remoteCommand(cwd: String, command: String? = nil) throws(SSHTerminalError) -> String {
         guard cwd.hasPrefix("/"), !DirectRemoteProtocol.hasControlCharacters(cwd) else { throw .invalidTarget }
+        if let command {
+            guard DirectRemoteProtocol.isTerminalCommand(command) else { throw .invalidTarget }
+            return #"/bin/sh -c 'eval "$(printf %s "# + Data(prefillScript(cwd: cwd, command: command).utf8).base64EncodedString() + #" | base64 -d)"'"#
+        }
         return #"/bin/sh -c 'cd -- "$(printf %s "# + Data(cwd.utf8).base64EncodedString() + #" | base64 -d)" && exec "${SHELL:-/bin/zsh}" -l'"#
+    }
+
+    /// Leaves the command at the prompt of zsh. Other shells cannot be prefilled, so they show it above the prompt.
+    private static func prefillScript(cwd: String, command: String) -> String {
+        // `mkdir` fails if the folder exists, so nobody else can prepare it in the shared `/tmp`.
+        let directory = "/tmp/" + TerminalPrefill.folderPrefix + UUID().uuidString
+        let files = TerminalPrefill.files(command: command, folder: cwd, shell: "/bin/zsh", directory: directory)
+            .map { " && printf %s \(Data($0.contents.utf8).base64EncodedString()) | base64 -d > \(quoted($0.path))" }.joined()
+        return """
+        cd -- \(quoted(cwd)) || exit
+        case "${SHELL:-/bin/zsh}" in */zsh)
+          if (umask 077 && mkdir \(directory) \(directory)/zdot\(files)); then exec /bin/zsh -f \(directory)/\(TerminalPrefill.launcherName); fi
+        esac
+        printf '%s\\n' \(quoted(command))
+        exec "${SHELL:-/bin/zsh}" -l
+        """
     }
 
     /// Trusts only the key that came over the paired connection. `HostKeyAlias` keeps a `Host` block in the user's SSH settings from
@@ -147,7 +167,7 @@ public struct SSHTerminalLauncher: Sendable {
     }
 
     func script(_ target: DirectBridgeTerminalTarget) throws(SSHTerminalError) -> String {
-        let arguments = try sshOptions(target.ssh) + ["-t", "-l", target.ssh.user, "--", target.ssh.host, Self.remoteCommand(cwd: target.cwd)]
+        let arguments = try sshOptions(target.ssh) + ["-t", "-l", target.ssh.user, "--", target.ssh.host, Self.remoteCommand(cwd: target.cwd, command: target.command)]
         return """
         #!/bin/sh
         rm -f -- "$0"

@@ -2,7 +2,8 @@
 import DOMPurify from 'dompurify'
 import { describe, expect, it, vi } from 'vitest'
 import { s } from '../i18n/strings'
-import { collectInlineImageIndices, copyText, imageRefHash, renderMarkdown, renderMarkdownRaw, type ChatLinkRender, type InlineImageLookup } from './markdown'
+import { collectInlineImageIndices, copyText, imageRefHash, renderMarkdown, renderMarkdownRaw, runMarkdownAction, type ChatLinkRender, type InlineImageLookup } from './markdown'
+import { mentionsShellCode } from './markdownHelpers'
 
 const mac = 'switchboard-chat:8730D1AB-25C4-4835-897B-A22A3CC707A5'
 const web = 'switchboard-chat:web:1d41b3cb-0b14-4da5-888f-bf0e8a300fb2'
@@ -220,6 +221,16 @@ describe('file links', () => {
     expect(opened(root)).toEqual([['/Users/me/My App/a.md', '4', undefined], ['/w/b.json', undefined, undefined], ['src/c.ts', '7', '2']])
     expect([...root.querySelectorAll<HTMLElement>('.md-file-copy')].map((node) => node.dataset.copyFilePath)).toEqual(['/Users/me/My App/a.md', '/w/b.json', 'src/c.ts'])
     expect(root.querySelectorAll('a')).toHaveLength(0)
+  })
+
+  it('offers finished shell blocks to a terminal in Direct mode only', () => {
+    // happy-dom makes DOMPurify drop the outermost tag of the first block.
+    const text = 'Run:\n\n```bash\n$ swift build\nok\n```\n\n```swift\nlet x = 1\n```\n\n```sh\ncd a\nls\n```\n\n```sh\nunfinished'
+    const root = dom(text, true), sent: string[] = []
+    for (const target of root.querySelectorAll('[data-terminal]')) runMarkdownAction({ target, preventDefault() {} }, [], () => {}, (command) => sent.push(command))
+    expect(sent).toEqual(['swift build', 'cd a\nls'])
+    expect(dom(text, false).querySelector('[data-terminal]')).toBeNull()
+    expect([mentionsShellCode(text), mentionsShellCode('```swift\nlet x = 1\n```')]).toEqual([true, false])
   })
 
   it('never makes an address of this page from a path without Direct mode', () => {

@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Open a shell code block in the MacBook's terminal from the Direct web app: the "Open in Terminal" button sends the block through Bridge, and the commands wait at the zsh prompt in the chat's folder until you press Return (update Bridge on the MacBook once).
+
 - Fix Dismiss / Discard on quarantined autonomous backlog run cards: allow discarding immediately before boot settle finishes, clear lingering chat notices and publish snapshots immediately, handle repeated discard commands idempotently, and prevent Web cards from staying locked after `Fix & Merge with Agent` submits without changing the card digest.
 
 - My Chrome (`switchboard_user_chrome`): report the attached file names after an upload even when the page clears its file field at once, as Discord does (extension 1.5.10).

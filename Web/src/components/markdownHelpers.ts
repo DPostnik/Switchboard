@@ -43,6 +43,17 @@ export function extractShellCommands(language: string, text: string): string | n
   return lines.filter((line) => /^[$%#❯>] /.test(line)).map((line) => line.slice(2)).join('\n')
 }
 
+/** The text that a shell block offers to a terminal, or null for other code. */
+export function terminalCommand(language: string, text: string): string | null {
+  if (!shellLanguages.has(language.toLowerCase()) || !text.trim()) return null
+  return extractShellCommands(language, text) ?? text
+}
+
+/** Lets a message without shell blocks keep its cached render. */
+export function mentionsShellCode(text: string): boolean {
+  return [...text.matchAll(/(?:`{3}|~{3})[ \t]*([a-z]+)/gi)].some((match) => shellLanguages.has(match[1].toLowerCase()))
+}
+
 /** Box drawing or an ASCII grid: wrapped lines would break the picture. */
 export function isDrawingCode(language: string, text: string): boolean {
   if (diffLanguages.has(language.toLowerCase())) return false

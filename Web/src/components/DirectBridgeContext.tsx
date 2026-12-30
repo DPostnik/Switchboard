@@ -10,13 +10,15 @@ const refreshMs = 15_000
 
 export type BridgeTarget =
   | { kind: 'preview'; url: LocalhostTarget }
-  | { kind: 'terminal' }
+  /** `command` waits at the prompt; it runs only when the user presses Return. */
+  | { kind: 'terminal'; command?: string }
   | { kind: 'editor'; file?: FilePlace }
 
 /** The last thing that did not simply open, shown in the chat it belongs to. */
 export interface BridgeNotice {
   chat: string
-  /** `DirectBridgeOpenStatus`, an error code of the server, or `fallback` for a preview on another port, `link_failed`. */
+  /** `DirectBridgeOpenStatus`, an error code of the server, `fallback` for a preview on another port, `link_failed`,
+   *  or `command_skipped` for a terminal without its command. */
   status: string
   target?: BridgeTarget
   sshStatus?: string
@@ -124,10 +126,14 @@ export function DirectBridgeProvider({ transport, children }: { transport: Bridg
         bridgeDeviceId: bridge.id, kind: target.kind,
         ...(target.kind === 'preview' ? { port: target.url.port, path: target.url.path } : { chatId: chat }),
         ...(target.kind === 'editor' ? { editor: chosen, ...target.file } : {}),
+        ...(target.kind === 'terminal' && target.command ? { command: target.command } : {}),
       })
       if (target.kind === 'terminal' && result.status === 'opened') setSSHStatus('ok')
       if (result.status === 'ssh_failed') setSSHStatus(result.sshStatus ?? 'ssh_error')
-      if (result.status === 'opened') return
+      if (result.status === 'opened') {
+        if (target.kind === 'terminal' && target.command && !result.hasCommand) notify({ chat, status: 'command_skipped', target })
+        return
+      }
       if (result.status.startsWith('bridge_')) void transport.refreshBridge()
       notify({ chat, target, ...result, href: await fallback(result.status) })
     } finally {

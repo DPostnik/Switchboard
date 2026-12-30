@@ -70,12 +70,16 @@ export interface DirectBridgeOpenRequest {
   line?: number
   col?: number
   editor?: string
+  /** Terminal only: text for the prompt. The bridge does not run it. */
+  command?: string
 }
 
 /** `status` is a `DirectBridgeOpenStatus` code or the server's error code. */
 export interface DirectBridgeOpenResult {
   status: string
   sshStatus?: string
+  /** Missing from a bridge that is too old to know commands. */
+  hasCommand?: boolean
 }
 
 /** `DirectDangerousAction`; the Mac refuses an action it does not know. */
@@ -491,9 +495,9 @@ export class DirectTailscaleTransport implements RemoteTransport {
     try {
       const response = await this.post('/api/v1/bridge/open', request, openTimeoutMs)
       if (!response.ok) return { status: await errorCode(response) ?? 'failed' }
-      const ack = (await response.json()) as { status?: unknown; sshStatus?: unknown } | null
+      const ack = (await response.json()) as { status?: unknown; sshStatus?: unknown; hasCommand?: unknown } | null
       if (typeof ack?.status !== 'string') return { status: 'failed' }
-      return { status: ack.status, ...(typeof ack.sshStatus === 'string' ? { sshStatus: ack.sshStatus } : {}) }
+      return { status: ack.status, ...(typeof ack.sshStatus === 'string' ? { sshStatus: ack.sshStatus } : {}), ...(ack.hasCommand === true ? { hasCommand: true } : {}) }
     } catch (error) {
       return { status: error instanceof RemoteError && error.status === 0 ? 'timeout' : 'failed' }
     }

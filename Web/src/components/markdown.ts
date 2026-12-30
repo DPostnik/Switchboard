@@ -7,7 +7,7 @@ import { chatLinkID, chatLinkScheme, chatReferencePattern } from '../protocol/li
 import { parseChatFileLink, type ChatFileLink } from '../protocol/fileLinks'
 import { localhostURL, parseLocalhostURL, type LocalhostLookup } from '../protocol/localhostLinks'
 import {
-  codeLanguage, extractMarkdownSection, extractShellCommands, isClosedCode, isDrawingCode, parseDrawnTable, quoteText, tableMarkdown, tableTSV, type DrawnTable,
+  codeLanguage, extractMarkdownSection, extractShellCommands, isClosedCode, isDrawingCode, parseDrawnTable, quoteText, tableMarkdown, tableTSV, terminalCommand, type DrawnTable,
 } from './markdownHelpers'
 
 function escapeHTML(value: string): string {
@@ -242,6 +242,7 @@ marked.use({
       const card = `<div class="code-block${drawing ? ' is-drawing' : ''}"><div class="code-head"><span class="code-lang">${escapeHTML(language || 'code')}</span><div class="code-actions">`
         + (table ? headButton('data-toggle-drawn="1"', s('showAsTable')) : '')
         + (drawing ? headButton('data-open-unwrapped="1"', s('openUnwrapped')) : '')
+        + (fileLinks && isClosedCode(token.raw) && terminalCommand(language, text) !== null ? headButton('data-terminal="1"', s('runInTerminal'), s('runInTerminalHint')) : '')
         + `<button type="button" class="code-copy" data-copy="${commands ? 'commands' : '1'}">${escapeHTML(s(commands ? 'copyCommands' : 'copy'))}</button></div></div>`
         + `<pre><code>${escapeHTML(text)}</code></pre></div>\n`
       if (!table) return card
@@ -357,7 +358,7 @@ function needsFullRender(text: string, tokens: ReturnType<Marked['lexer']>): boo
   return false
 }
 
-/** `files` makes the files that the text names clickable; only Direct mode can open them. */
+/** `files` makes the files that the text names clickable and offers shell blocks to a terminal; only Direct mode can open them. */
 export function renderMarkdown(text: string, links: ChatLinkRender | null = null, images: InlineImageLookup | null = null, pages: LocalhostLookup | null = null, files = false): string {
   if (!text) return ''
   // Dynamic archive-search restore buttons, message-scoped inline images, forwarded ports and file links skip the shared block cache.
@@ -414,8 +415,8 @@ export async function copyText(text: string, button: HTMLButtonElement): Promise
 }
 
 /** Runs a button inside the rendered Markdown of `messages`; false when the click is not on one. */
-export function runMarkdownAction(event: Pick<MouseEvent, 'target' | 'preventDefault'>, messages: ReadonlyArray<{ id: string; text: string }>, openDiagram: (text: string) => void): boolean {
-  const button = (event.target as HTMLElement).closest<HTMLButtonElement>('button:is([data-copy], [data-copy-section], [data-copy-table], [data-copy-quote], [data-toggle-drawn], [data-open-unwrapped])')
+export function runMarkdownAction(event: Pick<MouseEvent, 'target' | 'preventDefault'>, messages: ReadonlyArray<{ id: string; text: string }>, openDiagram: (text: string) => void, openTerminal?: (command: string) => void): boolean {
+  const button = (event.target as HTMLElement).closest<HTMLButtonElement>('button:is([data-copy], [data-copy-section], [data-copy-table], [data-copy-quote], [data-toggle-drawn], [data-open-unwrapped], [data-terminal])')
   if (!button) return false
   event.preventDefault()
   const block = button.closest('.code-block')
@@ -423,6 +424,9 @@ export function runMarkdownAction(event: Pick<MouseEvent, 'target' | 'preventDef
   if (button.dataset.copy) {
     const commands = button.dataset.copy === 'commands' ? extractShellCommands(block?.querySelector('.code-lang')?.textContent ?? '', code) : null
     void copyText(commands ?? code, button)
+  } else if (button.dataset.terminal) {
+    const command = terminalCommand(block?.querySelector('.code-lang')?.textContent ?? '', code)
+    if (command !== null) openTerminal?.(command)
   } else if (button.dataset.copySection) {
     const article = button.closest<HTMLElement>('[data-message-id]')
     const message = messages.find((item) => item.id === article?.dataset.messageId)

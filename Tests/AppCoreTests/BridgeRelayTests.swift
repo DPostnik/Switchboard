@@ -232,7 +232,10 @@ import TestSupport
         let rig = try await Rig(), browser = try await rig.browser("Safari"), bridge = try await rig.bridge("MacBook", for: browser), id = bridge.id
         for body in [DirectBridgeOpenRequest(bridgeDeviceId: id, kind: .preview), .init(bridgeDeviceId: id, kind: .preview, port: 0),
                      .init(bridgeDeviceId: id, kind: .preview, port: 3000, path: "@evil.example"), .init(bridgeDeviceId: id, kind: .terminal),
-                     .init(bridgeDeviceId: id, kind: .terminal, chatId: "c", path: "src"), .init(bridgeDeviceId: id, kind: .editor, chatId: "c")] {
+                     .init(bridgeDeviceId: id, kind: .terminal, chatId: "c", path: "src"), .init(bridgeDeviceId: id, kind: .editor, chatId: "c"),
+                     .init(bridgeDeviceId: id, kind: .terminal, chatId: "c", command: "ls\u{1B}[2J"), .init(bridgeDeviceId: id, kind: .terminal, chatId: "c", command: " \n"),
+                     .init(bridgeDeviceId: id, kind: .terminal, chatId: "c", command: String(repeating: "a", count: 16 * 1024 + 1)),
+                     .init(bridgeDeviceId: id, kind: .preview, port: 3000, command: "ls")] {
             #expect(try await browser.open(body) == "400 bad_request")
         }
         #expect(try await browser.open(DirectBridgeOpenRequest(bridgeDeviceId: id, kind: .preview, chatId: "foreign", port: 3000)) == "404 not_found")
@@ -240,6 +243,8 @@ import TestSupport
         let terminal = DirectBridgeOpenRequest(bridgeDeviceId: id, kind: .terminal, chatId: "c")
         #expect(try await browser.open(terminal) == "opened")
         #expect(bridge.commands.value.map(\.path) == ["/a?b", rig.root.path] && bridge.commands.value.last?.ssh?.host == "studio.ts.net")
+        #expect(try await browser.open(.init(bridgeDeviceId: id, kind: .terminal, chatId: "c", command: "cd a\n\tls")) == "opened")
+        #expect(bridge.commands.value.map(\.command) == [nil, nil, "cd a\n\tls"])
         // The same place for a `switchboard://terminal` link.
         #expect(await bridge.engine.terminalTarget(chat: "c")?.cwd == rig.root.path)
         #expect(await bridge.engine.terminalTarget(chat: "foreign") == nil)
