@@ -363,6 +363,7 @@ extension WorkspaceModel {
     func runRemoteBacklogAction(_ command: RemoteCommand, _ control: RemoteControl) async throws -> String {
         let runtime = autonomyBacklogGrooming
         if await isIncidentAlreadyDismissed(command, control) { return "submitted" }
+        if await isRunAlreadyDismissed(command, control) { return "submitted" }
         guard let id = control.card, !id.isEmpty, command.chat == RemoteControl.backlogChatPrefix + id, let action = control.cardAction.flatMap(RemoteBacklogCard.Action.init),
               let project = state.projects.first(where: { $0.id.uuidString == command.project && !$0.isRemoved }), state.remoteProjectIDs.contains(command.project),
               let card = remoteBacklogCards(projectID: project.id).first(where: { $0.id == id }), card.digest == control.digest,
@@ -380,7 +381,12 @@ extension WorkspaceModel {
             Task { do { try await work(); finish(nil) } catch { finish(error) } }
             return "submitted"
         }
-        do { try await work(); finish(nil) } catch {
+        do {
+            try await work()
+            finish(nil)
+            refreshDockBadge()
+            mobileRemote.requestPublication(immediate: true)
+        } catch {
             finish(error)
             // Most likely the file has changed, so the web shows an old state.
             reconcileAutonomyBacklogGrooming()
@@ -397,6 +403,22 @@ extension WorkspaceModel {
         await autonomyIntake.settle()
         guard !autonomyIntake.incidents.contains(where: { $0.id == id }), let incident = try? await autonomyIntake.ledger.incident(id) else { return false }
         return incident.projectID?.uuidString == command.project && incident.state == .ignored
+    }
+
+    /// A repeated discard: the run card is gone because the user already dismissed this backlog run.
+    private func isRunAlreadyDismissed(_ command: RemoteCommand, _ control: RemoteControl) async -> Bool {
+        guard control.cardAction == RemoteBacklogCard.Action.discard.rawValue, let card = control.card, command.chat == RemoteControl.backlogChatPrefix + card,
+              state.remoteProjectIDs.contains(command.project), state.projects.contains(where: { $0.id.uuidString == command.project && !$0.isRemoved }) else { return false }
+        let rawID: String? = if card.hasPrefix("run-stopped:") {
+            String(card.dropFirst("run-stopped:".count))
+        } else if card.hasPrefix("run-ready:") {
+            String(card.dropFirst("run-ready:".count))
+        } else { nil }
+        guard let rawID, let id = UUID(uuidString: rawID) else { return false }
+        await autonomyIntake.settle()
+        guard !autonomyBacklogExecutor.runs.contains(where: { $0.runID == id }),
+              let run = try? await autonomyIntake.ledger.backlogRun(id) else { return false }
+        return run.projectID.uuidString == command.project && run.state == .dismissed
     }
 
     /// The source of a decision that waits in `project`, for the web client that opens it. `item` is the item's key or its card's ID.

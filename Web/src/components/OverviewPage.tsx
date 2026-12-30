@@ -7,7 +7,7 @@ import { uiActions, UIElementID } from '../telemetry/uiActions'
 import { activePlans, autonomyEvents, autoReadyItems, backlogCards, backlogItems, doneChats, entryCategory, isHandoffCard, isOpenEvent, isRunBannerCard, isStale, needsUser, overviewCategories, planNeedsAttention, progressChats, recentDoneItems, waitingEntries, type ActivePlanEntry, type OverviewCategory, type WaitingEntry } from '../protocol/overview'
 import { chatKey } from '../protocol/receipts'
 import { findCoordinatorHome, isChatUnread } from '../protocol/snapshot'
-import type { RemoteAttentionItem, RemoteAutonomyEvent, RemoteAutoReadyItem, RemoteBacklogCard, RemoteChat, RemoteChatState, RemoteCommand, RemoteDevice, RemoteOverview, RemoteOverviewCard, RemoteOverviewEvent, RemoteOverviewRoutine, RemoteProject, RemoteRecentDoneItem } from '../protocol/types'
+import type { RemoteAttentionItem, RemoteAutonomyEvent, RemoteAutoReadyItem, RemoteBacklogActionID, RemoteBacklogCard, RemoteChat, RemoteChatState, RemoteCommand, RemoteDevice, RemoteOverview, RemoteOverviewCard, RemoteOverviewEvent, RemoteOverviewRoutine, RemoteProject, RemoteRecentDoneItem } from '../protocol/types'
 import type { EngineState } from '../sync/engine'
 import { ChatView } from './ChatView'
 import { ChoiceMenu } from './ComposerMenus'
@@ -67,8 +67,8 @@ export function OverviewPage({ engine, state, device, covered = false, onOpen, o
   const [sent, setSent] = useState<Record<string, string>>({})
   // The last command of each card. Its chat column names the card's old version, so a changed card still finds it here.
   const [sentCards, setSentCards] = useState<Record<string, { commandID: string; chat: string }>>({})
-  // The version of a backlog card that its last command was about.
-  const [sentBacklog, setSentBacklog] = useState<Record<string, string>>({})
+  // The version, action, and snapshot revision of a backlog card when its last command was sent.
+  const [sentBacklog, setSentBacklog] = useState<Record<string, { digest: string; action: RemoteBacklogActionID; revision: number }>>({})
   const [opening, setOpening] = useState<string | null>(null)
   const narrow = useMediaQuery(narrowQuery)
   const [tab, setTab] = useState<'summary' | 'coordinator'>('summary')
@@ -274,12 +274,16 @@ export function OverviewPage({ engine, state, device, covered = false, onOpen, o
   }
   const performBacklog = (card: RemoteBacklogCard, owner: RemoteProject, ...[action, answers, input]: Parameters<Parameters<typeof BacklogActions>[0]['onAction']>) => {
     uiActions.record({ element: UIElementID.overviewBacklogAction, action: 'submit', category: 'card', project: owner.id, target: action })
-    setSentBacklog((current) => ({ ...current, [card.id]: card.digest }))
+    setSentBacklog((current) => ({ ...current, [card.id]: { digest: card.digest, action, revision: device.revision ?? 0 } }))
     return perform((base) => commands.backlogAction(base, card, action, answers, input), owner.id)
   }
   const backlogSend = (card: RemoteBacklogCard): Progress => {
+    const last = sentBacklog[card.id]
     // Another version is another question.
-    return sentBacklog[card.id] === card.digest ? progressOf(backlogChatPrefix + card.id) : 'idle'
+    if (!last || last.digest !== card.digest) return 'idle'
+    const chat = backlogChatPrefix + card.id
+    if (commandOf(chat)?.status === 'submitted' && (last.action === 'fixMerge' || (device.revision ?? 0) > last.revision)) return 'idle'
+    return progressOf(chat)
   }
 
   const chatItem = ({ chat, state: where, project: owner }: ChatEntry, category: OverviewCategory): OverviewItem => {

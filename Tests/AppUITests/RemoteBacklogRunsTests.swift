@@ -328,4 +328,47 @@ struct RemoteBacklogRunsTests {
         #expect(model.autonomyBacklogExecutor.runs.first { $0.runID == queuedRun.runID }?.state == .cancelled)
         await model.autonomyBacklogExecutor.stop()
     }
+
+    @Test @MainActor func remoteDiscardWorksBeforeExecutorIsReadyForArchivedQuarantinedRunAndIsIdempotent() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("remote-discard-archived-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+
+        let (model, project) = Self.makeModel(folder: folder)
+        var archivedChat = Chat(id: UUID().uuidString, projectID: project.id, title: "Archived worker", model: "")
+        archivedChat.archived = true
+        model.state.chats = [archivedChat]
+        model.postNotice(threadID: archivedChat.id, title: "Quarantined", identifier: "notice-q")
+
+        let stoppedRun = try await Self.seedRun(model: model, project: project, title: "Archived quarantined run") { run in
+            run.state = .quarantined
+            run.quarantineReason = .evaluationRejected
+            run.chatID = archivedChat.id
+            run.branch = "switchboard/backlog-archived"
+        }
+
+        // Load runs without `start()`, reproducing the post-restart window where cards are shown while `isReady == false`.
+        await model.autonomyBacklogExecutor.loadRuns()
+        #expect(!model.autonomyBacklogExecutor.isReady)
+        let card = try #require(model.remoteBacklogCards(projectID: project.id).first { $0.id == "run-stopped:\(stoppedRun.runID.uuidString)" })
+        #expect(card.canRestoreChat == true)
+        #expect(card.secondaryActions == ["discard"])
+
+        let discardCommand = try RemoteCommand.backlogAction(
+            owner: "o", device: "d", project: project.id.uuidString,
+            card: card.id, action: .discard, digest: card.digest
+        )
+        #expect(try await model.executeRemote(discardCommand) == "submitted")
+        #expect(!model.autonomyBacklogExecutor.runs.contains { $0.runID == stoppedRun.runID })
+        #expect(model.remoteBacklogCards(projectID: project.id).allSatisfy { $0.id != card.id })
+        #expect(model.notices.allSatisfy { $0.threadID != archivedChat.id })
+        #expect(try await model.autonomyIntake.ledger.backlogRun(stoppedRun.runID)?.state == .dismissed)
+
+        // Recovery must not resurrect the dismissed run.
+        await model.autonomyBacklogExecutor.recover()
+        #expect(!model.autonomyBacklogExecutor.runs.contains { $0.runID == stoppedRun.runID })
+
+        // Replaying the same discard command is idempotent.
+        #expect(try await model.executeRemote(discardCommand) == "submitted")
+    }
 }

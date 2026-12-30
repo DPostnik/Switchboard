@@ -3681,8 +3681,8 @@ extension AutonomyVerificationFailure {
 
     // MARK: - Actions of the user
 
-    private func act<Output>(_ id: UUID, _ body: () async throws -> Output) async throws -> Output {
-        guard isReady, acting.insert(id).inserted else { throw ActionFailure.unavailable }
+    private func act<Output>(_ id: UUID, requireReady: Bool = true, _ body: () async throws -> Output) async throws -> Output {
+        guard (!requireReady || isReady), !isStopping, acting.insert(id).inserted else { throw ActionFailure.unavailable }
         actionErrors[id] = nil
         defer { acting.remove(id); reconcile() }
         func fail(_ error: Error) -> Error {
@@ -3902,9 +3902,10 @@ extension AutonomyVerificationFailure {
 
     /// Ends a run for good: its content never starts again, and its checkout is deleted.
     func discardRun(_ id: UUID) async throws {
+        if !isReady { await reload() }
         let existing = run(id)
         do {
-            try await act(id) {
+            try await act(id, requireReady: false) {
                 // An installed build that can no longer be published must not hold its item forever.
                 guard let run = run(id), run.state.isRetryable || run.state == .installedUnpublished, tasks[id] == nil, run.chatID.map({ model.isBusy(threadID: $0) }) != true,
                       run.revertNonce == nil || !model.restartRequested else { throw ActionFailure.unavailable }
@@ -3916,7 +3917,10 @@ extension AutonomyVerificationFailure {
                 if let path = run.clonePath { await deleteClone(path, chatID: run.chatID) }
                 await removeLeftovers(of: run.itemKey, besides: nil)
                 await archive(run.chatID)
+                if let chatID = run.chatID { model.clearChatNotifications(chatID) }
             }
+            model.refreshDockBadge()
+            model.mobileRemote.requestPublication(immediate: true)
             recordRunUIAction(elementID: UIElementID.autonomyRunDiscard, action: .dismiss, run: existing, runID: id, outcome: "discarded")
         } catch {
             recordRunUIAction(elementID: UIElementID.autonomyRunDiscard, action: .dismiss, run: existing, runID: id, outcome: "error")

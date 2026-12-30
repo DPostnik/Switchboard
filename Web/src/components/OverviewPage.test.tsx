@@ -725,6 +725,45 @@ describe('decisions and the coordinator', () => {
     expect(container.querySelector('.overview-batch')).toBeNull()
     expect(container.textContent).not.toContain('Deliver all')
   })
+
+  it('keeps Dismiss / Discard usable after fixMerge is submitted without changing card digest', async () => {
+    const plain = { chips: [], questions: [] }
+    const quarantined: RemoteBacklogCard = {
+      id: 'run-stopped:r-takeover', category: 'attention', tag: 'Stopped', title: 'Archived quarantined run',
+      detail: 'You took over the work in this checkout.', digest: 'quarantined:userTookOver',
+      actions: ['fixMerge'], secondaryActions: ['discard'], chatID: 'archived-chat', canRestoreChat: true, ...plain,
+    }
+    const device: RemoteDevice = {
+      ...deviceWith([coordinator]),
+      revision: 1,
+      snapshot: { version: 1, chats: [coordinator], projects: [{ id: project, name: 'Shop', backlogCards: [quarantined] }] },
+    }
+    const renderWith = (nextDevice = device) => act(async () => {
+      root.render(<OverviewPage engine={engine} state={{ ...engine.getState(), macs: new Map([[deviceID, null]]), commands: [...stored.values()] }} device={nextDevice} onOpen={() => {}} />)
+    })
+
+    await renderWith()
+    await openTile(container, 'attention')
+    const card = () => container.querySelector('.item-card')!
+
+    // Submit fixMerge; the card keeps the same digest (`quarantined:userTookOver`).
+    await act(async () => button(card(), s('backlogFixMerge')).click())
+    expect(controls()).toEqual([{ action: 'backlog_action', card: 'run-stopped:r-takeover', cardAction: 'fixMerge', digest: 'quarantined:userTookOver' }])
+    // Mark the command as submitted on the Mac and re-render with the same digest.
+    for (const [id, cmd] of stored) stored.set(id, { ...cmd, status: 'submitted' })
+    await renderWith()
+
+    // Overflow menu (`…`) must remain enabled so the user can still Dismiss / Discard the card.
+    stored.clear()
+    const moreBtn = button(card(), s('moreActions'))
+    expect(moreBtn.disabled).toBe(false)
+    await act(async () => moreBtn.click())
+    const discardItem = [...document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find((el) => el.textContent === s('backlogDiscard'))!
+    expect(discardItem).toBeDefined()
+    await act(async () => discardItem.click())
+    await act(async () => button(card(), s('backlogDiscardConfirmButton')).click())
+    expect(controls()).toEqual([{ action: 'backlog_action', card: 'run-stopped:r-takeover', cardAction: 'discard', digest: 'quarantined:userTookOver' }])
+  })
 })
 
 describe('verification trains', () => {
