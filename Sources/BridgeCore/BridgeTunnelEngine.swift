@@ -118,6 +118,8 @@ public enum BridgeEvent: Equatable, Sendable {
     case status(BridgeStatus)
     /// Sent once when the state begins; automatic retries that fail again stay silent.
     case challengeFailed
+    /// A browser of this Mac asks to open something; `acknowledge` answers it.
+    case open(DirectBridgeOpenCommand)
 }
 
 public enum BridgePairError: Error, Equatable, Sendable {
@@ -409,10 +411,28 @@ public actor BridgeTunnelEngine {
     }
 
     private func receive(_ text: String) async {
-        guard let packet = try? DirectRemoteProtocol.decoder().decode(DirectEventsPacket.self, from: Data(text.utf8)),
-              packet.type == DirectEventsPacket.serversUpdated, let data = packet.payload["data"],
-              let payload = try? DirectRemoteProtocol.decoder().decode(DirectServersUpdatedPayload.self, from: Data(data.utf8)) else { return }
-        await resolver?.update(payload.servers)
+        let decoder = DirectRemoteProtocol.decoder()
+        guard let packet = try? decoder.decode(DirectEventsPacket.self, from: Data(text.utf8)), let data = packet.payload["data"].map({ Data($0.utf8) }) else { return }
+        switch packet.type {
+        case DirectEventsPacket.serversUpdated:
+            guard let payload = try? decoder.decode(DirectServersUpdatedPayload.self, from: data) else { return }
+            await resolver?.update(payload.servers)
+        case DirectEventsPacket.bridgeOpen:
+            guard let command = try? decoder.decode(DirectBridgeOpenCommand.self, from: data) else { return }
+            eventsContinuation.yield(.open(command))
+        default: return
+        }
+    }
+
+    /// The answer to `BridgeEvent.open`. Without a connection it is dropped: the browser has its own time limit.
+    public func acknowledge(_ ack: DirectBridgeOpenAck) {
+        guard status.state == .connected, let control, let packet = Self.packet(DirectEventsPacket.bridgeOpenAck, ack) else { return }
+        control.offer(.text, packet)
+    }
+
+    private static func packet(_ type: String, _ payload: some Encodable) -> Data? {
+        let encoder = DirectRemoteProtocol.encoder()
+        return (try? encoder.encode(payload)).flatMap { try? encoder.encode(DirectEventsPacket(type: type, payload: ["data": String(decoding: $0, as: UTF8.self)])) }
     }
 
     private func publish(_ mappings: [DirectBridgePortMapping]) async {
@@ -426,11 +446,25 @@ public actor BridgeTunnelEngine {
     private func sendMappings() async {
         guard status.state == .connected, let control, let client else { return }
         let payload = DirectBridgeTunnelsPayload(bridgeDeviceId: client.pairing.bridgeId, deviceName: configuration.deviceName, mappings: status.mappings)
-        guard let data = try? DirectRemoteProtocol.encoder().encode(payload),
-              let packet = try? DirectRemoteProtocol.encoder().encode(
-                DirectEventsPacket(type: DirectEventsPacket.bridgeTunnels, payload: ["data": String(decoding: data, as: UTF8.self)])) else { return }
+        guard let packet = Self.packet(DirectEventsPacket.bridgeTunnels, payload) else { return }
         // A server that does not read ends the connection, and the next one starts with the mappings.
         try? await control.write(DirectWSFrame(opcode: .text, payload: packet))
+    }
+
+    /// Where a terminal for this chat starts; nil when the Mac Studio does not share the chat or does not answer.
+    /// A link can start the bridge, so this does not wait for the events connection.
+    public func terminalTarget(chat: String) async -> DirectBridgeTerminalTarget? {
+        var query = URLComponents()
+        query.path = DirectRemoteProtocol.bridgeTerminalTargetPath
+        query.queryItems = [URLQueryItem(name: "chat", value: chat)]
+        guard let client, let target = query.string else { return nil }
+        do {
+            let response = try await client.request("GET", target)
+            return response.status == 200 ? try DirectRemoteProtocol.decoder().decode(DirectBridgeTerminalTarget.self, from: response.body) : nil
+        } catch {
+            if error as? BridgeFailure == .challengeFailed { reportChallenge(client) }
+            return nil
+        }
     }
 
     // MARK: ports
@@ -680,7 +714,7 @@ final class BridgeChannel: Sendable {
     /// The same, but returns when nothing waits.
     func writeLast(_ frame: DirectWSFrame) async throws { try await send(Self.masked(frame), limit: 0) }
 
-    /// For pings and pongs: dropped while the server is behind.
+    /// For pings, pongs and other short answers: does not wait, and is dropped while the server is behind.
     func offer(_ opcode: DirectWSOpcode, _ payload: Data) {
         if state.withLock({ $0.queuedBytes < Self.maxQueuedBytes }) { enqueue(Self.masked(DirectWSFrame(opcode: opcode, payload: payload))) }
     }

@@ -20,6 +20,8 @@ public actor DirectRemoteServer {
         public var hello: Duration = .seconds(5)
         /// How long a closing connection waits for the peer, so the last bytes are not lost to a reset.
         public var closeGrace: Duration = .seconds(2)
+        /// How long a browser waits for its bridge to open something.
+        public var bridgeAck: Duration = .seconds(3)
         public init() {}
     }
 
@@ -34,13 +36,16 @@ public actor DirectRemoteServer {
     private let hub = DirectEventsHub()
     private let attachments: DirectAttachmentsHandler
     private let previews: PreviewTunnelHandler
+    private let relay: BridgeRelayHandler
     private var publicOrigin: String?
     private var backend: (any DirectRemoteBackend)?
 
-    /// `lifecycle` closes the server when the app quits.
+    /// `bridgeArchive` is the signed bridge app inside this app. `lifecycle` closes the server when the app quits.
     public init(auth: DirectRemoteAuth, webDist: DirectWebDist = DirectWebDist(), attachments: DirectAttachmentsHandler = DirectAttachmentsHandler(),
-                previews: PreviewTunnelHandler = PreviewTunnelHandler(), timing: Timing = Timing(), lifecycle: DirectRemoteLifecycle = .shared) {
+                previews: PreviewTunnelHandler = PreviewTunnelHandler(), bridgeArchive: URL? = Bundle.main.url(forResource: "SwitchboardBridge", withExtension: "zip"),
+                timing: Timing = Timing(), lifecycle: DirectRemoteLifecycle = .shared) {
         self.auth = auth; self.webDist = webDist; self.attachments = attachments; self.previews = previews; self.timing = timing
+        relay = BridgeRelayHandler(auth: auth, archive: bridgeArchive, ackTimeout: timing.bridgeAck) { [hub] in hub.send($0, to: $1) }
         lifecycle.onShutdown { [hub] in hub.shutdown() }
     }
 
@@ -185,6 +190,19 @@ public actor DirectRemoteServer {
         case DirectRemoteProtocol.previewEnsurePath, DirectRemoteProtocol.previewApprovePath, DirectRemoteProtocol.stopDevServerPath:
             guard request.method == "POST" else { return Self.methodNotAllowed("POST") }
             return try await preview(request, origin: origin)
+        case DirectRemoteProtocol.bridgeLinkPath, DirectRemoteProtocol.bridgeOpenPath:
+            guard request.method == "POST" else { return Self.methodNotAllowed("POST") }
+            let session = try await webSession(request).id
+            return request.path == DirectRemoteProtocol.bridgeLinkPath ? try await relay.link(request, session: session, onlineBridges: hub.onlineBridges)
+                : try await relay.open(request, session: session, backend: backend)
+        case DirectRemoteProtocol.bridgeDownloadPath:
+            guard request.method == "GET" else { return Self.methodNotAllowed("GET") }
+            _ = try await webSession(request)
+            return try relay.download()
+        case DirectRemoteProtocol.bridgeTerminalTargetPath:
+            guard request.method == "GET" else { return Self.methodNotAllowed("GET") }
+            let grant = try await auth.verifyBridgeRequest(request, hostOrigin: origin)
+            return try Self.signed(await relay.terminalTarget(chat: Self.query(request)["chat"], backend: backend), by: grant)
         case let path where path.hasPrefix(Self.sessionsPrefix):
             guard request.method == "DELETE" else { return Self.methodNotAllowed("DELETE") }
             return try await deleteSession(request)
@@ -296,8 +314,9 @@ public actor DirectRemoteServer {
         let environmentId = try await auth.environmentId(), build = webDist.buildInfo()?.webSourceHash
         guard request.headers[DirectRemoteProtocol.bridgeIDHeader] != nil else {
             let session = try await webSession(request)
-            let state = try await auth.bridgeState(webSession: session.id, onlineBridges: hub.onlineBridges)
-            return try Self.json(DirectBootstrapResponse(environmentId: environmentId, webBuildId: build, bridgeState: state))
+            let online = hub.onlineBridges, state = try await auth.bridgeState(webSession: session.id, onlineBridges: online)
+            let bridges = try await auth.bridgeSummaries(webSession: session.id, onlineBridges: online)
+            return try Self.json(DirectBootstrapResponse(environmentId: environmentId, webBuildId: build, bridgeState: state, bridges: bridges))
         }
         let grant = try await auth.verifyBridgeRequest(request, hostOrigin: origin)
         return try Self.signed(Self.json(DirectBootstrapResponse(environmentId: environmentId, webBuildId: build, bridgeState: .online)), by: grant)
@@ -444,7 +463,13 @@ public actor DirectRemoteServer {
         }
         defer { helloTimer?.cancel(); pings.cancel() }
         await readEvents(socket, early: early)
-        if let peer = socket.peer { await backend?.disconnected(peer) } else { await backend?.bridgeDisconnected(socket.id) }
+        hub.remove(socket)
+        switch admission.client {
+        case .web: if let peer = socket.peer { await backend?.disconnected(peer) }
+        case .bridge(let id):
+            if !hub.onlineBridges.contains(id) { await relay.disconnected(id) }
+            await backend?.bridgeDisconnected(socket.id)
+        }
     }
 
     private nonisolated func readEvents(_ socket: DirectEventsSocket, early: Data) async {
@@ -467,12 +492,13 @@ public actor DirectRemoteServer {
                             break
                         }
                         try await signIn(socket)
+                        if socket.isSignedIn { await relay.connected(session) }
                         if let peer = socket.peer { await backend?.connected(peer) }
                     case .binary where !socket.isSignedIn: socket.close(DirectWSCloseCode.unauthorized)
                     case .text(let text):
-                        // Bridges have no messages in protocol version 1.
-                        guard let peer = socket.peer, let packet = try? DirectRemoteProtocol.decoder().decode(DirectEventsPacket.self, from: Data(text.utf8)),
-                              [DirectEventsPacket.live, DirectEventsPacket.voice].contains(packet.type) else { break }
+                        guard let packet = try? DirectRemoteProtocol.decoder().decode(DirectEventsPacket.self, from: Data(text.utf8)) else { break }
+                        if case .bridge(let id) = socket.client { await relay.receive(packet, from: id) }
+                        guard let peer = socket.peer, [DirectEventsPacket.live, DirectEventsPacket.voice].contains(packet.type) else { break }
                         await backend?.receive(packet, from: peer)
                     case .binary: break
                     }
@@ -721,6 +747,14 @@ private final class DirectEventsHub: Sendable {
     func send(_ text: String, connections: Set<UUID>?) {
         let frame = DirectWSFrame(opcode: .text, payload: Data(text.utf8))
         for socket in sockets where connections?.contains(socket.id) ?? (socket.peer != nil) { socket.send(frame, signedInOnly: true) }
+    }
+
+    /// To every signed-in connection of one client; false when it has none.
+    func send(_ packet: DirectEventsPacket, to client: DirectClientID) -> Bool {
+        guard let data = try? DirectRemoteProtocol.encoder().encode(packet) else { return false }
+        let targets = sockets.filter { $0.client == client && $0.isSignedIn && !$0.isClosing }
+        for socket in targets { socket.send(DirectWSFrame(opcode: .text, payload: data), signedInOnly: true) }
+        return !targets.isEmpty
     }
 
     func close(_ client: DirectClientID, code: UInt16) {

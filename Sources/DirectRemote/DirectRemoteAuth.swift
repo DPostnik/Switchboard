@@ -69,9 +69,7 @@ extension RemoteSessionStorage {
 public actor DirectRemoteAuth {
     public static let codeLifetime: TimeInterval = 5 * 60
     public static let mintedCodeLifetime: TimeInterval = 60
-    /// Crockford Base32: no I, L, O or U.
-    static let codeAlphabet = Array("0123456789ABCDEFGHJKMNPQRSTVWXYZ")
-    static let codeLength = 8, maxWrongGuesses = 5
+    static let maxWrongGuesses = 5
     static let clockWindow: TimeInterval = 30
     /// Nonces kept for one bridge, enough for 270 requests a second over the whole window.
     static let maxNonces = 16384
@@ -155,22 +153,10 @@ public actor DirectRemoteAuth {
     /// A single-use code. It replaces the previous one. A bridge that pairs with a code of a browser is linked to that browser.
     public func mintPairingCode(lifetime: TimeInterval = DirectRemoteAuth.codeLifetime, mintedBy: UUID? = nil) -> DirectPairingCode {
         // `Int.random` uses the system's cryptographic generator.
-        let code = String((0..<Self.codeLength).map { _ in Self.codeAlphabet[Int.random(in: 0..<Self.codeAlphabet.count)] })
+        let code = String((0..<DirectPairCode.length).map { _ in DirectPairCode.alphabet[Int.random(in: 0..<DirectPairCode.alphabet.count)] })
         let expiresAt = now().addingTimeInterval(lifetime)
         activeCode = ActiveCode(code: code, expiresAt: expiresAt, mintedBy: mintedBy)
         return DirectPairingCode(code: code, expiresAt: expiresAt)
-    }
-
-    /// Upper case, without separators, and with the letters people read as digits.
-    static func normalized(_ code: String) -> String {
-        String(code.uppercased().compactMap { character -> Character? in
-            switch character {
-            case "-", " ": nil
-            case "I", "L": "1"
-            case "O": "0"
-            default: character
-            }
-        })
     }
 
     /// Uses the code up, or counts a wrong guess against it. Without an active code nothing is counted, so nobody can lock pairing.
@@ -179,7 +165,7 @@ public actor DirectRemoteAuth {
             activeCode = nil
             throw DirectRemoteAuthError.unauthorized
         }
-        guard Self.matches(Self.digest(Self.normalized(guess)), Self.digest(active.code)) else {
+        guard Self.matches(Self.digest(DirectPairCode.normalized(guess)), Self.digest(active.code)) else {
             active.wrongGuesses += 1
             activeCode = active.wrongGuesses >= Self.maxWrongGuesses ? nil : active
             throw DirectRemoteAuthError.unauthorized
@@ -299,6 +285,27 @@ public actor DirectRemoteAuth {
         let online = try await loaded().bridges.filter { onlineBridges.contains($0.id) }
         if online.isEmpty { return .offline }
         return online.contains { $0.linkedWebSessionIds.contains(webSession) } ? .online : .unlinked
+    }
+
+    public func bridge(_ id: UUID) async throws -> DirectBridge? { try await loaded().bridges.first { $0.id == id } }
+
+    public func bridgeSummaries(webSession: UUID, onlineBridges: Set<UUID>) async throws -> [DirectBridgeSummary] {
+        try await loaded().bridges.filter { onlineBridges.contains($0.id) }
+            .map { DirectBridgeSummary(id: $0.id, deviceName: $0.deviceName, isLinked: $0.linkedWebSessionIds.contains(webSession)) }
+    }
+
+    /// Lets one more browser use the bridge; revoking the browser ends it. Nil when either is not paired.
+    @discardableResult public func linkWebSession(_ session: UUID, to bridge: UUID) async throws -> DirectBridge? {
+        _ = try await loaded()
+        guard isPaired(.web(session)), let index = state?.bridges.firstIndex(where: { $0.id == bridge }) else { return nil }
+        if state?.bridges[index].linkedWebSessionIds.insert(session).inserted == true {
+            do { try await save() } catch {
+                if let index = state?.bridges.firstIndex(where: { $0.id == bridge }) { state?.bridges[index].linkedWebSessionIds.remove(session) }
+                throw error
+            }
+        }
+        // Either may have been revoked during the save.
+        return isPaired(.web(session)) ? state?.bridges.first { $0.id == bridge } : nil
     }
 
     // MARK: sessions and revocation

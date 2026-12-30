@@ -30,8 +30,44 @@ public enum DirectRemoteProtocol {
     /// `POST`, browsers and bridges.
     public static let stopDevServerPath = "/api/v1/preview/stop-dev-server"
 
+    // MARK: bridge relay
+    /// `POST`, browsers only: `DirectBridgeLinkRequest`.
+    public static let bridgeLinkPath = "/api/v1/bridge/link"
+    /// `POST`, browsers only: `DirectBridgeOpenRequest`.
+    public static let bridgeOpenPath = "/api/v1/bridge/open"
+    /// `GET`, browsers only: the bridge app as a zip.
+    public static let bridgeDownloadPath = "/api/v1/bridge/download"
+    /// `GET`, bridges only, `?chat=<ID>`: a `DirectBridgeTerminalTarget` for a `switchboard://terminal` link.
+    public static let bridgeTerminalTargetPath = "/api/v1/bridge/terminal-target"
+
     /// The pairing-code socket in the app's data folder; `scripts/direct-pair-code.sh` connects to it.
     public static let adminSocketName = "direct-admin.sock"
+}
+
+extension DirectRemoteProtocol {
+    /// Control characters could forge terminal output or end a shell command early.
+    public static func hasControlCharacters(_ text: String) -> Bool { text.unicodeScalars.contains { $0.value < 0x20 || $0.value == 0x7F } }
+}
+
+/// The format of pairing codes.
+public enum DirectPairCode {
+    /// Crockford Base32: no I, L, O or U.
+    public static let alphabet = Array("0123456789ABCDEFGHJKMNPQRSTVWXYZ")
+    public static let length = 8
+
+    /// Upper case, without separators, and with the letters people read as digits.
+    public static func normalized(_ code: String) -> String {
+        String(code.uppercased().compactMap { character -> Character? in
+            switch character {
+            case "-", " ": nil
+            case "I", "L": "1"
+            case "O": "0"
+            default: character
+            }
+        })
+    }
+    /// Whether a normalized code can be one at all.
+    public static func isValid(_ normalized: String) -> Bool { normalized.count == length && normalized.allSatisfy(alphabet.contains) }
 }
 
 /// Which Mac answers and which protocol it speaks.
@@ -196,11 +232,14 @@ public struct DirectBootstrapResponse: Codable, Equatable, Sendable {
     public var directOwner: String
     public var bridgeState: DirectBridgeState
     public var versionStatus: DirectVersionStatus?
+    /// For browsers: the connected bridges, so an unlinked browser can choose one.
+    public var bridges: [DirectBridgeSummary]?
 
-    public init(environmentId: String, webBuildId: String?, bridgeState: DirectBridgeState, versionStatus: DirectVersionStatus? = nil) {
+    public init(environmentId: String, webBuildId: String?, bridgeState: DirectBridgeState, versionStatus: DirectVersionStatus? = nil,
+                bridges: [DirectBridgeSummary]? = nil) {
         self.environmentId = environmentId; protocolVersion = DirectRemoteProtocol.protocolVersion
         self.webBuildId = webBuildId; directOwner = "direct:" + environmentId
-        self.bridgeState = bridgeState; self.versionStatus = versionStatus
+        self.bridgeState = bridgeState; self.versionStatus = versionStatus; self.bridges = bridges
     }
 }
 
@@ -237,7 +276,12 @@ public struct DirectEventsPacket: Codable, Equatable, Sendable {
     /// Server only, to browsers and bridges: `data` is a `DirectServersUpdatedPayload` in JSON.
     public static let serversUpdated = "servers.updated"
     /// Bridge only: `data` is a `DirectBridgeTunnelsPayload` in JSON.
+    /// The server passes it on only to the browsers linked to that bridge.
     public static let bridgeTunnels = "bridge.tunnels"
+    /// Server to bridge: `data` is a `DirectBridgeOpenCommand` in JSON.
+    public static let bridgeOpen = "bridge.open"
+    /// Bridge only: `data` is a `DirectBridgeOpenAck` in JSON.
+    public static let bridgeOpenAck = "bridge.open.ack"
     /// A plain string: the other side ignores a type it does not know.
     public var type: String
     public var payload: [String: String]
@@ -329,6 +373,121 @@ public struct DirectBridgeTunnelsPayload: Codable, Equatable, Sendable {
     public init(bridgeDeviceId: UUID, deviceName: String, mappings: [DirectBridgePortMapping]) {
         self.bridgeDeviceId = bridgeDeviceId; self.deviceName = deviceName; self.mappings = mappings
     }
+}
+
+// MARK: bridge relay
+
+public struct DirectBridgeSummary: Codable, Equatable, Sendable {
+    public var id: UUID
+    public var deviceName: String
+    /// Whether it serves the browser that asks.
+    public var isLinked: Bool
+    public init(id: UUID, deviceName: String, isLinked: Bool) { self.id = id; self.deviceName = deviceName; self.isLinked = isLinked }
+}
+
+public struct DirectBridgeLinkRequest: Codable, Equatable, Sendable {
+    public var bridgeDeviceId: UUID
+    public init(bridgeDeviceId: UUID) { self.bridgeDeviceId = bridgeDeviceId }
+}
+
+public struct DirectBridgeLinkResponse: Codable, Equatable, Sendable {
+    public var bridgeDeviceId: UUID
+    public var deviceName: String
+    public var bridgeState: DirectBridgeState
+    public init(bridgeDeviceId: UUID, deviceName: String, bridgeState: DirectBridgeState) {
+        self.bridgeDeviceId = bridgeDeviceId; self.deviceName = deviceName; self.bridgeState = bridgeState
+    }
+}
+
+public enum DirectBridgeOpenKind: String, Codable, CaseIterable, Sendable { case preview, terminal, editor }
+public enum DirectRemoteEditor: String, Codable, CaseIterable, Sendable { case vscode, cursor, zed }
+
+/// What a browser asks its bridge to open.
+public struct DirectBridgeOpenRequest: Codable, Equatable, Sendable {
+    public var bridgeDeviceId: UUID
+    public var kind: DirectBridgeOpenKind
+    /// Required for a terminal and an editor.
+    public var chatId: String?
+    /// Required for a preview.
+    public var port: UInt16?
+    /// For an editor: a file or folder of the chat, absolute or relative to its folder. For a preview: the path of the page.
+    public var path: String?
+    public var line: Int?
+    public var col: Int?
+    /// Required for an editor.
+    public var editor: DirectRemoteEditor?
+
+    public init(bridgeDeviceId: UUID, kind: DirectBridgeOpenKind, chatId: String? = nil, port: UInt16? = nil, path: String? = nil,
+                line: Int? = nil, col: Int? = nil, editor: DirectRemoteEditor? = nil) {
+        self.bridgeDeviceId = bridgeDeviceId; self.kind = kind; self.chatId = chatId; self.port = port; self.path = path
+        self.line = line; self.col = col; self.editor = editor
+    }
+}
+
+/// How the MacBook reaches the Mac Studio over SSH.
+public struct DirectSSHTarget: Codable, Equatable, Sendable {
+    public var host: String
+    public var user: String
+    /// A line of `ssh_host_ed25519_key.pub`.
+    public var hostPublicKey: String?
+    public init(host: String, user: String, hostPublicKey: String?) { self.host = host; self.user = user; self.hostPublicKey = hostPublicKey }
+}
+
+/// A checked request, on its way to the bridge.
+public struct DirectBridgeOpenCommand: Codable, Equatable, Sendable {
+    public var requestId: UUID
+    public var kind: DirectBridgeOpenKind
+    public var port: UInt16?
+    /// For an editor and a terminal: a real absolute path on the Mac Studio. For a preview: the path of the page.
+    public var path: String?
+    public var line: Int?
+    public var col: Int?
+    public var editor: DirectRemoteEditor?
+    /// For a terminal and an editor.
+    public var ssh: DirectSSHTarget?
+
+    public init(requestId: UUID = UUID(), kind: DirectBridgeOpenKind, port: UInt16? = nil, path: String? = nil, line: Int? = nil, col: Int? = nil,
+                editor: DirectRemoteEditor? = nil, ssh: DirectSSHTarget? = nil) {
+        self.requestId = requestId; self.kind = kind; self.port = port; self.path = path
+        self.line = line; self.col = col; self.editor = editor; self.ssh = ssh
+    }
+}
+
+public enum DirectBridgeOpenStatus: String, Codable, CaseIterable, Sendable {
+    case opened
+    case appNotFound = "app_not_found"
+    case sshFailed = "ssh_failed"
+    /// The user must confirm the port in the bridge.
+    case approvalRequired = "approval_required"
+    case denied
+    /// Set by the server: the bridge did not answer in time.
+    case timeout
+}
+
+public enum DirectSSHPreflightStatus: String, Codable, CaseIterable, Error, Sendable {
+    case ok
+    case connectionRefused = "ssh_connection_refused"
+    case hostKeyUnknown = "ssh_host_key_unknown"
+    case authFailed = "ssh_auth_failed"
+    case timeout = "ssh_timeout"
+    case error = "ssh_error"
+}
+
+/// The bridge's answer to a `DirectBridgeOpenCommand`, and the body of the browser's answer.
+public struct DirectBridgeOpenAck: Codable, Equatable, Sendable {
+    public var requestId: UUID
+    public var status: DirectBridgeOpenStatus
+    /// The reason of `ssh_failed`.
+    public var sshStatus: DirectSSHPreflightStatus?
+    public init(requestId: UUID, status: DirectBridgeOpenStatus, sshStatus: DirectSSHPreflightStatus? = nil) {
+        self.requestId = requestId; self.status = status; self.sshStatus = sshStatus
+    }
+}
+
+public struct DirectBridgeTerminalTarget: Codable, Equatable, Sendable {
+    public var ssh: DirectSSHTarget
+    public var cwd: String
+    public init(ssh: DirectSSHTarget, cwd: String) { self.ssh = ssh; self.cwd = cwd }
 }
 
 public enum DirectPreviewPortStatus: String, Codable, CaseIterable, Sendable {

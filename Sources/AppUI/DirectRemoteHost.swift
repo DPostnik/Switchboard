@@ -579,7 +579,7 @@ enum DirectRemoteSystemEvent: Equatable, Sendable {
     var owner: String { "direct:" + device }
     private weak var model: WorkspaceModel?
     private let attachments: DirectAttachmentsHandler
-    private let sshTarget: @MainActor () async -> SSHTarget
+    private let readSSHTarget: @MainActor () async -> SSHTarget
     private let dictation: @Sendable () async -> Result<any DictationSession, DictationFailure>
     private let send: @Sendable (DirectEventsPacket, Set<UUID>?) -> Void
     private var projects: Set<String> { model?.state.remoteProjectIDs ?? [] }
@@ -624,7 +624,7 @@ enum DirectRemoteSystemEvent: Equatable, Sendable {
          dictation: @escaping @Sendable () async -> Result<any DictationSession, DictationFailure> = { await AgentIntegrationFactory.dictationSession(project: nil, branch: nil) },
          serversMonitor: AgentServersMonitor = .shared,
          send: @escaping @Sendable (DirectEventsPacket, Set<UUID>?) -> Void) {
-        self.model = model; self.device = device; self.attachments = attachments; self.sshTarget = sshTarget; self.dictation = dictation; self.send = send
+        self.model = model; self.device = device; self.attachments = attachments; readSSHTarget = sshTarget; self.dictation = dictation; self.send = send
         self.serversMonitor = serversMonitor
         journal = RemoteJournal(file: folder.appendingPathComponent("direct-remote-journal.json"))
         logFile = folder.appendingPathComponent("direct-remote-commands.json")
@@ -721,7 +721,7 @@ enum DirectRemoteSystemEvent: Equatable, Sendable {
     func snapshot() async -> DirectRemoteEnvelope? {
         isDirty = true
         await refresh()
-        let ssh = await sshTarget()
+        let ssh = await readSSHTarget()
         guard let model, let snapshot = history.snapshot else { return nil }
         var device = RemoteDevice(id: self.device, owner: owner, snapshot: snapshot)
         device.revision = history.revision
@@ -931,6 +931,16 @@ enum DirectRemoteSystemEvent: Equatable, Sendable {
     func bridgeDisconnected(_ connection: UUID) async {
         bridges.remove(connection)
         updateServersWatch()
+    }
+
+    func chatRoot(chat id: String) async -> String? {
+        guard let chat = sharedChat(id), let project = model?.project(chat.projectID) else { return nil }
+        return chat.workingDirectory(in: project)
+    }
+    func sshTarget() async -> DirectSSHTarget? {
+        let target = await readSSHTarget()
+        guard let host = target.host, let user = target.user else { return nil }
+        return DirectSSHTarget(host: host, user: user, hostPublicKey: target.hostPublicKey)
     }
     private func sendRestart(to connections: Set<UUID>?) {
         send(DirectEventsPacket(type: DirectEventsPacket.restart, payload: ["device": device, "status": restart?.rawValue ?? "none"]), connections)

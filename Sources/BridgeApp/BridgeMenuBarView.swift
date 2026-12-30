@@ -184,6 +184,9 @@ struct BridgeMenuBarView: View {
                 Text(L10n.text("Разреши Switchboard Bridge в Системных настройках → Объекты входа.", "Allow Switchboard Bridge in System Settings → Login Items."))
                     .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
+            Picker(L10n.text("Терминал", "Terminal"), selection: $model.terminal) {
+                ForEach(model.terminals, id: \.self) { Text(verbatim: $0.name).tag($0) }
+            }
             Picker(L10n.text("Язык", "Language"), selection: $model.language) {
                 ForEach(AppLanguage.allCases, id: \.self) { Text(verbatim: $0.nativeName).tag($0) }
             }
@@ -196,5 +199,32 @@ struct BridgeMenuBarView: View {
                 Button(L10n.text("Завершить", "Quit")) { NSApplication.shared.terminate(nil) }.keyboardShortcut("q")
             }
         }
+    }
+}
+
+/// A link asked for a pairing. Any page can do that, so the window shows the address and waits for the user.
+struct BridgePairConfirmation: View {
+    let model: BridgeModel
+    let proposal: BridgeModel.PairingProposal
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text(L10n.text("Спарить этот Mac с Mac Studio?", "Pair this Mac with the Mac Studio?")).font(.headline)
+            Text(verbatim: proposal.address.origin).monospaced().textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+            Text(L10n.text("Запрос пришёл по ссылке. Подтверди, только если это твой Mac Studio.", "The request came from a link. Confirm it only if this is your Mac Studio."))
+                .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            if model.status.server != nil {
+                Text(L10n.text("Новое спаривание заменит текущее.", "The new pairing replaces the current one."))
+                    .font(.callout).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+            }
+            HStack {
+                Spacer()
+                Button(L10n.text("Отмена", "Cancel"), role: .cancel) { model.closeProposal() }.keyboardShortcut(.cancelAction)
+                // No Return shortcut: the window can appear while the user types.
+                Button(L10n.text("Спарить", "Pair")) { model.confirmProposal() }.disabled(model.isBusy)
+            }
+        }
+        .padding(16)
+        .frame(width: 380)
     }
 }

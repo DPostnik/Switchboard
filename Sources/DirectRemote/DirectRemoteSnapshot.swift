@@ -147,12 +147,18 @@ public protocol DirectRemoteBackend: Sendable {
     func devServers(refresh: Bool) async -> [DirectDevServer]
     /// False when this chat has no such server.
     func stopDevServer(chat: String, pid: Int32) async -> Bool
+    /// The folder a shared chat works in; nil for any other chat.
+    func chatRoot(chat: String) async -> String?
+    /// Nil until this Mac knows its own name.
+    func sshTarget() async -> DirectSSHTarget?
 }
 
-/// A backend without dev servers: every preview port needs a confirmation.
+/// A backend without dev servers, where every preview port needs a confirmation, and without folders to open.
 extension DirectRemoteBackend {
     public func bridgeConnected(_ connection: UUID) async {}
     public func bridgeDisconnected(_ connection: UUID) async {}
     public func devServers(refresh: Bool) async -> [DirectDevServer] { [] }
     public func stopDevServer(chat: String, pid: Int32) async -> Bool { false }
+    public func chatRoot(chat: String) async -> String? { nil }
+    public func sshTarget() async -> DirectSSHTarget? { nil }
 }
