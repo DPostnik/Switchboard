@@ -2,22 +2,23 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import {
-  DirectFileError, fetchDirectDiff, fetchDirectFile, fetchDirectFiles, fetchDirectMedia, fetchDirectMediaToken, type DirectDiffFileSummary,
+  DirectFileError, downloadDirectFile, fetchDirectDiff, fetchDirectFile, fetchDirectFiles, fetchDirectMedia, fetchDirectMediaToken, type DirectDiffFileSummary,
 } from '../direct'
 import { openInEditor, openLineInEditor, previewFile, s, type StringKey } from '../i18n/strings'
 import { formatBytes } from '../protocol/attachments'
+import { classifyFileLink } from '../protocol/fileLinks'
 import { editorTitle, type FilePlace } from '../protocol/remoteEditors'
 import { Notice } from './DevServersStrip'
 import { useDirectBridge, type DirectBridge } from './DirectBridgeContext'
 import { Icon } from './Icon'
+import { copyText, renderMarkdown, runMarkdownAction } from './markdown'
 import { ImageLightbox, type ShownImage } from './MessageImages'
 import { SheetModal } from './SheetModal'
 
 type Tab = 'diff' | 'files'
-/** What the raster and video types of `DirectFilePreviewHandler` are called. */
-const videoName = /\.(?:mp4|m4v|webm)$/i
-const imageName = /\.(?:png|jpe?g|webp|gif|avif)$/i
-const isMedia = (path: string) => videoName.test(path) || imageName.test(path)
+const isVideo = (path: string) => classifyFileLink(path) === 'video'
+const isImage = (path: string) => classifyFileLink(path) === 'image'
+const isMedia = (path: string) => isVideo(path) || isImage(path)
 const folderOf = (path: string) => path.split('/').slice(0, -1).join('/')
 const nameOf = (path: string) => path.slice(path.lastIndexOf('/') + 1)
 
@@ -25,8 +26,8 @@ const errorKeys = new Map<string, StringKey>([
   ['outside_root', 'bridgeOutsideRoot'], ['not_found', 'bridgeNotFound'], ['secret_file', 'directSecretFile'], ['git_dir', 'directGitDir'],
   ['too_large', 'directTooLarge'], ['unauthorized', 'directUnauthorized'],
 ])
-const errorKey = (code: string): StringKey => errorKeys.get(code) ?? 'directLoadFailed'
-const codeOf = (error: unknown) => (error instanceof DirectFileError ? error.code : 'request')
+export const errorKey = (code: string): StringKey => errorKeys.get(code) ?? 'directLoadFailed'
+export const codeOf = (error: unknown) => (error instanceof DirectFileError ? error.code : 'request')
 
 /** The answer for `key`. The last one stays visible while it loads again. */
 function useAnswer<T>(key: string, load: () => Promise<T>) {
@@ -248,7 +249,7 @@ function FolderView({ answer, onOpenFolder, onOpenFile }: {
         {data.entries.map(({ name, path, kind, size }) => (
           <li key={path}>
             <button type="button" className="direct-entry" onClick={() => (kind === 'directory' ? onOpenFolder : onOpenFile)(path)}>
-              <Icon name={kind === 'directory' ? 'folder' : videoName.test(name) ? 'play' : imageName.test(name) ? 'image' : 'document'} size={15} />
+              <Icon name={kind === 'directory' ? 'folder' : isVideo(name) ? 'play' : isImage(name) ? 'image' : 'document'} size={15} />
               <span className="ellipsis">{name}</span>
               {size !== undefined && <span className="direct-size">{formatBytes(size)}</span>}
             </button>
@@ -259,23 +260,130 @@ function FolderView({ answer, onOpenFolder, onOpenFile }: {
   )
 }
 
+/** Pretty-printed JSON, or null when `text` is not valid JSON or JSON Lines. It moves only the spaces: `JSON.stringify` would round long numbers. */
+export function formatJSON(text: string): string | null {
+  try {
+    JSON.parse(text)
+    return indentJSON(text)
+  } catch {
+    // Each line may be a value of its own.
+  }
+  const lines = text.split('\n').filter((line) => line.trim())
+  try {
+    lines.forEach((line) => JSON.parse(line))
+  } catch {
+    return null
+  }
+  return lines.length ? lines.map(indentJSON).join('\n') : null
+}
+
+function indentJSON(text: string): string {
+  const tokens = text.match(/"(?:\\.|[^"\\])*"|[[\]{},:]|[^\s[\]{},:"]+/g) ?? []
+  const opens = (token?: string) => token === '{' || token === '[', closes = (token?: string) => token === '}' || token === ']'
+  let depth = 0
+  const breakLine = () => '\n' + '  '.repeat(depth)
+  return tokens.map((token, index) => {
+    if (opens(token)) {
+      if (closes(tokens[index + 1])) return token
+      depth += 1
+      return token + breakLine()
+    }
+    if (closes(token)) {
+      if (opens(tokens[index - 1])) return token
+      depth -= 1
+      return breakLine() + token
+    }
+    return token === ',' ? token + breakLine() : token === ':' ? ': ' : token
+  }).join('')
+}
+
+const headingSlug = (text: string) => text.trim().toLowerCase().replace(/[^\p{L}\p{N}\s_-]/gu, '').replace(/\s/g, '-')
+
+function MarkdownFile({ path, text }: { path: string; text: string }) {
+  const html = useMemo(() => renderMarkdown(text), [text])
+  const onClick = (event: MouseEvent<HTMLElement>) => {
+    // A text diagram already scrolls here, so its button of the chat is hidden.
+    if (runMarkdownAction(event, [{ id: path, text }], () => {})) return
+    const href = (event.target as Element).closest('a')?.getAttribute('href')
+    if (!href?.startsWith('#')) return
+    // On this page a `#` address is a route of the app.
+    event.preventDefault()
+    let name = href.slice(1)
+    try {
+      name = decodeURIComponent(name)
+    } catch {
+      // Keep it as written.
+    }
+    const headings = [...event.currentTarget.querySelectorAll('h1, h2, h3, h4, h5, h6')]
+    headings.find((heading) => headingSlug(heading.textContent ?? '') === name.toLowerCase())?.scrollIntoView?.({ block: 'start' })
+  }
+  return (
+    <article data-message-id={path} onClick={onClick}>
+      <div className="markdown direct-markdown md" dangerouslySetInnerHTML={{ __html: html }} />
+    </article>
+  )
+}
+
+function BinaryFile({ chatID, path }: { chatID: string; path: string }) {
+  const [state, setState] = useState<{ busy: boolean; error?: string }>({ busy: false })
+  const download = async () => {
+    setState({ busy: true })
+    try {
+      await downloadDirectFile(chatID, path)
+      setState({ busy: false })
+    } catch (error) {
+      setState({ busy: false, error: codeOf(error) })
+    }
+  }
+  return (
+    <div className="direct-binary">
+      <p className="direct-note">{s('directBinary')}</p>
+      <button type="button" className="button" disabled={state.busy} onClick={() => void download()}><Icon name="download" size={14} />{s('downloadFile')}</button>
+      {state.error && <p className="direct-note" role="alert">{s(errorKey(state.error))}</p>}
+    </div>
+  )
+}
+
+const textRows = (text: string) => text.replace(/\n$/, '').split('\n')
+
 function FileView({ bridge, chatID, file, answer }: {
   bridge: DirectBridge; chatID: string; file: FilePlace; answer: Answer & { data?: Awaited<ReturnType<typeof fetchDirectFile>> }
 }) {
   const { data } = answer
   const content = useRef<HTMLDivElement>(null)
-  const rows = useMemo(() => (data?.content ?? '').replace(/\n$/, '').split('\n').map((text, index): CodeRow => ({ kind: 'text', line: index + 1, text })), [data])
+  // A link to a line means the lines of the file itself.
+  const [isSource, setIsSource] = useState(file.line !== undefined)
+  const kind = classifyFileLink(file.path)
+  const formatted = useMemo(() => {
+    if (kind !== 'json' || !data?.content || data.truncated) return null
+    const text = formatJSON(data.content)
+    return text === null || text.trim() === data.content.trim() ? null : text
+  }, [kind, data])
+  const rows = useMemo(() => (formatted !== null && !isSource
+    // `old` only shows a number: a formatted line is not a line of the file that the editor could open.
+    ? textRows(formatted).map((text, index): CodeRow => ({ kind: 'text', old: index + 1, text }))
+    : textRows(data?.content ?? '').map((text, index): CodeRow => ({ kind: 'text', line: index + 1, text }))), [data, formatted, isSource])
   const isLoaded = data !== undefined
   useEffect(() => {
     if (isLoaded && file.line) content.current?.querySelector(`[data-line="${file.line}"]`)?.scrollIntoView?.({ block: 'center' })
   }, [isLoaded, file])
   if (!data) return <Waiting answer={answer} />
-  if (data.isBinary || data.content === undefined) return <p className="direct-note">{s('directBinary')}</p>
+  if (data.isBinary || data.content === undefined) return <BinaryFile chatID={chatID} path={file.path} />
   if (!data.content) return <p className="direct-note">{s('directEmptyFile')}</p>
+  const isMarkdown = kind === 'markdown'
   return (
     <div ref={content}>
       {data.truncated && <p className="direct-note cut" role="status">{s('directFileCut')}</p>}
-      <Lines bridge={bridge} chatID={chatID} path={file.path} rows={rows} target={file.line} />
+      {(isMarkdown || formatted !== null) && (
+        <div className="direct-view-toggle">
+          <div className="segmented" role="group" aria-label={s('fileViewMode')}>
+            <button type="button" aria-pressed={!isSource} onClick={() => setIsSource(false)}>{s(isMarkdown ? 'markdownRendered' : 'jsonFormatted')}</button>
+            <button type="button" aria-pressed={isSource} onClick={() => setIsSource(true)}>{s(isMarkdown ? 'markdownSource' : 'jsonRaw')}</button>
+          </div>
+        </div>
+      )}
+      {isMarkdown && !isSource ? <MarkdownFile path={file.path} text={data.content} />
+        : <Lines bridge={bridge} chatID={chatID} path={file.path} rows={rows} target={file.line} />}
     </div>
   )
 }
@@ -301,13 +409,21 @@ function Breadcrumbs({ path, isFile, onOpenFolder }: { path: string; isFile: boo
 
 // MARK: drawer
 
-/** Absent without Direct mode, where no such request exists. */
-export function DirectFileDrawer({ chatID, file, onClose }: { chatID: string; file?: FilePlace; onClose: () => void }) {
-  const bridge = useDirectBridge()
-  return bridge && <Drawer bridge={bridge} chatID={chatID} start={file} onClose={onClose} />
+interface DrawerProps {
+  chatID: string
+  file?: FilePlace
+  /** Shows only `file`, without the changes and folders around it. */
+  fileOnly?: boolean
+  onClose: () => void
 }
 
-function Drawer({ bridge, chatID, start, onClose }: { bridge: DirectBridge; chatID: string; start?: FilePlace; onClose: () => void }) {
+/** Absent without Direct mode, where no such request exists. */
+export function DirectFileDrawer({ file, fileOnly = false, ...props }: DrawerProps) {
+  const bridge = useDirectBridge()
+  return bridge && <Drawer {...props} bridge={bridge} start={file} only={fileOnly && file ? file : null} />
+}
+
+function Drawer({ bridge, chatID, start, only, onClose }: { bridge: DirectBridge; chatID: string; start?: FilePlace; only: FilePlace | null; onClose: () => void }) {
   const [tab, setTab] = useState<Tab>(start ? 'files' : 'diff')
   const [folder, setFolder] = useState(start ? folderOf(start.path) : '')
   const [file, setFile] = useState<FilePlace | null>(start && !isMedia(start.path) ? start : null)
@@ -333,7 +449,8 @@ function Drawer({ bridge, chatID, start, onClose }: { bridge: DirectBridge; chat
   }, [openMedia])
 
   // The pressed button goes away with the old view, so the keyboard moves to the new one.
-  const view = tab === 'diff' ? 'diff' : file ? 'file:' + file.path : 'folder:' + folder
+  const isMediaOnly = only !== null && file === null
+  const view = isMediaOnly ? 'media' : tab === 'diff' ? 'diff' : file ? 'file:' + file.path : 'folder:' + folder
   const lastView = useRef(view)
   useEffect(() => {
     if (lastView.current === view) return
@@ -342,14 +459,15 @@ function Drawer({ bridge, chatID, start, onClose }: { bridge: DirectBridge; chat
     if (!document.activeElement?.closest('.direct-tabs')) scroller.current?.focus({ preventScroll: true })
   }, [view])
 
-  const answer = useAnswer<unknown>(view, () => (tab === 'diff' ? fetchDirectDiff(chatID) : file ? fetchDirectFile(chatID, file.path) : fetchDirectFiles(chatID, folder)))
+  const answer = useAnswer<unknown>(view, async () => (isMediaOnly ? null : tab === 'diff' ? fetchDirectDiff(chatID) : file ? fetchDirectFile(chatID, file.path) : fetchDirectFiles(chatID, folder)))
   const editor = file && openInEditor(editorTitle(bridge.editor), nameOf(file.path))
   const size = file && (answer.data as Awaited<ReturnType<typeof fetchDirectFile>> | undefined)?.size
   const notice = bridge.notice?.chat === chatID && bridge.notice.target?.kind === 'editor' ? bridge.notice : null
   return (
-    <SheetModal title={s('directFiles')} className="direct-files" onClose={onClose} footer={tab === 'files' && file && (
+    <SheetModal title={only ? nameOf(only.path) : s('directFiles')} className="direct-files" onClose={onClose} footer={tab === 'files' && file && (
       <>
         {typeof size === 'number' && <span className="direct-size">{formatBytes(size)}</span>}
+        <button key={file.path} type="button" className="code-copy" onClick={(event) => void copyText(file.path, event.currentTarget)}>{s('copyFilePath')}</button>
         <button type="button" className="button" disabled={bridge.busy} onClick={() => void bridge.open(chatID, { kind: 'editor', file })}>
           <Icon name="code" size={14} />
           <span className="ellipsis">{editor}</span>
@@ -357,22 +475,24 @@ function Drawer({ bridge, chatID, start, onClose }: { bridge: DirectBridge; chat
       </>
     )}>
       <div className="direct-bar">
-        <div className="segmented direct-tabs" role="group" aria-label={s('directFiles')}>
-          <button type="button" aria-pressed={tab === 'diff'} onClick={() => setTab('diff')}>{s('directDiffTab')}</button>
-          <button type="button" aria-pressed={tab === 'files'} onClick={() => setTab('files')}>{s('directFilesTab')}</button>
-        </div>
-        <button type="button" className="icon-button" disabled={answer.loading} onClick={answer.reload} aria-label={s('directRefresh')} title={s('directRefresh')}><Icon name="refresh" size={15} /></button>
+        {only ? <span className="direct-path" title={only.path}><bdi dir="ltr">{only.path}</bdi></span> : (
+          <div className="segmented direct-tabs" role="group" aria-label={s('directFiles')}>
+            <button type="button" aria-pressed={tab === 'diff'} onClick={() => setTab('diff')}>{s('directDiffTab')}</button>
+            <button type="button" aria-pressed={tab === 'files'} onClick={() => setTab('files')}>{s('directFilesTab')}</button>
+          </div>
+        )}
+        {!isMediaOnly && <button type="button" className="icon-button" disabled={answer.loading} onClick={answer.reload} aria-label={s('directRefresh')} title={s('directRefresh')}><Icon name="refresh" size={15} /></button>}
       </div>
-      {tab === 'files' && <Breadcrumbs path={file?.path ?? folder} isFile={file !== null} onOpenFolder={openFolder} />}
+      {tab === 'files' && !only && <Breadcrumbs path={file?.path ?? folder} isFile={file !== null} onOpenFolder={openFolder} />}
       {notice && <Notice bridge={bridge} notice={notice} />}
       {mediaLoading && <p className="direct-note" role="status"><span className="spinner small" aria-hidden="true" /> {s('loading')}</p>}
       {problem && <p className="direct-note" role="alert">{nameOf(problem.path)}: {s(errorKey(problem.code))} <button type="button" className="turn-details-link" onClick={() => void openMedia(problem.path)}>{s('tryAgain')}</button></p>}
       <div ref={scroller} className="direct-scroll" tabIndex={-1}>
-        {tab === 'diff' ? <DiffView answer={answer as Parameters<typeof DiffView>[0]['answer']} bridge={bridge} chatID={chatID} onOpenFile={openFile} />
+        {isMediaOnly ? null : tab === 'diff' ? <DiffView answer={answer as Parameters<typeof DiffView>[0]['answer']} bridge={bridge} chatID={chatID} onOpenFile={openFile} />
           : file ? <FileView key={file.path} answer={answer as Parameters<typeof FileView>[0]['answer']} bridge={bridge} chatID={chatID} file={file} />
             : <FolderView answer={answer as Parameters<typeof FolderView>[0]['answer']} onOpenFolder={openFolder} onOpenFile={openFile} />}
       </div>
-      {shown && createPortal(<ImageLightbox items={[shown]} index={0} onIndex={() => {}} onClose={closeMedia} />, document.body)}
+      {shown && createPortal(<ImageLightbox items={[shown]} index={0} onIndex={() => {}} onClose={isMediaOnly ? onClose : closeMedia} />, document.body)}
     </SheetModal>
   )
 }
@@ -396,7 +516,7 @@ function useMedia(chatID: string) {
     try {
       const image = { id: path, name: nameOf(path), mimeType: '', data: '' }
       let next: ShownImage
-      if (videoName.test(path)) {
+      if (isVideo(path)) {
         const link = async () => (await fetchDirectMediaToken(chatID, path)).url
         next = { image: { ...image, video: true }, url: '', videoSrc: await link(), renewVideoSrc: link }
       } else {

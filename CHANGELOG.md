@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Switchboard Web (Direct Tailscale): open project file links in chat messages (absolute, `file://`, and project-relative paths with optional line numbers) directly — rendered Markdown and formatted JSON/text in a single-file viewer, PDF in a new browser tab, Word/Office files as named downloads, and HTML pages with neighbouring CSS/scripts/images in a sandboxed opaque-origin tab (`CSP sandbox` without `allow-same-origin`, `connect-src 'none'`, 300 s folder-scoped HMAC URL); copy file paths from chat links and the viewer; and show full-resolution original images in the lightbox over Direct.
+
 - Fix semantic memory never indexing while any chat was working: chat activity no longer restarts the wait, and each pass reads only the chats that changed instead of every transcript.
 
 - Switchboard Web: switch between multiple waiting cards (approvals, forms, handoffs) in one chat, show approval reasons and Mac permission warnings in RU/EN, load truncated approval details (>32,000 chars) and large forms (>8 questions/12 options/16,000 chars, up to 32 requests per chat, secret fields still Mac-only) on demand with host-verified digests, expand and act on message queues beyond 10 items, return queued plans to the queue or launch them manually (fixing stuck waiting-plan states), and run non-browser-assist Mac-only Overview card actions over Direct Tailscale behind the one-time confirmation gate.

@@ -29,6 +29,31 @@ const folders: Record<string, Array<{ name: string; path: string; kind: 'file' |
   src: [{ name: 'components', path: 'src/components', kind: 'directory' }],
   [longFolder]: [{ name: 'LandingPageHeader.tsx', path: longFile, kind: 'file', size: 4096 }],
 }
+/** The project that the links of an answer lead to. `leak.html` is a link to a file outside the folder. */
+const projectRoot = '/work/app'
+const pixel = readFileSync(join(import.meta.dirname, '../public/icon-192.png'))
+const projectFiles: Record<string, string | Buffer> = {
+  'docs/plan.md': `# Release plan\n\n- [x] **Build** it\n\n| Step | State |\n| - | - |\n| ${'long '.repeat(12)} | done |\n\n<img src=x onerror=alert(1)> [bad](javascript:alert(1)) [up](#release-plan) [other](/work/app/docs/spec.pdf)\n\n\`\`\`ts\nconst a = '${'y'.repeat(200)}'\n\`\`\`\n`,
+  'data/config.json': '{"name":"app","id":12345678901234567890,"tags":[]}',
+  'docs/spec.pdf': '%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj 2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj 3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 99 99]>>endobj\ntrailer<</Root 1 0 R>>\n%%EOF',
+  'docs/letter.docx': 'PK docx',
+  'site/index.html': '<!doctype html><link rel="stylesheet" href="css/site.css"><h1>Local page</h1><img id="logo" src="img/logo.png"><pre id="proof"></pre><script src="site.js"></script>',
+  'site/css/site.css': 'h1 { color: rgb(1, 2, 3) }',
+  'site/img/logo.png': pixel,
+  'site/site.js': `(async () => {
+    const attempt = async (run) => { try { return String(await run()) } catch (error) { return 'refused ' + error.name } }
+    const proof = {
+      origin: self.origin, cookie: await attempt(() => document.cookie), storage: await attempt(() => localStorage.length),
+      api: await attempt(async () => (await fetch('/api/v1/snapshot')).status), opener: String(window.opener),
+    }
+    document.getElementById('proof').textContent = JSON.stringify(proof)
+  })()`,
+}
+const refusals: Record<string, string> = { '.env': 'secret_file', 'site/leak.html': 'outside_root' }
+const pageTypes: Record<string, string> = { '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.png': 'image/png' }
+/** An absolute path must lead into the project too. */
+const relativePath = (path: string) => (path.startsWith(projectRoot + '/') ? path.slice(projectRoot.length + 1) : path)
+
 const diff = {
   files: [
     { path: longFile, status: 'modified', added: 1, removed: 1, isBinary: false },
@@ -52,6 +77,8 @@ export class FakeDirectServer {
   /** The bridge's answer. `timeout` comes after the 3 s that the Mac waits. */
   ack: { status: string; sshStatus?: string } = { status: 'opened' }
   answer = 'Done.'
+  /** What the signature check says about a link to a page. */
+  areHTMLLinksExpired = false
   signedInSockets = 0
   private readonly sockets = new Set<Duplex>()
   private readonly signedIn = new Set<Duplex>()
@@ -106,18 +133,34 @@ export class FakeDirectServer {
     // An `<img>` or `<video>` cannot send the origin token, so the signature is the proof.
     if (url.pathname === '/api/v1/media-signed') {
       if (url.searchParams.get('sig') !== 'signed') return json({ errorCode: 'unauthorized' }, 401)
+      const path = url.searchParams.get('path') ?? '', file = projectFiles[path]
+      if (file !== undefined) {
+        const isPDF = path.endsWith('.pdf'), name = path.slice(path.lastIndexOf('/') + 1)
+        response.writeHead(200, {
+          'Content-Type': isPDF ? 'application/pdf' : 'application/octet-stream', 'X-Content-Type-Options': 'nosniff', 'Cache-Control': 'private, no-store',
+          'Content-Disposition': isPDF ? 'inline' : `attachment; filename="${name}"; filename*=UTF-8''${name}`, 'Content-Security-Policy': "default-src 'none'",
+        }).end(file)
+        return
+      }
       response.writeHead(200, { 'Content-Type': 'image/png', 'Content-Security-Policy': "default-src 'none'" }).end(readFileSync(join(dist, 'icon-192.png')))
       return
     }
+    if (url.pathname.startsWith('/api/v1/html-signed/')) return this.page(url.pathname.slice('/api/v1/html-signed/'.length), response, json)
     if (!request.headers.cookie?.includes(cookie) || request.headers['x-switchboard-origin-token'] !== originToken) return json({ errorCode: 'unauthorized' }, 401)
-    const path = url.searchParams.get('path') ?? ''
+    const path = relativePath(url.searchParams.get('path') ?? '')
+    const refusal = refusals[path]
+    if (refusal && url.pathname.startsWith(`/api/v1/chats/${chatId}/`)) return json({ errorCode: refusal }, 403)
     switch (`${request.method} ${url.pathname}`) {
       case `GET /api/v1/chats/${chatId}/diff`: return json(diff)
       case `GET /api/v1/chats/${chatId}/files`: {
         const entries = folders[path]
         return entries ? json({ path, entries: entries.map((entry) => ({ ...entry, modifiedAt })), truncated: false }) : json({ errorCode: 'not_found' }, 404)
       }
+      case `GET /api/v1/chats/${chatId}/html-token`:
+        if (projectFiles[path] === undefined) return json({ errorCode: 'not_found' }, 404)
+        return json({ url: `/api/v1/html-signed/signed.${path.slice(0, path.lastIndexOf('/'))}/${path.slice(path.lastIndexOf('/') + 1)}`, expiresAt: modifiedAt })
       case `GET /api/v1/chats/${chatId}/file`:
+        if (projectFiles[path] !== undefined) return json({ path, size: projectFiles[path].length, mediaType: 'application/octet-stream', isBinary: false, truncated: false, content: String(projectFiles[path]) })
         return path === longFile
           ? json({ path, size: 4096, mediaType: 'application/octet-stream', isBinary: false, truncated: false, content: Array.from({ length: 1200 }, (_, index) => `const line${index + 1} = '${'x'.repeat(index % 160)}'\n`).join('') })
           : json({ errorCode: 'secret_file' }, 403)
@@ -146,6 +189,21 @@ export class FakeDirectServer {
         return
       default: return json({ errorCode: 'not_found' }, 404)
     }
+  }
+
+  /** `<token>/<path>` as `signedHTML`: the folder of the page is the root, and no cookie is asked for. */
+  private page(rest: string, response: ServerResponse, json: (value: unknown, status?: number) => void): void {
+    const [token = '', ...parts] = rest.split('/')
+    if (!token.startsWith('signed.') || this.areHTMLLinksExpired) return json({ errorCode: 'unauthorized' }, 401)
+    const path = `${token.slice('signed.'.length)}/${parts.map(decodeURIComponent).join('/')}`
+    const refusal = refusals[path], file = projectFiles[path]
+    if (refusal) return json({ errorCode: refusal }, 403)
+    if (file === undefined) return json({ errorCode: 'not_found' }, 404)
+    const type = pageTypes[extname(path)] ?? 'application/octet-stream'
+    response.writeHead(200, {
+      'Content-Type': type, 'Content-Disposition': 'inline', 'X-Content-Type-Options': 'nosniff', 'Cache-Control': 'private, no-store', 'Referrer-Policy': 'no-referrer',
+      'Content-Security-Policy': type.startsWith('text/html') ? "sandbox allow-scripts allow-forms allow-popups; connect-src 'none'" : "default-src 'none'",
+    }).end(file)
   }
 
   private device() {

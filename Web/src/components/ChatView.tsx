@@ -1,9 +1,11 @@
 import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
+import { downloadDirectFile, fetchDirectHTMLToken, fetchDirectMediaToken } from '../direct'
 import { language, t, tx } from '../i18n'
 import { s, sourcesTitle } from '../i18n/strings'
 import { commands, retryStuckTurnPrefix, stopCrossReviewPrefix } from '../protocol/commands'
 import { chatLinkID, chatReferenceLink, chatReferencePattern, extractChatLinkIDs } from '../protocol/links'
+import { classifyFileLink, mentionsFileLink } from '../protocol/fileLinks'
 import { mentionsLocalhost, parseLocalhostURL, type LocalhostLookup } from '../protocol/localhostLinks'
 import { mergeLive, withLiveActivity, withLiveWork } from '../protocol/live'
 import { mergeTranscript, type TranscriptMessage } from '../protocol/messages'
@@ -22,7 +24,7 @@ import { AgentPlanCard } from './AgentPlanCard'
 import { isActivePlan } from '../protocol/overview'
 import { DevServersStrip } from './DevServersStrip'
 import { useDirectBridge } from './DirectBridgeContext'
-import { DirectFileDrawer } from './DirectFileDrawer'
+import { codeOf, DirectFileDrawer, errorKey } from './DirectFileDrawer'
 import { ControlNotice, useControlCommand } from './ControlNotice'
 import { DeliveryNotice, Dock, isWorktreeMissing } from './Dock'
 import { HandoffLinks } from './HandoffCard'
@@ -49,8 +51,8 @@ import { findCoordinatorHome, NewConversationButton, NewCoordinatorView, useCoor
 import { MermaidBlock } from './MermaidBlock'
 import { hasMermaidFence, splitMarkdownMermaid } from './mermaid'
 import { ProviderIcon, providerOf, type ProviderKind } from './ProviderIcon'
-import { collectInlineImageIndices, copyText, imageRefHash, renderMarkdown, type ChatLinkRender, type InlineImageLookup } from './markdown'
-import { extractMarkdownSection, extractShellCommands, extractWebSources, quoteText, sourcesThreshold, tableMarkdown, tableTSV } from './markdownHelpers'
+import { collectInlineImageIndices, copyText, imageRefHash, renderMarkdown, runMarkdownAction, type ChatLinkRender, type InlineImageLookup } from './markdown'
+import { extractWebSources, sourcesThreshold } from './markdownHelpers'
 import { chatOutgoing, deliveryText, latestOwnCommand, pendingCreations } from './selectors'
 import { ChatContextMenu, chatMenuWidth } from './Sidebar'
 import { SheetModal } from './SheetModal'
@@ -200,40 +202,6 @@ export function agentIdentity(device: RemoteDevice, chat: Pick<RemoteChat, 'proj
     return { name: agentTitle({ agent: chat.agent }), provider }
   }
   return { name: model ? agentTitle(model) : s('agent'), provider }
-}
-
-/** Runs a button inside the rendered Markdown of `messages`; false when the click is not on one. */
-export function runMarkdownAction(event: MouseEvent, messages: readonly TranscriptMessage[], openDiagram: (text: string) => void): boolean {
-  const button = (event.target as HTMLElement).closest<HTMLButtonElement>('button:is([data-copy], [data-copy-section], [data-copy-table], [data-copy-quote], [data-toggle-drawn], [data-open-unwrapped])')
-  if (!button) return false
-  event.preventDefault()
-  const block = button.closest('.code-block')
-  const code = block?.querySelector('pre code')?.textContent ?? ''
-  if (button.dataset.copy) {
-    const commands = button.dataset.copy === 'commands' ? extractShellCommands(block?.querySelector('.code-lang')?.textContent ?? '', code) : null
-    void copyText(commands ?? code, button)
-  } else if (button.dataset.copySection) {
-    const article = button.closest<HTMLElement>('[data-message-id]')
-    const message = messages.find((item) => item.id === article?.dataset.messageId)
-    const index = [...article?.querySelectorAll('.markdown .md-heading') ?? []].indexOf(button.closest('.md-heading')!)
-    if (message && index >= 0) void copyText(extractMarkdownSection(message.text, index), button)
-  } else if (button.dataset.copyTable) {
-    const table = button.closest('.table-block')?.querySelector('table')
-    if (table) void copyText(button.dataset.copyTable === 'md' ? tableMarkdown(table) : tableTSV(table), button)
-  } else if (button.dataset.copyQuote) {
-    const quote = button.closest('.quote-block')?.querySelector('blockquote')
-    if (quote) void copyText(quoteText(quote), button)
-  } else if (button.dataset.toggleDrawn) {
-    const drawn = button.closest<HTMLElement>('.drawn-table-block')
-    if (!drawn) return true
-    const view = drawn.dataset.view === 'code' ? 'table' : 'code'
-    drawn.dataset.view = view
-    // The pressed button is hidden now; the focus goes to the one that switches back.
-    drawn.querySelector<HTMLElement>(`.drawn-${view}-view [data-toggle-drawn]`)?.focus({ preventScroll: true })
-  } else {
-    openDiagram(code)
-  }
-  return true
 }
 
 /** Messages of a chat in one snapshot (`MobileRemoteHost`). */
@@ -543,9 +511,10 @@ function OpenChat({ engine, state, device, chat, covered, onOpen, onNewChat, onN
   const [lightbox, setLightbox] = useState<{ scope: 'message' | 'chat'; messageId: string; index: number } | null>(null)
   const [diagram, setDiagram] = useState<string | null>(null)
   /** Direct mode: the open file drawer. It names its chat, so another chat never asks for this one's file. */
-  const [files, setFiles] = useState<{ chat: string; file?: FilePlace } | null>(null)
+  const [files, setFiles] = useState<{ chat: string; file?: FilePlace; fileOnly?: boolean } | null>(null)
+  const [fileNotice, setFileNotice] = useState<{ chat: string; path: string; error?: string; url?: string } | null>(null)
   const previewFile = useCallback((file: FilePlace) => setFiles({ chat: chat.id, file }), [chat.id])
-  useEffect(() => { setLightbox(null); setDiagram(null); setFiles(null) }, [chat.id])
+  useEffect(() => { setLightbox(null); setDiagram(null); setFiles(null); setFileNotice(null) }, [chat.id])
   const messagesRef = useRef(messages)
   messagesRef.current = messages
   const openImage = useCallback((messageId: string, index: number) => {
@@ -588,6 +557,24 @@ function OpenChat({ engine, state, device, chat, covered, onOpen, onNewChat, onN
     return all.length > 0 ? all : null
   }, [lightbox, messages])
 
+  const openFileLink = async (file: FilePlace) => {
+    const { path } = file, kind = classifyFileLink(path)
+    setFileNotice(null)
+    if (kind !== 'pdf' && kind !== 'html' && kind !== 'office') return setFiles({ chat: chat.id, file, fileOnly: true })
+    // A browser lets only the click itself open a tab, not the answer that comes later.
+    const tab = kind === 'office' ? null : window.open('', '_blank')
+    if (tab) tab.opener = null
+    try {
+      if (kind === 'office') return await downloadDirectFile(chat.id, path)
+      const { url } = await (kind === 'pdf' ? fetchDirectMediaToken : fetchDirectHTMLToken)(chat.id, path)
+      if (tab) tab.location.replace(new URL(url, location.href).href)
+      else setFileNotice({ chat: chat.id, path, url })
+    } catch (error) {
+      tab?.close()
+      setFileNotice({ chat: chat.id, path, error: codeOf(error) })
+    }
+  }
+
   const onTranscriptClick = (event: MouseEvent<HTMLDivElement>) => {
     if (runMarkdownAction(event, messagesRef.current, setDiagram)) return
     const target = event.target as HTMLElement
@@ -597,6 +584,19 @@ function OpenChat({ engine, state, device, chat, covered, onOpen, onNewChat, onN
       const messageID = inlineImage.closest<HTMLElement>('[data-message-id]')?.dataset.messageId
       const index = Number(inlineImage.dataset.inlineImage)
       if (messageID && Number.isInteger(index) && index >= 0) openImage(messageID, index)
+      return
+    }
+    const copyPath = target.closest<HTMLButtonElement>('button[data-copy-file-path]')
+    if (copyPath) {
+      event.preventDefault()
+      void copyText(copyPath.dataset.copyFilePath ?? '', copyPath)
+      return
+    }
+    const fileLink = target.closest<HTMLElement>('button[data-file-path]')
+    if (fileLink) {
+      event.preventDefault()
+      const { filePath = '', fileLine, fileCol } = fileLink.dataset
+      void openFileLink({ path: filePath, ...(fileLine ? { line: Number(fileLine) } : {}), ...(fileCol ? { col: Number(fileCol) } : {}) })
       return
     }
     const page = target.closest<HTMLElement>('button[data-bridge-open]')
@@ -1016,6 +1016,16 @@ function OpenChat({ engine, state, device, chat, covered, onOpen, onNewChat, onN
       {menuPoint && <ChatContextMenu engine={engine} device={device} chat={chat} point={menuPoint} onClose={closeMenu} />}
       <HandoffLinks key={chat.id} parentID={chat.handoffParentChatID} parentTitle={chat.handoffParentChatTitle} items={chat.handoffChildren} onOpen={onOpen} />
       <DevServersStrip chatID={chat.id} chats={device.snapshot.chats} />
+      {fileNotice?.chat === chat.id && (
+        <div className="direct-file-notice" role="alert">
+          <Icon name={fileNotice.error ? 'warning' : 'external'} size={14} />
+          <span className="direct-file-notice-text">
+            {fileNotice.path.slice(fileNotice.path.lastIndexOf('/') + 1)}: {s(fileNotice.error ? errorKey(fileNotice.error) : 'popupBlockedOpen')}{' '}
+            {fileNotice.url && <a href={fileNotice.url} target="_blank" rel="noopener noreferrer" onClick={() => setFileNotice(null)}>{s('openInNewTab')}</a>}
+          </span>
+          <button type="button" className="icon-button small" onClick={() => setFileNotice(null)} aria-label={s('dismiss')} title={s('dismiss')}><Icon name="close" size={12} /></button>
+        </div>
+      )}
       <div className="transcript-wrap">
         <div className="transcript" ref={scroller} onScroll={onScroll} onClick={onTranscriptClick}>
           <div className="column" ref={column}>
@@ -1040,7 +1050,7 @@ function OpenChat({ engine, state, device, chat, covered, onOpen, onNewChat, onN
             {messages.map((message, index) => (
               <Fragment key={message.id}>
                 {!turns.byMessage.get(message.id)?.after && turnDetails(message.id)}
-                <Message message={message} links={linkRender} localhost={bridge?.localhost} original={downloadOriginal}
+                <Message message={message} links={linkRender} localhost={bridge?.localhost} fileLinks={Boolean(bridge)} original={downloadOriginal}
                   onImageLoad={onImageLoad}
                   onOpenImage={openImage}
                   streaming={chat.running && index === messages.length - 1 && message.role !== 'user'}
@@ -1108,9 +1118,10 @@ function OpenChat({ engine, state, device, chat, covered, onOpen, onNewChat, onN
           onIndex={(next) => setLightbox((prev) => (prev ? { ...prev, index: next } : null))}
           onClose={() => setLightbox(null)}
           original={downloadOriginal}
+          preferOriginal={Boolean(bridge)}
         />
       )}
-      {files?.chat === chat.id && <DirectFileDrawer chatID={chat.id} file={files.file} onClose={() => setFiles(null)} />}
+      {files?.chat === chat.id && <DirectFileDrawer chatID={chat.id} file={files.file} fileOnly={files.fileOnly} onClose={() => setFiles(null)} />}
       {diagram !== null && <DiagramLightbox text={diagram} onClose={() => setDiagram(null)} />}
     </section>
   )
@@ -1645,18 +1656,19 @@ export function Delivery({ engine, state, item, worktreeMissing }: { engine: Eng
   )
 }
 
-function ChatImageLightbox({ images, index, onIndex, onClose, original }: {
+function ChatImageLightbox({ images, index, onIndex, onClose, original, preferOriginal }: {
   images: NonNullable<TranscriptMessage['images']>
   index: number
   onIndex: (index: number) => void
   onClose: () => void
   original?: (id: string) => Promise<Blob>
+  preferOriginal: boolean
 }) {
   // The default limit is per message; a chat gallery cut to it opens the wrong image.
   const { shown } = useMessageImageURLs(images, false, images.length)
   if (shown.length === 0) return null
   return createPortal(
-    <ImageLightbox items={shown} index={Math.min(index, shown.length - 1)} onIndex={onIndex} onClose={onClose} original={original} />,
+    <ImageLightbox items={shown} index={Math.min(index, shown.length - 1)} onIndex={onIndex} onClose={onClose} original={original} preferOriginal={preferOriginal} />,
     document.body,
   )
 }
@@ -1668,6 +1680,8 @@ interface MessageProps {
   links?: ChatLinkRender | null
   /** Direct mode only. */
   localhost?: LocalhostLookup | null
+  /** Direct mode only: files that the answer names open on this page. */
+  fileLinks?: boolean
   author?: string | null
   authorProvider?: ProviderKind
   onImageLoad?: () => void
@@ -1685,6 +1699,7 @@ function areMessagePropsEqual(prev: MessageProps, next: MessageProps): boolean {
     prev.authorProvider === next.authorProvider &&
     prev.links === next.links &&
     prev.localhost === next.localhost &&
+    prev.fileLinks === next.fileLinks &&
     prev.onImageLoad === next.onImageLoad &&
     prev.onOpenImage === next.onOpenImage &&
     prev.original === next.original &&
@@ -1713,7 +1728,7 @@ function userText(text: string, links: ChatLinkRender | null): ReactNode {
   })
 }
 
-export const Message = memo(function Message({ message, links: allLinks = null, localhost = null, author = null, authorProvider = 'openai', onImageLoad, onOpenImage, original, streaming = false, lang: langProp, delivery }: MessageProps) {
+export const Message = memo(function Message({ message, links: allLinks = null, localhost = null, fileLinks = false, author = null, authorProvider = 'openai', onImageLoad, onOpenImage, original, streaming = false, lang: langProp, delivery }: MessageProps) {
   const user = message.role === 'user'
   const isAutoReply = user && message.origin === 'coordinatorAutoReply'
   const fromCoordinator = user && (message.origin === 'coordinator' || isAutoReply)
@@ -1738,16 +1753,17 @@ export const Message = memo(function Message({ message, links: allLinks = null, 
   // Messages without chat links keep the cached block render.
   const links = allLinks && /switchboard-chat:/i.test(message.text) ? allLinks : null
   const pages = localhost && mentionsLocalhost(message.text) ? localhost : null
+  const files = fileLinks && mentionsFileLink(message.text)
   // Link and copy labels change with the restore state and the language; the HTML is rebuilt when they do.
   const labels = links ? collectLabels(message.text, links).join('|') : ''
   const lang = langProp ?? language()
   const hasMermaid = !user && hasMermaidFence(message.text)
   const segments = useMemo(() => (hasMermaid ? splitMarkdownMermaid(message.text) : null), [hasMermaid, message.text])
   const segmentHtmls = useMemo(
-    () => (segments ? segments.map((segment) => (segment.kind === 'markdown' ? renderMarkdown(segment.text, links, inlineImages, pages) : '')) : null),
-    [segments, links, inlineImages, pages, labels, lang],
+    () => (segments ? segments.map((segment) => (segment.kind === 'markdown' ? renderMarkdown(segment.text, links, inlineImages, pages, files) : '')) : null),
+    [segments, links, inlineImages, pages, files, labels, lang],
   )
-  const html = useMemo(() => (user || hasMermaid ? '' : renderMarkdown(message.text, links, inlineImages, pages)), [user, hasMermaid, message.text, labels, links === null, inlineImages, pages, lang])
+  const html = useMemo(() => (user || hasMermaid ? '' : renderMarkdown(message.text, links, inlineImages, pages, files)), [user, hasMermaid, message.text, labels, links === null, inlineImages, pages, files, lang])
   const inlineImageIndices = useMemo(() => {
     if (user || !inlineImages) return undefined
     const combined = segmentHtmls ? segmentHtmls.join('\n') : html

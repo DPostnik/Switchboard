@@ -471,6 +471,21 @@ export async function fetchDirectMediaToken(chat: string, path: string, fetchFn:
   return { url: body.url, expiresAt: String(body.expiresAt) }
 }
 
+/** A link that shows a page of the project in a sandbox of its own, valid for a few minutes. */
+export async function fetchDirectHTMLToken(chat: string, path: string, fetchFn: Fetch = fetch): Promise<DirectMediaTokenResponse> {
+  const body = await readChat(chat, 'html-token', path, fetchFn)
+  if (!isText(body.url) || !body.url.startsWith('/api/v1/html-signed/')) throw new DirectFileError('request')
+  return { url: body.url, expiresAt: String(body.expiresAt) }
+}
+
+export async function downloadDirectFile(chat: string, path: string): Promise<void> {
+  const { url } = await fetchDirectMediaToken(chat, path)
+  const link = Object.assign(document.createElement('a'), { href: url, download: path.slice(path.lastIndexOf('/') + 1) })
+  document.body.append(link)
+  link.click()
+  link.remove()
+}
+
 /** The bytes of an image, which stay usable after the link has expired. */
 export async function fetchDirectMedia(chat: string, path: string, fetchFn: Fetch = fetch): Promise<Blob> {
   const { url } = await fetchDirectMediaToken(chat, path, fetchFn)

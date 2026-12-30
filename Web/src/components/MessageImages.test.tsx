@@ -4,7 +4,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { s } from '../i18n/strings'
 import type { RemoteImage } from '../protocol/types'
-import { lightboxKey, MessageImages } from './MessageImages'
+import { ImageLightbox, lightboxKey, MessageImages } from './MessageImages'
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
 const images = (count: number) => Array.from({ length: count }, (_, i) => ({ id: `i${i}`, name: `shot-${i}.png`, mimeType: 'image/png', data: btoa(`image ${i}`) }) as RemoteImage)
@@ -140,5 +140,39 @@ describe('videos in the lightbox', () => {
     await open(video('video-' + 'b'.repeat(64)), original)
     expect(document.querySelector('.lightbox-status')?.textContent).toBe(s('videoNotSent'))
     expect(original).not.toHaveBeenCalled()
+  })
+})
+
+describe('originals in the lightbox', () => {
+  const items = ['a', 'b'].map((letter) => ({ image: { ...images(1)[0], id: letter.repeat(64) + '.png' }, url: `blob:preview-${letter}` }))
+  const view = (index: number, original: (id: string) => Promise<Blob>, preferOriginal?: boolean) => act(async () => root.render(
+    <ImageLightbox items={items} index={index} onIndex={() => {}} onClose={() => {}} original={original} preferOriginal={preferOriginal} />))
+  const source = () => document.querySelector('.lightbox-canvas > img')!.getAttribute('src')
+
+  it('replaces the preview once, keeps the original for a step back, and frees it on close', async () => {
+    let deliver = (_: Blob) => {}
+    const original = vi.fn((_: string) => new Promise<Blob>((resolve) => { deliver = resolve }))
+    await view(0, original, true)
+    expect(source()).toBe('blob:preview-a')
+    await act(async () => deliver(new Blob(['full'])))
+    const full = source()!
+    expect(full).not.toBe('blob:preview-a')
+    expect(document.querySelector('.lightbox-actions a[target=_blank]')!.getAttribute('href')).toBe(full)
+    await view(1, original, true)
+    expect(source()).toBe('blob:preview-b')
+    await view(0, original, true)
+    expect(source()).toBe(full)
+    expect(original).toHaveBeenCalledTimes(2)
+    act(() => root.render(null))
+    expect(URL.revokeObjectURL).toHaveBeenCalledWith(full)
+  })
+
+  it('keeps the preview after a failure, and asks nothing without Direct mode', async () => {
+    const original = vi.fn(async (_: string): Promise<Blob> => { throw new Error('offline') })
+    await view(0, original)
+    expect(original).not.toHaveBeenCalled()
+    await view(0, original, true)
+    expect(original).toHaveBeenCalledTimes(1)
+    expect(source()).toBe('blob:preview-a')
   })
 })

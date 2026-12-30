@@ -4,8 +4,11 @@ import { Marked, Renderer, type Token, type Tokens } from 'marked'
 import { language } from '../i18n'
 import { s } from '../i18n/strings'
 import { chatLinkID, chatLinkScheme, chatReferencePattern } from '../protocol/links'
+import { parseChatFileLink, type ChatFileLink } from '../protocol/fileLinks'
 import { localhostURL, parseLocalhostURL, type LocalhostLookup } from '../protocol/localhostLinks'
-import { codeLanguage, extractShellCommands, isClosedCode, isDrawingCode, parseDrawnTable, type DrawnTable } from './markdownHelpers'
+import {
+  codeLanguage, extractMarkdownSection, extractShellCommands, isClosedCode, isDrawingCode, parseDrawnTable, quoteText, tableMarkdown, tableTSV, type DrawnTable,
+} from './markdownHelpers'
 
 function escapeHTML(value: string): string {
   return value.replace(/[&<>"']/g, (char) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]!)
@@ -78,16 +81,40 @@ function chatLinkHTML(id: string, label: string, links: ChatLinkRender): string 
 let chatLinks: ChatLinkRender | null = null
 let inlineImages: InlineImageLookup | null = null
 let localhost: LocalhostLookup | null = null
+let fileLinks = false
 
 /** Text inside a link: a second link in it would not be valid HTML. */
 function insideLink(render: () => string): string {
-  const before = localhost
+  const before = { localhost, fileLinks }
   localhost = null
+  fileLinks = false
   try {
     return render()
   } finally {
-    localhost = before
+    ({ localhost, fileLinks } = before)
   }
+}
+
+/** Text inside a button: nothing in it may be a button of its own. */
+function insideButton(render: () => string): string {
+  const before = { chatLinks, inlineImages }
+  chatLinks = null
+  inlineImages = null
+  try {
+    return insideLink(render)
+  } finally {
+    ({ chatLinks, inlineImages } = before)
+  }
+}
+
+/** A file of the Mac. It is never an `<a>`: its path would lead to an address of this page. `label` is safe HTML. */
+function fileLinkHTML({ path, displayPath, line, col }: ChatFileLink, label: string): string {
+  if (!fileLinks) return `<span class="md-file-text" title="${escapeHTML(displayPath)}">${label}</span>`
+  const copy = escapeHTML(s('copyFilePath'))
+  return `<span class="md-file-ref"><button type="button" class="md-file-link" data-file-path="${escapeHTML(path)}"`
+    + (line ? ` data-file-line="${line}"` : '') + (col ? ` data-file-col="${col}"` : '')
+    + ` title="${escapeHTML(`${s('openFile')}: ${displayPath}`)}">${label}</button>`
+    + `<button type="button" class="md-file-copy" data-copy-file-path="${escapeHTML(path)}" data-copy-icon-only="1" aria-label="${copy}" title="${copy}"></button></span>`
 }
 
 /** A page of a dev server on the Mac: a plain link to its forwarded port, or a button that asks the bridge to open it.
@@ -171,23 +198,22 @@ marked.use({
       }
       const matchedImage = inlineImages?.match(token.href) ?? null
       if (matchedImage) {
-        const links = chatLinks
-        const images = inlineImages
-        chatLinks = null
-        inlineImages = null
-        const label = insideLink(() => this.parser.parseInline(token.tokens))
-        chatLinks = links
-        inlineImages = images
+        const label = insideButton(() => this.parser.parseInline(token.tokens))
         return `<button type="button" class="md-image-link" data-inline-image="${matchedImage.index}" title="${escapeHTML(s(matchedImage.video ? 'playVideo' : 'openImage'))}">${label}</button>`
       }
-      if (!localhost) return false
-      return localhostLinkHTML(token.href, () => this.parser.parseInline(token.tokens)) ?? insideLink(() => Renderer.prototype.link.call(this, token))
+      const page = localhostLinkHTML(token.href, () => this.parser.parseInline(token.tokens))
+      if (page) return page
+      const file = parseChatFileLink(token.href, { explicit: true })
+      if (file) return fileLinkHTML(file, insideButton(() => this.parser.parseInline(token.tokens)))
+      return insideLink(() => Renderer.prototype.link.call(this, token))
     },
     // Agents often cite chats and local pages in inline code.
     codespan(token: Tokens.Codespan) {
       const page = localhostLinkHTML(token.text, () => `<code>${escapeHTML(token.text)}</code>`)
       if (page) return page
       const id = chatReferencePattern.exec(token.text)?.[0] === token.text ? chatLinkID(token.text) : null
+      const file = fileLinks && !id ? parseChatFileLink(token.text, { explicit: false }) : null
+      if (file) return fileLinkHTML(file, `<code>${escapeHTML(token.text)}</code>`)
       if (!id || !chatLinks) return false
       return chatLinkHTML(id, `<code>${escapeHTML(token.text)}</code>`, chatLinks)
     },
@@ -290,17 +316,19 @@ function sanitize(html: string): string {
   return purifier().sanitize(html, SANITIZE_OPTIONS)
 }
 
-/** Uncached full-document Markdown render; used as fallback for def/html/footnotes/chatLinks/inlineImages and for differential tests. */
-export function renderMarkdownFull(text: string, links: ChatLinkRender | null = null, images: InlineImageLookup | null = null, pages: LocalhostLookup | null = null): string {
+/** Uncached full-document Markdown render; used as fallback for def/html/footnotes/chatLinks/inlineImages/fileLinks and for differential tests. */
+export function renderMarkdownFull(text: string, links: ChatLinkRender | null = null, images: InlineImageLookup | null = null, pages: LocalhostLookup | null = null, files = false): string {
   chatLinks = links
   inlineImages = images
   localhost = pages
+  fileLinks = files
   try {
     return sanitize(marked.parse(text) as string)
   } finally {
     chatLinks = null
     inlineImages = null
     localhost = null
+    fileLinks = false
   }
 }
 
@@ -329,10 +357,11 @@ function needsFullRender(text: string, tokens: ReturnType<Marked['lexer']>): boo
   return false
 }
 
-export function renderMarkdown(text: string, links: ChatLinkRender | null = null, images: InlineImageLookup | null = null, pages: LocalhostLookup | null = null): string {
+/** `files` makes the files that the text names clickable; only Direct mode can open them. */
+export function renderMarkdown(text: string, links: ChatLinkRender | null = null, images: InlineImageLookup | null = null, pages: LocalhostLookup | null = null, files = false): string {
   if (!text) return ''
-  // Dynamic archive-search restore buttons, message-scoped inline images and forwarded ports skip the shared block cache.
-  if (links !== null || images !== null || pages !== null) return renderMarkdownFull(text, links, images, pages)
+  // Dynamic archive-search restore buttons, message-scoped inline images, forwarded ports and file links skip the shared block cache.
+  if (links !== null || images !== null || pages !== null || files) return renderMarkdownFull(text, links, images, pages, files)
 
   const tokens = marked.lexer(text)
   if (needsFullRender(text, tokens)) return renderMarkdownFull(text, null)
@@ -382,4 +411,38 @@ export async function copyText(text: string, button: HTMLButtonElement): Promise
     delete button.dataset.copied
   }, 1500)
   copiedButtons.set(button, { label, timer })
+}
+
+/** Runs a button inside the rendered Markdown of `messages`; false when the click is not on one. */
+export function runMarkdownAction(event: Pick<MouseEvent, 'target' | 'preventDefault'>, messages: ReadonlyArray<{ id: string; text: string }>, openDiagram: (text: string) => void): boolean {
+  const button = (event.target as HTMLElement).closest<HTMLButtonElement>('button:is([data-copy], [data-copy-section], [data-copy-table], [data-copy-quote], [data-toggle-drawn], [data-open-unwrapped])')
+  if (!button) return false
+  event.preventDefault()
+  const block = button.closest('.code-block')
+  const code = block?.querySelector('pre code')?.textContent ?? ''
+  if (button.dataset.copy) {
+    const commands = button.dataset.copy === 'commands' ? extractShellCommands(block?.querySelector('.code-lang')?.textContent ?? '', code) : null
+    void copyText(commands ?? code, button)
+  } else if (button.dataset.copySection) {
+    const article = button.closest<HTMLElement>('[data-message-id]')
+    const message = messages.find((item) => item.id === article?.dataset.messageId)
+    const index = [...article?.querySelectorAll('.markdown .md-heading') ?? []].indexOf(button.closest('.md-heading')!)
+    if (message && index >= 0) void copyText(extractMarkdownSection(message.text, index), button)
+  } else if (button.dataset.copyTable) {
+    const table = button.closest('.table-block')?.querySelector('table')
+    if (table) void copyText(button.dataset.copyTable === 'md' ? tableMarkdown(table) : tableTSV(table), button)
+  } else if (button.dataset.copyQuote) {
+    const quote = button.closest('.quote-block')?.querySelector('blockquote')
+    if (quote) void copyText(quoteText(quote), button)
+  } else if (button.dataset.toggleDrawn) {
+    const drawn = button.closest<HTMLElement>('.drawn-table-block')
+    if (!drawn) return true
+    const view = drawn.dataset.view === 'code' ? 'table' : 'code'
+    drawn.dataset.view = view
+    // The pressed button is hidden now; the focus goes to the one that switches back.
+    drawn.querySelector<HTMLElement>(`.drawn-${view}-view [data-toggle-drawn]`)?.focus({ preventScroll: true })
+  } else {
+    openDiagram(code)
+  }
+  return true
 }

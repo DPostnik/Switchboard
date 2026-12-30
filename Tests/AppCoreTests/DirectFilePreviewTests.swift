@@ -103,10 +103,11 @@ import TestSupport
 
     // MARK: access
 
-    @Test(.tags(.critical), arguments: ["files", "file?path=a.txt", "diff", "media-token?path=a.txt"])
+    @Test(.tags(.critical), arguments: ["files", "file?path=a.txt", "diff", "media-token?path=a.txt", "html-token?path=a.html"])
     func everyRouteNeedsBothSecrets(_ route: String) async throws {
         let rig = try await Rig(), target = "/api/v1/chats/c/" + route
         try rig.write("a.txt", "a")
+        try rig.write("a.html", "a")
         #expect(try await rig.raw(target).refusal == "401 unauthorized")
         #expect(try await rig.raw(target, headers: ["Cookie": rig.cookie]).refusal == "401 unauthorized")
         #expect(try await rig.raw(target, headers: [DirectRemoteProtocol.originTokenHeader: rig.originToken]).refusal == "401 unauthorized")
@@ -141,6 +142,7 @@ import TestSupport
         for (path, expected) in refusals {
             #expect(try await rig.get("file", path).refusal == expected, "file \(path)")
             #expect(try await rig.get("media-token", path).refusal == expected, "media-token \(path)")
+            #expect(try await rig.get("html-token", path).refusal == expected, "html-token \(path)")
         }
         for path in ["..", "parent", "keys"] { #expect(try await rig.get("files", path).refusal == "403 outside_root", "\(path)") }
         #expect(try await rig.get("files", ".git").refusal == "403 git_dir")
@@ -154,6 +156,39 @@ import TestSupport
         #expect(list.entries.last?.kind == .file && list.entries.last?.size == 1 && list.entries.first?.size == nil)
         #expect(try await rig.get("files", "src").decoded(DirectFileListResponse.self).entries.map(\.path) == ["src/a.txt"])
         #expect(try await rig.get("files", "sub").decoded(DirectFileListResponse.self).entries.isEmpty)
+        await rig.server.stop()
+    }
+
+    @Test(.tags(.critical)) func absolutePathsMustLeadIntoTheFolder() async throws {
+        let rig = try await Rig(), root = rig.root.path, outside = rig.folder.path
+        try Data("outside".utf8).write(to: rig.folder.appending(path: "outside.txt"))
+        try FileManager.default.createDirectory(at: rig.folder.appending(path: "work tree 2"), withIntermediateDirectories: true)
+        for name in ["src/a.txt", ".env", ".git/config", "keys/id"] { try rig.write(name, "a") }
+        try rig.link("escape", to: outside + "/outside.txt")
+        try rig.link(".env.local", to: "src/a.txt")
+        // Links from outside: to the root and to a file in it.
+        try FileManager.default.createSymbolicLink(atPath: outside + "/alias", withDestinationPath: root)
+        try FileManager.default.createSymbolicLink(atPath: outside + "/direct", withDestinationPath: root + "/src/a.txt")
+
+        for path in [root + "/src/a.txt", root + "/./src//a.txt", outside + "/alias/src/a.txt", outside + "/direct"] {
+            #expect(try await rig.get("file", path).decoded(DirectFileContentResponse.self).path == "src/a.txt", "\(path)")
+            #expect(try await rig.raw(try await rig.link(path)).body == Data("a".utf8), "\(path)")
+        }
+        #expect(try await rig.get("files", root).decoded(DirectFileListResponse.self).path.isEmpty)
+        #expect(try await rig.get("files", root + "/src/").decoded(DirectFileListResponse.self).entries.map(\.path) == ["src/a.txt"])
+
+        let refusals = [
+            outside + "/outside.txt": "403 outside_root", outside + "/missing": "403 outside_root", outside + "/work tree 2": "403 outside_root",
+            outside + "/work tree 2/missing": "403 outside_root", outside: "403 outside_root", "/": "403 outside_root", "/missing/a": "403 outside_root",
+            root + "/../outside.txt": "403 outside_root", root + "/src/../src/a.txt": "403 outside_root", root + "/escape": "403 outside_root",
+            root + "/keys/id": "403 outside_root", "~/": "403 outside_root", "~/.ssh/id": "403 outside_root", "~/missing": "403 outside_root",
+            root + "/.git/config": "403 git_dir", outside + "/alias/.git/missing": "403 git_dir",
+            root + "/.env": "403 secret_file", root + "/.env.local": "403 secret_file", root + "/.env.missing": "403 secret_file",
+            root + "/missing": "404 not_found", root + "/src/missing/b": "404 not_found", root + "/a\nb": "400 bad_request"
+        ]
+        for (path, expected) in refusals {
+            for route in ["file", "media-token", "html-token"] { #expect(try await rig.get(route, path).refusal == expected, "\(route) \(path)") }
+        }
         await rig.server.stop()
     }
 
@@ -327,8 +362,9 @@ import TestSupport
                       "mp4": "video/mp4", "webm": "video/webm", "pdf": "application/pdf"]
         let attached = ["svg": "text/plain; charset=utf-8", "html": "text/plain; charset=utf-8", "htm": "text/plain; charset=utf-8",
                         "js": "application/octet-stream", "xml": "application/octet-stream", "bin": "application/octet-stream"]
-        for (types, disposition) in [(inline, "inline"), (attached, "attachment")] {
+        for (types, isInline) in [(inline, true), (attached, false)] {
             for (suffix, type) in types {
+                let disposition = isInline ? "inline" : "attachment; filename=\"file.\(suffix)\"; filename*=UTF-8''file.\(suffix)"
                 try rig.write("file." + suffix, "<svg onload=alert(1)>")
                 let answer = try await rig.raw(try await rig.link("file." + suffix))
                 #expect(answer.status == 200 && answer.header("Content-Type") == type && answer.header("Content-Disposition") == disposition, "\(suffix)")
@@ -337,7 +373,19 @@ import TestSupport
         }
         // The name of the target counts, not the name of the link.
         try rig.link("picture.png", to: "file.html")
-        #expect(try await rig.raw(try await rig.link("picture.png")).header("Content-Disposition") == "attachment")
+        #expect(try await rig.raw(try await rig.link("picture.png")).header("Content-Disposition")
+            == "attachment; filename=\"file.html\"; filename*=UTF-8''file.html")
+        await rig.server.stop()
+    }
+
+    @Test func downloadsKeepTheirName() async throws {
+        let rig = try await Rig()
+        for (name, expected) in ["report.docx": "filename=\"report.docx\"; filename*=UTF-8''report.docx",
+                                 "отчёт 1.docx": "filename=\"_____ 1.docx\"; filename*=UTF-8''%D0%BE%D1%82%D1%87%D1%91%D1%82%201.docx",
+                                 "a\"b\\c;'.docx": "filename=\"abc;'.docx\"; filename*=UTF-8''a%22b%5Cc%3B%27.docx"] {
+            try rig.write(name, "x")
+            #expect(try await rig.raw(try await rig.link(name)).header("Content-Disposition") == "attachment; " + expected, "\(name)")
+        }
         await rig.server.stop()
     }
 
@@ -370,6 +418,125 @@ import TestSupport
         try large.close()
         #expect(try await rig.raw(link).refusal == "413 too_large")
         #expect(try await rig.raw(link, headers: ["Range": "bytes=0-1"]).body == bytes.prefix(2))
+        await rig.server.stop()
+    }
+
+    // MARK: HTML pages
+
+    /// The link of a page and the part before its file name.
+    private static func page(_ path: String, _ rig: Rig) async throws -> (link: String, folder: String) {
+        let link = try await rig.get("html-token", path).decoded(DirectMediaTokenResponse.self).url
+        return (link, String(link[...(try #require(link.lastIndex(of: "/")))]))
+    }
+
+    @Test(.tags(.critical)) func pagesOpenInASandboxWithTheirNeighbours() async throws {
+        let rig = try await Rig(), sandbox = "sandbox allow-scripts allow-forms allow-popups; connect-src 'none'", none = "default-src 'none'"
+        try rig.write("site/my page.html", "<script src=js/app.js></script>")
+        let token = try await rig.get("html-token", rig.root.path + "/site/my page.html").decoded(DirectMediaTokenResponse.self)
+        #expect(token.url.hasPrefix(DirectRemoteProtocol.htmlSignedPath + "/") && token.url.hasSuffix("/my%20page.html"))
+        #expect(abs(token.expiresAt.timeIntervalSince(rig.clock.value) - 300) <= 1)
+        #expect(try await rig.raw(token.url).body == Data("<script src=js/app.js></script>".utf8))
+        #expect(try await rig.raw(token.url, method: "POST").status == 405)
+
+        let (_, folder) = try await Self.page("site/my page.html", rig)
+        let files = [
+            "other.HTM": ("text/html; charset=utf-8", sandbox), "my%20page.html": ("text/html; charset=utf-8", sandbox),
+            "css/a.css": ("text/css; charset=utf-8", none), "js/app.js": ("text/javascript; charset=utf-8", none), "js/m.mjs": ("text/javascript; charset=utf-8", none),
+            "data.json": ("application/json; charset=utf-8", none), "a.svg": ("image/svg+xml", "sandbox"), "img/a.png": ("image/png", none),
+            "a.woff2": ("font/woff2", none), "a.ico": ("image/x-icon", none), "a.mp4": ("video/mp4", none),
+            "a.xhtml": ("application/octet-stream", none), "a.xml": ("application/octet-stream", none)
+        ]
+        for (path, (type, policy)) in files {
+            if path != "my%20page.html" { try rig.write("site/" + path, "content") }
+            for headers in [[:], ["Range": "bytes=0-1"], ["Range": "bytes=999-"]] {
+                let answer = try await rig.raw(folder + path, headers: headers)
+                #expect(answer.status == (headers.isEmpty ? 200 : headers["Range"] == "bytes=0-1" ? 206 : 416), "\(path)")
+                if answer.status != 416 { #expect(answer.header("Content-Type") == type, "\(path)") }
+                #expect(answer.header("Content-Security-Policy") == policy, "\(path)")
+                for (name, value) in ["Content-Disposition": "inline", "X-Content-Type-Options": "nosniff", "Cache-Control": "private, no-store",
+                                      "Referrer-Policy": "no-referrer"] { #expect(answer.header(name) == value, "\(path) \(name)") }
+            }
+        }
+
+        // Only pages get a link, and the name of the target counts.
+        try rig.write("a.txt", "a")
+        try rig.link("text.html", to: "a.txt")
+        for path in ["a.txt", "text.html", "site/a.svg", "site/a.xhtml"] { #expect(try await rig.get("html-token", path).refusal == "400 bad_request", "\(path)") }
+        // The page of a link finds the neighbours of the page itself.
+        try rig.link("index.html", to: "site/my page.html")
+        let linked = try await Self.page("index.html", rig)
+        #expect(try await rig.raw(linked.folder + "css/a.css").status == 200)
+
+        let large = try FileHandle(forWritingTo: rig.root.appending(path: "site/other.HTM"))
+        try large.truncate(atOffset: 65 * 1024 * 1024)
+        try large.close()
+        #expect(try await rig.raw(folder + "other.HTM").refusal == "413 too_large")
+        await rig.server.stop()
+    }
+
+    @Test(.tags(.critical)) func pagesStayInsideTheirFolder() async throws {
+        let rig = try await Rig()
+        try Data("outside".utf8).write(to: rig.folder.appending(path: "outside.txt"))
+        for name in ["site/index.html", "site/.env", "site/.git/config", "site/a.txt", "site 2/b.txt", "other/b.txt", "index.html", "keys/id", ".git/config", ".env"] {
+            try rig.write(name, "x")
+        }
+        try rig.link("site/sibling", to: "../other/b.txt")
+        try rig.link("site/folder", to: "../other")
+        try rig.link("site/escape", to: rig.folder.path + "/outside.txt")
+        try rig.link("site/settings", to: ".env")
+        try rig.link("site/inside", to: "a.txt")
+        let (_, site) = try await Self.page("site/index.html", rig), (_, top) = try await Self.page("index.html", rig)
+        #expect(try await rig.raw(site + "inside").status == 200)
+
+        let refusals = [
+            "sibling": "403 outside_root", "folder/b.txt": "403 outside_root", "folder/missing": "403 outside_root", "escape": "403 outside_root",
+            "%2E%2E/other/b.txt": "403 outside_root", "%2E%2E%2Fother%2Fb.txt": "400 bad_request", "%2Fetc%2Fhosts": "400 bad_request",
+            ".env": "403 secret_file", "settings": "403 secret_file", "%2Eenv": "403 secret_file", ".git/config": "403 git_dir",
+            "missing": "404 not_found", "": "400 bad_request", "a.txt/": "400 bad_request", "/a.txt": "400 bad_request", "a%0Ab": "400 bad_request", "%FF": "400 bad_request"
+        ]
+        for (path, expected) in refusals { #expect(try await rig.raw(site + path).refusal == expected, "\(path)") }
+        for (path, expected) in ["keys/id": "403 outside_root", ".git/config": "403 git_dir", ".env": "403 secret_file", "site/.env": "403 secret_file"] {
+            #expect(try await rig.raw(top + path).refusal == expected, "\(path)")
+        }
+
+        // The folder changes into a link after the token.
+        try FileManager.default.removeItem(at: rig.root.appending(path: "site"))
+        try rig.link("site", to: "..")
+        #expect(try await rig.raw(site + "outside.txt").refusal == "403 outside_root")
+        await rig.server.stop()
+    }
+
+    @Test(.tags(.critical)) func pageLinksAreBoundToOneFolderAndSession() async throws {
+        let rig = try await Rig()
+        try rig.write("site/index.html", "page")
+        let (link, folder) = try await Self.page("site/index.html", rig)
+        let token = try #require(folder.split(separator: "/").last).split(separator: ".").map(String.init)
+        try #require(token.count == 2)
+        let fields = String(decoding: try #require(WebPushCrypto.decodeBase64URL(token[0])), as: UTF8.self).components(separatedBy: "\n")
+        #expect(Array(fields.prefix(4)) == ["html", "c", "site", rig.session.uuidString.lowercased()])
+
+        func status(_ token: String) async throws -> String { try await rig.raw("\(DirectRemoteProtocol.htmlSignedPath)/\(token)/index.html").refusal }
+        for (index, value) in [(0, "media"), (1, "d"), (2, ""), (3, UUID().uuidString.lowercased()), (4, "99999999999")] {
+            var changed = fields
+            changed[index] = value
+            #expect(try await status(WebPushCrypto.base64URL(Data(changed.joined(separator: "\n").utf8)) + "." + token[1]) == "401 unauthorized", "\(value)")
+        }
+        for bad in [token[0], token[0] + ".", token[0] + ".AAAA", "." + token[1], token.joined(separator: ".") + ".x", "x"] {
+            #expect(try await status(bad) == "401 unauthorized", "\(bad)")
+        }
+        // The signature of a media link has the same key.
+        let media = try #require(URLComponents(string: try await rig.link("site/index.html"))?.queryItems)
+        let values = ["chat", "path", "sid", "exp"].compactMap { name in media.first { $0.name == name }?.value }
+        let signature = try #require(media.first { $0.name == "sig" }?.value)
+        #expect(try await status(WebPushCrypto.base64URL(Data((["media"] + values).joined(separator: "\n").utf8)) + "." + signature) == "401 unauthorized")
+
+        #expect(try await rig.raw(link).status == 200)
+        rig.clock.update { $0 += 301 }
+        #expect(try await rig.raw(link).refusal == "401 unauthorized")
+        let fresh = try await Self.page("site/index.html", rig).link
+        #expect(try await rig.raw(fresh).status == 200)
+        try await rig.auth.revokeSession(rig.session)
+        #expect(try await rig.raw(fresh).refusal == "401 unauthorized")
         await rig.server.stop()
     }
 }

@@ -8,7 +8,7 @@ import { s } from '../i18n/strings'
 import type { DirectBridgeOpenResult, DirectBridgeStatus } from '../protocol/directTransport'
 import type { RemoteTurnDetail } from '../protocol/types'
 import { DirectBridgeProvider, type BridgeTransport } from './DirectBridgeContext'
-import { DirectFileDrawer, parsePatch } from './DirectFileDrawer'
+import { DirectFileDrawer, formatJSON, parsePatch } from './DirectFileDrawer'
 import type { EngineLike } from './engineLike'
 import { DirectChatActions } from './Toolbar'
 import { TurnDetails } from './TurnDetails'
@@ -196,6 +196,74 @@ describe('DirectFileDrawer', () => {
     await act(async () => { player().dispatchEvent(new Event('error')) })
     expect(document.querySelector('.lightbox-status')!.textContent).toBe(s('videoUnplayable'))
     expect(links).toBe(2)
+  })
+})
+
+describe('formatJSON', () => {
+  it('moves only spaces, so long numbers and repeated keys stay', () => {
+    expect(formatJSON('{"id":12345678901234567890,"a":[],"a":[1.0,"x: {\\"},"]}')).toBe('{\n  "id": 12345678901234567890,\n  "a": [],\n  "a": [\n    1.0,\n    "x: {\\"},"\n  ]\n}')
+    expect(formatJSON('{"a":1}\n[2]\n')).toBe('{\n  "a": 1\n}\n[\n  2\n]')
+    expect(formatJSON('{"a":1} // note')).toBeNull()
+  })
+})
+
+describe('one file from a chat link', () => {
+  const open = async (path: string, content: string | undefined, line?: number) => {
+    answers[`file:${path}`] = () => json({ path, size: 9, mediaType: 'x', isBinary: content === undefined, truncated: false, content })
+    await show(<DirectFileDrawer key={path + line} chatID={chat} file={{ path, line }} fileOnly onClose={onClose} />)
+  }
+  const pressed = () => document.querySelector('.direct-view-toggle [aria-pressed=true]')?.textContent
+  const lines = () => [...document.querySelectorAll('.direct-text')].map((node) => node.textContent)
+
+  it('renders Markdown safely without the tree, and switches to the source', async () => {
+    const write = vi.spyOn(navigator.clipboard, 'writeText').mockResolvedValue()
+    await open('docs/a.md', '# Title\n\n<script>x</script>\n\n```\ncode\n```\n\n[go](/Users/me/b.md) [up](#title)\n')
+    expect(document.querySelector('.direct-tabs, .direct-crumbs')).toBeNull()
+    expect(document.querySelector('.modal-sheet')!.getAttribute('aria-label')).toBe('a.md')
+    expect(document.querySelector('.direct-markdown.md')!.textContent).toContain('Title')
+    expect(document.querySelector('.direct-markdown script, .direct-markdown a[href^="/"]')).toBeNull()
+    const jump = new MouseEvent('click', { bubbles: true, cancelable: true })
+    await act(async () => { document.querySelector('.direct-markdown a')!.dispatchEvent(jump) })
+    expect(jump.defaultPrevented).toBe(true)
+    await press(s('copy'))
+    expect(write).toHaveBeenLastCalledWith('code')
+    await press(s('copyFilePath'))
+    expect(write).toHaveBeenLastCalledWith('docs/a.md')
+    expect(text()).toContain(s('copied'))
+    await press(s('markdownSource'))
+    expect(lines()[0]).toBe('# Title')
+    await open('docs/a.md', '# Title\n\nline\n', 3)
+    expect(pressed()).toBe(s('markdownSource'))
+    expect(document.querySelector('.direct-line.target')!.textContent).toBe('3line')
+  })
+
+  it('formats valid JSON, and leaves other JSON as it is', async () => {
+    await open('a.json', '{"a":1}\n')
+    expect(lines()).toEqual(['{', '  "a": 1', '}'])
+    expect(document.querySelector('.direct-number[data-line]')).toBeNull()
+    await press(s('jsonRaw'))
+    expect(lines()).toEqual(['{"a":1}'])
+    await open('bad.json', '{"a":')
+    expect([lines(), pressed()]).toEqual([['{"a":'], undefined])
+  })
+
+  it('downloads a binary file, and explains a refusal', async () => {
+    const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
+    await open('w/a.zip', undefined)
+    await press(s('downloadFile'))
+    const link = click.mock.contexts[0] as HTMLAnchorElement
+    expect([link.getAttribute('href'), link.download]).toEqual(['/api/v1/media-signed?sig=1', 'a.zip'])
+    answers['media-token'] = () => json({ errorCode: 'too_large' }, 413)
+    await press(s('downloadFile'))
+    expect(text()).toContain(s('directTooLarge'))
+  })
+
+  it('shows an image without the folder behind it, and closes with it', async () => {
+    await show(<DirectFileDrawer chatID={chat} file={{ path: 'shot.png' }} fileOnly onClose={onClose} />)
+    expect(document.querySelector('.lightbox img')).not.toBeNull()
+    expect(asked().filter((url) => url.startsWith('file'))).toEqual([])
+    await key('Escape')
+    expect(onClose).toHaveBeenCalledTimes(1)
   })
 })
 

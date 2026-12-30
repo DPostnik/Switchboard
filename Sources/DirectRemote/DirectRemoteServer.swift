@@ -229,6 +229,9 @@ public actor DirectRemoteServer {
         case DirectRemoteProtocol.mediaSignedPath:
             guard request.method == "GET" else { return Self.methodNotAllowed("GET") }
             return try await files.signed(request, query: Self.query(request), auth: auth, backend: backend)
+        case let path where path.hasPrefix(DirectRemoteProtocol.htmlSignedPath + "/"):
+            guard request.method == "GET" else { return Self.methodNotAllowed("GET") }
+            return try await files.signedHTML(request, auth: auth, backend: backend)
         default:
             return try await content(request)
         }

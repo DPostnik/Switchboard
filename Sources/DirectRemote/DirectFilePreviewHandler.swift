@@ -11,6 +11,7 @@ public actor DirectFilePreviewHandler {
     enum Route: String {
         case files, file, diff
         case mediaToken = "media-token"
+        case htmlToken = "html-token"
     }
 
     private struct Refusal: Error, Equatable {
@@ -26,6 +27,8 @@ public actor DirectFilePreviewHandler {
     }
 
     static let linkLifetime: TimeInterval = 60
+    /// A page loads its images and scripts after it opens, and the reader may reload it.
+    static let htmlLinkLifetime: TimeInterval = 300
     private static let defaultFileBytes = 512 * 1024, maxFileBytes = 2 * 1024 * 1024
     private static let maxEntries = 2000
     private static let maxDiffBytes = 1024 * 1024, maxDiffFiles = 1000, maxDiffPathBytes = 256 * 1024
@@ -46,7 +49,7 @@ public actor DirectFilePreviewHandler {
     /// `closedFolders` without links and in lower case, read again for each request.
     private var closed: [String] = []
     private let now: @Sendable () -> Date
-    /// A new key for each launch: links live for a minute.
+    /// A new key for each launch: links live for minutes.
     private let key = SymmetricKey(size: .bits256)
 
     public init(closedFolders: [String] = DirectFilePreviewHandler.hostFolders, now: @escaping @Sendable () -> Date = { Date() }) {
@@ -63,6 +66,7 @@ public actor DirectFilePreviewHandler {
             case .file: return try file(request, query, in: root)
             case .diff: return try DirectRemoteServer.json(await diff(in: root))
             case .mediaToken: return try token(chat: chat, path: query["path"], session: session, in: root)
+            case .htmlToken: return try htmlToken(chat: chat, path: query["path"], session: session, in: root)
             }
         } catch let refusal as Refusal { return DirectRemoteServer.failure(refusal.status, refusal.code) }
     }
@@ -72,7 +76,7 @@ public actor DirectFilePreviewHandler {
     private struct Place {
         /// Without links.
         let real: String
-        /// What the client asked for, relative to the root.
+        /// What the client asked for, relative to the root also when the client sent an absolute path.
         let path: String
     }
 
@@ -89,6 +93,8 @@ public actor DirectFilePreviewHandler {
         return String(cString: resolved)
     }
     private static func contains(_ folder: String, _ path: String) -> Bool { path == folder || path.hasPrefix(folder == "/" ? "/" : folder + "/") }
+    /// For a path inside `folder`; empty for the folder itself.
+    private static func relative(_ path: String, to folder: String) -> String { String(path.dropFirst(folder.count).drop { $0 == "/" }) }
 
     /// The volume may ignore case, so names compare without it.
     private static func nameRefusal(_ relative: String) -> Refusal? {
@@ -105,21 +111,33 @@ public actor DirectFilePreviewHandler {
         return Self.nameRefusal(String(path.dropFirst(root.count)))
     }
 
-    /// Checks the path as written and again after links are resolved.
+    /// Checks the path as written and again after links are resolved. An absolute path or one from `~/` must lead into the root too.
     private func resolve(_ path: String?, in root: String) throws(Refusal) -> Place {
-        let path = path ?? ""
+        var path = path ?? ""
+        if path.hasPrefix("~/") { path = FileManager.default.homeDirectoryForCurrentUser.path + path.dropFirst() }
         guard !DirectRemoteProtocol.hasControlCharacters(path) else { throw .badRequest }
         let parts = path.split(separator: "/").filter { $0 != "." }
-        guard !path.hasPrefix("/"), !parts.contains("..") else { throw .outsideRoot }
-        let relative = parts.joined(separator: "/"), full = relative.isEmpty ? root : root + "/" + relative
-        if let refusal = Self.nameRefusal(relative) { throw refusal }
+        guard !parts.contains("..") else { throw .outsideRoot }
+        let joined = parts.joined(separator: "/"), full: String
+        /// Nil for an absolute path that enters the root through a link from outside.
+        let relative: String?
+        if path.hasPrefix("/") {
+            full = "/" + joined
+            // The root may be written through links, such as `/tmp` for `/private/tmp`.
+            relative = (0...parts.count).first { Self.real("/" + parts.prefix($0).joined(separator: "/")) == root }
+                .map { parts.dropFirst($0).joined(separator: "/") }
+        } else {
+            full = joined.isEmpty ? root : root + "/" + joined
+            relative = joined
+        }
+        if let refusal = relative.flatMap(Self.nameRefusal) { throw refusal }
         // For a missing file the closest folder that exists decides: the answer must not tell which files exist outside the root.
         var existing = full
         while Self.real(existing) == nil, existing != "/" { existing = (existing as NSString).deletingLastPathComponent }
         guard let place = Self.real(existing) else { throw .notFound }
         if let refusal = refusal(real: place, in: root) { throw refusal }
         guard existing == full else { throw .notFound }
-        return Place(real: place, path: relative)
+        return Place(real: place, path: relative ?? Self.relative(place, to: root))
     }
 
     // MARK: files
@@ -372,29 +390,48 @@ public actor DirectFilePreviewHandler {
             // The file may have become a link since the token.
             let place = try resolve(path, in: try await root(chat, backend)), file = try Self.open(place)
             defer { file.close() }
-            return try Self.media(file, type: Self.mediaType(place.real), range: request.headers["Range"])
+            return try Self.media(file, path: place.real, range: request.headers["Range"])
         } catch let refusal as Refusal { return DirectRemoteServer.failure(refusal.status, refusal.code) }
     }
 
-    private static func media(_ file: OpenFile, type: String, range: String?) throws -> DirectHTTPResponse {
+    private static func media(_ file: OpenFile, path: String, range: String?) throws -> DirectHTTPResponse {
+        // Scripts in SVG and HTML would run on the origin of the app; only `signedHTML` shows them as pages, in a sandbox.
+        let type = mediaType(path), isInline = inlineTypes.contains(type), isMarkup = ["image/svg+xml", "text/html"].contains(type)
+        return try answer(file, range: range, type: isInline ? type : isMarkup ? "text/plain; charset=utf-8" : "application/octet-stream",
+                          disposition: isInline ? "inline" : attachment((path as NSString).lastPathComponent), policy: "default-src 'none'")
+    }
+
+    /// RFC 6266: an ASCII name for old clients and the exact one in UTF-8.
+    private static func attachment(_ name: String) -> String {
+        // Names on disk often have accents as separate characters, which other systems show badly.
+        let name = name.precomposedStringWithCanonicalMapping
+        var plain = ""
+        for scalar in name.unicodeScalars where scalar.value >= 0x20 && scalar.value != 0x7F && !"\"\\/".unicodeScalars.contains(scalar) {
+            plain.unicodeScalars.append(scalar.isASCII ? scalar : "_")
+        }
+        return "attachment; filename=\"\(plain.isEmpty ? "download" : plain)\"; filename*=UTF-8''\(percentEncoded(name))"
+    }
+
+    /// All but the unreserved characters of RFC 3986, which are safe in RFC 5987 too.
+    private static func percentEncoded(_ text: String) -> String {
+        text.addingPercentEncoding(withAllowedCharacters: .alphanumerics.union(CharacterSet(charactersIn: "-._~"))) ?? ""
+    }
+
+    private static func answer(_ file: OpenFile, range: String?, type: String, disposition: String, policy: String) throws -> DirectHTTPResponse {
         var range = range
         switch DirectByteRange.parse(range, size: file.size) {
         case .full: guard file.size <= maxWholeMediaBytes else { throw Refusal.tooLarge }
         case .partial(let bytes): range = "bytes=\(bytes.lowerBound)-\(min(bytes.upperBound, bytes.lowerBound + maxRangeBytes) - 1)"
         case .unsatisfiable: break
         }
-        // Scripts in SVG and HTML would run on the origin of the app.
-        let isInline = inlineTypes.contains(type), isMarkup = ["image/svg+xml", "text/html"].contains(type)
-        var response = try DirectByteRange.response(range: range, size: file.size, headers: [
-            "Content-Type": isInline ? type : isMarkup ? "text/plain; charset=utf-8" : "application/octet-stream"
-        ]) { bytes in
+        var response = try DirectByteRange.response(range: range, size: file.size, headers: ["Content-Type": type]) { bytes in
             let data = try file.read(bytes)
             guard data.count == bytes.count else { throw CocoaError(.fileReadUnknown) }
             return data
         }
         // Also on a 416.
-        for (name, value) in [("Content-Disposition", isInline ? "inline" : "attachment"), ("X-Content-Type-Options", "nosniff"),
-                              ("Content-Security-Policy", "default-src 'none'"), ("Cache-Control", "private, no-store")] {
+        for (name, value) in [("Content-Disposition", disposition), ("X-Content-Type-Options", "nosniff"),
+                              ("Content-Security-Policy", policy), ("Cache-Control", "private, no-store")] {
             try response.headers.add(name, value)
         }
         return response
@@ -415,6 +452,88 @@ public actor DirectFilePreviewHandler {
         case "pdf": "application/pdf"
         case "html", "htm", "xhtml": "text/html"
         default: "application/octet-stream"
+        }
+    }
+
+    // MARK: HTML pages
+
+    /// The link opens the page and every readable file of its folder, so the page finds its CSS, scripts and images by relative paths.
+    private func htmlToken(chat: String, path: String?, session: UUID, in root: String) throws -> DirectHTTPResponse {
+        let place = try resolve(path, in: root)
+        try Self.open(place).close()
+        guard Self.pageType(place.real) == Self.htmlType else { throw Refusal.badRequest }
+        // The folder of the file itself: a link to a page in another folder would not find its neighbours.
+        let real = place.real as NSString, name = real.lastPathComponent, folder = Self.relative(real.deletingLastPathComponent, to: root)
+        let expiry = Int(now().timeIntervalSince1970 + Self.htmlLinkLifetime)
+        let fields = ["html", chat, folder, session.uuidString.lowercased(), String(expiry)]
+        // A field with the separator could stand for two other fields.
+        guard !(fields + [name]).contains(where: DirectRemoteProtocol.hasControlCharacters) else { throw Refusal.badRequest }
+        let payload = Data(fields.joined(separator: "\n").utf8)
+        let token = WebPushCrypto.base64URL(payload) + "." + WebPushCrypto.base64URL(Data(HMAC<SHA256>.authenticationCode(for: payload, using: key)))
+        return try DirectRemoteServer.json(DirectMediaTokenResponse(url: "\(DirectRemoteProtocol.htmlSignedPath)/\(token)/\(Self.percentEncoded(name))",
+                                                                    expiresAt: Date(timeIntervalSince1970: Double(expiry))))
+    }
+
+    /// `GET /api/v1/html-signed/<token>/<file>`. A page of the project is not trusted: the sandbox without `allow-same-origin` gives it an
+    /// origin of its own, away from the cookie, storage and API of the app. `'self'` would match nothing there.
+    func signedHTML(_ request: DirectHTTPRequest, auth: DirectRemoteAuth, backend: (any DirectRemoteBackend)?) async throws -> DirectHTTPResponse {
+        let parts = request.path.dropFirst(DirectRemoteProtocol.htmlSignedPath.count + 1).split(separator: "/", omittingEmptySubsequences: false)
+        let token = parts[0].split(separator: ".", omittingEmptySubsequences: false).map { WebPushCrypto.decodeBase64URL(String($0)) }
+        guard token.count == 2, let payload = token[0], let signature = token[1],
+              HMAC<SHA256>.isValidAuthenticationCode(signature, authenticating: payload, using: key) else { throw DirectRemoteAuthError.unauthorized }
+        let fields = String(decoding: payload, as: UTF8.self).split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+        // The key also signs media links.
+        guard fields.count == 5, fields[0] == "html", let session = UUID(uuidString: fields[3]), let expiry = Int(fields[4]),
+              Double(expiry) > now().timeIntervalSince1970, await auth.isPaired(.web(session)) else { throw DirectRemoteAuthError.unauthorized }
+        do {
+            let path = try Self.decoded(parts.dropFirst())
+            // `./` keeps a folder with the name `~` a relative path.
+            let folder = try resolve("./" + fields[2], in: try await root(fields[1], backend))
+            // The folder of the page is the root here, so links to the rest of the project are refused too.
+            let place = try resolve("./" + path, in: folder.real), file = try Self.open(place)
+            defer { file.close() }
+            let type = Self.pageType(place.real), policy: String
+            switch type {
+            case Self.htmlType: policy = "sandbox allow-scripts allow-forms allow-popups; connect-src 'none'"
+            case "image/svg+xml": policy = "sandbox"
+            default: policy = "default-src 'none'"
+            }
+            var response = try Self.answer(file, range: request.headers["Range"], type: type, disposition: "inline", policy: policy)
+            // The address has the token.
+            try response.headers.add("Referrer-Policy", "no-referrer")
+            return response
+        } catch let refusal as Refusal { return DirectRemoteServer.failure(refusal.status, refusal.code) }
+    }
+
+    private static func decoded(_ parts: ArraySlice<Substring>) throws(Refusal) -> String {
+        var names: [String] = []
+        for part in parts {
+            // An encoded slash would hide a part of the path.
+            guard let name = String(part).removingPercentEncoding, !name.isEmpty, !name.utf8.contains(UInt8(ascii: "/")),
+                  !DirectRemoteProtocol.hasControlCharacters(name) else { throw .badRequest }
+            guard name != ".." else { throw .outsideRoot }
+            names.append(name)
+        }
+        guard !names.isEmpty else { throw .badRequest }
+        return names.joined(separator: "/")
+    }
+
+    private static let htmlType = "text/html; charset=utf-8"
+
+    private static func pageType(_ path: String) -> String {
+        switch (path as NSString).pathExtension.lowercased() {
+        case "html", "htm": htmlType
+        // `mediaType` calls it HTML, which must not leave here without the sandbox.
+        case "xhtml": "application/octet-stream"
+        case "css": "text/css; charset=utf-8"
+        case "js", "mjs": "text/javascript; charset=utf-8"
+        case "json": "application/json; charset=utf-8"
+        case "woff2": "font/woff2"
+        case "woff": "font/woff"
+        case "ttf": "font/ttf"
+        case "otf": "font/otf"
+        case "ico": "image/x-icon"
+        default: mediaType(path)
         }
     }
 }

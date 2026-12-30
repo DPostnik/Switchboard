@@ -1102,12 +1102,12 @@ button.turn-action-row:hover { color: var(--ink); }
   display: inline-flex; align-items: center; gap: 5px; border: none; background: transparent; padding: 2px 6px; margin-right: -6px;
   border-radius: 6px; color: var(--accent-deep); font-size: 12px; font-weight: 500;
 }
-.code-copy::before {
+.code-copy::before, .md-file-copy::before {
   content: ''; width: 12px; height: 12px; background: currentColor;
   -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M5.5 5.5V3a1 1 0 0 1 1-1H13a1 1 0 0 1 1 1v6.5a1 1 0 0 1-1 1h-2.5M3 5.5h6.5a1 1 0 0 1 1 1V13a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1V6.5a1 1 0 0 1 1-1Z'/%3E%3C/svg%3E") center / contain no-repeat;
   mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M5.5 5.5V3a1 1 0 0 1 1-1H13a1 1 0 0 1 1 1v6.5a1 1 0 0 1-1 1h-2.5M3 5.5h6.5a1 1 0 0 1 1 1V13a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1V6.5a1 1 0 0 1 1-1Z'/%3E%3C/svg%3E") center / contain no-repeat;
 }
-.code-copy[data-copied]::before {
+.code-copy[data-copied]::before, .md-file-copy[data-copied]::before {
   -webkit-mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3 8.5 6.4 12 13 4.5'/%3E%3C/svg%3E");
   mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3 8.5 6.4 12 13 4.5'/%3E%3C/svg%3E");
 }
@@ -2782,11 +2782,19 @@ button.turn-action-row:hover { color: var(--ink); }
 .dev-servers-notice-text { flex: 1; min-width: 0; padding: 3px 0; overflow-wrap: anywhere; }
 .bridge-fallback { font-weight: 600; }
 .settings-row > .segmented button { white-space: nowrap; }
-.bridge-link {
+.bridge-link, .md-file-link {
   display: inline; padding: 0; border: 0; background: none; color: var(--accent-deep); font: inherit; text-align: start; overflow-wrap: anywhere;
   text-decoration: underline; text-decoration-color: color-mix(in srgb, var(--accent-deep) 35%, transparent); text-underline-offset: 2px;
 }
-.bridge-link:hover { text-decoration-color: currentColor; }
+.bridge-link:hover, .md-file-link:hover { text-decoration-color: currentColor; }
+.md-file-copy { display: inline-flex; padding: 4px; margin-left: 1px; border: 0; border-radius: 6px; background: none; color: var(--muted-icon); vertical-align: -4px; }
+.md-file-copy:is(:hover, [data-copied]) { color: var(--accent-deep); background: color-mix(in srgb, var(--accent-deep) 12%, transparent); }
+.direct-file-notice {
+  flex: none; display: flex; align-items: flex-start; gap: 7px; margin: 6px calc(12px + env(safe-area-inset-right)) 0 calc(12px + env(safe-area-inset-left)); padding: 5px 5px 5px 9px;
+  border: 1px solid var(--attention-border); border-radius: 9px; background: var(--attention-wash); color: var(--attention-ink); font-size: var(--fs-caption);
+}
+.direct-file-notice > .icon { flex: none; margin-top: 4px; color: var(--attention); }
+.direct-file-notice-text { flex: 1; min-width: 0; padding: 3px 0; overflow-wrap: anywhere; }
 .bridge-setup > section { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; }
 .bridge-setup p, .settings-hint { color: var(--muted); font-size: 13px; }
 .bridge-setup p.error { color: var(--problem); }
@@ -2842,6 +2850,15 @@ button.direct-crumb:hover { background: var(--row-hover); }
 .direct-number[data-line] { cursor: pointer; }
 .direct-number[data-line]:hover { color: var(--accent-deep); text-decoration: underline; }
 .direct-text { padding-right: 12px; white-space: pre-wrap; overflow-wrap: anywhere; tab-size: 4; }
+.direct-view-toggle { position: sticky; top: 0; z-index: 1; display: flex; justify-content: flex-end; padding: 8px 12px; background: var(--surface); }
+.direct-view-toggle .segmented button { padding: 3px 10px; font-size: var(--fs-caption); }
+.direct-markdown { padding: 4px 20px 24px; }
+.direct-markdown h1, .direct-markdown h2, .direct-markdown h3 { scroll-margin-top: 52px; }
+/* A diagram scrolls in place here; the chat's separate view of it does not open over the drawer. */
+.direct-markdown [data-open-unwrapped] { display: none; }
+.direct-binary { display: flex; flex-direction: column; align-items: flex-start; }
+.direct-binary > .button { margin: 0 16px 12px; }
+.modal-sheet-footer > .code-copy { flex: none; margin: 0; padding: 2px 8px; }
 @media (max-width: 640px) {
   .modal-sheet-layer:has(> .modal-sheet > .direct-files) { padding: 24px 0 0; }
   .modal-sheet:has(> .direct-files) { max-width: none; border-radius: 18px 18px 0 0; animation-name: sheet-up; }

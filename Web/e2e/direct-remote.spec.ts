@@ -3,7 +3,7 @@ import { createServer } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import type { Page } from '@playwright/test'
 import { bridgeId, chatId, FakeDirectServer, longFile, pairingCode } from './fakeDirectServer.ts'
-import { captureScreen, chatRoute, expect, expectNoOverflowX, openPreview, test as base } from './helpers.ts'
+import { captureScreen, collectErrors, chatRoute, expect, expectNoOverflowX, openPreview, test as base } from './helpers.ts'
 
 const test = base.extend<{ mac: FakeDirectServer; origin: string }>({
   mac: async ({}, use) => { await use(new FakeDirectServer()) },
@@ -116,7 +116,7 @@ test('opens a forwarded page at once, and asks the bridge for the others', async
     await expect(message.getByRole('button', { name: 'the admin page' })).toBeEnabled()
     await expect(page.getByRole('button', { name: 'Open a terminal in the chat folder' })).toBeEnabled()
     await message.getByRole('button', { name: 'the admin page' }).click()
-    await expect(alert(page)).toContainText('Confirm this port in the Bridge menu')
+    await expect(alert(page)).toContainText('Confirm this port in the Switchboard Bridge menu')
   } finally {
     dev.closeAllConnections()
     dev.close()
@@ -210,6 +210,130 @@ test('shows changes, files and images of the chat folder in a drawer', async ({ 
   await page.keyboard.press('Escape')
   await expect(drawer).toHaveCount(0)
   await expectComposerInView(page)
+})
+
+test('opens Markdown and JSON of an answer in a viewer of one file, and copies the path', async ({ page, mac, origin }, testInfo) => {
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText: async (text: string) => { (window as unknown as { copied: string }).copied = text } } })
+  })
+  const copied = () => page.evaluate(() => (window as unknown as { copied: string }).copied)
+  mac.answer = 'See [the plan](/work/app/docs/plan.md), `docs/plan.md:3` and [config](file:///work/app/data/config.json).'
+  await pair(page, origin)
+  const message = page.locator('.message.assistant .markdown')
+  await expect(message.locator('a')).toHaveCount(0)
+  await message.locator('.md-file-copy').first().click()
+  expect(await copied()).toBe('/work/app/docs/plan.md')
+  await captureScreen(page, testInfo, 'direct-file-links')
+
+  await message.getByRole('button', { name: 'the plan' }).click()
+  const plan = page.getByRole('dialog', { name: 'plan.md' })
+  await expect(plan.getByRole('heading', { name: 'Release plan' })).toBeVisible()
+  await expect(plan.locator('.direct-markdown table')).toBeVisible()
+  await expect(plan.locator('.direct-markdown img, .direct-tabs, .direct-crumbs')).toHaveCount(0)
+  // The other links of the file are text: neither scripts nor addresses of this page.
+  await expect(plan.locator('.direct-markdown a[href]')).toHaveCount(1)
+  await plan.getByRole('link', { name: 'up' }).click()
+  await expect(plan).toBeVisible()
+  expect(page.context().pages()).toHaveLength(1)
+  await plan.getByRole('button', { name: 'Copy section' }).click()
+  expect(await copied()).toContain('# Release plan')
+  await plan.getByRole('button', { name: 'Copy path' }).click()
+  expect(await copied()).toBe('/work/app/docs/plan.md')
+  await expect(plan.locator('.modal-sheet-footer')).toBeInViewport({ ratio: 0.95 })
+  await expectNoOverflowX(page)
+  await captureScreen(page, testInfo, 'direct-markdown')
+  await page.keyboard.press('Escape')
+  await expect(plan).toHaveCount(0)
+
+  await message.getByRole('button', { name: 'docs/plan.md:3', exact: true }).click()
+  await expect(plan.locator('.direct-line.target')).toContainText('- [x] **Build** it')
+  await page.keyboard.press('Escape')
+  await message.getByRole('button', { name: 'config' }).click()
+  const config = page.getByRole('dialog', { name: 'config.json' })
+  await expect(config.locator('.direct-text').nth(2)).toHaveText('  "id": 12345678901234567890,')
+  await captureScreen(page, testInfo, 'direct-json')
+  await config.getByRole('button', { name: 'Raw' }).click()
+  await expect(config.locator('.direct-text')).toHaveCount(1)
+})
+
+test('opens a PDF in a tab and downloads a DOCX', async ({ page, mac, origin, context }) => {
+  mac.answer = '[spec](docs/spec.pdf) and [letter](/work/app/docs/letter.docx)'
+  await pair(page, origin)
+  const message = page.locator('.message.assistant .markdown')
+  // Headless browsers may download a PDF instead of showing it, so the request of the tab is the proof.
+  const asked = context.waitForEvent('request', (request) => request.url().includes('/api/v1/media-signed?path=docs%2Fspec.pdf'))
+  const opened = context.waitForEvent('page')
+  await message.getByRole('button', { name: 'spec' }).click()
+  const tab = await opened
+  expect((await asked).isNavigationRequest()).toBe(true)
+  await tab.close()
+
+  const download = page.waitForEvent('download')
+  await message.getByRole('button', { name: 'letter' }).click()
+  expect((await download).suggestedFilename()).toBe('letter.docx')
+  await expect(page.locator('.direct-file-notice')).toHaveCount(0)
+})
+
+test('opens a page of the project in a tab, away from the cookie, storage and API of the app', async ({ page, mac, origin, context }, testInfo) => {
+  mac.answer = 'Open [the page](/work/app/site/index.html).'
+  await pair(page, origin)
+  const opened = context.waitForEvent('page')
+  await page.getByRole('button', { name: 'the page', exact: true }).click()
+  const tab = await opened
+  await expect(tab.locator('#proof')).toContainText('origin')
+  expect(tab.url()).toContain('/api/v1/html-signed/')
+  const proof = JSON.parse((await tab.locator('#proof').textContent())!) as Record<string, string>
+  expect(proof).toEqual({ origin: 'null', cookie: 'refused SecurityError', storage: 'refused SecurityError', api: 'refused TypeError', opener: 'null' })
+  await expect(tab.locator('h1')).toHaveCSS('color', 'rgb(1, 2, 3)')
+  await expect.poll(() => tab.locator('#logo').evaluate((image: HTMLImageElement) => image.naturalWidth)).toBe(192)
+  await captureScreen(tab, testInfo, 'direct-html')
+
+  mac.areHTMLLinksExpired = true
+  expect((await tab.reload())!.status()).toBe(401)
+  await expect(tab.locator('h1')).toHaveCount(0)
+  await tab.close()
+})
+
+test('offers a link when the browser blocks the new tab', async ({ page, mac, origin, context }, testInfo) => {
+  await page.addInitScript(() => { window.open = () => null })
+  mac.answer = 'Open [the page](site/index.html).'
+  await pair(page, origin)
+  await page.getByRole('button', { name: 'the page', exact: true }).click()
+  const link = page.locator('.direct-file-notice').getByRole('link', { name: 'Open in a new tab' })
+  await expect(link).toHaveAttribute('rel', 'noopener noreferrer')
+  await expectComposerInView(page)
+  await captureScreen(page, testInfo, 'direct-popup-blocked')
+  const opened = context.waitForEvent('page')
+  await link.click()
+  await expect((await opened).locator('h1')).toHaveText('Local page')
+  await expect(page.locator('.direct-file-notice')).toHaveCount(0)
+})
+
+/** The browser itself reports each refused request in the console. */
+const refusalTest = test.extend({
+  noErrors: async ({ page }, use) => {
+    const errors = collectErrors(page)
+    await use()
+    expect(errors.filter((error) => !/Failed to load resource.*403/.test(error)), 'console and page errors').toEqual([])
+  },
+})
+
+refusalTest('explains why the Mac refuses a secret file and a link out of the folder', async ({ page, mac, origin, context }, testInfo) => {
+  mac.answer = '[secrets](/work/app/.env) and [leak](site/leak.html)'
+  await pair(page, origin)
+  await page.getByRole('button', { name: 'secrets', exact: true }).click()
+  const viewer = page.getByRole('dialog', { name: '.env' })
+  await expect(viewer.getByRole('alert')).toContainText('The Mac does not open secret files.')
+  await expect(viewer.locator('.direct-line')).toHaveCount(0)
+  await captureScreen(page, testInfo, 'direct-secret')
+  await page.keyboard.press('Escape')
+  await page.getByRole('button', { name: 'leak', exact: true }).click()
+  await expect(page.locator('.direct-file-notice')).toContainText('leak.html: The file is outside the folder of the chat.')
+  await expect.poll(() => context.pages().length).toBe(1)
+  await expectComposerInView(page)
+  await captureScreen(page, testInfo, 'direct-refused')
+  await page.locator('.direct-file-notice').getByRole('button', { name: 'Dismiss' }).click()
+  await expect(page.locator('.direct-file-notice')).toHaveCount(0)
 })
 
 test('has its own settings', async ({ page, origin }, testInfo) => {

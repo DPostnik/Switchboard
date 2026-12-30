@@ -187,6 +187,19 @@ another worktree. Nothing answers a request from this verdict yet.
     (`DirectRemoteEnvelope`, `DirectSnapshotDelta.projects`).
   - Both ways save through `updateProjectRoles` (grant origins, `userChrome` revocation, coding
     worker stop) and then `autonomyBacklogExecutor.reconcile()`, like the Mac's own settings.
+- **Direct file previews & sandboxed HTML (2026-12-30):** a paired Web session reads files of a chat's
+  folder over Direct only (`DirectFilePreviewHandler`). Absolute and `~/` paths work only when they
+  resolve inside that folder. `.git`, secret `.env*` files, `closedFolders` (`~/.ssh`, `~/.aws`,
+  `~/.gnupg`, app data) and links that leave the folder are refused.
+  - *Pages:* `html-token` needs the cookie and the origin token. It returns a 300-second HMAC link bound
+    to chat, session and the page's own folder; each request checks the pairing and the paths again.
+    The link opens every allowed file of that folder, so a page at the project root covers the project.
+  - *Isolation:* pages get `sandbox allow-scripts allow-forms allow-popups; connect-src 'none'`. Without
+    `allow-same-origin` the origin is opaque: no app cookie, storage or API. `Referrer-Policy:
+    no-referrer` keeps the link out of requests. `media-signed` still sends HTML and SVG as text.
+  - *Residual:* `connect-src` does not stop images, scripts, forms or navigation to other hosts, so a
+    page can send out its own content and its link. The link works only where the Direct host is
+    reachable, until it expires.
 - **All projects on the web (2026-12-22):** the Mac publishes active chats of every project except
   deleted ones to the owner's Supabase and accepts the owner's web commands for them
   (`SavedState.remoteProjectIDs`); no per-project opt-in. Projects hidden in the Mac sidebar are

@@ -53,6 +53,8 @@ public enum DirectRemoteProtocol {
     // MARK: files
     /// `GET` with the query of a `DirectMediaTokenResponse`; the link itself is the proof.
     public static let mediaSignedPath = "/api/v1/media-signed"
+    /// `GET <path>/<token>/<file>`: an HTML page and the files of its folder; the token in the link is the proof.
+    public static let htmlSignedPath = "/api/v1/html-signed"
 
     /// The pairing-code socket in the app's data folder; `scripts/direct-pair-code.sh` connects to it.
     public static let adminSocketName = "direct-admin.sock"

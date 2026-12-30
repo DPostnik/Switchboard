@@ -54,7 +54,8 @@ const hasOriginal = (image: RemoteImage) => /^[a-f0-9]{64}\.(png|jpe?g|webp|mp4|
 const GRID_LIMIT = 6
 const MAX_ZOOM = 8
 
-function ImageActions({ image, url, original }: Shown & { original?: Original }) {
+/** `openURL` is the image in full size, when it is here. */
+function ImageActions({ image, url, original, openURL = url }: Shown & { original?: Original; openURL?: string }) {
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState(false)
   const download = async () => {
@@ -78,7 +79,7 @@ function ImageActions({ image, url, original }: Shown & { original?: Original })
     <>
       {!image.video && (
         <>
-          <a className="image-action" href={url} target="_blank" rel="noopener noreferrer" title={s('openImage')} aria-label={s('openImage')}>
+          <a className="image-action" href={openURL} target="_blank" rel="noopener noreferrer" title={s('openImage')} aria-label={s('openImage')}>
             <Icon name="external" size={13} />
             <span>{s('open')}</span>
           </a>
@@ -222,8 +223,10 @@ type View = { scale: number; x: number; y: number }
 const fitted: View = { scale: 1, x: 0, y: 0 }
 
 /** Scale 1 is the image fitted to the canvas; `x` and `y` move its centre in CSS pixels. */
-export function ImageLightbox({ items, index, onIndex, onClose, original }: {
+export function ImageLightbox({ items, index, onIndex, onClose, original, preferOriginal = false }: {
   items: Shown[]; index: number; onIndex: (index: number) => void; onClose: () => void; original?: Original
+  /** Replaces each preview with the original as soon as the Mac delivers it. */
+  preferOriginal?: boolean
 }) {
   const [view, setView] = useState<View>(fitted)
   const [percent, setPercent] = useState<number | null>(null)
@@ -232,8 +235,11 @@ export function ImageLightbox({ items, index, onIndex, onClose, original }: {
   const canvas = useRef<HTMLDivElement>(null)
   const picture = useRef<HTMLImageElement>(null)
   const strip = useRef<HTMLDivElement>(null)
-  // A video crosses the network once per opened viewer, also when the user steps back to it or downloads it.
-  const videos = useRef(new Map<string, Promise<Blob>>())
+  // An original crosses the network once per opened viewer, also when the user steps back to it or downloads it.
+  const originals = useRef(new Map<string, Promise<Blob>>())
+  /** Object URLs of the originals by image ID; null for one that this browser cannot show. */
+  const [fullURLs, setFullURLs] = useState<Readonly<Record<string, string | null>>>({})
+  const createdURLs = useRef(new Map<string, string>())
   const pointers = useRef(new Map<number, { x: number; y: number }>())
   const gesture = useRef<{ x: number; y: number; distance: number; view: View; pinched: boolean } | null>(null)
   const safeIndex = Math.min(Math.max(0, index), Math.max(0, items.length - 1))
@@ -242,14 +248,38 @@ export function ImageLightbox({ items, index, onIndex, onClose, original }: {
   const url = current?.url ?? ''
   const title = image?.name || s('attachedPhoto')
 
-  const video = original && ((id: string) => {
-    const known = videos.current.get(id)
+  const cached = original && ((id: string) => {
+    const known = originals.current.get(id)
     if (known) return known
     const loading = original(id)
-    videos.current.set(id, loading)
-    loading.catch(() => videos.current.delete(id))
+    originals.current.set(id, loading)
+    loading.catch(() => originals.current.delete(id))
     return loading
   })
+
+  const fullID = preferOriginal && original && image && !image.video && hasOriginal(image) ? image.id : null
+  const fullURL = (fullID && fullURLs[fullID]) || null
+  useEffect(() => {
+    if (!fullID || !cached || createdURLs.current.has(fullID)) return
+    let stale = false
+    cached(fullID).then((blob) => {
+      if (stale) return
+      const object = URL.createObjectURL(blob)
+      createdURLs.current.set(fullID, object)
+      setFullURLs((all) => ({ ...all, [fullID]: object }))
+    }, () => {
+      // The preview stays.
+    })
+    return () => { stale = true }
+    // `original` changes with every render of the viewer; the ID names immutable bytes.
+  }, [fullID])
+  useEffect(() => {
+    const created = createdURLs.current
+    return () => {
+      created.forEach((object) => URL.revokeObjectURL(object))
+      created.clear()
+    }
+  }, [])
 
   /** Fitted scale 1 in percent of the actual size (one image pixel per CSS pixel). */
   const base = () => {
@@ -393,7 +423,7 @@ export function ImageLightbox({ items, index, onIndex, onClose, original }: {
             <button type="button" className="image-action" aria-pressed={view.scale === 1} onClick={() => change(fitted)} title={s('zoomFit') + ' (0)'}>{s('zoomFit')}</button>
             <button type="button" className="image-action" aria-pressed={view.scale > 1 && percent === 100} onClick={actual} aria-label={s('zoomActual')} title={s('zoomActual') + ' (1)'}>1:1</button>
           </div>}
-          <ImageActions key={image.id || safeIndex} image={image} url={url} original={image.video ? video : original} />
+          <ImageActions key={image.id || safeIndex} image={image} url={url} openURL={fullURL ?? url} original={image.video || preferOriginal ? cached : original} />
           <button type="button" className="icon-button" onClick={onClose} aria-label={s('close')} title={s('close') + ' (Esc)'}>
             <Icon name="close" size={16} />
           </button>
@@ -405,8 +435,9 @@ export function ImageLightbox({ items, index, onIndex, onClose, original }: {
         onDoubleClick={() => (view.scale > 1 ? change(fitted) : change({ ...view, scale: Math.max(2, 1 / base()) }))}>
         {image.video ? (current.videoSrc
           ? <StreamedVideo key={image.id} {...current} videoSrc={current.videoSrc} />
-          : <LightboxVideo key={image.id} image={image} url={url} original={video} />) : (
-          <img ref={picture} src={url} alt={title} draggable={false} onLoad={() => setPercent(Math.round(base() * 100))}
+          : <LightboxVideo key={image.id} image={image} url={url} original={cached} />) : (
+          <img ref={picture} src={fullURL ?? url} alt={title} draggable={false} onLoad={() => setPercent(Math.round(base() * view.scale * 100))}
+            onError={() => { if (fullID && fullURL) setFullURLs((all) => ({ ...all, [fullID]: null })) }}
             style={{ transform: `translate(${view.x}px, ${view.y}px) scale(${view.scale})` }} />
         )}
         {items.length > 1 && (

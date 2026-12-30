@@ -205,3 +205,33 @@ describe('answer formatting', () => {
     }
   })
 })
+
+describe('file links', () => {
+  const dom = (text: string, files: boolean, images: InlineImageLookup | null = null) => {
+    const root = document.createElement('div')
+    root.innerHTML = renderMarkdown(text, null, images, null, files)
+    expect(root.querySelector('button button, a button')).toBeNull()
+    return root
+  }
+  const opened = (root: HTMLElement) => [...root.querySelectorAll<HTMLElement>('.md-file-link')].map(({ dataset }) => [dataset.filePath, dataset.fileLine, dataset.fileCol])
+
+  it('opens Markdown links and inline code in Direct mode, each with a copy button', () => {
+    const root = dom('[Plan](/Users/me/My%20App/a.md#L4) [`b`](file:///w/b.json) `src/c.ts:7:2` `and/or` `word`', true)
+    expect(opened(root)).toEqual([['/Users/me/My App/a.md', '4', undefined], ['/w/b.json', undefined, undefined], ['src/c.ts', '7', '2']])
+    expect([...root.querySelectorAll<HTMLElement>('.md-file-copy')].map((node) => node.dataset.copyFilePath)).toEqual(['/Users/me/My App/a.md', '/w/b.json', 'src/c.ts'])
+    expect(root.querySelectorAll('a')).toHaveLength(0)
+  })
+
+  it('never makes an address of this page from a path without Direct mode', () => {
+    const root = dom('[a](/Users/me/a.md) [b](file:///w/b.md) [c](docs/c.md) `src/c.ts:7`', false)
+    expect(root.querySelectorAll('a, button')).toHaveLength(0)
+    expect([...root.querySelectorAll('.md-file-text')].map((node) => node.textContent)).toEqual(['a', 'b', 'c'])
+  })
+
+  it('keeps web links, also with a path as their label, and escapes a hostile path', () => {
+    const root = dom('[`src/a.ts`](https://x.dev/a) [x](/w/%22%3E%3Cimg%20src=x%20onerror=1%3E.md)', true)
+    expect(root.querySelector('a')!.getAttribute('href')).toBe('https://x.dev/a')
+    expect(opened(root)).toEqual([['/w/"><img src=x onerror=1>.md', undefined, undefined]])
+    expect(root.querySelector('img, [onerror]')).toBeNull()
+  })
+})
