@@ -146,7 +146,11 @@ coordinate clicks require the tab to already be active (`active_tab_required`).
   without a `backendNodeId` fail closed (`file_chooser_unsupported`); OS file
   pickers remain outside the contract.
 - `release`: `{close?:false}`. Detaches, revokes ownership, and preserves the tab.
-  `close:true` is accepted only for tabs this extension created for that lease.
+  `close:true` is accepted only for tabs this extension created for that lease; while
+  closing such a tab, the extension keeps the debugger attached long enough to accept
+  a `beforeunload` ("Leave site?") dialog via `Page.handleJavaScriptDialog` so closing
+  dirty pages does not hang or disconnect the paired profile. Other dialog types and
+  dialogs outside explicit close are never auto-accepted.
 
 Authenticated revocation:
 

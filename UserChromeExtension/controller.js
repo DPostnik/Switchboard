@@ -56,6 +56,7 @@ export class Controller {
     this.groups = new Map();
     this.documents = new Map();
     this.dialogs = new Map();
+    this.closingTabs = new Set();
     this.dialogWaiters = new Map();
     this.fileChooserWaiters = new Map();
     // Per tab: pixel mapping of the latest full screenshot, for input by x,y.
@@ -315,7 +316,7 @@ export class Controller {
     try { this.send({type: 'event', event: 'detached', profileId: this.profileId, tabId, leaseId}); }
     catch { /* The coordinator discards disconnected leases. */ }
   }
-  async dropLease(lease) {
+  async dropLease(lease, {keepDebugger = false} = {}) {
     const {leaseId, tabId} = lease;
     this.leases.delete(leaseId);
     this.stopped.add(leaseId);
@@ -329,6 +330,7 @@ export class Controller {
     delete lease.stagedUpload;
     const overlay = lease.overlay;
     clearInterval(overlay?.timer);
+    if (keepDebugger) return;
     const cleanup = this.attached.delete(tabId)
       ? this.removeOverlay(tabId, overlay).then(() => this.chrome.debugger.detach({tabId}))
       : this.attaching.get(tabId);
@@ -382,7 +384,12 @@ export class Controller {
       if (lease) void this.refreshOverlay(lease);
     }
     if (method === 'Page.javascriptDialogOpening') {
-      this.dialogs.set(tabId, {url: params.url, documentToken: this.documents.get(tabId)});
+      // Only auto-accept beforeunload while explicitly closing an agent-created tab.
+      if (this.closingTabs.has(tabId) && params.type === 'beforeunload') {
+        void this.chrome.debugger.sendCommand({tabId}, 'Page.handleJavaScriptDialog', {accept: true}).catch(() => {});
+        return;
+      }
+      this.dialogs.set(tabId, {url: params.url, type: params.type, documentToken: this.documents.get(tabId)});
       this.dialogWaiters.get(tabId)?.();
     }
     if (method === 'Page.javascriptDialogClosed') {
@@ -401,6 +408,10 @@ export class Controller {
   async detach(tabId, debuggerDetached = false) {
     // Ignore our own debugger detach callback. onRemoved also covers tabs that never attached.
     if (debuggerDetached && !this.attached.has(tabId)) return;
+    if (debuggerDetached && this.closingTabs.has(tabId)) {
+      this.attached.delete(tabId);
+      return;
+    }
     const lease = this.leaseForTab(tabId);
     if (!lease) return;
     if (debuggerDetached) this.attached.delete(tabId);
@@ -450,9 +461,12 @@ export class Controller {
       this.assertLive(live, lease);
       if (request.operation === 'release') {
         if (p.close === true && !lease.created) throw fail('existing_tab_preserved');
-        await this.revoke(lease.chatId, lease.tabId, false);
-        this.assertLive(live);
-        if (p.close === true) await this.chrome.tabs.remove(lease.tabId);
+        if (p.close === true) {
+          await this.closeLeasedTab(lease, live);
+        } else {
+          await this.revoke(lease.chatId, lease.tabId, false);
+          this.assertLive(live);
+        }
         result = {released: true, closed: p.close === true};
       } else {
         held = lease;
@@ -477,6 +491,36 @@ export class Controller {
     if (mutation) await this.remember(request.id, 'completed', request.operation);
     this.assertLive(live, held);
     return result;
+  }
+  // Keep the debugger attached across tabs.remove so beforeunload ("Leave site?") dialogs
+  // on agent-created tabs are accepted via CDP instead of hanging tabs.remove until timeout.
+  async closeLeasedTab(lease, live) {
+    const {tabId} = lease;
+    const existingDialog = this.dialogs.get(tabId);
+    if (!this.attached.has(tabId)) {
+      try {
+        await this.attach(lease, live);
+      } catch (error) {
+        if (error.code === 'revoked') throw error;
+        // Best effort: if the tab cannot attach (e.g. debugger conflict), still attempt to close it.
+      }
+    }
+    this.assertLive(live, lease);
+    await this.dropLease(lease, {keepDebugger: true});
+    this.assertLive(live);
+    this.closingTabs.add(tabId);
+    try {
+      if (existingDialog?.type === 'beforeunload' && this.attached.has(tabId)) {
+        try { await this.chrome.debugger.sendCommand({tabId}, 'Page.handleJavaScriptDialog', {accept: true}); }
+        catch { /* Dialog may already be closed or tab detached. */ }
+      }
+      await this.chrome.tabs.remove(tabId);
+    } finally {
+      this.closingTabs.delete(tabId);
+      if (this.attached.delete(tabId)) {
+        try { await this.chrome.debugger.detach({tabId}); } catch { /* Tab already closed or detached. */ }
+      }
+    }
   }
   async openTab(url, preferredWindowId, live) {
     const windows = await this.chrome.windows.getAll({windowTypes: ['normal']});

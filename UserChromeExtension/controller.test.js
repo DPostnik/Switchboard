@@ -1584,6 +1584,130 @@ test('worker creates the keepalive alarm and reconnects on alarms and Chrome act
   } finally { delete globalThis.chrome; }
 });
 
+test('release(close: true) accepts beforeunload dialogs on agent-created tabs without hanging or disconnecting', async () => {
+  const chrome = mockChrome();
+  const controller = await paired(chrome, {operationTimeoutMs: 50});
+  await controller.connect();
+  const opened = await controller.dispatch(request(controller, 'open', {url: 'https://example.org/sql/1'}, {leaseId: 'createdLease'}));
+  await new Promise(resolve => setImmediate(resolve));
+  const originalSend = chrome.debugger.sendCommand;
+  let resolveRemove;
+  chrome.debugger.sendCommand = async (target, method, params) => {
+    const out = await originalSend(target, method, params);
+    if (method === 'Page.handleJavaScriptDialog' && target.tabId === opened.tabId && params.accept === true) {
+      chrome.tabsById.delete(opened.tabId);
+      await controller.detach(opened.tabId, true);
+      resolveRemove?.();
+    }
+    return out;
+  };
+  chrome.tabs.remove = async id => {
+    chrome.calls.push(['remove', id]);
+    await new Promise(resolve => {
+      resolveRemove = resolve;
+      controller.onDebuggerEvent({tabId: id}, 'Page.javascriptDialogOpening', {url: 'https://example.org/sql/1', type: 'beforeunload'});
+    });
+  };
+  chrome.calls.length = 0;
+  const release = request(controller, 'release', {close: true}, {leaseId: 'createdLease'});
+  controller.receive(release);
+  const list = request(controller, 'list');
+  controller.receive(list);
+  await controller.queue;
+  const releaseReply = chrome.calls.find(x => x[0] === 'post' && x[1].id === release.id)?.[1];
+  const listReply = chrome.calls.find(x => x[0] === 'post' && x[1].id === list.id)?.[1];
+  assert.deepEqual(releaseReply.result, {released: true, closed: true});
+  assert.equal(listReply.error, undefined);
+  assert.equal(controller.status().connected, true);
+  assert.equal(controller.quarantined, false);
+  assert.equal(controller.leases.size, 0);
+  assert.equal(controller.closingTabs.size, 0);
+  assert.equal(controller.attached.size, 0);
+  assert.ok(!chrome.tabsById.has(opened.tabId));
+  assert.ok(chrome.calls.some(x => x[0] === 'cdp' && x[1] === 'Page.handleJavaScriptDialog' && x[2].accept === true));
+  assert.ok(!chrome.calls.some(x => x[0] === 'post' && x[1].event === 'detached'));
+});
+
+test('release(close: true) attaches when needed, clears an existing beforeunload dialog, and falls back on attach conflict', async () => {
+  const chrome = mockChrome();
+  const controller = await paired(chrome);
+  const first = await controller.dispatch(request(controller, 'open', {url: 'https://example.org/dirty'}, {leaseId: 'leaseA'}));
+  await new Promise(resolve => setImmediate(resolve));
+  // Simulate a tab that has not attached yet when release(close: true) runs.
+  controller.attached.delete(first.tabId);
+  chrome.calls.length = 0;
+  let resolveRemove;
+  const originalSend = chrome.debugger.sendCommand;
+  chrome.debugger.sendCommand = async (target, method, params) => {
+    const out = await originalSend(target, method, params);
+    if (method === 'Page.handleJavaScriptDialog' && target.tabId === first.tabId) {
+      chrome.tabsById.delete(first.tabId);
+      resolveRemove?.();
+    }
+    return out;
+  };
+  chrome.tabs.remove = async id => {
+    chrome.calls.push(['remove', id]);
+    if (id === first.tabId) {
+      await new Promise(resolve => {
+        resolveRemove = resolve;
+        controller.onDebuggerEvent({tabId: id}, 'Page.javascriptDialogOpening', {url: 'https://example.org/dirty', type: 'beforeunload'});
+      });
+    } else {
+      chrome.tabsById.delete(id);
+    }
+  };
+  await controller.dispatch(request(controller, 'release', {close: true}, {leaseId: 'leaseA'}));
+  assert.ok(chrome.calls.some(x => x[0] === 'attach' && x[1].tabId === first.tabId));
+  assert.ok(chrome.calls.some(x => x[0] === 'cdp' && x[1] === 'Page.handleJavaScriptDialog' && x[2].accept === true));
+  assert.ok(!chrome.tabsById.has(first.tabId));
+
+  // Already-open beforeunload dialog is accepted before tabs.remove.
+  const second = await controller.dispatch(request(controller, 'open', {url: 'https://example.org/already'}, {leaseId: 'leaseB'}));
+  await new Promise(resolve => setImmediate(resolve));
+  controller.onDebuggerEvent({tabId: second.tabId}, 'Page.javascriptDialogOpening', {url: 'https://example.org/already', type: 'beforeunload'});
+  chrome.calls.length = 0;
+  await controller.dispatch(request(controller, 'release', {close: true}, {leaseId: 'leaseB'}));
+  assert.ok(chrome.calls.some(x => x[0] === 'cdp' && x[1] === 'Page.handleJavaScriptDialog' && x[2].accept === true));
+  assert.ok(!chrome.tabsById.has(second.tabId));
+
+  // Attach conflict still closes the agent-created tab.
+  const third = await controller.dispatch(request(controller, 'open', {url: 'https://example.org/conflict'}, {leaseId: 'leaseC'}));
+  await new Promise(resolve => setImmediate(resolve));
+  controller.attached.delete(third.tabId);
+  chrome.debugger.attach = async () => { throw new Error('Another debugger is already attached'); };
+  await controller.dispatch(request(controller, 'release', {close: true}, {leaseId: 'leaseC'}));
+  assert.ok(!chrome.tabsById.has(third.tabId));
+  assert.equal(controller.closingTabs.size, 0);
+});
+
+test('non-beforeunload dialogs and beforeunload outside explicit close are never auto-accepted', async () => {
+  const chrome = mockChrome();
+  const controller = await paired(chrome);
+  const opened = await controller.dispatch(request(controller, 'open', {url: 'https://example.org/page'}, {leaseId: 'leaseOpen'}));
+  await new Promise(resolve => setImmediate(resolve));
+  chrome.calls.length = 0;
+  // Outside explicit close, beforeunload is recorded for caller handling, never auto-accepted.
+  controller.onDebuggerEvent({tabId: opened.tabId}, 'Page.javascriptDialogOpening', {url: 'https://example.org/page', type: 'beforeunload'});
+  assert.equal(controller.dialogs.get(opened.tabId)?.type, 'beforeunload');
+  assert.ok(!chrome.calls.some(x => x[0] === 'cdp' && x[1] === 'Page.handleJavaScriptDialog'));
+
+  // Even during close, confirm/alert dialogs are never auto-accepted.
+  controller.dialogs.delete(opened.tabId);
+  chrome.tabs.remove = async id => {
+    controller.onDebuggerEvent({tabId: id}, 'Page.javascriptDialogOpening', {url: 'https://example.org/page', type: 'confirm'});
+    chrome.tabsById.delete(id);
+  };
+  await controller.dispatch(request(controller, 'release', {close: true}, {leaseId: 'leaseOpen'}));
+  assert.ok(!chrome.calls.some(x => x[0] === 'cdp' && x[1] === 'Page.handleJavaScriptDialog'));
+
+  // User-owned tabs still reject release(close: true).
+  await select(controller);
+  await assert.rejects(controller.dispatch(request(controller, 'release', {close: true}, {leaseId: 'lease1'})), /existing_tab_preserved/);
+  assert.equal(controller.closingTabs.size, 0);
+  assert.ok(chrome.tabsById.has(10));
+});
+
 test('manifest, locales and native host match app-identity.json', () => {
   const load = path => JSON.parse(readFileSync(new URL(path, import.meta.url), 'utf8'));
   const {display, stableIds} = load('../app-identity.json');
