@@ -11,9 +11,11 @@ function escapeHTML(value: string): string {
 }
 
 export interface ChatLinkRender {
-  /** Button label for one linked chat. */
+  /** Button label (or tooltip for inline links) for one linked chat. */
   label(id: string): string
   disabled(id: string): boolean
+  /** True while an inline link is loading/restoring its target chat. */
+  busy?: (id: string) => boolean
   /** The linked text itself is the button; without it a labelled button follows the text. */
   inline?: boolean
 }
@@ -55,13 +57,18 @@ export function collectInlineImageIndices(html: string): Set<number> {
   return indices
 }
 
-function openChatButton(id: string, label: string): string {
-  return `<button type="button" class="chat-open" data-restore="${escapeHTML(id)}" title="${escapeHTML(s('open'))}">${label}</button>`
+function openChatButton(id: string, label: string, title = s('open'), busy = false): string {
+  const state = busy ? ' disabled aria-busy="true"' : ''
+  return `<button type="button" class="chat-open" data-restore="${escapeHTML(id)}" title="${escapeHTML(title)}"${state}>${label}</button>`
 }
 
 /** A chat link as the current render shows it; `label` is safe HTML. */
 function chatLinkHTML(id: string, label: string, links: ChatLinkRender): string {
-  if (links.inline) return links.disabled(id) ? `<span title="${escapeHTML(s('chatLinkUnavailable'))}">${label}</span>` : openChatButton(id, label)
+  if (links.inline) {
+    return links.disabled(id)
+      ? `<span title="${escapeHTML(s('chatLinkUnavailable'))}">${label}</span>`
+      : openChatButton(id, label, links.label(id), links.busy?.(id) ?? false)
+  }
   const disabled = links.disabled(id) ? ' disabled' : ''
   return `<span class="chat-link"><span class="chat-link-title">${label}</span> <button type="button" class="restore-button" data-restore="${escapeHTML(id)}"${disabled}>${escapeHTML(links.label(id))}</button></span>`
 }

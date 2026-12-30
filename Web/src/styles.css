@@ -1154,7 +1154,8 @@ button.turn-action-row:hover { color: var(--ink); }
   font: inherit; text-align: start; overflow-wrap: anywhere; cursor: pointer;
   -webkit-box-decoration-break: clone; box-decoration-break: clone;
 }
-.chat-open:hover { background: color-mix(in srgb, var(--accent-deep) 16%, var(--accent-wash)); }
+.chat-open:hover:not(:disabled) { background: color-mix(in srgb, var(--accent-deep) 16%, var(--accent-wash)); }
+.chat-open:disabled { opacity: 0.65; cursor: wait; }
 .chat-open code { padding: 0; background: none; }
 .chat-open::before {
   content: ''; display: inline-block; width: 13px; height: 13px; margin-right: 4px; vertical-align: -2px; background: currentColor;

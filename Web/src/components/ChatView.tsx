@@ -429,46 +429,80 @@ function OpenChat({ engine, state, device, chat, covered, onOpen, onNewChat, onN
   ].filter(Boolean).join(' · ')
   const { name: author, provider: authorProvider } = agentIdentity(device, chat)
 
-  // Restores that a chat link of this page started: chat ID -> command ID, empty until the command is stored.
-  const [restoring, setRestoring] = useState<Record<string, string>>({})
-  // The chat to open once its restore puts it on the list; `from` is the chat whose answer asked for it.
+  // Archive-search answers and inline chat references: restore unlisted/archived chats on demand.
+  const [restoring, setRestoring] = useState<Record<string, { commandID: string; chat: string }>>({})
+  // The chat to open once its restore puts it on the list; `from` is the chat whose link asked for it.
   const [opening, setOpening] = useState<{ id: string; from: string } | null>(null)
   // Links may spell a chat ID in another letter case; everything else uses the listed ID.
   const listedID = (id: string) => device.snapshot.chats.find((value) => value.id.toLowerCase() === id.toLowerCase())?.id
   useEffect(() => {
     if (!opening) return
-    const status = state.commands.find((command) => command.id === restoring[opening.id])?.status
+    const entry = restoring[opening.id.toLowerCase()]
+    const status = entry ? state.commands.find((command) => command.id === entry.commandID)?.status : undefined
     const left = opening.from !== chat.id
     const listed = listedID(opening.id)
-    if (!left && !listed && status !== 'rejected' && status !== 'uncertain') return
+    const failed = status === 'rejected' || status === 'uncertain'
+    if (!left && !listed && !failed) return
     setOpening(null)
     if (!left && listed) onOpen(listed)
   }, [chat.id, device.snapshot.chats, onOpen, opening, restoring, state.commands])
-  const restoreStatus = (id: string) => state.commands.find((command) => command.id === restoring[id])?.status
-  const unlisted = Object.keys(restoring).filter((id) => listedID(id) === undefined)
-  // Other chats: a chat reference opens its chat. Keyed by the refused IDs, so a snapshot update does not re-render messages.
-  const refusedIDs = unlisted.filter((id) => restoreStatus(id) === 'rejected').join('\n')
+  const restoreStatus = (lower: string) => {
+    const entry = restoring[lower]
+    return entry ? state.commands.find((command) => command.id === entry.commandID)?.status : undefined
+  }
+  const unlisted = Object.entries(restoring).filter(([, entry]) => listedID(entry.chat) === undefined)
+  // Other chats: a chat reference opens its chat or restores an archived one on demand.
+  // Keyed by the ID list and active restore statuses, so unrelated snapshot or streaming updates do not re-render messages.
+  const listedIDs = device.snapshot.chats.map((value) => value.id).join('\n')
+  const restoreStatusKey = Object.entries(restoring)
+    .map(([lower, entry]) => {
+      const status = state.commands.find((command) => command.id === entry.commandID)?.status ?? 'pending'
+      if (status === 'rejected') return `${lower}:rejected`
+      if (status === 'uncertain') return `${lower}:uncertain`
+      const busy = state.inFlight.has(chatKey(device.id, entry.chat)) || !['rejected', 'uncertain'].includes(status)
+      return `${lower}:${busy ? 'busy' : 'idle'}`
+    })
+    .join('\n')
   const openLinks = useMemo<ChatLinkRender>(() => {
-    const refused = new Set(refusedIDs.split('\n'))
-    return { inline: true, label: () => s('open'), disabled: (id) => refused.has(id) }
-  }, [refusedIDs])
+    const listed = new Set(listedIDs.toLowerCase().split('\n'))
+    const statuses = new Map(
+      restoreStatusKey ? restoreStatusKey.split('\n').map((row) => {
+        const split = row.lastIndexOf(':')
+        return [row.slice(0, split), row.slice(split + 1)] as const
+      }) : [],
+    )
+    return {
+      inline: true,
+      label: (id) => {
+        const lower = id.toLowerCase()
+        if (listed.has(lower)) return s('open')
+        const status = statuses.get(lower)
+        if (status === 'busy') return s('opening')
+        if (status === 'uncertain') return s('restoreFailed')
+        return s('open')
+      },
+      disabled: (id) => !listed.has(id.toLowerCase()) && statuses.get(id.toLowerCase()) === 'rejected',
+      busy: (id) => !listed.has(id.toLowerCase()) && statuses.get(id.toLowerCase()) === 'busy',
+    }
+  }, [listedIDs, restoreStatusKey])
   const searchLinks = useMemo<ChatLinkRender | null>(() => {
     if (chat.chatSearch !== true) return null
     const restoreCommand = (id: string): RemoteCommand | undefined => {
-      const commandID = restoring[id]
-      return commandID ? state.commands.find((command) => command.id === commandID) : undefined
+      const entry = restoring[id.toLowerCase()]
+      return entry ? state.commands.find((command) => command.id === entry.commandID) : undefined
     }
     const isListedChat = (id: string) => listedID(id) !== undefined
+    const isInFlight = (id: string) => state.inFlight.has(chatKey(device.id, restoring[id.toLowerCase()]?.chat ?? id))
     return {
       label: (id) => {
         if (isListedChat(id)) return s('open')
-        if (state.inFlight.has(chatKey(device.id, id))) return s('opening')
+        if (isInFlight(id)) return s('opening')
         const command = restoreCommand(id)
         if (command?.status === 'rejected' || command?.status === 'uncertain') return s('restoreFailed')
         if (command) return s('opening')
         return s('openInBrowser')
       },
-      disabled: (id) => !isListedChat(id) && (state.inFlight.has(chatKey(device.id, id)) || (restoreCommand(id) !== undefined && !['rejected', 'uncertain'].includes(restoreCommand(id)!.status))),
+      disabled: (id) => !isListedChat(id) && (isInFlight(id) || (restoreCommand(id) !== undefined && !['rejected', 'uncertain'].includes(restoreCommand(id)!.status))),
     }
   }, [chat.chatSearch, device.id, device.snapshot.chats, restoring, state.commands, state.inFlight])
   const linkRender = searchLinks ?? openLinks
@@ -479,11 +513,17 @@ function OpenChat({ engine, state, device, chat, covered, onOpen, onNewChat, onN
       onOpen(listed)
       return
     }
-    if (['pending', 'claimed'].includes(restoreStatus(id) ?? '')) return
-    setRestoring((value) => ({ ...value, [id]: value[id] ?? '' }))
+    const lower = id.toLowerCase()
+    const existing = restoring[lower]
+    const existingCommand = existing ? state.commands.find((command) => command.id === existing.commandID) : undefined
+    if (state.inFlight.has(chatKey(device.id, existing?.chat ?? id))
+        || (existingCommand !== undefined && !['rejected', 'uncertain'].includes(existingCommand.status))) {
+      return
+    }
+    setRestoring((value) => ({ ...value, [lower]: value[lower] ?? { commandID: '', chat: id } }))
     const command = await engine.perform((owner) => commands.restore({ owner, device: device.id, project: chat.project }, id))
     if (!command) return
-    setRestoring((value) => ({ ...value, [id]: command.id }))
+    setRestoring((value) => ({ ...value, [lower]: { commandID: command.id, chat: id } }))
     setOpening({ id, from: chat.id })
   }
   // Chat-level image gallery lightbox: messages with >1 image step through their own images;
@@ -551,8 +591,8 @@ function OpenChat({ engine, state, device, chat, covered, onOpen, onNewChat, onN
     if (id) void restore(id)
   }
 
-  const restoreErrors = Object.keys(restoring).flatMap((id) => {
-    const error = state.chatErrors[chatKey(device.id, id)]
+  const restoreErrors = Object.values(restoring).flatMap((entry) => {
+    const error = state.chatErrors[chatKey(device.id, entry.chat)]
     return error ? [tx(error)] : []
   })
   const loading = web?.loading && !web.messages && (chat.webMessages ?? 0) > chat.messages.length
@@ -998,13 +1038,13 @@ function OpenChat({ engine, state, device, chat, covered, onOpen, onNewChat, onN
                 ))}
               </div>
             )}
-            {chat.chatSearch !== true && unlisted.map((id) => {
-              const status = restoreStatus(id)
+            {chat.chatSearch !== true && unlisted.map(([lower, entry]) => {
+              const status = restoreStatus(lower)
               if (status === 'rejected' || status === 'uncertain') {
-                return <p key={id} className="transcript-note error" role="alert">{s(status === 'rejected' ? 'chatLinkUnavailable' : 'restoreFailed')}</p>
+                return <p key={lower} className="transcript-note error" role="alert">{s(status === 'rejected' ? 'chatLinkUnavailable' : 'restoreFailed')}</p>
               }
-              return (opening?.id === id || state.inFlight.has(chatKey(device.id, id)))
-                && <p key={id} className="transcript-note" role="status"><span className="pulse-dot" aria-hidden="true" /> {s('openingChat')}</p>
+              return (opening?.id.toLowerCase() === lower || state.inFlight.has(chatKey(device.id, entry.chat)))
+                && <p key={lower} className="transcript-note" role="status"><span className="pulse-dot" aria-hidden="true" /> {s('openingChat')}</p>
             })}
             {restoreErrors.map((error, index) => <p key={index} className="transcript-note error">{error}</p>)}
             {chat.crossReview && (
@@ -1605,15 +1645,15 @@ function areMessagePropsEqual(prev: MessageProps, next: MessageProps): boolean {
   )
 }
 
-/** A user message is literal text; only its chat references are clickable. */
+/** A user message is literal text; valid chat references are clickable. */
 function userText(text: string, links: ChatLinkRender | null): ReactNode {
   if (!links?.inline) return text
   return text.split(new RegExp(`(${chatReferencePattern.source})`, 'gi')).map((part, index) => {
     const id = index % 2 === 1 ? chatLinkID(part) : null
     if (!id) return part
-    return links.disabled(id)
-      ? <span key={index} title={s('chatLinkUnavailable')}>{part}</span>
-      : <button key={index} type="button" className="chat-open" data-restore={id} title={s('open')}>{part}</button>
+    if (links.disabled(id)) return <span key={index} title={s('chatLinkUnavailable')}>{part}</span>
+    const busy = links.busy?.(id) ?? false
+    return <button key={index} type="button" className="chat-open" data-restore={id} title={links.label(id)} disabled={busy} aria-busy={busy || undefined}>{part}</button>
   })
 }
 
@@ -1789,5 +1829,5 @@ function MessageSources({ text }: { text: string }) {
 
 /** Labels of the chat links of one message, so its rendering updates when a restore progresses. */
 function collectLabels(text: string, links: ChatLinkRender): string[] {
-  return extractChatLinkIDs(text).map((id) => links.label(id) + (links.disabled(id) ? '1' : '0'))
+  return extractChatLinkIDs(text).map((id) => links.label(id) + (links.disabled(id) ? '1' : '0') + (links.busy?.(id) ? '1' : '0'))
 }

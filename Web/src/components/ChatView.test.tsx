@@ -103,10 +103,11 @@ describe('restoring a chat from an archive-search answer', () => {
     expect(onOpen).not.toHaveBeenCalled()
   })
 
-  it.each(['', 'mobile:', 'web:'])('opens a listed %s chat from a normal chat and restores any other', async (prefix) => {
+  it.each(['', 'mobile:', 'web:'])('opens listed and restores archived %s chats from a normal chat', async (prefix) => {
     const listed = prefix + 'AAAAAAAA-4444-4444-8444-444444444444'
+    const target = prefix + archived
     const text = (id: string) => `[Link](switchboard-chat:${encodeURIComponent(id)}) switchboard-chat:${id}. \`switchboard-chat:${id}\``
-    chats = [chat('search', found, true), chat('other', text(listed.toLowerCase())), chat('missing', text(prefix + archived)), chat(listed, 'Listed')]
+    chats = [chat('search', found, true), chat('other', text(listed.toLowerCase())), chat('missing', text(target)), chat(listed, 'Listed')]
     await refresh('other')
     const buttons = [...container.querySelectorAll<HTMLButtonElement>('button[data-restore]')]
     expect(buttons).toHaveLength(3)
@@ -116,15 +117,26 @@ describe('restoring a chat from an archive-search answer', () => {
     onOpen.mockReset()
 
     await render('missing')
-    await press()
+    const archivedButtons = [...container.querySelectorAll<HTMLButtonElement>('button[data-restore]')]
+    expect(archivedButtons).toHaveLength(3)
+    await act(async () => archivedButtons[0]!.click())
     // A second click does not repeat the command.
-    await press()
-    expect([...stored.values()].map((command) => [command.kind, command.chat])).toEqual([['restore', prefix + archived]])
+    await act(async () => archivedButtons[0]!.click())
+    expect([...stored.values()].map((command) => [command.kind, command.chat])).toEqual([['restore', target]])
     expect(container.querySelector('.transcript-note[role="status"]')?.textContent).toContain(s('openingChat'))
+    for (const link of container.querySelectorAll<HTMLButtonElement>('button[data-restore]')) {
+      expect(link.disabled).toBe(true)
+      expect(link.getAttribute('aria-busy')).toBe('true')
+      expect(link.title).toBe(s('opening'))
+    }
     settle('submitted')
-    chats = [...chats, chat(prefix + archived, 'Old answer')]
     await refresh('missing')
-    expect(onOpen.mock.calls).toEqual([[prefix + archived]])
+    expect(onOpen).not.toHaveBeenCalled()
+    chats = [...chats, chat(target, 'Old answer')]
+    await refresh('missing')
+    expect(onOpen.mock.calls).toEqual([[target]])
+    await refresh('missing')
+    expect(onOpen).toHaveBeenCalledTimes(1)
   })
 
   it('says so when the Mac refuses a link of a normal chat', async () => {
@@ -136,6 +148,32 @@ describe('restoring a chat from an archive-search answer', () => {
     expect(container.querySelector('[role="alert"]')?.textContent).toBe(s('chatLinkUnavailable'))
     expect(button()).toBeNull()
     expect(container.querySelector(`[title="${s('chatLinkUnavailable')}"]`)).not.toBeNull()
+  })
+
+  it('shows a clear status when restoring an unavailable link in a normal chat is uncertain', async () => {
+    const target = 'web:' + archived
+    chats = [chat('other', `See [Old chat](switchboard-chat:${target})`)]
+    await refresh('other')
+    await press()
+    expect([...stored.values()].map((command) => [command.kind, command.chat])).toEqual([['restore', target]])
+    settle('uncertain')
+    await refresh('other')
+    expect(container.querySelector('[role="alert"]')?.textContent).toBe(s('restoreFailed'))
+    expect(button().disabled).toBe(false)
+    expect(button().title).toBe(s('restoreFailed'))
+    chats = [...chats, chat(target, 'Later')]
+    await refresh('other')
+    expect(onOpen).not.toHaveBeenCalled()
+  })
+
+  it('restores an archived chat reference from a user message', async () => {
+    const target = 'web:' + archived
+    chats = [{ id: 'other', project, title: 'other', running: false, messages: [{ id: 'u1', role: 'user', text: `Open switchboard-chat:${target}` }], approvals: [] }]
+    await refresh('other')
+    await press()
+    expect([...stored.values()].map((command) => [command.kind, command.chat])).toEqual([['restore', target]])
+    expect(button().disabled).toBe(true)
+    expect(button().getAttribute('aria-busy')).toBe('true')
   })
 
   it('shows a chat that is still being restored as opening, not as missing', async () => {

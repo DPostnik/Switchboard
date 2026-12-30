@@ -56,6 +56,16 @@ describe('chat references in messages', () => {
     }
   })
 
+  it('marks busy inline references as disabled with aria-busy', () => {
+    const busyLinks: ChatLinkRender = { inline: true, label: () => s('opening'), disabled: () => false, busy: () => true }
+    const root = document.createElement('div')
+    root.innerHTML = renderMarkdown(`[Old](${web})`, busyLinks)
+    const button = root.querySelector<HTMLButtonElement>('button[data-restore]')!
+    expect(button.disabled).toBe(true)
+    expect(button.getAttribute('aria-busy')).toBe('true')
+    expect(button.title).toBe(s('opening'))
+  })
+
   it('reserves ordered list indent for the widest number', () => {
     // happy-dom makes DOMPurify drop the outermost tag, so a blockquote keeps the sanitized list intact.
     const digits = (text: string, links: ChatLinkRender | null = null) => {
