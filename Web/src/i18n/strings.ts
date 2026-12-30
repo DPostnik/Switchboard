@@ -129,6 +129,14 @@ export const strings = {
   newChatHeadline: ['Чем помочь с проектом?', 'How can I help with your project?'],
   copy: ['Копировать', 'Copy'],
   copied: ['Скопировано', 'Copied'],
+  copyCommands: ['Копировать команды', 'Copy commands'],
+  copySection: ['Копировать раздел', 'Copy section'],
+  copyTableMarkdown: ['Копировать таблицу как Markdown', 'Copy the table as Markdown'],
+  copyTableTSV: ['Копировать таблицу как TSV', 'Copy the table as TSV'],
+  showAsText: ['Как текст', 'As text'],
+  showAsTable: ['Показать таблицей', 'Show as table'],
+  openUnwrapped: ['Открыть без переноса', 'Open unwrapped'],
+  textDiagram: ['Текстовая схема', 'Text diagram'],
   copyMessage: ['Копировать сообщение', 'Copy message'],
   jumpToLatest: ['К последнему сообщению', 'Jump to the latest message'],
   messageNavigation: ['Навигация по сообщениям чата', 'Chat message navigation'],
@@ -859,6 +867,11 @@ export function s(key: StringKey): string {
 /** The header of a plan checklist, worded as on the Mac. */
 export function agentPlanProgress(done: number, total: number): string {
   return t(`План · ${done} из ${total}`, `Plan · ${done} of ${total}`)
+}
+
+/** The title of the list of web pages an answer links to, worded as on the Mac. */
+export function sourcesTitle(count: number): string {
+  return t(`Источники · ${count}`, `Sources · ${count}`)
 }
 
 /** The size of a verification train, worded as on the Mac. */

@@ -605,6 +605,12 @@ button:disabled { cursor: default; }
   white-space: pre-wrap; overflow-wrap: anywhere;
 }
 .message-note { font-size: var(--fs-caption); color: var(--muted); margin-top: 6px; }
+.message-sources { margin-top: 6px; font-size: 12px; color: var(--muted); }
+.message-sources-toggle { border: none; background: none; padding: 4px 0; color: inherit; font-size: inherit; font-weight: 500; }
+.message-sources-toggle:hover { color: var(--ink); }
+.message-sources ol { margin: 2px 0 6px; padding-left: 28px; font-variant-numeric: tabular-nums; }
+.message-sources li { margin: 2px 0; overflow-wrap: anywhere; }
+.message-sources a { font-weight: 500; }
 .message-note.error { color: var(--problem); }
 .delivery { display: flex; flex-direction: column; align-items: flex-end; gap: 6px; max-width: min(100%, 620px); margin-top: 4px; text-align: right; }
 .delivery-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
@@ -1001,13 +1007,20 @@ button:disabled { cursor: default; }
 .markdown li:has(> input[type='checkbox']:checked) { color: var(--muted); }
 .markdown code { font-family: var(--mono); font-size: 0.86em; background: var(--code); border-radius: 5px; padding: 1.5px 5px; }
 .markdown blockquote { margin: 0 0 14px; padding: 0 0 0 14px; border-left: 3px solid var(--quote-bar); color: var(--ink-soft); }
+.quote-block { margin: 0 0 14px; padding: 8px 12px 8px 14px; background: var(--subtle); border-left: 3px solid var(--quote-bar); border-radius: 4px 10px 10px 4px; }
+.quote-block > .code-copy { float: right; margin: -2px -6px 2px 8px; }
+.quote-block > blockquote { margin: 0; padding: 0; border: none; }
+.quote-block blockquote > :last-child { margin-bottom: 0; }
+.md-heading > .code-copy { margin: 0; padding: 4px; vertical-align: middle; opacity: 0; transition: opacity 0.12s; }
+.md-heading:hover > .code-copy, .md-heading > .code-copy:is(:focus-visible, [data-copied]) { opacity: 1; }
+@media (hover: none) { .md-heading > .code-copy { opacity: 0.6; } }
 .markdown hr { border: none; border-top: 1px solid var(--border); margin: 16px 0; }
 .markdown strong { font-weight: 600; }
 .markdown a { overflow-wrap: anywhere; }
 
 .code-block { margin: 0 0 16px; background: var(--code); border: 1px solid var(--border); border-radius: 12px; padding: 10px 14px 13px; max-width: 100%; }
 .code-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 22px; margin-bottom: 6px; }
-.code-lang { font-size: 11.5px; font-weight: 500; color: var(--muted); }
+.code-lang { flex: none; max-width: 40%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11.5px; font-weight: 500; color: var(--muted); }
 .code-copy {
   display: inline-flex; align-items: center; gap: 5px; border: none; background: transparent; padding: 2px 6px; margin-right: -6px;
   border-radius: 6px; color: var(--accent-deep); font-size: 12px; font-weight: 500;
@@ -1025,12 +1038,17 @@ button:disabled { cursor: default; }
 .code-block pre { margin: 0; overflow-x: auto; scrollbar-width: thin; }
 .code-block pre code { display: block; background: none; padding: 0; border-radius: 0; font-size: 13px; line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere; tab-size: 4; }
 
-.mermaid-actions { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
-.mermaid-action {
+.code-block.is-drawing pre code { white-space: pre; overflow-wrap: normal; line-height: 1.3; }
+.drawn-table-block[data-view='table'] > .drawn-code-view, .drawn-table-block[data-view='code'] > .drawn-table-view { display: none; }
+.diagram-lightbox-body { flex: 1; min-height: 0; overflow: auto; display: flex; padding: 14px; overscroll-behavior: contain; }
+.diagram-lightbox-body pre { flex: none; margin: auto; font-family: var(--mono); font-size: 13px; line-height: 1.3; white-space: pre; tab-size: 4; outline: none; }
+
+.mermaid-actions, .code-actions, .table-head { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.mermaid-action, .code-action {
   display: inline-flex; align-items: center; border: none; background: transparent; padding: 2px 6px;
   border-radius: 6px; color: var(--accent-deep); font-size: 12px; font-weight: 500; cursor: pointer;
 }
-.mermaid-action:hover { background: color-mix(in srgb, var(--accent-deep) 12%, transparent); }
+.mermaid-action:hover, .code-action:hover { background: color-mix(in srgb, var(--accent-deep) 12%, transparent); }
 .mermaid-diagram {
   overflow-x: auto; padding: 8px 4px 4px; cursor: zoom-in; scrollbar-width: thin;
   display: flex; justify-content: center;
@@ -1052,7 +1070,10 @@ button:disabled { cursor: default; }
 }
 .mermaid-zoom-controls { display: inline-flex; align-items: center; gap: 4px; }
 
-.table-wrap { margin: 0 0 16px; overflow-x: auto; border: 1px solid var(--border); border-radius: 10px; scrollbar-width: thin; max-width: 100%; }
+.code-actions { justify-content: flex-end; }
+.table-block { margin: 0 0 16px; max-width: 100%; }
+.table-head { display: flex; justify-content: flex-end; gap: 2px; margin-bottom: 3px; }
+.table-wrap { overflow-x: auto; border: 1px solid var(--border); border-radius: 10px; scrollbar-width: thin; max-width: 100%; }
 .markdown table { border-collapse: collapse; width: 100%; font-size: 14px; line-height: 1.45; }
 .markdown th, .markdown td { padding: 7px 10px; text-align: left; vertical-align: top; border-top: 1px solid var(--border); }
 .markdown thead th { background: var(--subtle); font-weight: 600; font-size: 13px; border-top: none; }

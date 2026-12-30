@@ -4,6 +4,7 @@ import { Marked, Renderer, type Token, type Tokens } from 'marked'
 import { language } from '../i18n'
 import { s } from '../i18n/strings'
 import { chatLinkID, chatLinkScheme, chatReferencePattern } from '../protocol/links'
+import { codeLanguage, extractShellCommands, isClosedCode, isDrawingCode, parseDrawnTable, type DrawnTable } from './markdownHelpers'
 
 function escapeHTML(value: string): string {
   return value.replace(/[&<>"']/g, (char) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]!)
@@ -68,6 +69,35 @@ function chatLinkHTML(id: string, label: string, links: ChatLinkRender): string 
 /** Per-render options; parsing is synchronous, so a module slot is safe. */
 let chatLinks: ChatLinkRender | null = null
 let inlineImages: InlineImageLookup | null = null
+/** Blocks around the current one: only top-level headings and outer quotes get a copy button. */
+let nesting = { block: false, quote: false }
+
+function renderNested(quote: boolean, render: () => string): string {
+  const before = nesting
+  nesting = { block: true, quote: quote || before.quote }
+  try {
+    return render()
+  } finally {
+    nesting = before
+  }
+}
+
+function headButton(attributes: string, label: string, title = label): string {
+  return `<button type="button" class="code-action" ${attributes} title="${escapeHTML(title)}">${escapeHTML(label)}</button>`
+}
+
+function tableBlock(table: string, actions = ''): string {
+  return `<div class="table-block"><div class="table-head">${actions}`
+    + headButton('data-copy-table="md"', 'Markdown', s('copyTableMarkdown'))
+    + headButton('data-copy-table="tsv"', 'TSV', s('copyTableTSV'))
+    + `</div><div class="table-wrap">${table}</div></div>\n`
+}
+
+function drawnTableHTML({ rows, numeric }: DrawnTable): string {
+  const row = (tag: 'th' | 'td', cells: string[]) => '<tr>'
+    + cells.map((cell, column) => `<${tag}${numeric[column] ? ' align="right"' : ''}>${escapeHTML(cell)}</${tag}>`).join('') + '</tr>'
+  return `<table><thead>${row('th', rows[0])}</thead><tbody>${rows.slice(1).map((cells) => row('td', cells)).join('')}</tbody></table>`
+}
 
 const marked = new Marked({ gfm: true, breaks: false, async: false })
 marked.use({
@@ -92,7 +122,7 @@ marked.use({
     },
     // The message clips its paint, so the indent must fit the widest number (see `--marker-digits` in styles.css).
     list(token: Tokens.List) {
-      const html = Renderer.prototype.list.call(this, token)
+      const html = renderNested(false, () => Renderer.prototype.list.call(this, token))
       const digits = String(Number(token.start) + token.items.length - 1).length
       return token.ordered && digits > 1 ? html.replace('<ol', `<ol style="--marker-digits:${digits}"`) : html
     },
@@ -126,13 +156,36 @@ marked.use({
       if (!id || !chatLinks) return false
       return chatLinkHTML(id, `<code>${escapeHTML(token.text)}</code>`, chatLinks)
     },
+    heading(token: Tokens.Heading) {
+      if (nesting.block) return false
+      const label = escapeHTML(s('copySection'))
+      return `<h${token.depth} class="md-heading">${this.parser.parseInline(token.tokens)}`
+        + ` <button type="button" class="code-copy" data-copy-section="1" data-copy-icon-only="1" aria-label="${label}" title="${label}"></button></h${token.depth}>\n`
+    },
+    blockquote(token: Tokens.Blockquote) {
+      const quote = renderNested(true, () => Renderer.prototype.blockquote.call(this, token))
+      if (nesting.quote) return quote
+      return `<div class="quote-block"><button type="button" class="code-copy" data-copy-quote="1">${escapeHTML(s('copy'))}</button>${quote}</div>\n`
+    },
+    // Wide tables scroll inside their rounded frame.
+    table(token: Tokens.Table) {
+      return tableBlock(Renderer.prototype.table.call(this, token))
+    },
     // A code card as in the Mac transcript: language on the left, Copy on the right.
     code(token: Tokens.Code) {
-      const language = (token.lang ?? '').trim().split(/\s+/)[0] ?? ''
+      const language = codeLanguage(token.lang)
       const text = token.text.replace(/\n$/, '')
-      return `<div class="code-block"><div class="code-head"><span class="code-lang">${escapeHTML(language || 'code')}</span>`
-        + `<button type="button" class="code-copy" data-copy="1">${escapeHTML(s('copy'))}</button></div>`
+      const table = isClosedCode(token.raw) ? parseDrawnTable(language, text) : null
+      const drawing = isDrawingCode(language, text)
+      const commands = extractShellCommands(language, text) !== null
+      const card = `<div class="code-block${drawing ? ' is-drawing' : ''}"><div class="code-head"><span class="code-lang">${escapeHTML(language || 'code')}</span><div class="code-actions">`
+        + (table ? headButton('data-toggle-drawn="1"', s('showAsTable')) : '')
+        + (drawing ? headButton('data-open-unwrapped="1"', s('openUnwrapped')) : '')
+        + `<button type="button" class="code-copy" data-copy="${commands ? 'commands' : '1'}">${escapeHTML(s(commands ? 'copyCommands' : 'copy'))}</button></div></div>`
         + `<pre><code>${escapeHTML(text)}</code></pre></div>\n`
+      if (!table) return card
+      return `<div class="drawn-table-block" data-view="table"><div class="drawn-table-view">${tableBlock(drawnTableHTML(table), headButton('data-toggle-drawn="1"', s('showAsText')))}</div>`
+        + `<div class="drawn-code-view">${card}</div></div>\n`
     },
     // Host-delivered local images render inline via safe placeholder slots; remote images stay links.
     image(token: Tokens.Image) {
@@ -198,12 +251,8 @@ export function clearMarkdownCache(): void {
   blockCache.clear()
 }
 
-function wrapTablesAndSanitize(html: string): string {
-  // Wide tables scroll inside their rounded frame. Raw HTML in agent text is escaped, so only rendered tables match.
-  const wrapped = html
-    .replace(/<table>/g, '<div class="table-wrap"><table>')
-    .replace(/<\/table>/g, '</table></div>')
-  return purifier().sanitize(wrapped, SANITIZE_OPTIONS)
+function sanitize(html: string): string {
+  return purifier().sanitize(html, SANITIZE_OPTIONS)
 }
 
 /** Uncached full-document Markdown render; used as fallback for def/html/footnotes/chatLinks/inlineImages and for differential tests. */
@@ -211,7 +260,7 @@ export function renderMarkdownFull(text: string, links: ChatLinkRender | null = 
   chatLinks = links
   inlineImages = images
   try {
-    return wrapTablesAndSanitize(marked.parse(text) as string)
+    return sanitize(marked.parse(text) as string)
   } finally {
     chatLinks = null
     inlineImages = null
@@ -221,16 +270,13 @@ export function renderMarkdownFull(text: string, links: ChatLinkRender | null = 
 /** Pre-sanitization HTML from block-wise lexer/parser vs full parse (exported for differential tests). */
 export function renderMarkdownRaw(text: string, blockWise: boolean): string {
   if (!text) return ''
-  const wrap = (html: string) => html
-    .replace(/<table>/g, '<div class="table-wrap"><table>')
-    .replace(/<\/table>/g, '</table></div>')
-  if (!blockWise) return wrap(marked.parse(text) as string)
+  if (!blockWise) return marked.parse(text) as string
   const tokens = marked.lexer(text)
-  if (needsFullRender(text, tokens)) return wrap(marked.parse(text) as string)
+  if (needsFullRender(text, tokens)) return marked.parse(text) as string
   let out = ''
   for (const token of tokens) {
     if (token.type === 'space') continue
-    out += wrap(marked.parser([token as Token]))
+    out += marked.parser([token as Token])
   }
   return out
 }
@@ -261,7 +307,7 @@ export function renderMarkdown(text: string, links: ChatLinkRender | null = null
     const key = `${lang}\0${token.type}\0${token.raw}`
     let rendered = getCachedBlock(key)
     if (rendered === undefined) {
-      rendered = wrapTablesAndSanitize(marked.parser([token as Token]))
+      rendered = sanitize(marked.parser([token as Token]))
       setCachedBlock(key, rendered)
     }
     out += rendered
@@ -269,17 +315,34 @@ export function renderMarkdown(text: string, links: ChatLinkRender | null = null
   return out
 }
 
-/** Copies text and shows "Copied" on the button for a moment. */
+/** The label to put back for each button that shows "Copied" now. */
+const copiedButtons = new WeakMap<HTMLButtonElement, { label: string; timer: ReturnType<typeof setTimeout> }>()
+
+/** Copies text and shows "Copied" on the button for a moment; an icon-only button says it in its name and tooltip. */
 export async function copyText(text: string, button: HTMLButtonElement): Promise<void> {
   try {
     await navigator.clipboard.writeText(text)
   } catch {
     return
   }
-  button.textContent = s('copied')
+  const iconOnly = button.dataset.copyIconOnly === '1'
+  const show = (label: string) => {
+    if (!iconOnly) {
+      button.textContent = label
+      return
+    }
+    button.setAttribute('aria-label', label)
+    button.title = label
+  }
+  const active = copiedButtons.get(button)
+  clearTimeout(active?.timer)
+  const label = active?.label ?? (iconOnly ? button.title : button.textContent ?? '')
+  show(s('copied'))
   button.dataset.copied = '1'
-  setTimeout(() => {
-    button.textContent = s('copy')
+  const timer = setTimeout(() => {
+    copiedButtons.delete(button)
+    show(label)
     delete button.dataset.copied
   }, 1500)
+  copiedButtons.set(button, { label, timer })
 }

@@ -1,7 +1,7 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { language, t, tx } from '../i18n'
-import { s } from '../i18n/strings'
+import { s, sourcesTitle } from '../i18n/strings'
 import { commands } from '../protocol/commands'
 import { chatLinkID, chatReferenceLink, chatReferencePattern, extractChatLinkIDs } from '../protocol/links'
 import { mergeLive, withLiveActivity, withLiveWork } from '../protocol/live'
@@ -41,6 +41,7 @@ import { MermaidBlock } from './MermaidBlock'
 import { hasMermaidFence, splitMarkdownMermaid } from './mermaid'
 import { ProviderIcon, providerOf, type ProviderKind } from './ProviderIcon'
 import { collectInlineImageIndices, copyText, imageRefHash, renderMarkdown, type ChatLinkRender, type InlineImageLookup } from './markdown'
+import { extractMarkdownSection, extractShellCommands, extractWebSources, quoteText, sourcesThreshold, tableMarkdown, tableTSV } from './markdownHelpers'
 import { chatOutgoing, deliveryText, pendingCreations } from './selectors'
 import { ChatContextMenu } from './Sidebar'
 import { SheetModal } from './SheetModal'
@@ -245,7 +246,8 @@ function OpenChat({ engine, state, device, chat, covered, onOpen, onNewCoordinat
   // Chat-level image gallery lightbox: messages with >1 image step through their own images;
   // messages with 1 image step through all images in the chat (matching macOS NativeTranscript.gallery).
   const [lightbox, setLightbox] = useState<{ scope: 'message' | 'chat'; messageId: string; index: number } | null>(null)
-  useEffect(() => { setLightbox(null) }, [chat.id])
+  const [diagram, setDiagram] = useState<string | null>(null)
+  useEffect(() => { setLightbox(null); setDiagram(null) }, [chat.id])
   const messagesRef = useRef(messages)
   messagesRef.current = messages
   const openImage = useCallback((messageId: string, index: number) => {
@@ -288,12 +290,42 @@ function OpenChat({ engine, state, device, chat, covered, onOpen, onNewCoordinat
     return all.length > 0 ? all : null
   }, [lightbox, messages])
 
+  /** Buttons inside rendered Markdown. */
+  const onBlockAction = (button: HTMLButtonElement) => {
+    const block = button.closest('.code-block')
+    const code = block?.querySelector('pre code')?.textContent ?? ''
+    if (button.dataset.copy) {
+      const commands = button.dataset.copy === 'commands' ? extractShellCommands(block?.querySelector('.code-lang')?.textContent ?? '', code) : null
+      void copyText(commands ?? code, button)
+    } else if (button.dataset.copySection) {
+      const article = button.closest<HTMLElement>('[data-message-id]')
+      const message = messagesRef.current.find((item) => item.id === article?.dataset.messageId)
+      const index = [...article?.querySelectorAll('.markdown .md-heading') ?? []].indexOf(button.closest('.md-heading')!)
+      if (message && index >= 0) void copyText(extractMarkdownSection(message.text, index), button)
+    } else if (button.dataset.copyTable) {
+      const table = button.closest('.table-block')?.querySelector('table')
+      if (table) void copyText(button.dataset.copyTable === 'md' ? tableMarkdown(table) : tableTSV(table), button)
+    } else if (button.dataset.copyQuote) {
+      const quote = button.closest('.quote-block')?.querySelector('blockquote')
+      if (quote) void copyText(quoteText(quote), button)
+    } else if (button.dataset.toggleDrawn) {
+      const drawn = button.closest<HTMLElement>('.drawn-table-block')
+      if (!drawn) return
+      const view = drawn.dataset.view === 'code' ? 'table' : 'code'
+      drawn.dataset.view = view
+      // The pressed button is hidden now; the focus goes to the one that switches back.
+      drawn.querySelector<HTMLElement>(`.drawn-${view}-view [data-toggle-drawn]`)?.focus({ preventScroll: true })
+    } else {
+      setDiagram(code)
+    }
+  }
+
   const onTranscriptClick = (event: MouseEvent<HTMLDivElement>) => {
     const target = event.target as HTMLElement
-    const copy = target.closest('button[data-copy]') as HTMLButtonElement | null
-    if (copy) {
+    const action = target.closest<HTMLButtonElement>('button:is([data-copy], [data-copy-section], [data-copy-table], [data-copy-quote], [data-toggle-drawn], [data-open-unwrapped])')
+    if (action) {
       event.preventDefault()
-      void copyText(copy.closest('.code-block')?.querySelector('pre code')?.textContent ?? '', copy)
+      onBlockAction(action)
       return
     }
     const inlineImage = target.closest('button[data-inline-image]') as HTMLButtonElement | null
@@ -740,7 +772,61 @@ function OpenChat({ engine, state, device, chat, covered, onOpen, onNewCoordinat
           original={downloadOriginal}
         />
       )}
+      {diagram !== null && <DiagramLightbox text={diagram} onClose={() => setDiagram(null)} />}
     </section>
+  )
+}
+
+/** A text diagram in its own view, where long lines scroll and do not wrap. */
+function DiagramLightbox({ text, onClose }: { text: string; onClose: () => void }) {
+  const dialog = useRef<HTMLDivElement>(null)
+  const [copied, setCopied] = useState(false)
+  useEffect(() => {
+    const before = document.activeElement as HTMLElement | null
+    dialog.current?.focus()
+    return () => before?.focus?.()
+  }, [])
+  useEffect(() => {
+    const onKeyDown = (event: globalThis.KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.preventDefault()
+        event.stopPropagation()
+        onClose()
+      } else if (event.key === 'Tab') {
+        // Focus stays in the dialog.
+        const controls = [...dialog.current?.querySelectorAll<HTMLElement>('button, pre') ?? []]
+        const step = event.shiftKey ? -1 : 1
+        const current = controls.indexOf(document.activeElement as HTMLElement)
+        event.preventDefault()
+        controls[current < 0 ? (step > 0 ? 0 : controls.length - 1) : (current + step + controls.length) % controls.length]?.focus()
+      }
+    }
+    window.addEventListener('keydown', onKeyDown, true)
+    return () => window.removeEventListener('keydown', onKeyDown, true)
+  }, [onClose])
+  const copy = () => {
+    void navigator.clipboard?.writeText(text).then(() => {
+      setCopied(true)
+      setTimeout(() => setCopied(false), 1500)
+    }, () => {})
+  }
+  const closeOnBackdrop = (event: MouseEvent) => { if (event.target === event.currentTarget) onClose() }
+  return createPortal(
+    <div className="lightbox" role="dialog" aria-modal="true" aria-label={s('textDiagram')} tabIndex={-1} ref={dialog}>
+      <div className="lightbox-head">
+        <span className="lightbox-title ellipsis">{s('textDiagram')}</span>
+        <div className="lightbox-actions">
+          <button type="button" className="image-action" onClick={copy}>{copied ? s('copied') : s('copy')}</button>
+          <button type="button" className="icon-button" onClick={onClose} aria-label={s('close')} title={s('close')}>
+            <Icon name="close" size={16} />
+          </button>
+        </div>
+      </div>
+      <div className="diagram-lightbox-body" onClick={closeOnBackdrop}>
+        <pre tabIndex={0}><code>{text}</code></pre>
+      </div>
+    </div>,
+    document.body,
   )
 }
 
@@ -1377,6 +1463,7 @@ const Message = memo(function Message({ message, links: allLinks = null, author 
         onOpen={openThisMessageImage}
         resolved={resolvedImages}
       />
+      {!user && !streaming && <MessageSources text={message.text} />}
       {message.truncated && <div className="message-note">{s('messageTruncated')}</div>}
       {delivery}
       <div className="message-footer">
@@ -1400,6 +1487,30 @@ const Message = memo(function Message({ message, links: allLinks = null, author 
     </article>
   )
 }, areMessagePropsEqual)
+
+/** The web pages an answer links to, collapsed until the reader opens the list. */
+function MessageSources({ text }: { text: string }) {
+  const sources = useMemo(() => extractWebSources(text), [text])
+  const [open, setOpen] = useState(false)
+  if (sources.length < sourcesThreshold) return null
+  return (
+    <div className="message-sources">
+      <button type="button" className="message-sources-toggle" aria-expanded={open} onClick={() => setOpen((value) => !value)}>
+        <span aria-hidden="true">{open ? '▾' : '▸'}</span> {sourcesTitle(sources.length)}
+      </button>
+      {open && (
+        <ol>
+          {sources.map((source) => (
+            <li key={source.url}>
+              <a href={source.url} title={source.url} target="_blank" rel="noopener noreferrer nofollow">{source.host}</a>
+              {source.title && ` — ${source.title}`}
+            </li>
+          ))}
+        </ol>
+      )}
+    </div>
+  )
+}
 
 /** Labels of the chat links of one message, so its rendering updates when a restore progresses. */
 function collectLabels(text: string, links: ChatLinkRender): string[] {

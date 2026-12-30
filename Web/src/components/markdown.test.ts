@@ -1,8 +1,8 @@
 // @vitest-environment happy-dom
 import DOMPurify from 'dompurify'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { s } from '../i18n/strings'
-import { collectInlineImageIndices, imageRefHash, renderMarkdown, type ChatLinkRender, type InlineImageLookup } from './markdown'
+import { collectInlineImageIndices, copyText, imageRefHash, renderMarkdown, renderMarkdownRaw, type ChatLinkRender, type InlineImageLookup } from './markdown'
 
 const mac = 'switchboard-chat:8730D1AB-25C4-4835-897B-A22A3CC707A5'
 const web = 'switchboard-chat:web:1d41b3cb-0b14-4da5-888f-bf0e8a300fb2'
@@ -131,4 +131,67 @@ it('opens a matched video link in the viewer and leaves other local video links 
   expect(html).toContain('class="md-image-button is-video"')
   expect(html).not.toContain('<video')
   expect(html).not.toMatch(/<button[^>]*>Other/)
+})
+
+describe('answer formatting', () => {
+  const dom = (text: string) => {
+    const root = document.createElement('div')
+    root.innerHTML = renderMarkdownRaw(text, true)
+    return root
+  }
+
+  it('offers section copy on top-level headings only', () => {
+    const root = dom('# One\n\n> # Quoted\n\n- # Listed\n\nTwo\n---')
+    expect([...root.querySelectorAll('.md-heading')].map((node) => node.textContent!.trim())).toEqual(['One', 'Two'])
+    expect(root.querySelectorAll('button[data-copy-section][data-copy-icon-only="1"]')).toHaveLength(2)
+  })
+
+  it('labels shell transcripts and drawings', () => {
+    expect(dom('```bash\n$ ls\nfile\n```').querySelector('[data-copy]')!.outerHTML).toContain(`data-copy="commands">${s('copyCommands')}`)
+    expect(dom('```bash\nls\n```').querySelector<HTMLElement>('[data-copy]')!.dataset.copy).toBe('1')
+    expect(dom('```\n┌──┐\n│ a│→ b\n└──┘\n```').querySelector('.is-drawing [data-open-unwrapped]')).not.toBeNull()
+    expect(dom('```ts\na\n```').querySelector('.is-drawing, [data-open-unwrapped]')).toBeNull()
+  })
+
+  it('shows a drawn table as a table once its fence is closed, with escaped cells', () => {
+    const source = '```\n name | n\n------+---\n <b>x | 1\n(1 row)\n'
+    expect(dom(source).querySelector('table')).toBeNull()
+    const root = dom(source + '```')
+    expect(root.querySelector<HTMLElement>('.drawn-table-block')!.dataset.view).toBe('table')
+    expect(root.querySelector('.drawn-table-view td')!.textContent).toBe('<b>x')
+    expect([...root.querySelectorAll('td')].map((cell) => cell.getAttribute('align'))).toEqual([null, 'right'])
+    expect(root.querySelector('.drawn-code-view pre code')!.textContent).toContain('(1 row)')
+    expect(root.querySelectorAll('[data-toggle-drawn]')).toHaveLength(2)
+  })
+
+  it('wraps tables and outer quotes, and the same way inside a full parse', () => {
+    const text = '> a\n> > b\n\n| x |\n| - |\n| 1 |\n\n- > c'
+    const root = dom(text)
+    expect(root.querySelectorAll('.quote-block > [data-copy-quote]')).toHaveLength(2)
+    expect(root.querySelectorAll('.table-block > .table-wrap > table')).toHaveLength(1)
+    expect(root.querySelectorAll('[data-copy-table]')).toHaveLength(2)
+    expect(renderMarkdownRaw(text, true)).toBe(renderMarkdownRaw(text, false))
+  })
+
+  it('restores the own label of a button, also after a second press', async () => {
+    vi.useFakeTimers()
+    const write = vi.spyOn(navigator.clipboard, 'writeText').mockResolvedValue()
+    try {
+      const root = dom('# H\n\n```sh\n$ ls\n```')
+      const [icon, text] = root.querySelectorAll('button')
+      await copyText('a', icon)
+      await copyText('b', text)
+      vi.advanceTimersByTime(1000)
+      await copyText('b', text)
+      expect(text.textContent).toBe(s('copied'))
+      vi.advanceTimersByTime(600)
+      expect([icon.title, icon.textContent, icon.dataset.copied]).toEqual([s('copySection'), '', undefined])
+      expect(text.dataset.copied).toBe('1')
+      vi.advanceTimersByTime(1000)
+      expect([text.textContent, text.dataset.copied]).toEqual([s('copyCommands'), undefined])
+    } finally {
+      write.mockRestore()
+      vi.useRealTimers()
+    }
+  })
 })

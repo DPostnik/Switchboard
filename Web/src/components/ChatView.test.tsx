@@ -1,16 +1,17 @@
 // @vitest-environment happy-dom
 import type { SupabaseClient } from '@supabase/supabase-js'
+import DOMPurify from 'dompurify'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { setLanguage } from '../i18n'
-import { s } from '../i18n/strings'
+import { s, sourcesTitle } from '../i18n/strings'
 import { mergeTranscript } from '../protocol/messages'
 import { commands } from '../protocol/commands'
 import type { RemoteChat, RemoteCommand, RemoteDevice } from '../protocol/types'
 import { Engine, creationListingMs } from '../sync/engine'
 import { ChatView } from './ChatView'
-import { imageRefHash } from './markdown'
+import { clearMarkdownCache, imageRefHash } from './markdown'
 import { pendingCreations } from './selectors'
 import type { ThemeController } from './theme'
 import { WorkspaceShell } from './Workspace'
@@ -726,5 +727,84 @@ describe('inline local markdown images and gallery parity', () => {
       createSpy.mockRestore()
       revokeSpy.mockRestore()
     }
+  })
+})
+
+describe('answer formatting actions', () => {
+  const text = [
+    '# Plan', '```sh\n$ ls\nfile\n```', '## Data', '```\n+---+----+\n| a | b  |\n+---+----+\n| x | 10 |\n+---+----+\n```',
+    '> first\n>\n> second', '# Links', '[One](https://www.one.example/a), https://two.example and https://three.example.',
+  ].join('\n\n')
+  let root: Root, host: HTMLElement
+  const written: string[] = []
+
+  const open = async (running: boolean) => {
+    const engine = testEngine(() => [{ ...chat('format', text), running }], new Map())
+    await act(() => (engine as unknown as { synchronize(): Promise<void> }).synchronize())
+    await act(async () => root.render(<ChatView engine={engine} device={engine.getState().devices[0]} chatID="format" onOpen={() => {}} />))
+  }
+  const press = (selector: string) => act(async () => host.querySelector<HTMLButtonElement>(selector)!.click())
+
+  beforeEach(() => {
+    ;(globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+    written.length = 0
+    // happy-dom makes DOMPurify drop the outermost tag of every block, and the actions need these wrappers.
+    vi.spyOn(DOMPurify, 'sanitize').mockImplementation(((html: string) => html) as never)
+    vi.spyOn(navigator.clipboard, 'writeText').mockImplementation(async (value) => { written.push(value) })
+    clearMarkdownCache()
+    host = document.createElement('div')
+    document.body.appendChild(host)
+    root = createRoot(host)
+  })
+  afterEach(() => {
+    act(() => root.unmount())
+    host.remove()
+    vi.restoreAllMocks()
+    clearMarkdownCache()
+    setLanguage('en')
+  })
+
+  it('copies a section, commands, a table and a quote', async () => {
+    setLanguage('en')
+    await open(false)
+    await press('h2 [data-copy-section]')
+    await press('[data-copy="commands"]')
+    await press('[data-copy-table="md"]')
+    await press('[data-copy-table="tsv"]')
+    await press('[data-copy-quote]')
+    expect(written).toEqual([
+      text.slice(text.indexOf('## Data'), text.indexOf('# Links')).trim(), 'ls',
+      '| a | b |\n| --- | --- |\n| x | 10 |', 'a\tb\nx\t10', 'first\n\nsecond',
+    ])
+  })
+
+  it('switches a drawn table to its text and opens it unwrapped', async () => {
+    setLanguage('en')
+    await open(false)
+    const block = host.querySelector<HTMLElement>('.drawn-table-block')!
+    await press('.drawn-table-view [data-toggle-drawn]')
+    expect(block.dataset.view).toBe('code')
+    await press('[data-open-unwrapped]')
+    expect(document.querySelector('.lightbox pre')!.textContent).toContain('| x | 10 |')
+    await act(async () => { window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', cancelable: true })) })
+    expect(document.querySelector('.lightbox')).toBeNull()
+    await press('[data-open-unwrapped]')
+    await act(async () => { document.querySelector<HTMLElement>('.diagram-lightbox-body')!.click() })
+    expect(document.querySelector('.lightbox')).toBeNull()
+    await press('.drawn-code-view [data-toggle-drawn]')
+    expect(block.dataset.view).toBe('table')
+  })
+
+  it.each(['ru', 'en'] as const)('lists sources of a finished answer, collapsed (%s)', async (lang) => {
+    setLanguage(lang)
+    await open(true)
+    expect(host.querySelector('.message-sources')).toBeNull()
+    await open(false)
+    const toggle = host.querySelector<HTMLButtonElement>('.message-sources-toggle')!
+    expect(toggle.textContent).toBe('▸ ' + sourcesTitle(3))
+    expect(host.querySelector('.message-sources a')).toBeNull()
+    await press('.message-sources-toggle')
+    expect([...host.querySelectorAll('.message-sources li')].map((item) => item.textContent)).toEqual(['one.example — One', 'two.example', 'three.example'])
+    expect(host.querySelector('.message-sources a')!.getAttribute('rel')).toBe('noopener noreferrer nofollow')
   })
 })

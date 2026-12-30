@@ -15,14 +15,14 @@ export function hasMermaidFence(text: string): boolean {
   return MERMAID_HINT_RE.test(text)
 }
 
-interface OpenFence {
+export interface OpenFence {
   char: '`' | '~'
   count: number
   indent: number
   isMermaid: boolean
 }
 
-function parseFenceOpen(line: string): OpenFence | null {
+export function parseFenceOpen(line: string): OpenFence | null {
   let indent = 0
   while (indent < line.length && (line[indent] === ' ' || line[indent] === '\t')) {
     indent += 1
@@ -39,7 +39,7 @@ function parseFenceOpen(line: string): OpenFence | null {
   return { char, count, indent, isMermaid: lang === 'mermaid' }
 }
 
-function isFenceClose(line: string, fence: OpenFence): boolean {
+export function isFenceClose(line: string, fence: OpenFence): boolean {
   const trimmed = line.trim()
   let count = 0
   while (count < trimmed.length && trimmed[count] === fence.char) count += 1
