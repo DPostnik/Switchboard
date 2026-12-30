@@ -120,6 +120,11 @@ export function isRunBannerCard(card: Pick<RemoteBacklogCard, 'id'>): boolean {
   return card.id.startsWith('run-blocked:') || card.id.startsWith('run-notice:')
 }
 
+/** A finished branch, a local merge or a stopped run: `hand_off_autonomous_tasks` gives these to an agent. */
+export function isHandoffCard(card: Pick<RemoteBacklogCard, 'id'>): boolean {
+  return ['run-ready:', 'run-unpushed:', 'run-stopped:'].some((prefix) => card.id.startsWith(prefix))
+}
+
 /** Backlog cards outside hidden projects; `projectID` keeps those of one project. */
 export function backlogCards(device: RemoteDevice, projectID?: string): Array<{ card: RemoteBacklogCard; category: OverviewCategory; project: RemoteProject }> {
   return device.snapshot.projects

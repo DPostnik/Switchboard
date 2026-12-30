@@ -3,7 +3,7 @@ import type { EngineLike } from '../components/engineLike'
 import type { AttachmentUpload } from '../protocol/attachment'
 import { commands, handoffCommandProposalID, handoffLaunchPrefix, handoffPlanClosePrefix, handoffPlanDequeuePrefix, handoffPlanPausePrefix, handoffPlanStepActionPrefix, isHandoffControlText, isQueueControlText, queueEditFullPrefix, queuePromoteAllPrefix, queuePromotePrefix, queueSendAllNowPrefix, queueSendNowPrefix, validateCommand } from '../protocol/commands'
 import { chatKey, receiptKey } from '../protocol/receipts'
-import type { RemoteArchiveChat, RemoteArchiveChatDetail, RemoteArchiveList, RemoteBacklogCard, RemoteBacklogDetail, RemoteBackupConfig, RemoteBackupStatus, RemoteChat, RemoteChatHistoryPage, RemoteCommand, RemoteDevice, RemoteHandoffLaunch, RemoteHandoffPlan, RemoteHandoffPlanStepAction, RemoteOverviewCard, RemoteOverviewCardBody, RemoteProject, RemoteProjectChatsPage, RemoteQueuedMessageDetail, RemoteSkillsList, RemoteTurnDetail, RemoteTurnDetailSection, RemoteWorkDetail } from '../protocol/types'
+import type { RemoteArchiveChat, RemoteArchiveChatDetail, RemoteArchiveList, RemoteAutonomyState, RemoteBacklogCard, RemoteBacklogDetail, RemoteBackupConfig, RemoteBackupStatus, RemoteChat, RemoteChatHistoryPage, RemoteCommand, RemoteDevice, RemoteHandoffLaunch, RemoteHandoffPlan, RemoteHandoffPlanStepAction, RemoteOverviewCard, RemoteOverviewCardBody, RemoteProject, RemoteProjectChatsPage, RemoteQueuedMessageDetail, RemoteSkillsList, RemoteTurnDetail, RemoteTurnDetailSection, RemoteWorkDetail } from '../protocol/types'
 import { mergeTranscript } from '../protocol/messages'
 import { isMessageCommand, retryCommand, trackOutgoing } from '../protocol/outgoing'
 import { idleVoice, settledOutgoing, type EngineState } from '../sync/engine'
@@ -11,7 +11,7 @@ import { compareSidebarChats } from '../protocol/snapshot'
 import { previewArchive, previewBacklogDetails, previewCardBody, previewHistory, previewHistoryChat, previewOwner, previewQueueTexts, previewSkills, previewState, previewTurnDetail, previewTurnSummary, previewUnlistedChats } from './fixtures'
 
 /** Backlog actions that start work on the Mac; the others settle the card. */
-const startingActions = new Set(['deliver', 'retry', 'fixMerge', 'resume', 'retryPublish'])
+const startingActions = new Set(['retry', 'fixMerge', 'resume'])
 
 /** The card after the Mac took the action, or nothing when the action settles it. */
 function afterBacklogAction(card: RemoteBacklogCard, action: string): RemoteBacklogCard[] {
@@ -105,6 +105,12 @@ export class PreviewEngine implements EngineLike {
         },
       })),
     })
+  }
+
+  private updateAutonomy(change: (autonomy: RemoteAutonomyState) => RemoteAutonomyState): void {
+    for (const project of this.state.devices.flatMap((device) => device.snapshot.projects)) {
+      if (project.autonomy) this.updateProject(project.id, (value) => ({ ...value, autonomy: change(project.autonomy!) }))
+    }
   }
 
   private setStatus(id: string, status: string): void {
@@ -468,7 +474,7 @@ export class PreviewEngine implements EngineLike {
         }
         break
       case 'control': {
-        const { action, job, card, cardAction, chat: target, digest: seen, backupConfig, hidden, eventID, proposalID, model, effort, projectOnly } = JSON.parse(command.text) as { model?: string; effort?: string; projectOnly?: boolean; eventID?: string; proposalID?: string; hidden?: boolean; backupConfig?: RemoteBackupConfig; action: string; job?: string; card?: string; cardAction?: string; chat?: string; digest?: string }
+        const { action, job, card, cardAction, chat: target, digest: seen, backupConfig, hidden, eventID, proposalID, model, effort, projectOnly, scope, enabled, input } = JSON.parse(command.text) as { scope?: string; enabled?: boolean; input?: string; model?: string; effort?: string; projectOnly?: boolean; eventID?: string; proposalID?: string; hidden?: boolean; backupConfig?: RemoteBackupConfig; action: string; job?: string; card?: string; cardAction?: string; chat?: string; digest?: string }
         if (action === 'run_backup_now') {
           this.updateBackup((status) => ({ ...status, running: true, lastError: null }))
           setTimeout(() => this.updateBackup((status) => {
@@ -547,6 +553,23 @@ export class PreviewEngine implements EngineLike {
           if (this.chat(target)?.running) return this.setStatus(command.id, 'rejected')
           this.archive = this.archive.filter((chat) => chat.id !== target)
           this.updateChat(target, () => null)
+          break
+        }
+        if (action === 'hand_off_autonomous_tasks' && scope) {
+          const id = 'web:' + command.id
+          this.addChat({
+            id, project: command.project, title: 'Sort out autonomous tasks', running: true, runningSince: now, turn: 'turn-' + command.id, web: true, canQueue: true, approvals: [],
+            messages: [message('user', 'Sort out the autonomous tasks below.')], state: { section: 'progress' },
+          })
+          this.updateAutonomy((autonomy) => ({ ...autonomy, triageChats: { ...autonomy.triageChats, [scope]: id } }))
+          break
+        }
+        if (action === 'set_autonomy_enabled') {
+          this.updateAutonomy((autonomy) => ({ ...autonomy, enabled: enabled === true }))
+          break
+        }
+        if (action === 'set_project_autonomy_mode') {
+          this.updateProject(command.project, (project) => ({ ...project, autonomyMode: input }))
           break
         }
         if (action === 'dismiss_chat_waiting' && target) {

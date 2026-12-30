@@ -2344,6 +2344,8 @@ button.turn-action-row:hover { color: var(--ink); }
 .overview-coordinator .toolbar .chip,
 .overview-coordinator .chat-minimap { display: none; }
 .app.wide .overview-coordinator .toolbar { padding-left: 16px; }
+/* The buttons of a Direct chat fit beside Back and Expand. */
+.app.wide .overview-coordinator .toolbar-trailing { gap: 2px; }
 .app.wide .overview-coordinator .transcript { padding-left: 16px; padding-right: 16px; }
 .app.wide .overview-coordinator .dock { padding-left: 12px; padding-right: 12px; }
 .overview-tabs { flex: none; margin: 8px calc(12px + env(safe-area-inset-right)) 8px calc(12px + env(safe-area-inset-left)); }

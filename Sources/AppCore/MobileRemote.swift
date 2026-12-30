@@ -286,6 +286,16 @@ public struct RemoteProject: Codable, Identifiable, Sendable, Equatable {
     public var narrowerProjectRoles: [String]?
     /// Every access set this Mac knows, on the first shared project. Nil on older hosts.
     public var accessPresetCatalog: [RemoteAccessPresetOption]?
+    /// The coordinator's autonomy and the Watchdog, on the first shared project. Nil on older hosts.
+    public var autonomy: RemoteAutonomyState?
+    /// `ProjectAutonomyMode` raw value. `RemoteControl.setProjectAutonomyMode` lowers it, `DirectDangerousAction.raiseProjectAutonomyMode`
+    /// raises it. Nil on older hosts.
+    public var autonomyMode: String?
+    /// On the project of `canStartCoordinator`: the tag of the coordinator's agent, the agents it can have, and whether
+    /// `RemoteControl.setCoordinatorAgent` would work now. Nil elsewhere and on older hosts.
+    public var coordinatorAgent: String?
+    public var coordinatorAgents: [String]?
+    public var canChangeCoordinatorAgent: Bool?
     public init(id: String, name: String, canCreateChat: Bool? = nil) {
         self.id = id; self.name = name; self.canCreateChat = canCreateChat
     }
@@ -294,6 +304,33 @@ public struct RemoteAccessPresetOption: Codable, Identifiable, Sendable, Equatab
     public var id: String
     public var name: String
     public init(id: String, name: String) { self.id = id; self.name = name }
+}
+/// The switch of the coordinator's autonomy, what holds it back, and the Watchdog.
+public struct RemoteAutonomyState: Codable, Equatable, Sendable {
+    public var enabled: Bool
+    /// Why autonomy does less than usual now, in the language of the Mac; nil when nothing holds it.
+    public var pauseReason: String?
+    /// The same by language code, `ru` and `en`.
+    public var pauseReasons: [String: String]?
+    /// Repeated failures stopped autonomous work; `DirectDangerousAction.clearAutonomyPause` resets it.
+    public var breakerOpen: Bool
+    /// True when the saved state of the breaker is damaged; nil otherwise.
+    public var breakerCorrupt: Bool?
+    /// `not_installed`, `current` or `changed`.
+    public var watchdogStatus: String
+    /// `DirectDangerousAction.installWatchdog` has something to install.
+    public var watchdogCanInstall: Bool
+    /// Why the last installation failed.
+    public var watchdogError: String?
+    /// The active chat that already has the current finished and stuck tasks, by scope: `RemoteControl.allProjectsScope` or a project ID.
+    public var triageChats: [String: String]?
+    public init(enabled: Bool, pauseReason: String? = nil, pauseReasons: [String: String]? = nil, breakerOpen: Bool = false, breakerCorrupt: Bool? = nil,
+                watchdogStatus: String, watchdogCanInstall: Bool, watchdogError: String? = nil, triageChats: [String: String]? = nil) {
+        self.enabled = enabled; self.pauseReason = pauseReason; self.pauseReasons = pauseReasons
+        self.breakerOpen = breakerOpen; self.breakerCorrupt = breakerCorrupt
+        self.watchdogStatus = watchdogStatus; self.watchdogCanInstall = watchdogCanInstall; self.watchdogError = watchdogError
+        self.triageChats = triageChats
+    }
 }
 /// What the Mac's window reports outside the chats. `RemoteControl.dismissHostNotice` clears one of them.
 public struct RemoteHostNotices: Codable, Sendable, Equatable {
@@ -3602,6 +3639,27 @@ public struct RemoteCommand: Codable, Identifiable, Sendable {
         try control(RemoteControl(action: RemoteControl.setTurnProgressAutoSummary, enabled: enabled),
                     column: RemoteControl.turnProgressAutoSummaryPrefix + project.lowercased(), owner: owner, device: device, project: project)
     }
+    /// Turns the coordinator's autonomy off. The Mac refuses `enabled`, which only a confirmed `DirectDangerousAction.enableAutonomy` may set.
+    public static func setAutonomyEnabled(owner: String, device: String, project: String, enabled: Bool) throws -> Self {
+        try control(RemoteControl(action: RemoteControl.setAutonomyEnabled, enabled: enabled),
+                    column: RemoteControl.setAutonomyEnabledPrefix + project.lowercased(), owner: owner, device: device, project: project)
+    }
+    /// Lowers the project's autonomy mode. The Mac refuses a higher one.
+    public static func setProjectAutonomyMode(owner: String, device: String, project: String, mode: ProjectAutonomyMode) throws -> Self {
+        try control(RemoteControl(action: RemoteControl.setProjectAutonomyMode, input: mode.rawValue),
+                    column: RemoteControl.setProjectAutonomyModePrefix + project.lowercased(), owner: owner, device: device, project: project)
+    }
+    /// Gives the coordinator another agent; `chat` is its conversation that the user saw.
+    public static func setCoordinatorAgent(owner: String, device: String, project: String, agent: String, chat: String? = nil) throws -> Self {
+        try control(RemoteControl(action: RemoteControl.setCoordinatorAgent, chat: chat, agent: agent),
+                    column: RemoteControl.setCoordinatorAgentPrefix + project.lowercased(), owner: owner, device: device, project: project)
+    }
+    /// Gives the finished and stuck autonomous tasks of `project`, or of all shared projects, to one chat.
+    public static func handOffAutonomousTasks(owner: String, device: String, project: String, allProjects: Bool) throws -> Self {
+        let scope = allProjects ? RemoteControl.allProjectsScope : project.lowercased()
+        return try control(RemoteControl(action: RemoteControl.handOffAutonomousTasks, scope: scope),
+                           column: RemoteControl.handOffAutonomousTasksPrefix + scope, owner: owner, device: device, project: project)
+    }
     /// Clears the Mac's `error` or `warning`; `text` is the one the user saw in `RemoteHostNotices`.
     public static func dismissHostNotice(owner: String, device: String, project: String, notice: String, text: String?) throws -> Self {
         try control(RemoteControl(action: RemoteControl.dismissHostNotice, digest: text, input: notice),
@@ -3752,6 +3810,16 @@ public struct RemoteCommand: Codable, Identifiable, Sendable {
                 _ = try config.validated()
             case RemoteControl.setProjectHidden:
                 guard control.hidden != nil, chat == RemoteControl.projectHiddenPrefix + project.lowercased() else { throw RemoteFailure.invalidCommand }
+            case RemoteControl.setAutonomyEnabled:
+                guard control.enabled != nil, chat == RemoteControl.setAutonomyEnabledPrefix + project.lowercased() else { throw RemoteFailure.invalidCommand }
+            case RemoteControl.setProjectAutonomyMode:
+                guard control.input.flatMap(ProjectAutonomyMode.init(rawValue:)) != nil,
+                      chat == RemoteControl.setProjectAutonomyModePrefix + project.lowercased() else { throw RemoteFailure.invalidCommand }
+            case RemoteControl.setCoordinatorAgent:
+                guard control.agent?.isEmpty == false, chat == RemoteControl.setCoordinatorAgentPrefix + project.lowercased() else { throw RemoteFailure.invalidCommand }
+            case RemoteControl.handOffAutonomousTasks:
+                guard let scope = control.scope?.lowercased(), scope == RemoteControl.allProjectsScope || scope == project.lowercased(),
+                      chat == RemoteControl.handOffAutonomousTasksPrefix + scope else { throw RemoteFailure.invalidCommand }
             case RemoteControl.narrowProjectAccess:
                 guard chat == RemoteControl.narrowProjectAccessPrefix + project.lowercased(),
                       let operation = control.cardAction, RemoteControl.narrowingOperations.contains(operation),
@@ -3975,11 +4043,30 @@ public struct RemoteControl: Codable, Sendable, Equatable {
     /// Synthetic chat column prefix for Web UI action batches (`ui-actions:<sessionID>`).
     public static let uiActionsChatPrefix = "ui-actions:"
     /// Starts a new conversation with the Overview coordinator: `input` is its first message, `chat` the coordinator chat
-    /// that the user saw and replaces, absent when there was none.
+    /// that the user saw and replaces, absent when there was none. `agent` optionally names the agent of the new conversation.
     public static let startCoordinator = "start_coordinator"
     /// Synthetic chat column prefix, followed by `newCoordinatorChat`.
     public static let coordinatorChatPrefix = "coordinator:"
     public static let newCoordinatorChat = "new"
+    /// Turns the coordinator's autonomy off (`enabled` false). Turning it on needs `DirectDangerousAction.enableAutonomy`.
+    public static let setAutonomyEnabled = "set_autonomy_enabled"
+    /// Synthetic chat column prefix (`autonomy-enabled:<lowercase project ID>`).
+    public static let setAutonomyEnabledPrefix = "autonomy-enabled:"
+    /// Lowers the autonomy of the command's project to the mode `input`. A higher one needs `DirectDangerousAction.raiseProjectAutonomyMode`.
+    public static let setProjectAutonomyMode = "set_project_autonomy_mode"
+    /// Synthetic chat column prefix (`autonomy-mode:<lowercase project ID>`).
+    public static let setProjectAutonomyModePrefix = "autonomy-mode:"
+    /// Gives the coordinator the agent `agent`, one of `RemoteProject.coordinatorAgents`; its conversation goes to the archive.
+    /// `chat` is the coordinator chat that the user saw; without it the Mac does not compare.
+    public static let setCoordinatorAgent = "set_coordinator_agent"
+    /// Synthetic chat column prefix (`coordinator-agent:<lowercase project ID>`).
+    public static let setCoordinatorAgentPrefix = "coordinator-agent:"
+    /// Starts one chat that sorts out the finished and stuck autonomous tasks of `scope`: the command's project or `allProjectsScope`.
+    /// A chat that already has the same tasks is kept instead.
+    public static let handOffAutonomousTasks = "hand_off_autonomous_tasks"
+    /// Synthetic chat column prefix, followed by the lowercase scope.
+    public static let handOffAutonomousTasksPrefix = "autonomy-handoff:"
+    public static let allProjectsScope = "all"
     /// Settles a waiting chat (`reply`, `failed`, `coordinatorPaused`, or `important` unless `resolved` is false) from Overview, Decisions or the chat menu.
     public static let dismissChatWaiting = "dismiss_chat_waiting"
     /// Synthetic chat column prefix for dismissing a waiting chat (`chat-waiting:<chatID>`).
@@ -4087,6 +4174,10 @@ public struct RemoteControl: Codable, Sendable, Equatable {
     public static let enableProjectAccessPreset = DirectDangerousAction.enableProjectAccessPreset.rawValue
     public static let relocateProject = DirectDangerousAction.relocateProject.rawValue
     public static let runOverviewCardAction = DirectDangerousAction.runOverviewCardAction.rawValue
+    public static let enableAutonomy = DirectDangerousAction.enableAutonomy.rawValue
+    public static let clearAutonomyPause = DirectDangerousAction.clearAutonomyPause.rawValue
+    public static let installWatchdog = DirectDangerousAction.installWatchdog.rawValue
+    public static let raiseProjectAutonomyMode = DirectDangerousAction.raiseProjectAutonomyMode.rawValue
     public var action: String
     public var job: String?
     public var card: String?
@@ -4146,10 +4237,14 @@ public struct RemoteControl: Codable, Sendable, Equatable {
     public var model: String?
     public var effort: String?
     public var projectOnly: Bool?
-    /// New state for `set_turn_progress_auto_summary` and `toggle_job`.
+    /// New state for `set_turn_progress_auto_summary`, `toggle_job` and `set_autonomy_enabled`.
     public var enabled: Bool?
-    public init(action: String, job: String? = nil, card: String? = nil, cardAction: String? = nil, digest: String? = nil, input: String? = nil, request: String? = nil, itemKey: String? = nil, chat: String? = nil, typing: Bool? = nil, disabled: Bool? = nil, resolved: Bool? = nil, events: [RemoteUIActionEvent]? = nil, eventID: String? = nil, answers: [Int]? = nil, proposalID: String? = nil, hidden: Bool? = nil, backupConfig: RemoteBackupConfig? = nil, confirmed: Bool? = nil, bodyLoaded: Bool? = nil, model: String? = nil, effort: String? = nil, projectOnly: Bool? = nil, enabled: Bool? = nil, interaction: String? = nil, formAnswers: [String: String]? = nil) {
-        self.interaction = interaction
+    /// The agent's tag for `set_coordinator_agent` and `start_coordinator`, as in `RemoteProject.coordinatorAgents`.
+    public var agent: String?
+    /// A project ID or `allProjectsScope` for `hand_off_autonomous_tasks`.
+    public var scope: String?
+    public init(action: String, job: String? = nil, card: String? = nil, cardAction: String? = nil, digest: String? = nil, input: String? = nil, request: String? = nil, itemKey: String? = nil, chat: String? = nil, typing: Bool? = nil, disabled: Bool? = nil, resolved: Bool? = nil, events: [RemoteUIActionEvent]? = nil, eventID: String? = nil, answers: [Int]? = nil, proposalID: String? = nil, hidden: Bool? = nil, backupConfig: RemoteBackupConfig? = nil, confirmed: Bool? = nil, bodyLoaded: Bool? = nil, model: String? = nil, effort: String? = nil, projectOnly: Bool? = nil, enabled: Bool? = nil, interaction: String? = nil, formAnswers: [String: String]? = nil, agent: String? = nil, scope: String? = nil) {
+        self.interaction = interaction; self.agent = agent; self.scope = scope
         self.action = action; self.job = job; self.card = card; self.cardAction = cardAction; self.digest = digest; self.input = input; self.request = request; self.itemKey = itemKey; self.chat = chat; self.typing = typing; self.disabled = disabled; self.resolved = resolved; self.events = events; self.eventID = eventID; self.answers = answers.map(Answers.options) ?? formAnswers.map(Answers.values); self.proposalID = proposalID; self.hidden = hidden; self.backupConfig = backupConfig; self.confirmed = confirmed; self.bodyLoaded = bodyLoaded; self.model = model; self.effort = effort; self.projectOnly = projectOnly; self.enabled = enabled
     }
 }

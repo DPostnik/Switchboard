@@ -78,7 +78,8 @@ import Testing
         func refusal(_ change: (App) throws -> Void) async rethrows -> AutonomyLaunchGate.Refusal? {
             let app = ready(); try change(app); return await app.decide(step, now: now).refusal
         }
-        #expect(await refusal { $0.state.coordinatorLaunchMandateEnabled = nil } == .mandateOff)
+        #expect(await refusal { $0.state.coordinatorLaunchMandateEnabled = false } == .mandateOff)
+        #expect(await refusal { $0.state.coordinatorLaunchMandateEnabled = nil } == nil)
         #expect(await refusal { $0.state.coordinatorAutonomyEnabled = false } == .mandateOff)
         #expect(await refusal { $0.state.autonomyCircuitBreaker = .init(); $0.state.autonomyCircuitBreaker?.trip() } == .breakerOpen)
         #expect(await refusal { $0.state.autonomyCircuitBreaker = .init() } == nil)
@@ -204,10 +205,12 @@ import Testing
 
     @Test func automaticRoutingStaysInsideTheApprovedRoutes() async {
         let app = ready(), all = routed(developer, [claude, codex, antigravity])
-        #expect(await app.decide(all, now: now).route?.agent == antigravity)
+        let saved: [AgentID] = [.antigravity, .codex, .claudeCode]
+        #expect(await app.decide(all, now: now).route?.agent == claude)
+        #expect(await app.decide(all, order: saved, now: now).route?.agent == antigravity)
         #expect(await app.decide(all, order: [.claudeCode, .codex, .antigravity], now: now).route == all.allowedRoutes?[0])
         app.quota[antigravity] = .low(until: nil)
-        #expect(await app.decide(all, now: now).route?.agent == codex)
+        #expect(await app.decide(all, order: saved, now: now).route?.agent == codex)
         app.access[codex] = nil
         #expect(await app.decide(all, now: now).route?.agent == claude)
         app.quota[claude] = .low(until: now.addingTimeInterval(60))
@@ -338,12 +341,13 @@ import Testing
     @Test func aBacklogItemPassesEveryLimitOfTheGate() async throws {
         let allowed = await decide(try backlogApp(), backlogProject)
         let access = try workerAccess(backlogProject)
-        #expect(allowed.route == .init(agent: antigravity, model: "g", effort: "high", roleProfileDigest: HandoffPlanAutoAdvance.roleProfileDigest(
+        #expect(allowed.route == .init(agent: claude, model: "c", effort: "high", roleProfileDigest: HandoffPlanAutoAdvance.roleProfileDigest(
             for: access.role, baseRoleID: AgentRoleID.developer, profile: access.profile)))
         func refusal(_ project: Project? = nil, _ change: (App) throws -> Void) async throws -> AutonomyLaunchGate.Refusal? {
             let app = try backlogApp(); try change(app); return await decide(app, project ?? backlogProject).refusal
         }
-        #expect(try await refusal { $0.state.coordinatorLaunchMandateEnabled = nil } == .mandateOff)
+        #expect(try await refusal { $0.state.coordinatorLaunchMandateEnabled = false } == .mandateOff)
+        #expect(try await refusal { $0.state.coordinatorLaunchMandateEnabled = nil } == nil)
         #expect(try await refusal { $0.state.autonomyCircuitBreaker = .init(); $0.state.autonomyCircuitBreaker?.trip() } == .breakerOpen)
         #expect(try await refusal { $0.state.autonomyCircuitBreaker = try JSONDecoder().decode(AutonomyCircuitBreaker.self, from: Data(#""damaged""#.utf8)) } == .breakerCorrupt)
         #expect(try await refusal { $0.liveSlots = 2 } == .noFreeSlot)
@@ -358,6 +362,7 @@ import Testing
         // Antigravity has no way to run the Editor's rights, so another agent takes the item, or none.
         var edited = backlogProject; edited.chatRoleID = AgentRoleID.editor
         let app = try backlogApp(edited); app.access[antigravity] = try workerAccess(edited, permissions: antigravitySupport)
+        app.quota[claude] = .low(until: nil)
         #expect(await decide(app, edited).route?.agent == codex)
         #expect(await decide(app, edited, models: [antigravity: "g"]).refusal == .permissionsUnmet)
         // Another role than the worker's own, also a wider one, starts nothing.

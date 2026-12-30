@@ -105,6 +105,8 @@ export const UIElementID = {
   overviewCategoryOpen: 'overview.category.open',
   overviewCoordinatorToggle: 'overview.coordinator.toggle',
   overviewCoordinatorNew: 'overview.coordinator.new',
+  coordinatorAgentSelect: 'overview.coordinator.agent',
+  overviewAutonomyHandoff: 'overview.autonomy.hand_off',
   overviewCardAction: 'overview.card.action',
   overviewCardUnlock: 'overview.card.unlock',
   overviewAttentionResolve: 'overview.attention.resolve',
@@ -188,6 +190,7 @@ export const UIElementID = {
   settingsBackupRun: 'settings.backup.run',
   settingsBackupSave: 'settings.backup.save',
   settingsAutoSummaryToggle: 'settings.auto_summary.toggle',
+  settingsAutonomyToggle: 'settings.autonomy.toggle',
   hostNoticeDismiss: 'host_notice.dismiss',
 } as const
 

@@ -3,14 +3,16 @@ import { t, tx, type Bilingual, type Language } from '../i18n'
 import { bridgeConnectedTo, s, type StringKey } from '../i18n/strings'
 import { formatBytes } from '../protocol/attachments'
 import { commands, invalidBackupField, normalizeBackupConfig, type BackupConfigField } from '../protocol/commands'
+import { autonomyTarget, watchdogTarget } from '../protocol/directTransport'
 import { remoteEditors } from '../protocol/remoteEditors'
-import type { RemoteBackupConfig, RemoteBackupStatus, RemoteCommand, RemoteDevice } from '../protocol/types'
+import type { RemoteAutonomyState, RemoteBackupConfig, RemoteBackupStatus, RemoteCommand, RemoteDevice } from '../protocol/types'
 import type { WebPushController } from '../protocol/webPush'
 import { isRemarqEnabled, setRemarqEnabled, subscribeRemarq } from '../remarq'
 import type { Connection } from '../sync/engine'
 import { uiActions, UIElementID } from '../telemetry/uiActions'
 import { ChoiceMenu } from './ComposerMenus'
 import { CopyLine, sshProblem } from './DevServersStrip'
+import { DirectConfirmDialog } from './DirectActionsContext'
 import { useDirectBridge, type DirectBridge } from './DirectBridgeContext'
 import type { EngineLike } from './engineLike'
 import { formatRelative } from './format'
@@ -61,6 +63,7 @@ export function SettingsPage({ engine, lang, theme, push, connection, reason = n
     </Row>
   )
   const backupStatus = device?.snapshot.projects.find((project) => project.backupStatus != null)?.backupStatus
+  const autonomous = device?.snapshot.projects.find((project) => project.autonomy != null)
   const autoSummary = device?.snapshot.projects.find((project) => project.turnProgressAutoSummary != null)
   return (
     <section className="page">
@@ -135,6 +138,10 @@ export function SettingsPage({ engine, lang, theme, push, connection, reason = n
               <AutoSummary key={device.id} engine={engine} device={device.id} project={autoSummary.id} online={online} on={autoSummary.turnProgressAutoSummary === true} />
             )}
           </Group>
+
+          {device && autonomous?.autonomy && (
+            <Autonomy key={`autonomy:${device.id}`} engine={engine} lang={lang} device={device.id} project={autonomous.id} online={online} autonomy={autonomous.autonomy} />
+          )}
 
           {device && backupStatus && <Backups key={device.id} engine={engine} device={device} online={online} status={backupStatus} />}
 
@@ -261,6 +268,59 @@ function AutoSummary({ engine, device, project, online, on }: { engine: EngineLi
   )
 }
 
+const watchdogTexts = new Map<string, StringKey>([['not_installed', 'watchdogNotInstalled'], ['current', 'watchdogCurrent'], ['changed', 'watchdogChanged']])
+type AutonomyAction = 'enable_autonomy' | 'clear_autonomy_pause' | 'install_watchdog'
+
+/** The coordinator's autonomy and the Watchdog. Off applies at once; everything else needs a confirmation of the Mac. */
+function Autonomy({ engine, lang, device, project, online, autonomy }: {
+  engine: EngineLike | undefined
+  lang: Language
+  device: string
+  project: string
+  online: boolean
+  autonomy: RemoteAutonomyState
+}) {
+  const { enabled, breakerOpen, watchdogStatus, watchdogError } = autonomy
+  const turnOff = useMacCommand(engine)
+  /** Off was asked for, and the Mac has not published it yet. */
+  const [isTurningOff, setTurningOff] = useState(false)
+  useEffect(() => setTurningOff(false), [enabled])
+  const [dialog, setDialog] = useState<{ action: AutonomyAction; title: string } | null>(null)
+  const on = enabled && (!isTurningOff || turnOff.failed)
+  const reason = autonomy.pauseReasons?.[lang] ?? autonomy.pauseReason
+  const installTitle = s(watchdogStatus === 'not_installed' ? 'watchdogInstall' : 'watchdogUpdate')
+  const toggle = () => {
+    uiActions.record({ element: UIElementID.settingsAutonomyToggle, action: 'toggle', category: 'autonomy', outcome: on ? 'off' : 'on' })
+    if (!on) return setDialog({ action: 'enable_autonomy', title: s('autonomySwitch') })
+    setTurningOff(true)
+    void turnOff.send((owner) => commands.setAutonomyEnabled({ owner, device, project }, false))
+  }
+  return (
+    <Group title={s('autonomyTitle')}>
+      <Row title={s('autonomySwitch')}>
+        <Switch label={s('autonomySwitch')} on={on} disabled={!online || turnOff.busy || (on && !engine)} onClick={toggle} />
+      </Row>
+      {turnOff.failed && <div className="settings-note" role="alert"><span>{s('settingNotChanged')}</span></div>}
+      {(reason || breakerOpen) && (
+        <Row title={s('autonomyPause')} detail={reason ?? undefined}>
+          {breakerOpen && (
+            <button type="button" className="button" disabled={!online} onClick={() => setDialog({ action: 'clear_autonomy_pause', title: s('autonomyClearPause') })}>{s('autonomyClearPause')}</button>
+          )}
+        </Row>
+      )}
+      <Row title="Watchdog" detail={s(watchdogTexts.get(watchdogStatus) ?? 'watchdogUnknown')}>
+        {watchdogStatus !== 'current' && autonomy.watchdogCanInstall && (
+          <button type="button" className="button" disabled={!online} onClick={() => setDialog({ action: 'install_watchdog', title: installTitle })}>{installTitle}</button>
+        )}
+      </Row>
+      {watchdogError && <Problem text={watchdogError} />}
+      {dialog && (
+        <DirectConfirmDialog action={dialog.action} target={dialog.action === 'install_watchdog' ? watchdogTarget : autonomyTarget} title={dialog.title} onClose={() => setDialog(null)} />
+      )}
+    </Group>
+  )
+}
+
 /** What the Mac keeps in each place: 5 daily and 2 weekly archives. */
 const backupRetention = 7
 const setCredentialsCommand = '/Applications/Switchboard.app/Contents/MacOS/Switchboard --backup-set-credentials'
@@ -376,13 +436,13 @@ function BackupSummary({ engine, device, project, enabled, status }: BackupPartP
           {s(backupRemoteText.get(status.remoteStatus) ?? 'backupRemoteUnknown')}
         </span>
       </Row>
-      {status.lastError && <BackupProblem text={status.lastError} />}
-      {run.failed && <BackupProblem text={s('backupRunFailed')} />}
+      {status.lastError && <Problem text={status.lastError} />}
+      {run.failed && <Problem text={s('backupRunFailed')} />}
     </>
   )
 }
 
-function BackupProblem({ text }: { text: string }) {
+function Problem({ text }: { text: string }) {
   return (
     <div className="settings-note backup-problem" role="alert">
       <Icon name="warning" size={14} />

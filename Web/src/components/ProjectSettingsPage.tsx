@@ -1,9 +1,9 @@
-import { useState } from 'react'
-import { folderRemoveLabel, folderWriteLabel, s } from '../i18n/strings'
-import { commands, projectNarrowPrefix, type NarrowingOperation } from '../protocol/commands'
+import { Fragment, useState } from 'react'
+import { folderRemoveLabel, folderWriteLabel, s, type StringKey } from '../i18n/strings'
+import { autonomyModePrefix, commands, projectAutonomyModes, projectNarrowPrefix, type NarrowingOperation } from '../protocol/commands'
 import { projectActionTarget, type DirectDangerousAction, type DirectExecuteActionResponse } from '../protocol/directTransport'
 import { findProject } from '../protocol/snapshot'
-import type { RemoteDevice, RemoteProject } from '../protocol/types'
+import type { ProjectAutonomyMode, RemoteDevice, RemoteProject } from '../protocol/types'
 import { addOnSummary, addOnTitle, ChoiceMenu } from './ComposerMenus'
 import { useControlCommand } from './ControlNotice'
 import { DirectConfirmDialog, FolderPickerDialog, useDirectActions, useDirectProjectMeta } from './DirectActionsContext'
@@ -72,6 +72,13 @@ function AddFolderDialog({ project, onClose }: { project: string; onClose: () =>
   )
 }
 
+const autonomyTexts: Record<ProjectAutonomyMode, { label: StringKey; hint: StringKey }> = {
+  off: { label: 'autonomyModeOff', hint: 'autonomyModeOffHint' },
+  groomingOnly: { label: 'autonomyModeGrooming', hint: 'autonomyModeGroomingHint' },
+  branchOnly: { label: 'autonomyModeBranch', hint: 'autonomyModeBranchHint' },
+  fullCycle: { label: 'autonomyModeFull', hint: 'autonomyModeFullHint' },
+}
+
 function Settings({ engine, device, project, online, warning, onDialog, onDismissWarning }: {
   engine: EngineLike
   device: RemoteDevice
@@ -84,6 +91,7 @@ function Settings({ engine, device, project, online, warning, onDialog, onDismis
   const direct = useDirectActions() !== null
   const meta = useDirectProjectMeta(project.id)
   const control = useControlCommand(engine, device.id, projectNarrowPrefix + project.id.toLowerCase())
+  const autonomyControl = useControlCommand(engine, device.id, autonomyModePrefix + project.id.toLowerCase())
   const [query, setQuery] = useState('')
   const locked = !online || control.busy
 
@@ -108,7 +116,15 @@ function Settings({ engine, device, project, online, warning, onDialog, onDismis
   const presets = catalog.filter((item) => matches(s('projectAccessSets'), item.name))
   const showFolders = showRoot || folders.length > 0 || showAddFolder
 
-  const { sent } = control
+  /** Undefined on an older Mac, and for a mode that this page does not know. */
+  const mode = projectAutonomyModes.find((id) => id === project.autonomyMode)
+  const showAutonomy = mode !== undefined && matches(s('autonomyTitle'), s('autonomyMode'), ...projectAutonomyModes.map((id) => s(autonomyTexts[id].label)))
+  const setMode = (next: ProjectAutonomyMode) => {
+    if (!mode || next === mode) return
+    if (projectAutonomyModes.indexOf(next) > projectAutonomyModes.indexOf(mode)) return widen('raise_project_autonomy_mode', s('autonomyTitle'), { value: next })
+    void engine.perform((owner) => commands.setProjectAutonomyMode({ owner, device: device.id, project: project.id }, next))
+  }
+
   return (
     <div className="settings-page project-settings">
       <div className="sidebar-search archive-search">
@@ -131,6 +147,15 @@ function Settings({ engine, device, project, online, warning, onDialog, onDismis
                 if (narrowerProjectRoles?.includes(id)) narrow('role', id)
                 else widen('widen_project_role', s('projectRole'), { value: id })
               }} />
+          </Row>
+        </Group>
+      )}
+
+      {showAutonomy && (
+        <Group title={s('autonomyTitle')}>
+          <Row title={s('autonomyMode')} detail={s(autonomyTexts[mode].hint)}>
+            <ChoiceMenu label={s('autonomyTitle')} options={projectAutonomyModes.map((id) => ({ id, label: s(autonomyTexts[id].label) }))} value={mode}
+              disabled={!online || autonomyControl.busy} direction="down" triggerClassName="select-trigger" onChange={(id) => setMode(id as ProjectAutonomyMode)} />
           </Row>
         </Group>
       )}
@@ -192,7 +217,7 @@ function Settings({ engine, device, project, online, warning, onDialog, onDismis
         </Group>
       )}
 
-      {!showRole && addOns.length === 0 && !showFolders && presets.length === 0 && <p className="settings-hint" role="status">{s('projectSettingsNothing')}</p>}
+      {!showRole && !showAutonomy && addOns.length === 0 && !showFolders && presets.length === 0 && <p className="settings-hint" role="status">{s('projectSettingsNothing')}</p>}
 
       <div className="project-settings-status">
         {warning && (
@@ -202,11 +227,15 @@ function Settings({ engine, device, project, online, warning, onDialog, onDismis
             <button type="button" className="icon-button small" onClick={onDismissWarning} aria-label={s('close')} title={s('close')}><Icon name="close" size={14} /></button>
           </div>
         )}
-        {control.busy && <p className="status-line wait" role="status">{s('projectSettingsSaving')}</p>}
-        {(sent?.status === 'rejected' || sent?.status === 'uncertain') && (
-          <p className="status-line bad" role="alert">{sent.status === 'rejected' ? s('settingNotChanged') : commandStatusText(sent)}</p>
-        )}
-        <DeliveryNotice engine={engine} state={control.state} keyValue={control.key} />
+        {(control.busy || autonomyControl.busy) && <p className="status-line wait" role="status">{s('projectSettingsSaving')}</p>}
+        {[control, autonomyControl].map(({ state, key, sent }) => (
+          <Fragment key={key}>
+            {(sent?.status === 'rejected' || sent?.status === 'uncertain') && (
+              <p className="status-line bad" role="alert">{sent.status === 'rejected' ? s('settingNotChanged') : commandStatusText(sent)}</p>
+            )}
+            <DeliveryNotice engine={engine} state={state} keyValue={key} />
+          </Fragment>
+        ))}
       </div>
     </div>
   )

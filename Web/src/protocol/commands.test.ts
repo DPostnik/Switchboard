@@ -730,6 +730,32 @@ describe('stops, retries and notices of the Mac', () => {
     ]) expect(() => validateCommand(bad)).toThrow(InvalidCommandError)
   })
 
+  it('builds and checks the autonomy and coordinator commands', () => {
+    const changed = (command: RemoteCommand, patch: Record<string, unknown>) => ({ ...command, text: JSON.stringify({ ...JSON.parse(command.text), ...patch }) })
+    const rows = [
+      commands.setAutonomyEnabled(base, false), commands.setProjectAutonomyMode(base, 'branchOnly'), commands.setCoordinatorAgent(base, 'codex', 'c'), commands.setCoordinatorAgent(base, 'codex'),
+      commands.handOffAutonomousTasks(base, true), commands.handOffAutonomousTasks(base, false), commands.startCoordinator(base, 'Hi', 'c', 'claude'), commands.startCoordinator(base, 'Hi'),
+    ]
+    for (const row of rows) expect(() => validateCommand(row)).not.toThrow()
+    expect(rows.map((row) => [row.kind, row.chat, JSON.parse(row.text)])).toEqual([
+      ['control', 'autonomy-enabled:' + lower, { action: 'set_autonomy_enabled', enabled: false }],
+      ['control', 'autonomy-mode:' + lower, { action: 'set_project_autonomy_mode', input: 'branchOnly' }],
+      ['control', 'coordinator-agent:' + lower, { action: 'set_coordinator_agent', agent: 'codex', chat: 'c' }],
+      ['control', 'coordinator-agent:' + lower, { action: 'set_coordinator_agent', agent: 'codex' }],
+      ['control', 'autonomy-handoff:all', { action: 'hand_off_autonomous_tasks', scope: 'all' }],
+      ['control', 'autonomy-handoff:' + lower, { action: 'hand_off_autonomous_tasks', scope: lower }],
+      ['control', 'coordinator:new', { action: 'start_coordinator', input: 'Hi', chat: 'c', agent: 'claude' }],
+      ['control', 'coordinator:new', { action: 'start_coordinator', input: 'Hi' }],
+    ])
+    for (const row of rows) invalid({ ...row, chat: row.chat + 'x' })
+    invalid(changed(rows[0]!, { enabled: 'no' }))
+    invalid(changed(rows[1]!, { input: 'everything' }))
+    invalid(changed(rows[2]!, { agent: '' }))
+    invalid(changed(rows[4]!, { scope: lower }))
+    invalid(changed(rows[5]!, { scope: base.device }))
+    invalid(changed(rows[6]!, { agent: '' }))
+  })
+
   it('stops a chat without a turn', () => {
     const row = commands.stop(base, 'c', undefined)
     expect(() => validateCommand(row)).not.toThrow()

@@ -20,6 +20,8 @@ import Foundation
     var stability: Duration = .seconds(10)
     var readSignature: @Sendable (URL) async throws -> AutonomyWatchdog.CodeSignature = { try await AutonomyWatchdog.codeSignature(of: $0) }
     var launcher: @Sendable ([String]) throws -> Void = { try AutonomyWatchdog.launchctl($0) }
+    /// The script that an installation from the web copies.
+    var bundledScript = Bundle.main.resourceURL?.appendingPathComponent(AutonomyWatchdog.scriptName)
     init(dataFolder: URL) {
         self.dataFolder = dataFolder
         watchdog = AutonomyWatchdog(folder: dataFolder.appendingPathComponent("watchdog", isDirectory: true))
@@ -62,7 +64,7 @@ extension WorkspaceModel {
         } catch AutonomyWatchdog.Failure.scriptMissing { return .notInstalled } catch { return .changed }
     }
 
-    /// Only for the user's click in Settings: the stored hash decides which script may run.
+    /// Only for the user's click in Settings or a confirmed `DirectDangerousAction.installWatchdog`: the stored hash decides which script may run.
     func installAutonomyWatchdog(from bundled: URL? = Bundle.main.resourceURL?.appendingPathComponent(AutonomyWatchdog.scriptName)) {
         do {
             state.autonomyWatchdogSHA256 = try autonomyWatchdog.watchdog.install(from: bundled)

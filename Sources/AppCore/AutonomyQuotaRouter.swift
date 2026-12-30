@@ -4,7 +4,7 @@ import Foundation
 /// Chooses the connection and model of autonomous work. Each choice names one verified model of one connection, so a request
 /// never moves to another model on its own; the last `CoordinatorQuotaFloor.minimumRemainingPercent` of each account stays with the user.
 public enum AutonomyQuotaRouter {
-    public static let defaultOrder: [AgentID] = [.antigravity, .codex, .claudeCode]
+    public static let defaultOrder: [AgentID] = [.claudeCode, .antigravity, .codex]
 
     public struct Candidate: Equatable, Sendable {
         public let connection: AgentConnectionID

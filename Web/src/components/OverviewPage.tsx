@@ -2,11 +2,11 @@ import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import { language, locale, t } from '../i18n'
 import { s, type StringKey } from '../i18n/strings'
 import { APP_NAME } from '../identity'
-import { allDeliverables, attentionChatPrefix, autonomyEventChatPrefix, autoReadyChatPrefix, backlogChatPrefix, cardChatPrefix, chatAnswerPrefix, chatWaitingPrefix, commands, jobChatPrefix } from '../protocol/commands'
+import { allDeliverables, allProjectsScope, attentionChatPrefix, autonomyEventChatPrefix, autonomyHandoffPrefix, autoReadyChatPrefix, backlogChatPrefix, cardChatPrefix, chatAnswerPrefix, chatWaitingPrefix, commands, jobChatPrefix, webChatID } from '../protocol/commands'
 import { uiActions, UIElementID } from '../telemetry/uiActions'
-import { activePlans, autonomyEvents, autoReadyItems, backlogCards, backlogItems, doneChats, entryCategory, isOpenEvent, isRunBannerCard, isStale, needsUser, overviewCategories, planNeedsAttention, progressChats, recentDoneItems, waitingEntries, type ActivePlanEntry, type OverviewCategory, type WaitingEntry } from '../protocol/overview'
+import { activePlans, autonomyEvents, autoReadyItems, backlogCards, backlogItems, doneChats, entryCategory, isHandoffCard, isOpenEvent, isRunBannerCard, isStale, needsUser, overviewCategories, planNeedsAttention, progressChats, recentDoneItems, waitingEntries, type ActivePlanEntry, type OverviewCategory, type WaitingEntry } from '../protocol/overview'
 import { chatKey } from '../protocol/receipts'
-import { isChatUnread } from '../protocol/snapshot'
+import { findCoordinatorHome, isChatUnread } from '../protocol/snapshot'
 import type { RemoteAttentionItem, RemoteAutonomyEvent, RemoteAutoReadyItem, RemoteBacklogCard, RemoteChat, RemoteChatState, RemoteCommand, RemoteDevice, RemoteOverview, RemoteOverviewCard, RemoteOverviewEvent, RemoteOverviewRoutine, RemoteProject, RemoteRecentDoneItem } from '../protocol/types'
 import type { EngineState } from '../sync/engine'
 import { ChatView } from './ChatView'
@@ -20,7 +20,7 @@ import { HandoffPlanCard } from './HandoffPlanCard'
 import { Icon } from './Icon'
 import { blockerTexts, deviceRoutines, routineTone, runStatusTexts } from './RoutinesPage'
 import { AutonomyBanners, autoReadyStateTexts, BacklogActions, BacklogItemCard, backlogMeta, backlogReadinessKey, backlogReadinessText, categoryTitles, CategoryTile, dateText, formatMeta, ItemCard, kindTitle, ProjectCardForm, reasonText, recommendationText, recommendedAnswers, SiteLink, toneText, VerificationTrainStrip, waitingItemText, type AutonomyBannerEntry, type CardProps, type OverviewItem, type Progress } from './OverviewCards'
-import { findCoordinatorHome, NewConversationButton, NewCoordinatorView, useCoordinatorStart } from './NewCoordinatorView'
+import { NewConversationButton, NewCoordinatorView, useCoordinatorStart } from './NewCoordinatorView'
 import { QuickMessage } from './QuickMessage'
 import { store, stored } from './storage'
 import { PanelContext, Toolbar } from './Toolbar'
@@ -68,7 +68,7 @@ export function OverviewPage({ engine, state, device, covered = false, onOpen, o
   // The last command of each card. Its chat column names the card's old version, so a changed card still finds it here.
   const [sentCards, setSentCards] = useState<Record<string, { commandID: string; chat: string }>>({})
   // The version of a backlog card that its last command was about.
-  const [sentBacklog, setSentBacklog] = useState<Record<string, { digest: string; action: string }>>({})
+  const [sentBacklog, setSentBacklog] = useState<Record<string, string>>({})
   const [opening, setOpening] = useState<string | null>(null)
   const narrow = useMediaQuery(narrowQuery)
   const [tab, setTab] = useState<'summary' | 'coordinator'>('summary')
@@ -274,14 +274,12 @@ export function OverviewPage({ engine, state, device, covered = false, onOpen, o
   }
   const performBacklog = (card: RemoteBacklogCard, owner: RemoteProject, ...[action, answers, input]: Parameters<Parameters<typeof BacklogActions>[0]['onAction']>) => {
     uiActions.record({ element: UIElementID.overviewBacklogAction, action: 'submit', category: 'card', project: owner.id, target: action })
-    setSentBacklog((current) => ({ ...current, [card.id]: { digest: card.digest, action } }))
+    setSentBacklog((current) => ({ ...current, [card.id]: card.digest }))
     return perform((base) => commands.backlogAction(base, card, action, answers, input), owner.id)
   }
   const backlogSend = (card: RemoteBacklogCard): Progress => {
-    const chat = backlogChatPrefix + card.id, last = sentBacklog[card.id]
-    // Another version is another question. A delivery or publish retry the Mac took goes on in the card itself.
-    if (!last || last.digest !== card.digest || ((last.action === 'deliver' || last.action === 'retryPublish') && commandOf(chat)?.status === 'submitted')) return 'idle'
-    return progressOf(chat)
+    // Another version is another question.
+    return sentBacklog[card.id] === card.digest ? progressOf(backlogChatPrefix + card.id) : 'idle'
   }
 
   const chatItem = ({ chat, state: where, project: owner }: ChatEntry, category: OverviewCategory): OverviewItem => {
@@ -524,6 +522,36 @@ export function OverviewPage({ engine, state, device, covered = false, onOpen, o
     })
     return relevant.map((entry) => toBannerEntry(entry, !project && owner === undefined))
   }
+  /** One button for all finished and stuck tasks of the project, or of every project. The agent decides what to merge. */
+  const handoffBar = (owner: string | undefined) => {
+    const tasks = allBacklog.filter(({ card: item, project: itemProject }) => isHandoffCard(item) && (owner === undefined || itemProject.id === owner))
+    const autonomy = device.snapshot.projects.find((value) => value.autonomy != null)?.autonomy
+    // An older Mac does not know the command.
+    if (tasks.length === 0 || !autonomy) return null
+    const scope = owner?.toLowerCase() ?? allProjectsScope, column = autonomyHandoffPrefix + scope, key = chatKey(device.id, column)
+    const taken = listedChat(Object.entries(autonomy.triageChats ?? {}).find(([id]) => id.toLowerCase() === scope)?.[1])
+    // The Mac took it: the chat follows, and later there can be new tasks.
+    const value = commandOf(column)?.status === 'submitted' ? 'idle' : progressOf(column)
+    return (
+      <div>
+        <div className="overview-batch autonomy-handoff">
+          <div className="overview-hero-text"><strong>{t(`Готовые и застрявшие задачи: ${tasks.length}`, `Finished and stuck tasks: ${tasks.length}`)}</strong></div>
+          {taken ? <button type="button" className="button" onClick={() => void openOrRestore(taken.id, taken.project)}>{s('openChat')}</button> : (
+            <button type="button" className="button" disabled={!online || value === 'busy' || engine.isBlocked(key)} onClick={() => void (async () => {
+              uiActions.record({ element: UIElementID.overviewAutonomyHandoff, action: 'submit', category: 'autonomy', project: owner, target: String(tasks.length) })
+              const command = await perform((base) => commands.handOffAutonomousTasks(base, owner === undefined), tasks[0]!.project.id)
+              if (command) setOpening(webChatID(command.id))
+            })()}>
+              {value === 'busy' && <span className="spinner small" aria-hidden="true" />}
+              {s('autonomyHandOff')}
+            </button>
+          )}
+        </div>
+        {value === 'failed' && !taken && <span className="attention-error" role="alert">{s('autonomyHandOffFailed')}</span>}
+        <DeliveryNotice engine={engine} state={state} keyValue={key} />
+      </div>
+    )
+  }
   const categoryPage = (category: OverviewCategory) => {
     const banners = bannersForCategory(category, page?.project)
     const listed = category === 'attention' ? pageItems.filter((item) => !item.banner) : pageItems
@@ -670,7 +698,12 @@ export function OverviewPage({ engine, state, device, covered = false, onOpen, o
           )}
           {showsSummary ? <div className="page-body">
             <div className="attention-page">
-              {page ? categoryPage(page.category) : (
+              {page ? (
+                <>
+                  {(page.category === 'merge' || page.category === 'attention') && handoffBar(page.project ?? projectID)}
+                  {categoryPage(page.category)}
+                </>
+              ) : (
                 <>
                   {notices.length > 0 && (
                     <ul className="overview-notices">
@@ -678,6 +711,7 @@ export function OverviewPage({ engine, state, device, covered = false, onOpen, o
                     </ul>
                   )}
                   <AutonomyBanners banners={homeBanners} />
+                  {projectID !== undefined && handoffBar(projectID)}
                   <VerificationTrainStrip entries={trainEntries} />
                   {needed > 0 ? <Section title={s('neededFromYou')} count={needed}>{tileGrid(true)}</Section> : <Calm title={s('nothingNeedsYou')} text={s('nothingNeedsYouHint')} />}
                   {shownPlans.length > 0 && (

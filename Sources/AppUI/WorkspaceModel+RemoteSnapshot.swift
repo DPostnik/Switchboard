@@ -485,6 +485,7 @@ struct RemoteChatCacheKey: Equatable {
                 project.accessPresetCatalog = AccessPresetCatalog.all.map { RemoteAccessPresetOption(id: $0.id, name: $0.title) }
                 project.hostNotices = RemoteHostNotices(error: error, warning: warning)
                 project.scheduler = remoteSchedulerState
+                project.autonomy = remoteAutonomyState(sharedProjectIDs: projects)
                 if let alert = hostHealthAlert, alert.eventID != dismissedHostHealthEventID {
                     project.hostHealthAlert = RemoteHostHealthAlert(alert, formatDate: Self.remoteTimestampFormatter.string(from:))
                 }
@@ -513,7 +514,13 @@ struct RemoteChatCacheKey: Equatable {
             if selectedProject.hasOverviewModule, !selectedProject.isHidden { project.overview = remoteOverview(selectedProject, runIndex) }
             project.routines = remoteRoutines(selectedProject.id, runIndex, shared: projects)
             if selectedProject.isHidden { project.hidden = true }
-            if selectedProject.id == coordinatorHome { project.canStartCoordinator = true }
+            project.autonomyMode = selectedProject.resolvedAutonomyMode.rawValue
+            if selectedProject.id == coordinatorHome {
+                project.canStartCoordinator = true
+                project.coordinatorAgent = coordinator.agent.map(remoteCoordinatorAgentTag)
+                project.coordinatorAgents = coordinator.agents.map(remoteCoordinatorAgentTag)
+                project.canChangeCoordinatorAgent = coordinator.canChangeModel && coordinator.agentChangeRefusal == nil
+            }
             if ChatDirectory.supportsVerifyBuild(projectPath: selectedProject.path) { project.supportsVerifyBuild = true }
             project.verificationTrain = remoteVerificationTrain(for: selectedProject)
             project.roleRefusals = remoteRoleRefusals(selectedProject, agents: readyAgents, sharedRoots: sharedRoots)
@@ -522,6 +529,28 @@ struct RemoteChatCacheKey: Equatable {
             project.chatCount = activeChatsByProject[selectedProject.id]?.count ?? 0
             return project
         }, chats: chats)
+    }
+    func remoteCoordinatorAgentTag(_ id: AgentConnectionID) -> String {
+        profile(id)?.remoteAgent ?? AccountLimitsSnapshot.providerKind(id.agent)
+    }
+    var remoteWatchdogStatus: AutonomyWatchdogStatus {
+        autonomyWatchdogStatus(bundled: AutonomyWatchdog.bundledSHA256(autonomyWatchdog.bundledScript))
+    }
+    func remoteAutonomyState(sharedProjectIDs: Set<String>) -> RemoteAutonomyState {
+        let breaker = state.autonomyCircuitBreaker, watchdog = remoteWatchdogStatus
+        let pauses = Dictionary(uniqueKeysWithValues: AppLanguage.allCases.compactMap { language in
+            coordinatorAutonomyPause(language: language).map { (language.rawValue, $0) }
+        })
+        let status = switch watchdog {
+        case .notInstalled: "not_installed"
+        case .current: "current"
+        case .changed: "changed"
+        }
+        return RemoteAutonomyState(
+            enabled: state.isCoordinatorAutonomyEnabled, pauseReason: pauses[L10n.language.rawValue], pauseReasons: pauses.isEmpty ? nil : pauses,
+            breakerOpen: breaker?.isOpen == true, breakerCorrupt: breaker?.isCorrupt == true ? true : nil,
+            watchdogStatus: status, watchdogCanInstall: watchdog != .current && AutonomyWatchdog.bundledSHA256(autonomyWatchdog.bundledScript) != nil,
+            watchdogError: RemoteHostNotices.clip(autonomyWatchdogError), triageChats: remoteAutonomyHandoffChats(shared: sharedProjectIDs))
     }
     private func remoteLimitResume(_ chat: Chat, now: Date) -> RemoteLimitResume? {
         guard let resume = chat.limitResume, !chat.isArchived, !isBusy(threadID: chat.id) else { return nil }

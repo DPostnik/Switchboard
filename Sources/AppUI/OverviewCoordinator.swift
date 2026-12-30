@@ -204,24 +204,35 @@ import Foundation
     /// The new agent must be ready first: a failure leaves everything as it was.
     func select(agent: AgentConnectionID) async {
         guard canChangeModel, agent != self.agent, agents.contains(agent), agentChangeRefusal == nil else { return }
+        do { _ = try await change(to: agent) } catch { model.error = error.localizedDescription }
+    }
+    /// The same change from the web. Throws `RemoteFailure.invalidCommand` while the coordinator keeps its agent.
+    func selectFromRemote(agent: AgentConnectionID) async throws {
+        // The web does not close a conversation that it cannot show.
+        guard !starting, !changingAgent, !model.shuttingDown, agents.contains(agent), let home, model.state.remoteProjectIDs.contains(home.id.uuidString),
+              chat.map({ model.state.remoteProjectIDs.contains($0.projectID.uuidString) }) != false else { throw RemoteFailure.invalidCommand }
+        // A repeated command must not close the conversation that the first one made room for.
+        guard agent != self.agent else { return }
+        guard canChangeModel, agentChangeRefusal == nil, (try? await change(to: agent)) == true else { throw RemoteFailure.invalidCommand }
+    }
+    /// False: the old conversation stays, and `archiveChats` has shown the reason.
+    private func change(to agent: AgentConnectionID) async throws -> Bool {
         changingAgent = true; defer { changingAgent = false }
-        do { try await model.requireReadyAgent(agent) }
-        catch { model.error = error.localizedDescription; return }
+        try await model.requireReadyAgent(agent)
         // Connecting takes a while and reports what the agent can enforce.
         guard agents.contains(agent) else {
-            model.error = L10n.text("Агент \(model.agentName(agent)) не поддерживает роль координатора. Ничего не изменилось.",
-                                    "\(model.agentName(agent)) does not support the coordinator's role. Nothing was changed.")
-            return
+            throw ClientFailure(L10n.text("Агент \(model.agentName(agent)) не поддерживает роль координатора. Ничего не изменилось.",
+                                          "\(model.agentName(agent)) does not support the coordinator's role. Nothing was changed."))
         }
         if let chat {
-            if let refusal = agentChangeRefusal { model.error = refusal; return }
+            if let refusal = agentChangeRefusal { throw ClientFailure(refusal) }
             await model.archiveChats([chat.id])
-            // `archiveChats` has shown the reason.
-            guard model.isArchived(chat.id) else { return }
+            guard model.isArchived(chat.id) else { return false }
         }
         model.state.coordinatorModel = CoordinatorModelChoice(connection: agent)
         model.persist()
         await load()
+        return true
     }
 
     // MARK: Messages
@@ -427,15 +438,15 @@ import Foundation
 
     /// A new conversation from the web with its first message. `expectedChatID` is the coordinator chat the web showed, nil
     /// for none: a repeated or late request no longer matches and changes nothing. Throws `RemoteFailure.invalidCommand`
-    /// while the current conversation is still in place.
-    func startFromRemote(text: String, expectedChatID: String?, chatID newChatID: String, localID: String) async throws -> DeliveryOutcome {
+    /// while the current conversation is still in place. `requested` is the agent the user chose for it, nil for the current one.
+    func startFromRemote(text: String, expectedChatID: String?, chatID newChatID: String, localID: String,
+                         agent requested: AgentConnectionID? = nil) async throws -> DeliveryOutcome {
         guard !starting, !changingAgent, !model.shuttingDown, !model.hasChat(newChatID), chat?.id == expectedChatID,
-              let home, let agent, model.state.remoteProjectIDs.contains(home.id.uuidString), agentChangeRefusal == nil else { throw RemoteFailure.invalidCommand }
+              let home, let agent = requested ?? agent, agents.contains(agent), model.state.remoteProjectIDs.contains(home.id.uuidString), agentChangeRefusal == nil else { throw RemoteFailure.invalidCommand }
         starting = true; defer { starting = false }
         do { try await model.requireReadyAgent(agent) } catch { throw RemoteFailure.invalidCommand }
         // Connecting takes a while: the conversation may have changed, and the agent has reported what it can enforce.
         guard agents.contains(agent), !model.shuttingDown, chat?.id == expectedChatID else { throw RemoteFailure.invalidCommand }
-        let choice = newSelection(agent)
         if let current = chat {
             guard agentChangeRefusal == nil else { throw RemoteFailure.invalidCommand }
             await model.archiveChats([current.id])
@@ -445,6 +456,12 @@ import Foundation
             loadedChatID = nil
             transcript.cancelPending(); transcript.replace([])
         }
+        // The model that the user picked for the same agent stays.
+        if requested != nil, state.coordinatorModel?.connection != agent {
+            model.state.coordinatorModel = CoordinatorModelChoice(connection: agent)
+            model.persist()
+        }
+        let choice = newSelection(agent)
         let created = try await model.createBackgroundChat(in: home, id: newChatID, agent: agent, model: choice.model, effort: choice.effort,
                                                            title: L10n.text("Координатор", "Coordinator"), coordinator: true) {
             // Auto-archive would end the conversation.

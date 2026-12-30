@@ -626,9 +626,9 @@ public struct SavedState: Codable, Sendable {
     /// The coordinator may act without a request from the user; absent means off.
     public var coordinatorAutonomyEnabled: Bool?
     public var isCoordinatorAutonomyEnabled: Bool { coordinatorAutonomyEnabled == true }
-    /// The coordinator may launch handoff cards and plan steps; absent means off. It needs autonomy too.
+    /// The coordinator may launch handoff cards and plan steps; absent means on. It needs autonomy too, which is off by default.
     public var coordinatorLaunchMandateEnabled: Bool?
-    public var isCoordinatorLaunchMandateEnabled: Bool { coordinatorLaunchMandateEnabled == true }
+    public var isCoordinatorLaunchMandateEnabled: Bool { coordinatorLaunchMandateEnabled ?? true }
     public var coordinatorMayLaunch: Bool { isCoordinatorAutonomyEnabled && isCoordinatorLaunchMandateEnabled }
     /// Digests of finished chat groups (`CoordinatorDigestOutbox`), oldest first.
     public var coordinatorDigestOutbox: [CoordinatorDigestRecord]?
@@ -661,6 +661,8 @@ public struct SavedState: Codable, Sendable {
     /// Whether incidents are diagnosed. This build only diagnoses, also when a newer one stored `.live`.
     public var isAutonomyShadowEnabled: Bool { (autonomySelfHealingMode ?? .off) != .off }
     public var autonomyTriageBudget: AutonomyTriageBudget?
+    /// Chats that got a set of finished and stuck autonomous tasks from the web (`WorkspaceModel.handOffAutonomousTasks`), by scope and set.
+    public var autonomyHandoffChats: [String: String]?
     /// Agent IDs in the order autonomous work prefers them; absent keeps the app's order.
     public var autonomyProviderOrder: [String]?
     /// Digest of the watchdog script the user installed.

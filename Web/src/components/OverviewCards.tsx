@@ -306,13 +306,11 @@ const backlogActionTexts: Record<RemoteBacklogActionID, StringKey> = {
   coordinator: 'backlogCoordinator',
   postpone: 'backlogPostpone',
   confirm: 'backlogConfirm',
-  deliver: 'backlogDeliver',
   retry: 'backlogRetry',
   fixMerge: 'backlogFixMerge',
   resume: 'backlogResume',
   stop: 'backlogStop',
   closePending: 'backlogClosePending',
-  retryPublish: 'backlogRetryPublish',
   discard: 'backlogDiscard',
   dismiss: 'backlogDismiss',
 }
@@ -336,8 +334,8 @@ export function BacklogActions({ card, review, unavailable, send, onAction, onRe
   const name = useId()
   const [answers, setAnswers] = useState(() => recommendedAnswers(card))
   const [own, setOwn] = useState('')
-  // The action and card version the confirmation was asked about: a changed card resets it.
-  const [confirming, setConfirming] = useState<{ action: 'deliver' | 'discard'; digest: string } | null>(null)
+  // The card version the user is asked about before it is discarded: a changed card resets it.
+  const [confirming, setConfirming] = useState<string | null>(null)
   const actions = card.actions.filter((action): action is RemoteBacklogActionID => action in backlogActionTexts)
   const secondary = (card.secondaryActions ?? []).filter((action): action is RemoteBacklogActionID => action in backlogActionTexts)
   const disabled = unavailable || send === 'busy' || card.busy === true
@@ -345,10 +343,7 @@ export function BacklogActions({ card, review, unavailable, send, onAction, onRe
   const decides = (action: RemoteBacklogActionID) => action === 'approve' || action === 'coordinator'
   const answered = own.trim() !== '' || card.questions.every((question, index) => !hasOptions(question) || (answers[index] ?? -1) >= 0)
   const press = (action: RemoteBacklogActionID) => {
-    if ((action === 'deliver' || action === 'discard') && (confirming?.action !== action || confirming.digest !== card.digest)) {
-      setConfirming({ action, digest: card.digest })
-      return
-    }
+    if (action === 'discard' && confirming !== card.digest) return setConfirming(card.digest)
     setConfirming(null)
     if (decides(action)) onAction(action, answers, own.trim())
     else onAction(action)
@@ -370,13 +365,7 @@ export function BacklogActions({ card, review, unavailable, send, onAction, onRe
       </div>
     )
   }
-  const activeConfirm = confirming && confirming.digest === card.digest
-    ? confirming.action === 'discard'
-      ? { action: 'discard' as const, title: s('backlogDiscardConfirmTitle'), message: s('backlogDiscardConfirmMessage'), button: s('backlogDiscardConfirmButton'), danger: true }
-      : card.confirmation
-        ? { action: 'deliver' as const, title: card.confirmation.title, message: card.confirmation.message, button: card.confirmation.button, danger: false }
-        : null
-    : null
+  const isConfirming = confirming === card.digest
   return (
     <>
       {asks && card.questions.map((question, index) => (
@@ -395,12 +384,12 @@ export function BacklogActions({ card, review, unavailable, send, onAction, onRe
       {review && actions.some(decides) && (
         <textarea className="overview-card-input" rows={2} maxLength={1_000} value={own} placeholder={s('ownAnswer')} aria-label={s('ownAnswer')} onChange={(event) => setOwn(event.target.value)} />
       )}
-      {activeConfirm && <div className="item-confirm" role="status"><strong>{activeConfirm.title}</strong><span>{activeConfirm.message}</span></div>}
+      {isConfirming && <div className="item-confirm" role="status"><strong>{s('backlogDiscardConfirmTitle')}</strong><span>{s('backlogDiscardConfirmMessage')}</span></div>}
       <div className="attention-card-actions">
-        {activeConfirm ? (
+        {isConfirming ? (
           <>
-            <button type="button" className={'button small' + (activeConfirm.danger ? ' danger' : ' primary')} disabled={disabled} onClick={() => press(activeConfirm.action)}>
-              {activeConfirm.button}
+            <button type="button" className="button small danger" disabled={disabled} onClick={() => press('discard')}>
+              {s('backlogDiscardConfirmButton')}
             </button>
             <button type="button" className="button text small" onClick={() => setConfirming(null)}>{s('cancel')}</button>
           </>

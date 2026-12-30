@@ -1,18 +1,19 @@
 import { memo, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type RefObject } from 'react'
 import { language } from '../i18n'
 import { s } from '../i18n/strings'
-import { archiveChatPrefix, commands, compactChatPrefix, defaultModelPrefix, limits, utf8Length } from '../protocol/commands'
+import { archiveChatPrefix, commands, compactChatPrefix, coordinatorAgentPrefix, defaultModelPrefix, limits, utf8Length } from '../protocol/commands'
 import { uiActions, UIElementID } from '../telemetry/uiActions'
 import { appendDictatedText } from '../protocol/dictation'
 import { displayPastedTexts, expandPastedTexts, withPastedTexts } from '../protocol/pastedText'
 import { chatKey, creationKey } from '../protocol/receipts'
 import { deliveryPhase, isMessageCommand } from '../protocol/outgoing'
-import { chatModels, chatRoles, findProject, newChatModels, newChatRoles, toggleAddOn } from '../protocol/snapshot'
-import type { RemoteChat, RemoteChatOptions, RemoteCommand, RemoteDevice } from '../protocol/types'
+import { agentTitle, chatModels, chatRoles, findCoordinatorHome, findProject, newChatModels, newChatRoles, toggleAddOn } from '../protocol/snapshot'
+import type { RemoteChat, RemoteChatOptions, RemoteCommand, RemoteDevice, RemoteProject } from '../protocol/types'
 import type { EngineState, VoiceState } from '../sync/engine'
 import { AttachmentBar } from './AttachmentBar'
-import { ModelMenu, RoleMenu, addOnIcon, addOnTitle, effortLabel } from './ComposerMenus'
+import { ChoiceMenu, ModelMenu, RoleMenu, addOnIcon, addOnTitle, effortLabel } from './ComposerMenus'
 import { ContextBar, HighContextNudge } from './ContextIndicator'
+import { useControlCommand } from './ControlNotice'
 import { DeliveryNotice, isWorktreeMissing } from './Dock'
 import type { EngineLike } from './engineLike'
 import { dropImageMarkers } from '../protocol/inlineImages'
@@ -363,6 +364,7 @@ export function Composer({ engine, state, device, chat, onOpen, onNewChat }: {
   const compactBlocked = engine.isBlocked(chatKey(device.id, compactColumn)) || state.commands.some((command) =>
     command.chat === compactColumn && command.device.toLowerCase() === device.id.toLowerCase() && ['pending', 'claimed'].includes(command.status))
   const defaultColumn = defaultModelPrefix + chat.project.toLowerCase()
+  const coordinatorHome = chat.coordinator ? findCoordinatorHome(device) : undefined
 
   const submit = async (action: Action) => {
     const text = draft
@@ -453,6 +455,7 @@ export function Composer({ engine, state, device, chat, onOpen, onNewChat }: {
       <CommandLine state={state} device={device} chat={chat} lang={language()} />
       <ControlStatus engine={engine} state={state} device={device} column={compactColumn} label={s('compactContext')} />
       <ControlStatus engine={engine} state={state} device={device} column={defaultColumn} label={s('defaultModel')} />
+      {coordinatorHome && <ControlStatus engine={engine} state={state} device={device} column={coordinatorAgentPrefix + coordinatorHome.id.toLowerCase()} label={s('coordinatorAgent')} />}
       <VoiceBanner voice={state.voice} active={voiceActiveHere} />
       {chat.running && !primary && hasContent && <div className="composer-note">{s('busyNoQueue')}</div>}
       {tooLong && <div className="composer-note bad" role="alert">{s('textTooLong')}</div>}
@@ -526,6 +529,9 @@ export function Composer({ engine, state, device, chat, onOpen, onNewChat }: {
           <div className="composer-chips">
             <ChatChips engine={engine} device={device} chat={chat} disabled={blocked}
               defaultBlocked={engine.isBlocked(chatKey(device.id, defaultColumn))} lang={language()} />
+            {coordinatorHome && (coordinatorHome.coordinatorAgents ?? []).length > 1 && (
+              <CoordinatorAgentChip key={coordinatorHome.id} engine={engine} device={device} chat={chat} home={coordinatorHome} disabled={blocked || !macOnline} />
+            )}
           </div>
           <span className="composer-spacer" />
           <div className="composer-actions">
@@ -567,6 +573,21 @@ export function Composer({ engine, state, device, chat, onOpen, onNewChat }: {
       </div>
       <ContextBar key={'context|' + key} chat={chat} compactBlocked={compactBlocked} onCompact={() => void engine.perform(() => commands.compactChat(base, chat.id))} />
     </div>
+  )
+}
+
+/** The coordinator's agent. The Mac archives the conversation when it changes. */
+function CoordinatorAgentChip({ engine, device, chat, home, disabled }: { engine: EngineLike; device: RemoteDevice; chat: RemoteChat; home: RemoteProject; disabled: boolean }) {
+  const control = useControlCommand(engine, device.id, coordinatorAgentPrefix + home.id.toLowerCase())
+  const agents = home.coordinatorAgents ?? [], current = chat.agent ?? home.coordinatorAgent ?? ''
+  // An agent that the coordinator can no longer have is still its agent.
+  const options = (current && !agents.includes(current) ? [current, ...agents] : agents).map((id) => ({ id, label: agentTitle({ agent: id }) }))
+  return (
+    <ChoiceMenu label={s('coordinatorAgent')} options={options} value={current} disabled={disabled || control.busy || home.canChangeCoordinatorAgent !== true} onChange={(agent) => {
+      if (agent === current) return
+      uiActions.record({ element: UIElementID.coordinatorAgentSelect, action: 'click', category: 'chat', project: chat.project, chat: chat.id, outcome: agent })
+      void engine.perform((owner) => commands.setCoordinatorAgent({ owner, device: device.id, project: home.id }, agent, chat.id))
+    }} />
   )
 }
 

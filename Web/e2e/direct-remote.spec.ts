@@ -2,7 +2,7 @@
 import { createServer } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import type { Page } from '@playwright/test'
-import { bridgeId, chatId, FakeDirectServer, longFile, pairingCode, runningRunId } from './fakeDirectServer.ts'
+import { bridgeId, chatId, FakeDirectServer, longFile, pairingCode, projectId, runningRunId } from './fakeDirectServer.ts'
 import { captureScreen, collectErrors, chatRoute, expect, expectNoOverflowX, openPreview, openSidebar, test as base } from './helpers.ts'
 
 const test = base.extend<{ mac: FakeDirectServer; origin: string }>({
@@ -532,6 +532,120 @@ test('routines: says what to do when the scheduler does not work, in Russian too
   await expect(page.getByText('История запусков')).toBeVisible()
   await expectRoutinesFit(page)
   await captureScreen(page, testInfo, 'routines-scheduler-ru')
+})
+
+const autonomyCommands = (mac: FakeDirectServer) => mac.calls('/api/v1/commands')
+  .filter(({ chat }) => /^(autonomy-|coordinator)/.test(String(chat))).map(({ chat, text }) => [chat, JSON.parse(String(text)) as unknown])
+const executed = (mac: FakeDirectServer) => mac.calls('/api/v1/actions/execute').map(({ action, target }) => [action, target])
+
+/** Agrees to the action in the words of the Mac. */
+async function agree(page: Page, action: string): Promise<void> {
+  const dialog = page.getByRole('dialog')
+  await expect(dialog).toContainText(`Confirm ${action}?`)
+  await expectNoOverflowX(page)
+  await dialog.locator('.direct-confirm-button').click()
+  await expect(dialog).toHaveCount(0)
+}
+
+test('autonomy: turns on and off, clears the pause and installs the Watchdog', async ({ page, mac, origin }, testInfo) => {
+  mac.project = { autonomy: {
+    enabled: false, breakerOpen: true, watchdogStatus: 'not_installed', watchdogCanInstall: true,
+    pauseReasons: { ru: 'Автономная работа остановлена после повторных сбоев', en: 'Autonomous work stopped after repeated failures' },
+  } }
+  await pair(page, origin)
+  await page.goto(origin + '/#/settings')
+  const toggle = page.getByRole('switch', { name: 'Coordinator autonomy' })
+  await expect(toggle).not.toBeChecked()
+  await expect(page.getByText('Autonomous work stopped after repeated failures')).toBeVisible()
+  await toggle.scrollIntoViewIfNeeded()
+  await expectNoOverflowX(page)
+  await captureScreen(page, testInfo, 'autonomy-settings')
+
+  await toggle.click()
+  await agree(page, 'enable_autonomy')
+  await expect(toggle).toBeChecked()
+  await page.getByRole('button', { name: 'Clear pause' }).click()
+  await agree(page, 'clear_autonomy_pause')
+  await expect(page.getByRole('button', { name: 'Clear pause' })).toHaveCount(0)
+  await page.getByRole('button', { name: 'Install Watchdog' }).click()
+  await agree(page, 'install_watchdog')
+  await expect(page.getByRole('button', { name: 'Install Watchdog' })).toHaveCount(0)
+  await toggle.click()
+  await expect(toggle).not.toBeChecked()
+  expect(executed(mac)).toEqual([['enable_autonomy', 'autonomy'], ['clear_autonomy_pause', 'autonomy'], ['install_watchdog', 'watchdog']])
+  await expect.poll(() => autonomyCommands(mac)).toEqual([['autonomy-enabled:' + projectId, { action: 'set_autonomy_enabled', enabled: false }]])
+
+  mac.project.autonomy = { ...mac.project.autonomy, watchdogStatus: 'changed', watchdogCanInstall: true, breakerOpen: true }
+  mac.changed()
+  await page.getByRole('button', { name: 'Русский' }).click()
+  await expect(page.getByRole('button', { name: 'Обновить Watchdog' })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Снять паузу' })).toBeVisible()
+  await expectNoOverflowX(page)
+  await captureScreen(page, testInfo, 'autonomy-settings-ru')
+})
+
+test('autonomy: a project lowers its mode at once and raises it with a confirmation', async ({ page, mac, origin }, testInfo) => {
+  mac.project = { narrowerProjectRoles: [], autonomyMode: 'branchOnly' }
+  await pair(page, origin)
+  await page.goto(`${origin}/#/project-settings/${projectId}`)
+  const mode = page.getByRole('button', { name: /^Autonomy:/ })
+  await mode.click()
+  await expect(page.getByRole('menuitemradio')).toHaveText(['Off', 'Backlog grooming only', 'Work on branches', 'Full cycle'])
+  await expectNoOverflowX(page)
+  await captureScreen(page, testInfo, 'autonomy-mode')
+  await page.getByRole('menuitemradio', { name: 'Backlog grooming only' }).click()
+  await expect(mode).toHaveText('Backlog grooming only')
+  expect(autonomyCommands(mac)).toEqual([['autonomy-mode:' + projectId, { action: 'set_project_autonomy_mode', input: 'groomingOnly' }]])
+  await mode.click()
+  await page.getByRole('menuitemradio', { name: 'Full cycle' }).click()
+  await agree(page, 'raise_project_autonomy_mode')
+  await expect(mode).toHaveText('Full cycle')
+  expect(executed(mac)).toEqual([['raise_project_autonomy_mode', JSON.stringify({ project: projectId, value: 'fullCycle' })]])
+})
+
+test('autonomy: gives the tasks to an agent and changes the agent of the coordinator', async ({ page, mac, origin }, testInfo) => {
+  const card = { category: 'merge', tag: 'Verified', chips: ['autonomy/a-branch'], digest: 'v1', questions: [] }
+  mac.project = {
+    autonomy: { enabled: true, breakerOpen: false, watchdogStatus: 'current', watchdogCanInstall: false },
+    canStartCoordinator: true, coordinatorAgent: 'claude', coordinatorAgents: ['claude', 'antigravity', 'codex'], canChangeCoordinatorAgent: true,
+    backlogCards: [
+      { ...card, id: 'run-ready:1', title: 'Tidy the header', actions: ['deliver'], secondaryActions: ['discard'] },
+      { ...card, id: 'run-unpushed:1', title: 'Rename the logs', actions: ['retryPublish'] },
+    ],
+  }
+  mac.chats = [{ id: 'talk', project: projectId, title: 'Old talk', coordinator: true, agent: 'claude', running: false, approvals: [], messages: [{ id: 't1', role: 'user', text: 'Hi' }] }]
+  await pair(page, origin)
+  await page.goto(origin + '/#/')
+  // On a phone the start page opens with the sidebar in front.
+  await page.locator('#sidebar .sidebar-head').getByRole('button', { name: /^Overview/ }).click()
+  if (isNarrow(page)) await page.locator('.overview-tabs').getByRole('button', { name: /^Coordinator/ }).click()
+  await page.getByRole('button', { name: 'Coordinator agent: Claude' }).click()
+  await page.getByRole('menuitemradio', { name: 'Codex' }).click()
+  // The Mac archived the conversation, so the next one starts here.
+  await expect(page.getByRole('button', { name: 'Coordinator agent: Codex' })).toBeVisible()
+  await page.getByRole('button', { name: 'Coordinator agent: Codex' }).click()
+  await page.getByRole('menuitemradio', { name: 'Antigravity' }).click()
+  await expectNoOverflowX(page)
+  await captureScreen(page, testInfo, 'coordinator-agent')
+  await page.getByRole('textbox', { name: 'First message' }).fill('What is next?')
+  await page.getByRole('button', { name: 'Send', exact: true }).click()
+  await expect(page.getByRole('button', { name: 'Coordinator agent: Antigravity' })).toBeVisible()
+
+  if (isNarrow(page)) await page.locator('.overview-tabs').getByRole('button', { name: /^Summary/ }).click()
+  await page.locator('.overview-tile.tone-merge').click()
+  await expect(page.locator('.item-card')).toHaveCount(2)
+  await expect(page.getByRole('button', { name: /Deliver|Retry publish|Merge/ })).toHaveCount(0)
+  await expectNoOverflowX(page)
+  await captureScreen(page, testInfo, 'autonomy-handoff')
+  await page.getByRole('button', { name: 'Give to an agent' }).click()
+  // The chat opens in full on a phone and beside the page on a desktop.
+  await expect(page.getByRole(isNarrow(page) ? 'heading' : 'complementary', { name: 'Sort out autonomous tasks' })).toBeVisible()
+  await expectNoOverflowX(page)
+  expect(autonomyCommands(mac)).toEqual([
+    ['coordinator-agent:' + projectId, { action: 'set_coordinator_agent', agent: 'codex', chat: 'talk' }],
+    ['coordinator:new', { action: 'start_coordinator', input: 'What is next?', agent: 'antigravity' }],
+    ['autonomy-handoff:all', { action: 'hand_off_autonomous_tasks', scope: 'all' }],
+  ])
 })
 
 /** The browser itself reports the failed request in the console. */

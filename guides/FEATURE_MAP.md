@@ -117,7 +117,7 @@ Concise index of Switchboard's user-facing screens, panels, and flows mapped to 
 | Plan queue "start B after A", waits & alerts (очередь планов, запустить после, план в очереди) | `Sources/AppUI/AutonomyPlanQueueReconciler.swift`, `Sources/AppUI/CoordinatorPlanControlHandling.swift`, `Sources/AppUI/HandoffPlanView.swift` |
 | Backlog grooming & item filter (разбор бэклога, фильтр решений, дайджест решений) | `Sources/AppUI/AutonomyBacklogGroomingHandling.swift`, `Sources/AppCore/AutonomyBacklogGroomer.swift` |
 | Decisions tile texts & focused review modal: backlog and crash incidents (решения по бэклогу, ждут решения, окно разбора, сбои) | `Sources/AppUI/AutonomyDecisionsView.swift`, `Sources/AppUI/AutonomyDecisionsModalView.swift` |
-| Autonomous backlog execution & Overview runs (автономное выполнение бэклога, готовые ветки, слить и закрыть) | `Sources/AppUI/AutonomyBacklogExecutor.swift`, `Sources/AppUI/AutonomyBacklogRunsView.swift` |
+| Autonomous backlog execution & Overview runs (автономное выполнение бэклога, готовые ветки, слить и закрыть, передать задачи агенту с веба) | `Sources/AppUI/AutonomyBacklogExecutor.swift`, `Sources/AppUI/AutonomyBacklogRunsView.swift`, `Sources/AppUI/WorkspaceModel+RemoteBacklog.swift` |
 | Autonomous deployment lane: drain, restart, soak, Retry Publish, Revert (автономная установка и публикация, повторить публикацию, вернуть прошлую сборку) | `Sources/AppUI/AutonomyDeploymentCoordinator.swift`, `Sources/AppUI/AutonomyBacklogExecutor.swift`, `Sources/AppUI/AutonomyBacklogRunsView.swift` |
 
 ## 10. Settings, App Lifecycle & Provider Adapters

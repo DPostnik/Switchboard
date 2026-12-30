@@ -186,8 +186,8 @@ Do not reopen these without the user. Full specifications live in the topic guid
   Yellow approvals (invariant 5) follow the access mode: `off`, `trial` (default, only recommends) or
   `live` (`allowOnce` alone; any doubt, failure or 25 s goes to the user).
   `decide_access_request` passes on the user's decision only in a user turn, in `live`, never on red.
-  Launching cards and plan steps (2026-12-26) needs a user turn and the launch mandate (default off, only
-  with autonomy). The target keeps its role; `Operator`, the user's Chrome, mail/connectors, no sandbox or
+  Launching cards and plan steps (2026-12-26) needs a user turn and the launch mandate (on by default since
+  2026-12-30, only with autonomy, which stays off by default). On the web, more autonomy and the Watchdog are Direct-only with a confirmation; less is not. The target keeps its role; `Operator`, the user's Chrome, mail/connectors, no sandbox or
   no `nono` refuse. A project with secrets runs as `autonomy-no-secrets`; a refused secret stops the plan.
   `AutonomyLaunchGate` limits every launch without the user's click (1-3 agents, quota, budgets, attempts,
   breaker), auto-advance (on by default in a user turn) and `queue_plan` too. A user-turn launch brings back closed step cards.

@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Autonomy and Switchboard Web: turn on task launching by default while autonomy is on (keeping saved choices and keeping autonomy itself off by default), prefer Claude, Antigravity, Codex by default, add Autonomy & Watchdog settings, 4-mode Project autonomy settings, coordinator agent selection, and a single "Give to an agent" button for ready and stuck autonomous tasks (removing manual merge buttons from Web), with Direct Tailscale confirmation required for widening actions.
+
 - Reconcile queued plans immediately when their dependency plan is closed, cancelled, or replaced, or when their dependency chat is archived or deleted, and stop rendering dequeued or unstarted plans as waiting in Overview.
 
 - Fix the Web Mermaid diagram viewer: a click on a diagram opens it over the whole page with readable lines, working zoom and scrolling, instead of a black area inside the message.

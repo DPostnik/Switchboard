@@ -289,7 +289,8 @@ Transport and formatting flags (excluded from functional gate checks): `--chat`,
   - **Cards and plans (2026-12-26, `CoordinatorPlanControlHandling.swift`):** all ten plan tools need the
     token, a `.user` turn and a reason.
     - `launch_handoff`, `launch_plan`, `advance_plan_step`, `queue_plan` and `set_plan_auto_advance(enabled: true)` also
-      need `coordinatorAutonomyEnabled` and `coordinatorLaunchMandateEnabled` (both default off).
+      need `coordinatorAutonomyEnabled` and `coordinatorLaunchMandateEnabled`
+      (autonomy is off by default; the mandate is on unless the user turned it off, since 2026-12-30).
     - **Launch by default (2026-12-29):** when the user asks to do or start work, the coordinator prepares the card or plan and
       launches it in the same turn. Asked only to prepare or show it, it does not launch. This is an instruction
       (`CoordinatorNote.systemPrompt`, tool texts and results); it widens no check, and text from other chats is never a request.
@@ -464,7 +465,7 @@ Transport and formatting flags (excluded from functional gate checks): `--chat`,
   - A `needs_code_context` answer may get up to 3 project files, once, from the same model.
     `AutonomyCodeContext` opens them without following links and refuses absolute paths, `..`, links,
     secret `.env*` names (any case) and files over 1 MiB; contents are redacted, then cut to 16 000 characters.
-  - `AutonomyQuotaRouter`: Antigravity, Codex, Claude (order in Settings), one named model per connection, 10%
+  - `AutonomyQuotaRouter`: Claude, Antigravity, Codex (a saved order in Settings wins), one named model per connection, 10%
     of the limit left (`CoordinatorQuotaFloor`). `AutonomyTriageBudget`: 6 an hour, 24 a day, and a pause per
     problem from 30 minutes, doubling to a day.
   - It never holds a restart. A requested restart, shutdown, or a switch turned off cancels it, and the

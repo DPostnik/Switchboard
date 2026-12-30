@@ -283,8 +283,30 @@ extension RemoteCommand {
                   state.projects.contains(where: { $0.id.uuidString == command.project && !$0.isRemoved }),
                   let text = control.input, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw RemoteFailure.invalidCommand }
             let outcome = try await coordinator.startFromRemote(text: text, expectedChatID: control.chat, chatID: WebChats.prefix + command.id.lowercased(),
-                                                                localID: "local-user:remote:" + command.id)
+                                                                localID: "local-user:remote:" + command.id, agent: try control.agent.map(remoteCoordinatorAgent))
             return outcome.isAcceptedOrQueued ? "submitted" : "uncertain"
+        case RemoteControl.setCoordinatorAgent:
+            try requireRemoteProject(command)
+            guard let tag = control.agent, control.chat == nil || control.chat == coordinator.chat?.id else { throw RemoteFailure.invalidCommand }
+            try await coordinator.selectFromRemote(agent: remoteCoordinatorAgent(tag))
+            return "submitted"
+        case RemoteControl.setAutonomyEnabled:
+            try requireRemoteProject(command)
+            guard control.enabled == false else { throw refuseWithoutConfirmation(control.action, target: DirectDangerousAction.autonomyTarget) }
+            setCoordinatorAutonomyEnabled(false)
+            try await store.save(state)
+            return "submitted"
+        case RemoteControl.setProjectAutonomyMode:
+            try requireRemoteProject(command)
+            guard let mode = control.input.flatMap(ProjectAutonomyMode.init(rawValue:)),
+                  let project = state.projects.first(where: { $0.id.uuidString == command.project }) else { throw RemoteFailure.invalidCommand }
+            guard mode <= project.resolvedAutonomyMode else { throw refuseWithoutConfirmation(control.action, target: command.project) }
+            updateProjectAutonomyMode(project.id, mode)
+            try await store.save(state)
+            return "submitted"
+        case RemoteControl.handOffAutonomousTasks:
+            try requireRemoteProject(command)
+            return try await handOffAutonomousTasks(command, control)
         case RemoteControl.dismissChatWaiting:
             guard let targetChatID = control.chat, !targetChatID.isEmpty,
                   command.chat == RemoteControl.chatWaitingPrefix + targetChatID,
@@ -481,14 +503,22 @@ extension RemoteCommand {
             return "submitted"
         case RemoteControl.addProject, RemoteControl.deleteProject, RemoteControl.launchPlanStepFullAccess, RemoteControl.widenProjectRole,
              RemoteControl.enableProjectAddOn, RemoteControl.addProjectFolder, RemoteControl.grantProjectFolderWrite,
-             RemoteControl.enableProjectAccessPreset, RemoteControl.relocateProject, RemoteControl.runOverviewCardAction:
-            // A command carries no confirmation, whichever channel brought it.
-            if case .failure(let refusal) = directConfirmationGate.consume(token: nil, origin: .supabase, action: control.action, target: control.input ?? command.project) {
-                AppLog.remote.notice("Remote command \(control.action, privacy: .public) refused: \(refusal.rawValue, privacy: .public)")
-            }
-            throw RemoteFailure.invalidCommand
+             RemoteControl.enableProjectAccessPreset, RemoteControl.relocateProject, RemoteControl.runOverviewCardAction,
+             RemoteControl.enableAutonomy, RemoteControl.clearAutonomyPause, RemoteControl.installWatchdog, RemoteControl.raiseProjectAutonomyMode:
+            throw refuseWithoutConfirmation(control.action, target: control.input ?? command.project)
         default: throw RemoteFailure.invalidCommand
         }
+    }
+    /// A command carries no confirmation, whichever channel brought it.
+    private func refuseWithoutConfirmation(_ action: String, target: String) -> RemoteFailure {
+        if case .failure(let refusal) = directConfirmationGate.consume(token: nil, origin: .supabase, action: action, target: target) {
+            AppLog.remote.notice("Remote command \(action, privacy: .public) refused: \(refusal.rawValue, privacy: .public)")
+        }
+        return .invalidCommand
+    }
+    private func remoteCoordinatorAgent(_ tag: String) throws -> AgentConnectionID {
+        guard let agent = coordinator.agents.first(where: { remoteCoordinatorAgentTag($0) == tag }) else { throw RemoteFailure.invalidCommand }
+        return agent
     }
     /// Whether `RemoteControl.archiveChat` would archive the chat now; nil for a chat it never archives.
     func canRemoteArchiveChat(_ chat: Chat, worktreeMissing: Bool) -> Bool? {
@@ -1440,6 +1470,10 @@ extension RemoteCommand {
                 try projectAccessChange(action, request.target).summary
             case .relocateProject: try relocateProjectSummary(request.target)
             case .runOverviewCardAction: try await cardActionSummary(request.target)
+            case .enableAutonomy: try enableAutonomySummary(request.target)
+            case .clearAutonomyPause: try clearAutonomyPauseSummary(request.target)
+            case .installWatchdog: try installWatchdogSummary(request.target)
+            case .raiseProjectAutonomyMode: try raisedAutonomyMode(request.target).summary
             }
         } catch { return .failure(error) }
         let issued = directConfirmationGate.issue(sessionID: sessionID, action: action.rawValue, target: confirmedSubject(action, summary.target))
@@ -1464,6 +1498,10 @@ extension RemoteCommand {
                 try widenDirectProject(action, request.target)
             case .relocateProject: try await relocateDirectProject(request.target)
             case .runOverviewCardAction: try await runDirectCardAction(request.target)
+            case .enableAutonomy: try enableDirectAutonomy(request.target)
+            case .clearAutonomyPause: try clearDirectAutonomyPause(request.target)
+            case .installWatchdog: try installDirectWatchdog(request.target)
+            case .raiseProjectAutonomyMode: try raiseDirectAutonomyMode(request.target)
             }
             AppLog.remote.notice("Direct action \(action.rawValue, privacy: .public) done")
             return .success(response)
@@ -1483,10 +1521,11 @@ extension RemoteCommand {
         switch action {
         case .addProject: return ProtectedFolderPolicy.canonicalPath(target) ?? target
         case .deleteProject: return target.lowercased()
+        case .enableAutonomy, .clearAutonomyPause, .installWatchdog: return target
         case .launchPlanStepFullAccess:
             guard let (plan, step) = try? narrowBlockedStep(target) else { return target.lowercased() }
             return [plan.id.lowercased(), step.id.lowercased(), step.targetProjectID.uuidString, step.title, step.prompt].joined(separator: "\n")
-        case .widenProjectRole, .enableProjectAddOn, .addProjectFolder, .grantProjectFolderWrite, .enableProjectAccessPreset, .relocateProject:
+        case .widenProjectRole, .enableProjectAddOn, .addProjectFolder, .grantProjectFolderWrite, .enableProjectAccessPreset, .relocateProject, .raiseProjectAutonomyMode:
             guard var request = DirectProjectActionTarget(target) else { return target }
             let id = UUID(uuidString: request.project)
             request.project = id?.uuidString ?? request.project
@@ -1724,7 +1763,8 @@ extension RemoteCommand {
                      L10n.text("Разрешить запись в «\(URL(fileURLWithPath: path).lastPathComponent)»?", "Allow writing to “\(URL(fileURLWithPath: path).lastPathComponent)”?"),
                      Self.folderWriteEffect, [projectLine, L10n.text("Папка на Mac: \(path)", "Folder on the Mac: \(path)")]),
                     project, { self.changeProjectAccess(project, extraRoots: changed) })
-        case .addProject, .deleteProject, .launchPlanStepFullAccess, .relocateProject, .runOverviewCardAction: throw Self.unknownDirectAction
+        case .addProject, .deleteProject, .launchPlanStepFullAccess, .relocateProject, .runOverviewCardAction,
+             .enableAutonomy, .clearAutonomyPause, .installWatchdog, .raiseProjectAutonomyMode: throw Self.unknownDirectAction
         }
     }
     private static var folderWriteEffect: String {
@@ -1739,6 +1779,102 @@ extension RemoteCommand {
     private func widenDirectProject(_ action: DirectDangerousAction, _ target: String) throws(DirectActionError) -> DirectExecuteActionResponse {
         let change = try projectAccessChange(action, target)
         change.apply()
+        return DirectExecuteActionResponse(ok: true, projectId: change.project.id.uuidString)
+    }
+
+    // MARK: autonomy and Watchdog
+
+    private func requireTarget(_ target: String, _ expected: String) throws(DirectActionError) {
+        guard target == expected else { throw Self.invalidProjectTarget }
+    }
+    private func requireAutonomyOff(_ target: String) throws(DirectActionError) {
+        try requireTarget(target, DirectDangerousAction.autonomyTarget)
+        guard !state.isCoordinatorAutonomyEnabled else {
+            throw Self.directError(409, "already_set", L10n.text("Автономия координатора уже включена.", "The coordinator's autonomy is already on."))
+        }
+    }
+    private func enableAutonomySummary(_ target: String) throws(DirectActionError) -> ActionSummary {
+        try requireAutonomyOff(target)
+        let projects = state.projects.filter { !$0.isRemoved && $0.resolvedAutonomyMode != .off }
+        var details = projects.map { "\($0.name): \(ProjectSettingsView.title($0.resolvedAutonomyMode))" }
+        if details.isEmpty { details = [L10n.text("Во всех проектах автономность сейчас выключена.", "Autonomy is now off in every project.")] }
+        details.append(state.isCoordinatorLaunchMandateEnabled
+            ? L10n.text("Координатор сможет сам запускать задачи.", "The coordinator will be able to launch tasks by itself.")
+            : L10n.text("Запуск задач координатором останется выключен.", "Task launches by the coordinator stay off."))
+        return (target, L10n.text("Включить автономию координатора?", "Turn on the coordinator's autonomy?"),
+                L10n.text("Приложение будет само продолжать чаты и работать с бэклогом, без твоего нажатия. Что можно в проекте, решает его режим.",
+                          "The app will continue chats and work on the backlog by itself, without your click. Each project's mode decides what is allowed there."),
+                details)
+    }
+    private func enableDirectAutonomy(_ target: String) throws(DirectActionError) -> DirectExecuteActionResponse {
+        try requireAutonomyOff(target)
+        setCoordinatorAutonomyEnabled(true)
+        return DirectExecuteActionResponse(ok: true)
+    }
+
+    private func openBreaker(_ target: String) throws(DirectActionError) -> AutonomyCircuitBreaker {
+        try requireTarget(target, DirectDangerousAction.autonomyTarget)
+        guard let breaker = state.autonomyCircuitBreaker, breaker.isOpen else {
+            throw Self.directError(409, "nothing_to_clear", L10n.text("Предохранитель автономии не сработал. Квоты и бюджеты восстановятся сами.",
+                                                                      "The autonomy circuit breaker is not open. Quotas and budgets recover by themselves."))
+        }
+        return breaker
+    }
+    private func clearAutonomyPauseSummary(_ target: String) throws(DirectActionError) -> ActionSummary {
+        let breaker = try openBreaker(target)
+        return (target, L10n.text("Снять паузу автономии?", "Clear the autonomy pause?"),
+                L10n.text("Автономная работа продолжится. Если причина сбоев осталась, они могут повториться.",
+                          "Autonomous work goes on. If the cause of the failures is still there, they can happen again."),
+                [CoordinatorAutonomySettings.breakerSummary(corrupt: breaker.isCorrupt)])
+    }
+    private func clearDirectAutonomyPause(_ target: String) throws(DirectActionError) -> DirectExecuteActionResponse {
+        _ = try openBreaker(target)
+        resetAutonomyCircuitBreaker()
+        return DirectExecuteActionResponse(ok: true)
+    }
+
+    private func installableWatchdog(_ target: String) throws(DirectActionError) -> AutonomyWatchdogStatus {
+        try requireTarget(target, DirectDangerousAction.watchdogTarget)
+        let status = remoteWatchdogStatus
+        guard status != .current else {
+            throw Self.directError(409, "already_set", L10n.text("Watchdog уже установлен и совпадает с этой сборкой.", "The Watchdog is already installed and matches this build."))
+        }
+        return status
+    }
+    private func installWatchdogSummary(_ target: String) throws(DirectActionError) -> ActionSummary {
+        let status = try installableWatchdog(target)
+        return (target, status.installTitle() + "?",
+                L10n.text("Watchdog из этой сборки сможет перезапускать Switchboard и возвращать прошлую сборку, если новая не запустилась. Без него приложение не устанавливает свои сборки само.",
+                          "The Watchdog from this build will be able to restart Switchboard and bring back the previous build when a new one does not start. Without it the app does not install its own builds."),
+                [L10n.text("Сейчас: \(status.title())", "Now: \(status.title())")])
+    }
+    private func installDirectWatchdog(_ target: String) throws(DirectActionError) -> DirectExecuteActionResponse {
+        _ = try installableWatchdog(target)
+        installAutonomyWatchdog(from: autonomyWatchdog.bundledScript)
+        if let problem = autonomyWatchdogError { throw Self.directError(409, "watchdog_not_installed", problem) }
+        autonomyBacklogExecutor.reconcile()
+        return DirectExecuteActionResponse(ok: true)
+    }
+
+    /// Checked against the project's mode both before the confirmation and before the change.
+    private func raisedAutonomyMode(_ target: String) throws(DirectActionError) -> (summary: ActionSummary, project: Project, mode: ProjectAutonomyMode) {
+        let (project, request) = try projectActionTarget(target), current = project.resolvedAutonomyMode
+        guard let mode = request.value.flatMap(ProjectAutonomyMode.init(rawValue:)), request.path == nil, request.writable == nil else { throw Self.invalidProjectTarget }
+        guard mode > current else {
+            throw Self.directError(409, "already_set", L10n.text("В проекте уже такой или более высокий режим автономности.", "The project already has this autonomy mode or a higher one."))
+        }
+        let title = ProjectSettingsView.title(mode)
+        var details = [L10n.text("Проект: \(project.name)", "Project: \(project.name)"),
+                       L10n.text("Режим сейчас: \(ProjectSettingsView.title(current))", "Mode now: \(ProjectSettingsView.title(current))")]
+        if !state.isCoordinatorAutonomyEnabled {
+            details.append(L10n.text("Начнёт работать, когда ты включишь автономию координатора.", "It takes effect when you turn on the coordinator's autonomy."))
+        }
+        return ((DirectProjectActionTarget(project: project.id.uuidString, value: mode.rawValue).target,
+                 L10n.text("Включить в проекте режим «\(title)»?", "Set the project to “\(title)”?"), ProjectSettingsView.hint(mode), details), project, mode)
+    }
+    private func raiseDirectAutonomyMode(_ target: String) throws(DirectActionError) -> DirectExecuteActionResponse {
+        let change = try raisedAutonomyMode(target)
+        updateProjectAutonomyMode(change.project.id, change.mode)
         return DirectExecuteActionResponse(ok: true, projectId: change.project.id.uuidString)
     }
 

@@ -180,39 +180,40 @@ import Foundation
     }
 
     /// Why autonomy does less than usual now; nil while it is off or nothing holds it.
-    var coordinatorAutonomyPause: String? {
+    var coordinatorAutonomyPause: String? { coordinatorAutonomyPause(language: L10n.language) }
+    func coordinatorAutonomyPause(language: AppLanguage) -> String? {
         guard state.isCoordinatorAutonomyEnabled else { return nil }
         let now = Date(), budget = state.coordinatorWakeupBudget ?? .init()
         var reasons: [String] = []
         let quotas = coordinator.chat.map { turnTriageTargets(for: $0).map { coordinatorQuota($0.connection, model: $0.model, now: now) } } ?? []
         let waiting = Set(CoordinatorDigestOutbox(state.coordinatorDigestOutbox).pendingForReconcile().compactMap(\.deferReason))
         if !quotas.isEmpty, quotas.allSatisfy({ if case .low = $0 { true } else { false } }) {
-            reasons.append(L10n.text("мало квоты", "low quota"))
+            reasons.append(L10n.text("мало квоты", "low quota", language: language))
         } else if waiting.contains(DigestDelay.unknownLimits.rawValue), !quotas.contains(.allowed) {
-            reasons.append(L10n.text("лимиты неизвестны", "limits unknown"))
+            reasons.append(L10n.text("лимиты неизвестны", "limits unknown", language: language))
         }
-        if !budget.allows(.digests, now: now) { reasons.append(L10n.text("исчерпан бюджет сводок", "digest budget spent")) }
-        if !budget.allows(.stallRecovery, now: now) { reasons.append(L10n.text("исчерпан бюджет восстановлений", "recovery budget spent")) }
+        if !budget.allows(.digests, now: now) { reasons.append(L10n.text("исчерпан бюджет сводок", "digest budget spent", language: language)) }
+        if !budget.allows(.stallRecovery, now: now) { reasons.append(L10n.text("исчерпан бюджет восстановлений", "recovery budget spent", language: language)) }
         if state.resolvedCoordinatorAccessMode != .off, !budget.allows(.accessTriage, now: now) {
-            reasons.append(L10n.text("исчерпан бюджет проверок доступа", "access check budget spent"))
+            reasons.append(L10n.text("исчерпан бюджет проверок доступа", "access check budget spent", language: language))
         }
         if state.isIdleChatTakeoverEnabled, !budget.allows(.idleTakeover, now: now) {
-            reasons.append(L10n.text("исчерпан бюджет авто-ответов", "idle auto-reply budget spent"))
+            reasons.append(L10n.text("исчерпан бюджет авто-ответов", "idle auto-reply budget spent", language: language))
         }
         if state.isCoordinatorLaunchMandateEnabled, !budget.allows(.taskLaunch, now: now) {
-            reasons.append(L10n.text("исчерпан бюджет запусков", "launch budget spent"))
+            reasons.append(L10n.text("исчерпан бюджет запусков", "launch budget spent", language: language))
         }
         if state.isCoordinatorLaunchMandateEnabled, state.autonomyQueueBudget?.allows(now: now) == false {
-            reasons.append(L10n.text("исчерпан бюджет автозапуска планов", "plan auto-advance budget spent"))
+            reasons.append(L10n.text("исчерпан бюджет автозапуска планов", "plan auto-advance budget spent", language: language))
         }
         if state.autonomyGroomingBudget?.allows(now: now) == false, state.projects.contains(where: { !$0.isRemoved && $0.resolvedAutonomyMode != .off }) {
-            reasons.append(L10n.text("исчерпан бюджет разбора бэклога", "backlog grooming budget spent"))
+            reasons.append(L10n.text("исчерпан бюджет разбора бэклога", "backlog grooming budget spent", language: language))
         }
         if let breaker = state.autonomyCircuitBreaker, breaker.isOpen {
-            reasons.append(breaker.isCorrupt ? L10n.text("состояние предохранителя автономии повреждено", "autonomy circuit breaker state damaged")
-                : L10n.text("сработал предохранитель автономии", "autonomy circuit breaker open"))
+            reasons.append(breaker.isCorrupt ? L10n.text("состояние предохранителя автономии повреждено", "autonomy circuit breaker state damaged", language: language)
+                : L10n.text("сработал предохранитель автономии", "autonomy circuit breaker open", language: language))
         }
-        return reasons.isEmpty ? nil : L10n.text("Пауза: ", "Paused: ") + reasons.joined(separator: ", ")
+        return reasons.isEmpty ? nil : L10n.text("Пауза: ", "Paused: ", language: language) + reasons.joined(separator: ", ")
     }
 
     // MARK: Saved state

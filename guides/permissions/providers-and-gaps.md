@@ -150,8 +150,8 @@ another worktree. Nothing answers a request from this verdict yet.
   (`~/.claude`, `~/.codex`, `~/.gemini`), and system roots. Actions using this gate: `add_project`
   (1/2), `delete_project` (2/9; archives active chats, leaves disk files untouched, refuses when
   scheduled jobs exist), and `launch_plan_step_full_access` (18/10; `narrowAccessBlocked` plans,
-  target bound to step title/prompt/project), and the project settings below; later steps reuse the
-  same gate for autonomy/Watchdog changes.
+  target bound to step title/prompt/project), and the project settings below; the autonomy and
+  Watchdog actions below.
 - **Long approvals, large forms and Mac-only cards on the web (2026-12-30):**
   - *Cut approval text is never approved blind:* above 32,000 characters `canAllow` stays false. The
     web loads the text in pages (`approval_detail`); only the last page has the SHA-256 of the whole
@@ -165,6 +165,18 @@ another worktree. Nothing answers a request from this verdict yet.
     digest, action and input. `browser_assist` cards stay on the Mac, also over Direct.
   - *Queued plans:* `handoff-plan-launch-queued:` starts a plan in the project's own role, like the
     Mac's button; a `narrowAccessBlocked` plan still needs the Direct confirmation.
+- **Autonomy, Watchdog and the task hand-off on the web (2026-12-30):**
+  - *More power is Direct-only with a confirmation:* `enable_autonomy` and `clear_autonomy_pause` (target
+    `autonomy`; the latter resets only the circuit breaker, never budgets or quotas), `install_watchdog`
+    (target `watchdog`; only the script of the running build), and `raise_project_autonomy_mode`
+    (`DirectProjectActionTarget` with the mode in `value`). The host checks each again on execution.
+  - *Less power works on both transports without one:* `set_autonomy_enabled` only with `enabled: false`,
+    `set_project_autonomy_mode` only to the current mode or a lower one. The other direction is refused
+    as a command, also over Direct.
+  - `set_coordinator_agent` and `start_coordinator` with `agent` choose only among agents that keep the
+    coordinator's strict `Reader` role.
+  - `hand_off_autonomous_tasks` starts one ordinary chat with the project's own role for a set of finished
+    and stuck tasks of shared projects. It merges nothing, and the same set never gets a second active chat.
 - **Web project settings: widening vs narrowing (2026-12-30):** the host, not the browser, decides
   which changes take rights away.
   - *Widening is Direct-only with a confirmation:* `widen_project_role`, `enable_project_add_on`,

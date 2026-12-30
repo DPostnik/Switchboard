@@ -17,12 +17,13 @@ private final class Budget {
         .init(connection: connection, model: "model-" + connection.agent.rawValue, quota: quota)
     }
 
-    @Test func antigravityThenCodexThenClaudeUnlessTheUserReorders() {
+    @Test func claudeThenAntigravityThenCodexUnlessTheUserReorders() {
         let all = [candidate(claude), candidate(codex), candidate(antigravity)]
-        #expect(AutonomyQuotaRouter.select(all).map(\.connection) == [antigravity, codex, claude])
-        #expect(AutonomyQuotaRouter.select(all, order: AutonomyQuotaRouter.order(["claude-code"])).map(\.connection) == [claude, antigravity, codex])
-        #expect(AutonomyQuotaRouter.order(nil) == [.antigravity, .codex, .claudeCode])
-        #expect(AutonomyQuotaRouter.order(["codex", "codex", "from-newer-build"]) == [.codex, .antigravity, .claudeCode])
+        #expect(AutonomyQuotaRouter.select(all).map(\.connection) == [claude, antigravity, codex])
+        #expect(AutonomyQuotaRouter.select(all, order: AutonomyQuotaRouter.order(["codex"])).map(\.connection) == [codex, claude, antigravity])
+        #expect(AutonomyQuotaRouter.order(nil) == [.claudeCode, .antigravity, .codex])
+        #expect(AutonomyQuotaRouter.order(["antigravity", "codex", "claude-code"]) == [.antigravity, .codex, .claudeCode], "A saved order stays")
+        #expect(AutonomyQuotaRouter.order(["codex", "codex", "from-newer-build"]) == [.codex, .claudeCode, .antigravity])
     }
 
     @Test func aProviderBelowTheFloorOrWithUnknownLimitsIsSkipped() {

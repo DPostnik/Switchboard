@@ -90,6 +90,8 @@ struct ChatRunState: Equatable {
     let directRemote = DirectRemoteHost()
     /// Confirmations of dangerous Web actions. No agent tool or socket may reach it. Tests replace it to change the lifetime.
     var directConfirmationGate = DirectConfirmationGate()
+    /// Sets of autonomous tasks whose chat is being created now (`handOffAutonomousTasks`).
+    var autonomyHandoffsUnderWay: Set<String> = []
     /// Stops processes that chats leave behind (labelled through the launch environment).
     let orphanProcesses = OrphanProcessController()
     /// Watches `/Library/Logs/DiagnosticReports/syspolicyd-*.ips` for crash loops (`HostHealthWatching`).

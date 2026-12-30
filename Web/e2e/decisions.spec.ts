@@ -30,7 +30,7 @@ test('the recommended answers are accepted together', async ({ page }) => {
   await expectNoOverflowX(page)
 })
 
-test('+2 opens every protected file, and the branch is delivered after a confirmation', async ({ page }, testInfo) => {
+test('+2 opens every protected file, and the branch has no merge button', async ({ page }, testInfo) => {
   await openPreview(page)
   await openCategory(page, 'merge')
   const card = page.getByRole('article', { name: 'Clarify the role rules' })
@@ -49,13 +49,11 @@ test('+2 opens every protected file, and the branch is delivered after a confirm
   await expectNoOverflowX(page)
   await captureScreen(page, testInfo, 'yellow-protected-paths-review')
 
-  await dialog.getByRole('button', { name: 'Deliver the branch' }).click()
-  await expect(dialog.getByText('Publish the protected files?')).toBeVisible()
-  await dialog.getByRole('button', { name: 'Build and publish' }).click()
-  // The delivered card gives way to the next one.
+  await expect(dialog.getByRole('button', { name: /Deliver|publish/i })).toHaveCount(0)
+  await dialog.getByRole('button', { name: 'Skip' }).click()
   await expect(dialog.getByRole('heading', { name: 'Restore message delivery after a restart' })).toBeVisible()
   await dialog.getByRole('button', { name: 'Skip' }).click()
   await expect(dialog.getByText('You have gone through all cards')).toBeVisible()
   await dialog.locator('.modal-sheet-footer').getByRole('button', { name: 'Close' }).click()
-  await expect(card).toHaveCount(0)
+  await expect(card).toBeVisible()
 })

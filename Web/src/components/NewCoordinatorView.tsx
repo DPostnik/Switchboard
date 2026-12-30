@@ -2,10 +2,12 @@ import { useContext, useEffect, useRef, useState, type FormEvent } from 'react'
 import { s } from '../i18n/strings'
 import { commands, coordinatorStartChat, coordinatorStartText, limits, utf8Length, webChatID } from '../protocol/commands'
 import { chatKey } from '../protocol/receipts'
-import type { RemoteChat, RemoteCommand, RemoteDevice, RemoteProject } from '../protocol/types'
+import { agentTitle, findCoordinatorHome } from '../protocol/snapshot'
+import type { RemoteChat, RemoteCommand, RemoteDevice } from '../protocol/types'
 import type { EngineState } from '../sync/engine'
 import { uiActions, UIElementID } from '../telemetry/uiActions'
 import { returnToDraft, useAutosize, useDraft } from './Composer'
+import { ChoiceMenu } from './ComposerMenus'
 import { DeliveryNotice } from './Dock'
 import { EmptyState } from './EmptyState'
 import type { EngineLike } from './engineLike'
@@ -14,11 +16,6 @@ import { submitOnEnter } from './keys'
 import { cancelOnEscape } from './NewChatForm'
 import { PanelContext, Toolbar } from './Toolbar'
 import { isCoarsePointer } from './useMediaQuery'
-
-/** The project the Mac starts the coordinator in; undefined when it cannot start one. */
-export function findCoordinatorHome(device: RemoteDevice): RemoteProject | undefined {
-  return device.snapshot.projects.find((project) => project.canStartCoordinator === true)
-}
 
 /** The Mac refuses to archive a conversation with open work (`OverviewCoordinator.agentChangeRefusal`). */
 export function hasOpenWork(chat: RemoteChat): boolean {
@@ -57,7 +54,11 @@ export function useCoordinatorStart({ engine, state, device, current, adopts, on
   const [text, setText] = useDraft(key)
   const [composing, setComposing] = useState(false)
   const [attempt, setAttempt] = useState<Attempt | null>(null)
+  const [picked, setPicked] = useState<string | null>(null)
   const home = findCoordinatorHome(device)
+  /** Empty when there is nothing to choose; the command then names no agent. */
+  const agents = (home?.coordinatorAgents ?? []).length > 1 ? home!.coordinatorAgents! : []
+  const agent = agents.find((value) => value === picked) ?? agents.find((value) => value === home?.coordinatorAgent) ?? agents[0]
 
   const sent = state.commands.filter((command) => chatKey(command.device, command.chat) === key)
   const command = attempt ? sent.find((value) => value.id === attempt.id) : undefined
@@ -82,12 +83,13 @@ export function useCoordinatorStart({ engine, state, device, current, adopts, on
     setText('')
     setAttempt(null)
     setComposing(false)
+    setPicked(null)
     if (composing) onCreated?.(created)
   }, [created])
 
   const online = state.macs.has(device.id.toLowerCase())
   const busy = current !== undefined && hasOpenWork(current)
-  const tooLong = utf8Length(coordinatorStartText(text, current?.id)) > limits.controlBytes
+  const tooLong = utf8Length(coordinatorStartText(text, current?.id, agent)) > limits.controlBytes
   const starting = attempt !== null && !failed
   const canSend = home !== undefined && online && !busy && !tooLong && !starting && !engine.isBlocked(key) && text.trim() !== ''
   const send = async () => {
@@ -96,7 +98,7 @@ export function useCoordinatorStart({ engine, state, device, current, adopts, on
     let id = ''
     uiActions.record({ element: UIElementID.overviewCoordinatorNew, action: 'submit', category: 'navigation', project: home.id, chat: current?.id })
     const result = await engine.perform((owner) => {
-      const value = commands.startCoordinator({ owner, device: device.id, project: home.id }, text, current?.id)
+      const value = commands.startCoordinator({ owner, device: device.id, project: home.id }, text, current?.id, agent)
       id = value.id
       setAttempt({ id, text, lost: false })
       return value
@@ -104,6 +106,7 @@ export function useCoordinatorStart({ engine, state, device, current, adopts, on
     if (!result) setAttempt((value) => (value?.id === id ? { ...value, lost: true } : value))
   }
   return {
+    agents, agent, setAgent: setPicked,
     key, text, setText, composing, attempt, failed, starting, online, busy, tooLong, canSend, send,
     open: () => setComposing(true),
     /** Closes the view; a start that is on its way goes on. */
@@ -163,6 +166,11 @@ export function NewCoordinatorView({ engine, state, start, existingChat }: {
                 // Only after the user's click: the panel beside Overview must not take the focus by itself.
                 autoFocus={start.composing && panel?.keepsFocus !== true && !isCoarsePointer()} />
               <div className="composer-bar">
+                {start.agent && (
+                  <div className="composer-chips">
+                    <ChoiceMenu label={s('coordinatorAgent')} options={start.agents.map((id) => ({ id, label: agentTitle({ agent: id }) }))} value={start.agent} onChange={start.setAgent} />
+                  </div>
+                )}
                 <span className="composer-spacer" />
                 <div className="composer-actions">
                   <button type="submit" className="round-button" disabled={!start.canSend} aria-label={s('send')} title={s('send')}>

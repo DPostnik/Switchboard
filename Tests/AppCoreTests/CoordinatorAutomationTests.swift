@@ -194,7 +194,7 @@ import Testing
         #expect(spend(now.addingTimeInterval(24 * 3600)) == firstHour)
     }
 
-    @Test func stateSavedBeforeTheLaunchMandateStaysClosed() throws {
+    @Test func launchesAreOnByDefaultOnlyWithAutonomy() throws {
         var old = CoordinatorWakeupBudget()
         let taken = old.consume(.stallRecovery, now: now)
         #expect(taken)
@@ -203,11 +203,11 @@ import Testing
         #expect(try JSONDecoder().decode(CoordinatorWakeupBudget.self, from: JSONSerialization.data(withJSONObject: json)) == old)
 
         var state = SavedState()
-        #expect(!state.isCoordinatorLaunchMandateEnabled && !state.coordinatorMayLaunch)
-        state.coordinatorLaunchMandateEnabled = true
-        #expect(!state.coordinatorMayLaunch)
+        #expect(!state.isCoordinatorAutonomyEnabled && state.isCoordinatorLaunchMandateEnabled && !state.coordinatorMayLaunch)
         state.coordinatorAutonomyEnabled = true
         #expect(state.coordinatorMayLaunch)
+        state.coordinatorLaunchMandateEnabled = false
+        #expect(!state.isCoordinatorLaunchMandateEnabled && !state.coordinatorMayLaunch, "The user's own choice stays")
         #expect(try JSONDecoder().decode(CoordinatorActionRecord.Undo.self, from: Data(#"{"kind":"unarchive"}"#.utf8)).planID == nil)
         #expect(CoordinatorActionRecord.Undo.disablePlanAutoAdvance("p").planID == "p")
     }

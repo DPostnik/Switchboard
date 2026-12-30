@@ -201,6 +201,16 @@ public enum DirectDangerousAction: String, Codable, CaseIterable, Sendable {
     case relocateProject = "relocate_project"
     /// An Overview card action meant for the Mac; the target is a `DirectOverviewCardActionTarget`.
     case runOverviewCardAction = "run_overview_card_action"
+    /// Turns the coordinator's autonomy on; the target is `autonomyTarget`.
+    case enableAutonomy = "enable_autonomy"
+    /// Resets the open autonomy circuit breaker; the target is `autonomyTarget`.
+    case clearAutonomyPause = "clear_autonomy_pause"
+    /// Installs or updates the Watchdog; the target is `watchdogTarget`.
+    case installWatchdog = "install_watchdog"
+    /// A higher autonomy mode of a project; the target is a `DirectProjectActionTarget` with the mode in `value`.
+    case raiseProjectAutonomyMode = "raise_project_autonomy_mode"
+
+    public static let autonomyTarget = "autonomy", watchdogTarget = "watchdog"
 }
 
 /// A target that travels as JSON text in `target`.
@@ -255,7 +265,7 @@ public struct DirectOverviewCardActionTarget: DirectActionTarget, Equatable, Sen
 public struct DirectConfirmRequest: Codable, Equatable, Sendable {
     /// A `DirectDangerousAction`; a plain string, so an unknown action gets its own answer.
     public var action: String
-    /// A folder path, a project ID, a plan ID or the JSON of a `DirectActionTarget`.
+    /// A folder path, a project ID, a plan ID, a fixed target of `DirectDangerousAction` or the JSON of a `DirectActionTarget`.
     public var target: String
 
     public init(action: String, target: String) { self.action = action; self.target = target }

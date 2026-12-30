@@ -3,7 +3,8 @@ import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { setLanguage } from '../i18n'
-import type { RemoteBackupStatus, RemoteCommand, RemoteDevice } from '../protocol/types'
+import type { RemoteAutonomyState, RemoteBackupStatus, RemoteCommand, RemoteDevice } from '../protocol/types'
+import { DirectActionsProvider, type DirectActionsClient } from './DirectActionsContext'
 import type { EngineLike } from './engineLike'
 import { SettingsPage } from './SettingsPage'
 import type { ThemeController } from './theme'
@@ -46,6 +47,90 @@ class FakeEngine {
     for (const listener of this.listeners) listener()
   }
 }
+
+describe('SettingsPage autonomy', () => {
+  let container: HTMLElement, root: Root, engine: FakeEngine, calls: unknown[][]
+  const client = {
+    confirmDangerousAction: async (action: string, target: string) => { calls.push(['confirm', action, target]); return { token: 't', expiresAt: '', action, target, title: 'Host title', effect: '' } },
+    executeDangerousAction: async (...call: string[]) => { calls.push(['execute', ...call]); return { ok: true } },
+  } as unknown as DirectActionsClient
+  const off: RemoteAutonomyState = { enabled: false, breakerOpen: false, watchdogStatus: 'not_installed', watchdogCanInstall: true }
+
+  beforeEach(() => {
+    ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+    setLanguage('en')
+    engine = new FakeEngine()
+    calls = []
+    container = document.body.appendChild(document.createElement('div'))
+    root = createRoot(container)
+  })
+  afterEach(() => { act(() => root.unmount()); container.remove(); setLanguage('en') })
+
+  const show = (autonomy?: RemoteAutonomyState, { direct = true, lang = 'en' as 'en' | 'ru' } = {}) => act(async () => {
+    setLanguage(lang)
+    const device = makeDevice()
+    device.snapshot.projects[0]!.autonomy = autonomy
+    const page = <SettingsPage engine={engine as unknown as EngineLike} lang={lang} theme={theme} connection="connected" error={null} device={device} devices={[]} online
+      onChooseDevice={noop} onToggleLanguage={noop} onSignOut={noop} />
+    root.render(direct ? <DirectActionsProvider transport={client}>{page}</DirectActionsProvider> : page)
+  })
+  const button = (label: string) => [...document.querySelectorAll('button')].find((item) => item.textContent === label || item.getAttribute('aria-label') === label)
+  const click = (label: string) => act(async () => button(label)!.click())
+  const confirm = () => act(async () => document.querySelector<HTMLButtonElement>('.direct-confirm-button')!.click())
+
+  it('is absent on an older Mac', async () => {
+    await show(undefined)
+    expect(button('Coordinator autonomy')).toBeUndefined()
+  })
+
+  it('turns off with a command, over the cloud too, and follows the Mac', async () => {
+    const on = { ...off, enabled: true }
+    await show(on, { direct: false })
+    await click('Coordinator autonomy')
+    expect(engine.state.commands.map(({ chat, text }) => [chat, JSON.parse(text)])).toEqual([['autonomy-enabled:' + projectID, { action: 'set_autonomy_enabled', enabled: false }]])
+    expect(button('Coordinator autonomy')!.getAttribute('aria-checked')).toBe('false')
+    await act(async () => engine.settle('rejected'))
+    expect(button('Coordinator autonomy')!.getAttribute('aria-checked')).toBe('true')
+    expect(container.textContent).toContain('The Mac did not change the setting.')
+  })
+
+  it('confirms turning on, clearing the pause and installing the Watchdog on the Mac', async () => {
+    await show({ ...off, breakerOpen: true, pauseReason: 'Сбои', pauseReasons: { ru: 'Сбои', en: 'Failures' }, watchdogError: 'No access' })
+    expect(container.textContent).toContain('Failures')
+    expect(container.textContent).toContain('Not installed')
+    expect(container.querySelector('[role="alert"]')!.textContent).toBe('No access')
+    for (const [label, action, target] of [['Coordinator autonomy', 'enable_autonomy', 'autonomy'], ['Clear pause', 'clear_autonomy_pause', 'autonomy'], ['Install Watchdog', 'install_watchdog', 'watchdog']]) {
+      calls = []
+      await click(label!)
+      await confirm()
+      expect(calls).toEqual([['confirm', action, target], ['execute', action, target, 't']])
+    }
+    expect(engine.state.commands).toEqual([])
+  })
+
+  it('sends none of them over the cloud', async () => {
+    await show({ ...off, breakerOpen: true }, { direct: false })
+    for (const label of ['Coordinator autonomy', 'Clear pause', 'Install Watchdog']) {
+      await click(label)
+      expect(document.querySelector('[role="dialog"]')).not.toBeNull()
+      expect(document.querySelector('.direct-confirm-button')).toBeNull()
+      await click('Close')
+    }
+    expect(engine.state.commands).toEqual([])
+  })
+
+  it('offers only what the Mac can do, in Russian too', async () => {
+    await show({ ...off, enabled: true, pauseReason: 'Quota', pauseReasons: { ru: 'Квота', en: 'Quota' }, watchdogStatus: 'changed', watchdogCanInstall: false }, { lang: 'ru' })
+    expect(container.textContent).toContain('Квота')
+    expect(container.textContent).toContain('Есть обновление')
+    expect([button('Снять паузу'), button('Обновить Watchdog')]).toEqual([undefined, undefined])
+    await show({ ...off, watchdogStatus: 'changed' }, { lang: 'ru' })
+    expect(button('Обновить Watchdog')).toBeDefined()
+    await show({ ...off, watchdogStatus: 'current' }, { lang: 'ru' })
+    expect(container.textContent).toContain('Установлен')
+    expect(button('Обновить Watchdog')).toBeUndefined()
+  })
+})
 
 describe('SettingsPage backups', () => {
   let container: HTMLElement

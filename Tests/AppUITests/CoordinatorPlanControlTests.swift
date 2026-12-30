@@ -131,7 +131,7 @@ private typealias PlanFixture = CoordinatorPlanFixture
             #expect(await fixture.ask(.advancePlanStep, plan: plan).status == .refused, "\(label)")
             #expect(await fixture.ask(.setPlanAutoAdvance, plan: plan) { $0.enabled = true }.status == .refused, "\(label)")
         }
-        model.state.coordinatorLaunchMandateEnabled = nil
+        model.state.coordinatorLaunchMandateEnabled = false
         await allRefused("no mandate")
         model.state.coordinatorLaunchMandateEnabled = true
         model.state.coordinatorAutonomyEnabled = nil
@@ -589,7 +589,7 @@ private typealias PlanFixture = CoordinatorPlanFixture
         fixture.turn(.appInitiated)
         await allRefused()
         fixture.turn(.user)
-        model.state.coordinatorLaunchMandateEnabled = nil
+        model.state.coordinatorLaunchMandateEnabled = false
         await allRefused()
         #expect(model.state.deferredCoordinatorCardLaunches == nil && fixture.control(plan).queueState == nil)
         await fixture.base.remove()

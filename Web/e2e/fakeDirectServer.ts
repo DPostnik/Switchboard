@@ -87,6 +87,10 @@ export class FakeDirectServer {
   routines: Array<Record<string, unknown> & { id: string }> | undefined
   /** The answers to `routine_detail`, by routine. */
   routineDetails: Record<string, Record<string, unknown>> = {}
+  /** More fields of the project, such as `autonomy`, and chats after the first one. The confirmed actions and commands change them. */
+  project: Record<string, unknown> & { autonomy?: Record<string, unknown> } = {}
+  chats: Array<Record<string, unknown> & { id: string }> = []
+  private readonly confirmations = new Map<string, string>()
   /** The server fails after it got a command, so the page cannot know whether the command was stored. */
   areCommandsUncertain = false
   private revision = 1
@@ -133,6 +137,37 @@ export class FakeDirectServer {
     if (action === 'stop_job_run') Object.assign(routine, { status: 'interrupted', blocker: undefined, quotaNextCheckAt: undefined })
     if (action === 'check_job_quota') Object.assign(routine, { quotaChecking: true })
     if (action === 'delete_job') this.routines = this.routines?.filter((value) => value !== routine)
+    this.changed()
+  }
+
+  /** What `runRemoteControl` does with autonomy, the tasks for an agent and the coordinator. */
+  private applyProjectCommand(command: Record<string, unknown>): void {
+    const { action, enabled, input, agent, chat, scope } = JSON.parse(String(command.text)) as Record<string, string | boolean | undefined>
+    const created = 'web:' + String(command.id)
+    const add = (fields: Record<string, unknown>) => this.chats.push({ id: created, project: projectId, running: false, approvals: [], messages: [{ id: 'n1', role: 'user', text: 'Start' }], ...fields })
+    if (action === 'set_autonomy_enabled') this.project.autonomy = { ...this.project.autonomy, enabled }
+    if (action === 'set_project_autonomy_mode') this.project.autonomyMode = input
+    if (action === 'set_coordinator_agent') {
+      this.project.coordinatorAgent = agent
+      this.chats = this.chats.filter(({ id }) => id !== chat)
+    }
+    if (action === 'start_coordinator') {
+      this.project.coordinatorAgent = agent
+      add({ title: 'New talk', coordinator: true, agent })
+    }
+    if (action === 'hand_off_autonomous_tasks') {
+      add({ title: 'Sort out autonomous tasks', agent: 'claude' })
+      this.project.autonomy = { ...this.project.autonomy, triageChats: { [String(scope)]: created } }
+    }
+    this.changed()
+  }
+
+  /** What `executeDangerousAction` does; the target of a mode is the JSON of `DirectProjectActionTarget`. */
+  private applyConfirmed(action: string, target: string): void {
+    if (action === 'enable_autonomy') this.project.autonomy = { ...this.project.autonomy, enabled: true }
+    if (action === 'clear_autonomy_pause') this.project.autonomy = { ...this.project.autonomy, breakerOpen: false, pauseReasons: undefined }
+    if (action === 'install_watchdog') this.project.autonomy = { ...this.project.autonomy, watchdogStatus: 'current', watchdogCanInstall: false }
+    if (action === 'raise_project_autonomy_mode') this.project.autonomyMode = (JSON.parse(target) as { value: string }).value
     this.changed()
   }
 
@@ -215,9 +250,24 @@ export class FakeDirectServer {
         if (this.areCommandsUncertain) return json({ errorCode: 'internal' }, 500)
         const command = JSON.parse(body) as Record<string, unknown>
         json({}, 201)
-        if (command.kind !== 'control' || !String(command.chat).startsWith('job')) return
+        if (command.kind !== 'control' || !/^(job|autonomy-|coordinator)/.test(String(command.chat))) return
         this.commandRows.unshift({ ...command, status: 'submitted' })
+        if (!String(command.chat).startsWith('job')) return this.applyProjectCommand(command)
         return this.applyRoutineCommand(String(command.text))
+      }
+      case 'POST /api/v1/confirm': {
+        const { action, target } = JSON.parse(body) as { action: string; target: string }
+        const token = `token-${this.confirmations.size + 1}`
+        this.confirmations.set(token, `${action}\n${target}`)
+        return json({ token, expiresAt: modifiedAt, action, target, title: `Confirm ${action}?`, effect: 'What the Mac is about to do.', details: ['Project: app'] })
+      }
+      case 'POST /api/v1/actions/execute': {
+        const { action, target, confirmationToken } = JSON.parse(body) as { action: string; target: string; confirmationToken: string }
+        // A token is good for one use of the confirmed action.
+        if (this.confirmations.get(confirmationToken) !== `${action}\n${target}`) return json({ errorCode: 'confirmation_reused' }, 409)
+        this.confirmations.set(confirmationToken, '')
+        json({ ok: true })
+        return this.applyConfirmed(action, target)
       }
       case 'POST /api/v1/bridge/link':
         this.bridgeState = 'bridge_online'
@@ -257,11 +307,11 @@ export class FakeDirectServer {
       id: environmentId, owner: `direct:${environmentId}`, name: 'Mac Studio', seen: new Date().toISOString(), revision: this.revision, projects: [projectId],
       snapshot: {
         version: 1,
-        projects: [{ id: projectId, name: 'app', canCreateChat: true, canUseWeb: true, scheduler: this.scheduler, routines: this.routines }],
+        projects: [{ id: projectId, name: 'app', canCreateChat: true, canUseWeb: true, scheduler: this.scheduler, routines: this.routines, ...this.project }],
         chats: [{
           id: chatId, project: projectId, title: 'A chat with quite a long title about the new landing page', running: false, approvals: [],
           messages: [{ id: 'm1', role: 'user', text: 'Start the app' }, { id: 'm2', role: 'assistant', text: this.answer }],
-        }],
+        }, ...this.chats],
       },
     }
   }

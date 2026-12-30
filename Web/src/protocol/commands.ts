@@ -1,6 +1,7 @@
 // Command construction and validation, mirroring RemoteCommand in MobileRemote.swift.
 // A command ID is generated once; the row is immutable once stored.
 import type { LimitResumeChoice,
+  ProjectAutonomyMode,
   RemoteBacklogActionID,
   RemoteBackupConfig,
   RemoteChatOptions,
@@ -176,6 +177,15 @@ export const hostNoticeDismissPrefix = 'host-notice-dismiss:'
 export const hostHealthDismissPrefix = 'host-health-dismiss:'
 /** Synthetic chat column of `narrow_project_access`, before the lowercase project ID. */
 export const projectNarrowPrefix = 'project-narrow:'
+/** Synthetic chat columns of the autonomy and coordinator settings, before the lowercase project ID. */
+export const autonomyEnabledPrefix = 'autonomy-enabled:'
+export const autonomyModePrefix = 'autonomy-mode:'
+export const coordinatorAgentPrefix = 'coordinator-agent:'
+/** Synthetic chat column of `hand_off_autonomous_tasks`, before its scope: `allProjectsScope` or the lowercase project ID. */
+export const autonomyHandoffPrefix = 'autonomy-handoff:'
+export const allProjectsScope = 'all'
+/** The least first. */
+export const projectAutonomyModes: readonly ProjectAutonomyMode[] = ['off', 'groomingOnly', 'branchOnly', 'fullCycle']
 const narrowingOperations = ['role', 'remove_add_on', 'folder_read_only', 'remove_folder', 'remove_access_preset'] as const
 export type NarrowingOperation = (typeof narrowingOperations)[number]
 const limitResumeChoices = new Set<unknown>(['arm', 'cancel', 'dismiss'] satisfies LimitResumeChoice[])
@@ -192,7 +202,8 @@ const jobControls = new Map<string, { prefix: string; id: 'job' | 'request' }>([
 ])
 const projectControlPrefixes = new Map([
   ['set_turn_progress_auto_summary', turnProgressAutoPrefix], ['dismiss_host_notice', hostNoticeDismissPrefix], ['dismiss_host_health_alert', hostHealthDismissPrefix],
-  ['narrow_project_access', projectNarrowPrefix],
+  ['narrow_project_access', projectNarrowPrefix], ['set_autonomy_enabled', autonomyEnabledPrefix], ['set_project_autonomy_mode', autonomyModePrefix],
+  ['set_coordinator_agent', coordinatorAgentPrefix],
 ])
 /** Synthetic chat column of `set_project_hidden`, before the lowercase project ID. */
 export const projectHiddenPrefix = 'project-hidden:'
@@ -317,8 +328,8 @@ export function isQueueControlText(text: string): boolean {
 }
 
 /** Payload of `commands.startCoordinator`; its size is limited by `limits.controlBytes`. */
-export function coordinatorStartText(text: string, expectedChatID?: string | null): string {
-  return JSON.stringify({ action: 'start_coordinator', input: text, ...(expectedChatID ? { chat: expectedChatID } : {}) })
+export function coordinatorStartText(text: string, expectedChatID?: string | null, agent?: string): string {
+  return JSON.stringify({ action: 'start_coordinator', input: text, ...(expectedChatID ? { chat: expectedChatID } : {}), ...(agent ? { agent } : {}) })
 }
 
 export const commands = {
@@ -523,9 +534,30 @@ export const commands = {
     })
   },
   /** Starts a new conversation with the Overview coordinator; its chat is `webChatID(command.id)`. `expectedChatID` is the
-   *  coordinator chat on screen, which the Mac archives; the Mac refuses the command when it has another one. */
-  startCoordinator(base: Base, text: string, expectedChatID?: string | null): RemoteCommand {
-    return make(base, coordinatorStartChat, 'control', { text: coordinatorStartText(text, expectedChatID) })
+   *  coordinator chat on screen, which the Mac archives; the Mac refuses the command when it has another one.
+   *  `agent` is one of `RemoteProject.coordinatorAgents`; without it the coordinator keeps its agent. */
+  startCoordinator(base: Base, text: string, expectedChatID?: string | null, agent?: string): RemoteCommand {
+    return make(base, coordinatorStartChat, 'control', { text: coordinatorStartText(text, expectedChatID, agent) })
+  },
+  /** Gives the coordinator another agent; the Mac archives its conversation. `chat` is the coordinator chat on screen. */
+  setCoordinatorAgent(base: Base, agent: string, chat?: string | null): RemoteCommand {
+    return make(base, coordinatorAgentPrefix + base.project.toLowerCase(), 'control', {
+      text: JSON.stringify({ action: 'set_coordinator_agent', agent, ...(chat ? { chat } : {}) }),
+    })
+  },
+  /** Turns the coordinator's autonomy off. The Mac refuses `true`, which needs `enable_autonomy`. */
+  setAutonomyEnabled(base: Base, enabled: boolean): RemoteCommand {
+    return make(base, autonomyEnabledPrefix + base.project.toLowerCase(), 'control', { text: JSON.stringify({ action: 'set_autonomy_enabled', enabled }) })
+  },
+  /** Lowers the project's autonomy mode. The Mac refuses a higher one, which needs `raise_project_autonomy_mode`. */
+  setProjectAutonomyMode(base: Base, mode: ProjectAutonomyMode): RemoteCommand {
+    return make(base, autonomyModePrefix + base.project.toLowerCase(), 'control', { text: JSON.stringify({ action: 'set_project_autonomy_mode', input: mode }) })
+  },
+  /** Gives the finished and stuck autonomous tasks of the project, or of all projects, to one chat; it merges nothing.
+   *  A new chat is `webChatID(command.id)`; a chat that already has the same tasks stays (`RemoteAutonomyState.triageChats`). */
+  handOffAutonomousTasks(base: Base, allProjects: boolean): RemoteCommand {
+    const scope = allProjects ? allProjectsScope : base.project.toLowerCase()
+    return make(base, autonomyHandoffPrefix + scope, 'control', { text: JSON.stringify({ action: 'hand_off_autonomous_tasks', scope }) })
   },
   /** Settles a waiting chat (`reply`, `failed`, `coordinatorPaused`, or `important` with `resolved`) without sending a message to it. */
   dismissChatWaiting(base: Base, chat: string, resolved = true): RemoteCommand {
@@ -830,16 +862,21 @@ export function validateCommand(command: RemoteCommand): void {
     if (total > limits.answersTotalBytes) fail('answers size')
   } else if (answers != null) fail('answers')
   if (kind === 'control') {
-    let action: unknown, input: unknown, chat: unknown, proposalID: unknown, hidden: unknown, backupConfig: unknown, confirmed: unknown, model: unknown, effort: unknown, projectOnly: unknown, digest: unknown, enabled: unknown, cardAction: unknown, interaction: unknown, formAnswers: unknown, job: unknown, request: unknown
+    let action: unknown, input: unknown, chat: unknown, proposalID: unknown, hidden: unknown, backupConfig: unknown, confirmed: unknown, model: unknown, effort: unknown, projectOnly: unknown, digest: unknown, enabled: unknown, cardAction: unknown, interaction: unknown, formAnswers: unknown, job: unknown, request: unknown, agent: unknown, scope: unknown
     try {
-      ({ action, input, chat, proposalID, hidden, backupConfig, confirmed, model, effort, projectOnly, digest, enabled, cardAction, interaction, answers: formAnswers, job, request } = (JSON.parse(text) as Record<string, unknown> | null) ?? {})
+      ({ action, input, chat, proposalID, hidden, backupConfig, confirmed, model, effort, projectOnly, digest, enabled, cardAction, interaction, answers: formAnswers, job, request, agent, scope } = (JSON.parse(text) as Record<string, unknown> | null) ?? {})
     } catch {
       fail('control json')
     }
     if (typeof action !== 'string' || !/^[a-z][a-z0-9_]{0,39}$/.test(action) || utf8Length(text) > limits.controlBytes
       || approval != null || turn != null || settings != null || (command.attachment_ids?.length ?? 0) > 0) fail('control')
     if (action === 'start_coordinator' && (command.chat !== coordinatorStartChat || typeof input !== 'string' || input.trim() === ''
-      || (chat !== undefined && (typeof chat !== 'string' || chat === '')))) fail('coordinator start')
+      || (chat !== undefined && (typeof chat !== 'string' || chat === '')) || (agent !== undefined && (typeof agent !== 'string' || agent === '')))) fail('coordinator start')
+    if (action === 'set_coordinator_agent' && (typeof agent !== 'string' || agent === '' || (chat !== undefined && (typeof chat !== 'string' || chat === '')))) fail('coordinator agent')
+    if (action === 'set_autonomy_enabled' && typeof enabled !== 'boolean') fail('autonomy enabled')
+    if (action === 'set_project_autonomy_mode' && !(projectAutonomyModes as readonly unknown[]).includes(input)) fail('autonomy mode')
+    if (action === 'hand_off_autonomous_tasks' && ((scope !== allProjectsScope && scope !== command.project.toLowerCase())
+      || command.chat !== autonomyHandoffPrefix + scope)) fail('autonomy handoff')
     if (action === 'set_handoff_hidden' && (!isValidHandoffID(typeof proposalID === 'string' ? proposalID : null)
       || command.chat !== handoffHiddenChatPrefix + proposalID
       || typeof chat !== 'string' || chat === ''

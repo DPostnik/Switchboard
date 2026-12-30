@@ -121,6 +121,48 @@ afterEach(async () => {
   vi.clearAllMocks()
 })
 
+describe('project autonomy mode', () => {
+  const choose = async (from: string, to: string) => {
+    await press(`${s('autonomyTitle')}: ${from}`)
+    const rows = [...document.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]')]
+    expect(rows.map((row) => row.textContent)).toEqual(['Off', 'Backlog grooming only', 'Work on branches', 'Full cycle'])
+    await act(async () => rows.find((row) => row.textContent === to)!.click())
+  }
+
+  it('lowers the mode with a command and raises it with a confirmation', async () => {
+    await show(page({ autonomyMode: 'branchOnly' }))
+    await choose('Work on branches', 'Work on branches')
+    expect(state.commands).toEqual([])
+    await choose('Work on branches', 'Off')
+    expect(sentControl()).toEqual({ chat: 'autonomy-mode:' + projectID.toLowerCase(), action: 'set_project_autonomy_mode', input: 'off' })
+    expect(find(`${s('autonomyTitle')}: Work on branches`)!.disabled).toBe(true)
+    await settle('rejected')
+    expect(container.textContent).toContain(s('settingNotChanged'))
+
+    await choose('Work on branches', 'Full cycle')
+    const action = 'raise_project_autonomy_mode', target = JSON.stringify({ project: projectID, value: 'fullCycle' })
+    expect(sent('/api/v1/confirm')).toEqual([{ action, target }])
+    await confirm()
+    expect(sent('/api/v1/actions/execute')).toEqual([{ action, target, confirmationToken: 'token' }])
+    expect(state.commands).toHaveLength(1)
+  })
+
+  it('never raises it over the cloud', async () => {
+    await show(page({ autonomyMode: 'off' }), false)
+    await choose('Off', 'Full cycle')
+    expect(document.body.textContent).toContain(s('directOnlyAction'))
+    expect(state.commands).toEqual([])
+  })
+
+  it('is absent on an older Mac and is found by the search', async () => {
+    await show(page())
+    expect(titles()).not.toContain('Autonomy')
+    await show(page({ autonomyMode: 'off' }))
+    await search('full cycle')
+    expect(titles()).toEqual(['Autonomy'])
+  })
+})
+
 describe('project settings contract', () => {
   it('writes action targets as the Mac does', () => {
     expect(projectActionTarget({ project: 'p', writable: false, path: '/a' })).toBe('{"path":"/a","project":"p","writable":false}')

@@ -999,7 +999,7 @@ import Testing
             #expect(await fixture.enqueue(b, after: a).status == .refused)
         }
         fixture.plans.turn(.user)
-        model.state.coordinatorLaunchMandateEnabled = nil
+        model.state.coordinatorLaunchMandateEnabled = false
         #expect(await fixture.enqueue(b, after: a).status == .refused)
         model.state.coordinatorLaunchMandateEnabled = true
         #expect(fixture.control(b).queueState == nil && fixture.plans.actions.isEmpty)
@@ -1011,7 +1011,7 @@ import Testing
         fixture.plans.turn(.appInitiated)
         #expect(await fixture.plans.ask(.dequeuePlan, plan: b).status == .refused)
         fixture.plans.turn(.user)
-        model.state.coordinatorLaunchMandateEnabled = nil
+        model.state.coordinatorLaunchMandateEnabled = false
         #expect(await fixture.plans.ask(.dequeuePlan, plan: b).status == .done)
         // An accepted call without a change is a row too.
         #expect(try await fixture.plans.ledger("coordinatorQueuePlan", count: 2).count == 2)

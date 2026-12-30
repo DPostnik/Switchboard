@@ -589,6 +589,7 @@ export const previewDevice: RemoteDevice = {
         { id: 'done-1', projectID: switchboard, chatID: 'web:88888888-8888-4888-8888-888888888888', title: 'Решено: архивный поиск нашёл чат про деплой', at: ago(400) },
         { id: 'done-2', projectID: switchboard, title: 'Закрыто автоматически: лимит восстановился', at: ago(1_900) },
       ],
+      autonomy: { enabled: true, breakerOpen: false, watchdogStatus: 'current', watchdogCanInstall: false }, autonomyMode: 'fullCycle',
       backlogCards: backlog, appVersion: { label: '1.2.0 (845)', commit: 'f739bcf9+', builtAt: ago(600) } }, {
       ...project(wiki, 'super-wiki', false), git: { branch: 'main' }, activePlans: wikiPlans,
       overview,

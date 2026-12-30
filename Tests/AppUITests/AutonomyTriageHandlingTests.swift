@@ -163,7 +163,7 @@ private let fix = AutonomyIncidentTriage.Outcome(action: .fix, closeTail: true, 
 
     @Test func theProviderOrderIsStored() async throws {
         let fixture = try await Fixture(), model = fixture.model
-        model.moveAutonomyProvider(.claudeCode, by: -1)
+        model.moveAutonomyProvider(.claudeCode, by: 1)
         #expect(model.state.autonomyProviderOrder == ["antigravity", "claude-code", "codex"])
         model.moveAutonomyProvider(.antigravity, by: -1); model.moveAutonomyProvider(.codex, by: 1)
         #expect(model.state.autonomyProviderOrder == ["antigravity", "claude-code", "codex"])

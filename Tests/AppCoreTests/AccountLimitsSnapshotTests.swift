@@ -51,7 +51,7 @@ import Testing
     }
 
     @Test func providerKindsAreTheNamesTheToolFiltersBy() {
-        #expect(AutonomyQuotaRouter.defaultOrder.map(AccountLimitsSnapshot.providerKind) == ["antigravity", "codex", "claude"])
+        #expect(AutonomyQuotaRouter.defaultOrder.map(AccountLimitsSnapshot.providerKind) == ["claude", "antigravity", "codex"])
         let other = AccountLimitsSnapshot.ConnectionEntry(.init(agent: AgentID(rawValue: "gemini"), id: UUID()), connected: false, limits: nil, stickyLows: [], now: now)
         #expect(other.providerKind == "gemini" && !other.usedByAutonomy && !other.stickyLow && other.fetchedAt == nil && other.buckets.isEmpty)
         #expect(entry().usedByAutonomy)

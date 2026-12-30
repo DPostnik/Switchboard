@@ -63,6 +63,48 @@ describe('Composer chips', () => {
   })
 })
 
+describe('the agent of the coordinator', () => {
+  const [deviceID, homeID] = ['22222222-2222-4222-8222-222222222222', '33333333-3333-4333-8333-33333333333A']
+  const chat = { id: 'c', project: homeID, title: 'Coordinator', coordinator: true, agent: 'claude', running: false, web: true, messages: [], approvals: [] } as unknown as RemoteChat
+  let container: HTMLElement, root: Root
+  beforeEach(() => {
+    ;(globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+    setLanguage('en')
+    container = document.body.appendChild(document.createElement('div'))
+    root = createRoot(container)
+  })
+  afterEach(() => { act(() => root.unmount()); container.remove() })
+
+  it('changes from its chat when the Mac allows it', async () => {
+    const engine = new PreviewEngine(), sent: RemoteCommand[] = []
+    vi.spyOn(engine, 'perform').mockImplementation(async (make) => {
+      const command = make(engine.owner)
+      validateCommand(command)
+      sent.push(command)
+      return command
+    })
+    const render = (home: Partial<RemoteProject>, shown = chat) => act(async () => {
+      const device: RemoteDevice = { ...engine.getState().devices[0]!, id: deviceID, snapshot: { version: 1, projects: [{ id: homeID, name: 'Home', canStartCoordinator: true, ...home }], chats: [shown] } }
+      root.render(<Composer engine={engine} state={{ ...engine.getState(), macs: new Map([[deviceID, null]]) }} device={device} chat={shown} onOpen={() => {}} />)
+    })
+    const chip = () => container.querySelector<HTMLButtonElement>(`[aria-label^="${s('coordinatorAgent')}"]`)
+    const home = { coordinatorAgent: 'claude', coordinatorAgents: ['claude', 'antigravity', 'codex'], canChangeCoordinatorAgent: true }
+    await render({ ...home, coordinatorAgents: ['claude'] })
+    expect(chip()).toBeNull()
+    await render(home, { ...chat, coordinator: false })
+    expect(chip()).toBeNull()
+    await render({ ...home, canChangeCoordinatorAgent: false })
+    expect(chip()!.disabled).toBe(true)
+    await render(home)
+    expect(chip()!.textContent).toBe('Claude')
+    for (const name of ['Claude', 'Antigravity']) {
+      await act(async () => chip()!.click())
+      await act(async () => [...document.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]')].find((item) => item.textContent === name)!.click())
+    }
+    expect(sent.map((command) => [command.chat, JSON.parse(command.text)])).toEqual([['coordinator-agent:' + homeID.toLowerCase(), { action: 'set_coordinator_agent', agent: 'antigravity', chat: 'c' }]])
+  })
+})
+
 describe('a chat whose worktree is gone', () => {
   const deviceID = '22222222-2222-4222-8222-222222222222'
   const projectID = '33333333-3333-4333-8333-333333333333'

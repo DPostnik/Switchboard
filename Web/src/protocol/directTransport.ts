@@ -82,7 +82,13 @@ export interface DirectBridgeOpenResult {
 export type DirectDangerousAction = 'add_project' | 'delete_project' | 'launch_plan_step_full_access'
   | 'widen_project_role' | 'enable_project_add_on' | 'add_project_folder' | 'grant_project_folder_write' | 'enable_project_access_preset' | 'relocate_project'
   | 'run_overview_card_action'
+  | 'enable_autonomy' | 'clear_autonomy_pause' | 'install_watchdog' | 'raise_project_autonomy_mode'
   | (string & {})
+
+/** The target of `enable_autonomy` and `clear_autonomy_pause`. */
+export const autonomyTarget = 'autonomy'
+/** The target of `install_watchdog`. */
+export const watchdogTarget = 'watchdog'
 
 /** `DirectProjectActionTarget` as the Mac writes it: sorted keys, absent values left out. */
 export function projectActionTarget({ project, value, path, writable }: { project: string; value?: string; path?: string; writable?: boolean }): string {

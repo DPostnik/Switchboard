@@ -60,6 +60,28 @@ export interface RemoteAttentionItem {
   occurrences: number
 }
 
+/** What the app may do by itself in a project, the least first. */
+export type ProjectAutonomyMode = 'off' | 'groomingOnly' | 'branchOnly' | 'fullCycle'
+
+/** The switch of the coordinator's autonomy, what holds it back, and the Watchdog. */
+export interface RemoteAutonomyState {
+  enabled: boolean
+  /** Why autonomy does less than usual now, in the language of the Mac; absent when nothing holds it. */
+  pauseReason?: string | null
+  pauseReasons?: Partial<Record<'ru' | 'en', string>> | null
+  /** Repeated failures stopped autonomous work; `clear_autonomy_pause` resets it. */
+  breakerOpen: boolean
+  /** The saved state of the breaker is damaged. */
+  breakerCorrupt?: boolean | null
+  /** `not_installed`, `current` or `changed`. */
+  watchdogStatus: string
+  watchdogCanInstall: boolean
+  /** Why the last installation failed. */
+  watchdogError?: string | null
+  /** The active chat that already has the current finished and stuck tasks, by scope: `all` or a project ID. */
+  triageChats?: Record<string, string> | null
+}
+
 export interface RemoteProject {
   id: string
   name: string
@@ -134,6 +156,14 @@ export interface RemoteProject {
   narrowerProjectRoles?: string[] | null
   /** Every access set the Mac knows, on the first shared project; absent on older hosts. */
   accessPresetCatalog?: RemoteAccessPresetOption[] | null
+  /** On the first shared project; absent on older hosts. */
+  autonomy?: RemoteAutonomyState | null
+  /** A `ProjectAutonomyMode`; a newer Mac can send others. `set_project_autonomy_mode` lowers it, `raise_project_autonomy_mode` raises it. */
+  autonomyMode?: string | null
+  /** On the project with `canStartCoordinator`: the coordinator's agent, the agents it can have, and whether it can change now. */
+  coordinatorAgent?: string | null
+  coordinatorAgents?: string[] | null
+  canChangeCoordinatorAgent?: boolean | null
 }
 
 /** Routine commands other than stopping an active run need `ready`. */
@@ -348,9 +378,10 @@ export interface RemoteBackupStatus extends RemoteBackupConfig {
   canControl?: boolean | null
 }
 
+/** The Mac also offers `deliver` and `retryPublish`. The site has no buttons for them: an agent sorts out finished branches. */
 export type RemoteBacklogActionID =
-  | 'approve' | 'coordinator' | 'postpone' | 'confirm' | 'deliver'
-  | 'retry' | 'fixMerge' | 'resume' | 'stop' | 'closePending' | 'retryPublish' | 'discard'
+  | 'approve' | 'coordinator' | 'postpone' | 'confirm'
+  | 'retry' | 'fixMerge' | 'resume' | 'stop' | 'closePending' | 'discard'
   /** Hides an incident. */
   | 'dismiss'
 

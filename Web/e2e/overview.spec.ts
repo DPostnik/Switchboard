@@ -41,7 +41,7 @@ test('a run stopped on protected files shows them and hands off to the coordinat
   await expect(card).toHaveCount(0)
 })
 
-test('a self-healing repair keeps its long branch inside the card and is delivered', async ({ page }, testInfo) => {
+test('a self-healing repair keeps its long branch inside the card, and one button gives the tasks to an agent', async ({ page }, testInfo) => {
   await openPreview(page)
   await openCategory(page, 'merge')
   const card = page.getByRole('article', { name: 'Restore message delivery after a restart' })
@@ -53,12 +53,11 @@ test('a self-healing repair keeps its long branch inside the card and is deliver
   await expectNoOverflowX(page)
   await captureScreen(page, testInfo, 'self-healing')
 
-  await card.getByRole('button', { name: 'Deliver the branch' }).click()
-  await card.getByRole('button', { name: 'Publish the repair' }).click()
-  await expect(card).toHaveCount(0)
-  await page.locator('.overview-back').click()
-  await openCategory(page, 'working')
-  await expect(card.locator('.item-head .item-chip')).toHaveText('In progress')
+  await expect(page.getByRole('button', { name: /Deliver|publish/i })).toHaveCount(0)
+  await expect(page.getByText('Finished and stuck tasks: 5')).toBeVisible()
+  await page.getByRole('button', { name: 'Give to an agent' }).click()
+  await expect(page.getByRole('heading', { name: 'Sort out autonomous tasks' })).toBeVisible({ timeout: 15_000 })
+  await expectNoOverflowX(page)
 })
 
 test('the new cards have Russian copy', async ({ page }, testInfo) => {
@@ -66,6 +65,7 @@ test('the new cards have Russian copy', async ({ page }, testInfo) => {
   await openCategory(page, 'merge')
   await expect(page.getByRole('article', { name: 'Уточнить правила ролей' }).getByText('Ждёт твоего решения')).toBeVisible()
   await expect(page.getByText('Самолечение', { exact: true })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Разобрать агентом' })).toBeVisible()
   await expectNoOverflowX(page)
   await captureScreen(page, testInfo, 'merge-ru')
 })

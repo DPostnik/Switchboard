@@ -467,7 +467,7 @@ describe('decisions and the coordinator', () => {
     expect(text).not.toContain('Сам')
   })
 
-  it('accepts together only what is safe to, and delivers a branch after a second click', async () => {
+  it('accepts together only what is safe to, and offers no merge of a branch', async () => {
     const plain = { questions: [], batch: null }
     await renderBacklog(decision('a'), decision('b'), ...Array.from({ length: 6 }, (_, index) => decision(`p${index}`, plain)))
     await openTile(container, 'decisions')
@@ -477,13 +477,10 @@ describe('decisions and the coordinator', () => {
     stored.clear()
     act(() => root.unmount())
     root = createRoot(container)
-    await renderBacklog(decision('branch', { ...plain, category: 'merge', actions: ['deliver'], confirmation: { title: 'Merge it?', message: 'Pushes nothing.', button: 'Merge branch' } }))
+    await renderBacklog(decision('branch', { ...plain, category: 'merge', actions: ['deliver', 'retryPublish'], confirmation: { title: 'Merge it?', message: 'Pushes nothing.', button: 'Merge branch' } }))
     await openTile(container, 'merge')
-    await act(async () => button(container, s('backlogDeliver')).click())
-    expect(controls()).toEqual([])
-    expect(container.textContent).toContain('Pushes nothing.')
-    await act(async () => button(container, 'Merge branch').click())
-    expect(controls()).toEqual([{ action: 'backlog_action', card: 'branch', cardAction: 'deliver', digest: 'v1' }])
+    expect(container.querySelector('.item-card')!.textContent).toContain('branch')
+    expect(container.querySelectorAll('.item-card button')).toHaveLength(0)
   })
 
   const longPath = 'Sources/AppUI/' + 'VeryLongPathWithoutSpaces'.repeat(12) + '.swift'
@@ -535,18 +532,18 @@ describe('decisions and the coordinator', () => {
     }
   })
 
-  it.each([['en', 390], ['ru', 390], ['en', 1440], ['ru', 1440]] as const)('marks a repair of the app and takes the decision on its card in %s at %i px', async (lang, width) => {
+  it.each([['en', 390], ['ru', 390], ['en', 1440], ['ru', 1440]] as const)('marks a repair of the app and keeps its card in shape in %s at %i px', async (lang, width) => {
     const style = document.head.appendChild(document.createElement('style'))
     style.textContent = readFileSync('src/styles.css', 'utf8')
     setLanguage(lang)
     setViewport(width)
     const badge = lang === 'ru' ? 'Самолечение' : 'Self-healing', repair = { sourceCode: 'self_healing', warns: true, chips: ['switchboard/' + 'x'.repeat(200)] }
     await renderBacklog(
-      run('run-ready:y', { ...repair, category: 'merge', actions: ['deliver'], reasonCode: 'yellowProtectedPaths', matchedFiles: ['b.swift'], confirmation: { title: 'Deliver it?', message: 'm', button: 'Yes, deliver' } }),
+      run('run-ready:y', { ...repair, category: 'merge', actions: ['deliver'], reasonCode: 'yellowProtectedPaths', matchedFiles: ['b.swift'] }),
       run('run-ready:plain', { category: 'merge', actions: ['deliver'], sourceCode: 'from_a_newer_mac' }),
       run('run-stopped:r', { ...repair, category: 'attention', actions: ['coordinator'], secondaryActions: ['discard'], reasonCode: 'protectedPathViolation', matchedFiles: ['AGENTS.md'] }),
     )
-    for (const [category, id, action, label] of [['merge', 'run-ready:y', 'deliver', s('backlogDeliver')], ['attention', 'run-stopped:r', 'coordinator', s('backlogCoordinator')]] as const) {
+    for (const category of ['merge', 'attention'] as const) {
       stored.clear()
       await openTile(container, category)
       const cards = [...container.querySelectorAll('.item-card')], chip = cards[0]!.querySelector('.item-chips > .self-healing')!
@@ -555,14 +552,67 @@ describe('decisions and the coordinator', () => {
       // The row wraps and no chip is wider than the card, so a long branch name pushes nothing out.
       expect(getComputedStyle(chip.parentElement!).flexWrap).toBe('wrap')
       for (const one of chip.parentElement!.children) expect([getComputedStyle(one).maxWidth, getComputedStyle(one).minWidth, getComputedStyle(one).overflowWrap]).toEqual(['100%', '0', 'anywhere'])
-      await act(async () => button(cards[0]!, label).click())
-      if (action === 'deliver') await act(async () => button(cards[0]!, 'Yes, deliver').click())
-      expect(controls()).toEqual([{ action: 'backlog_action', card: id, cardAction: action, digest: 'v1' }])
+      if (category === 'attention') {
+        await act(async () => button(cards[0]!, s('backlogCoordinator')).click())
+        expect(controls()).toEqual([{ action: 'backlog_action', card: 'run-stopped:r', cardAction: 'coordinator', digest: 'v1' }])
+      }
       act(() => root.unmount())
       root = createRoot(container)
       await renderBacklog(run('run-stopped:r', { ...repair, category: 'attention', actions: ['coordinator'], reasonCode: 'protectedPathViolation' }))
     }
     style.remove()
+  })
+
+  it('gives finished and stuck tasks to one agent, of all projects or of one, and opens its chat', async () => {
+    const other = '44444444-4444-4444-8444-44444444444A'
+    const triage = (id: string): RemoteChat => ({ id, project: other, title: 'Sort out', running: false, messages: [], approvals: [], state: { section: 'done' } })
+    const cards = [run('run-ready:1', { category: 'merge', actions: ['deliver'], secondaryActions: ['discard'] }), run('run-unpushed:1', { category: 'merge', actions: ['retryPublish'] })]
+    const show = (autonomy: RemoteProject['autonomy'], chats: RemoteChat[] = []) => act(async () => {
+      const device: RemoteDevice = { ...deviceWith([coordinator]), snapshot: { version: 1, chats: [coordinator, ...chats], projects: [
+        { id: project, name: 'Shop', autonomy, backlogCards: cards }, { id: other, name: 'Wiki', backlogCards: [run('run-stopped:2', { category: 'attention' }), run('run-active:3', { category: 'working' })] },
+      ] } }
+      root.render(<OverviewPage engine={engine} state={{ ...engine.getState(), macs: new Map([[deviceID, null]]), commands: [...stored.values()] }} device={device} onOpen={() => {}} />)
+    })
+    const autonomy = { enabled: true, breakerOpen: false, watchdogStatus: 'current', watchdogCanInstall: false }
+    const bar = () => container.querySelector('.autonomy-handoff')
+    // An older Mac does not know the command.
+    await show(undefined)
+    await openTile(container, 'merge')
+    expect(bar()).toBeNull()
+    await show(autonomy)
+    expect(bar()!.textContent).toContain('Finished and stuck tasks: 3')
+    await act(async () => button(bar()!, s('autonomyHandOff')).click())
+    const [command] = [...stored.values()]
+    expect([command!.chat, JSON.parse(command!.text)]).toEqual(['autonomy-handoff:all', { action: 'hand_off_autonomous_tasks', scope: 'all' }])
+    await show(autonomy)
+    expect(button(bar()!, s('autonomyHandOff')).disabled).toBe(true)
+
+    // The page opens the new chat as soon as the Mac lists it.
+    const created = 'web:' + command!.id
+    stored.set(command!.id, { ...command!, status: 'submitted' })
+    await show({ ...autonomy, triageChats: { all: created } }, [triage(created)])
+    expect(container.querySelector('aside .toolbar-title')?.textContent).toBe('Sort out')
+    expect(button(bar()!, s('openChat'))).toBeDefined()
+    // Other tasks came: they can be given away again.
+    await show(autonomy, [triage(created)])
+    expect(button(bar()!, s('autonomyHandOff')).disabled).toBe(false)
+
+    // The page of one project; the Mac spells its ID in upper case.
+    act(() => root.unmount())
+    root = createRoot(container)
+    stored.clear()
+    localStorage.setItem('switchboard.overviewProject', other)
+    await show({ ...autonomy, triageChats: { [other]: 'gone' } })
+    expect(bar()!.textContent).toContain('Finished and stuck tasks: 1')
+    await act(async () => button(bar()!, s('autonomyHandOff')).click())
+    const [own] = [...stored.values()]
+    expect([own!.project, own!.chat]).toEqual([other, 'autonomy-handoff:' + other.toLowerCase()])
+    stored.set(own!.id, { ...own!, status: 'rejected' })
+    await show(autonomy)
+    expect(container.textContent).toContain(s('autonomyHandOffFailed'))
+    await show({ ...autonomy, triageChats: { [other]: 'kept' } }, [triage('kept')])
+    await act(async () => button(bar()!, s('openChat')).click())
+    expect(container.querySelector('aside .toolbar-title')?.textContent).toBe('Sort out')
   })
 
   it('words a wait for yellow branches and falls back for a code it does not know', async () => {
@@ -751,12 +801,12 @@ describe('verification trains', () => {
 })
 
 describe('a new coordinator conversation', () => {
-  let root: Root, container: HTMLElement, engine: Engine, stored: Map<string, RemoteCommand>, chats: RemoteChat[], online: boolean, opened: string[]
+  let root: Root, container: HTMLElement, engine: Engine, stored: Map<string, RemoteCommand>, chats: RemoteChat[], online: boolean, opened: string[], home: Partial<RemoteProject>
   const setViewport = (width: number) => (window as unknown as { happyDOM: { setViewport(size: { width: number; height: number }): void } }).happyDOM.setViewport({ width, height: 800 })
   const chat = (id: string, title: string, extra: Partial<RemoteChat> = {}): RemoteChat => ({ id, project, title, coordinator: true, running: false, messages: [], approvals: [], state: { section: 'done' }, ...extra })
   const render = (chatID?: string) => act(async () => {
     const device: RemoteDevice = { id: deviceID, owner, name: 'Mac', seen: '', revision: 1, projects: [project],
-      snapshot: { version: 1, chats, projects: [{ id: project, name: 'Shop', canStartCoordinator: true }] } }
+      snapshot: { version: 1, chats, projects: [{ id: project, name: 'Shop', canStartCoordinator: true, ...home }] } }
     const state = { ...engine.getState(), macs: new Map(online ? [[deviceID, null]] : []), commands: [...stored.values()] }
     root.render(chatID
       ? <ChatView engine={engine} state={state} device={device} chatID={chatID} onOpen={(id) => opened.push(id)} />
@@ -781,6 +831,7 @@ describe('a new coordinator conversation', () => {
     chats = []
     online = true
     opened = []
+    home = {}
     engine = new Engine({} as SupabaseClient, owner)
     Object.assign(engine, { stopped: false, requestUpdates() {}, loadWeb() {}, watch() {} })
     Object.assign(engine.api, { submit: async (command: RemoteCommand) => { stored.set(command.id, command) }, command: async (id: string) => stored.get(id) ?? null })
@@ -818,6 +869,19 @@ describe('a new coordinator conversation', () => {
     expect(container.querySelector('aside .toolbar-title')?.textContent).toBe('First talk')
     await click(s('newConversation'))
     expect(field()!.value).toBe('')
+  })
+
+  it('starts with the agent of the user, or with the one the coordinator has', async () => {
+    home = { coordinatorAgent: 'claude', coordinatorAgents: ['claude'] }
+    await render()
+    expect(button(`${s('coordinatorAgent')}: Claude`)).toBeUndefined()
+    home = { coordinatorAgent: 'antigravity', coordinatorAgents: ['claude', 'antigravity', 'codex'] }
+    await render()
+    await click(`${s('coordinatorAgent')}: Antigravity`)
+    await act(async () => [...document.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]')].find((item) => item.textContent === 'Codex')!.click())
+    await type('Hello')
+    await click(s('send'))
+    expect(payloads()).toEqual([['control', 'coordinator:new', { action: 'start_coordinator', input: 'Hello', agent: 'codex' }]])
   })
 
   it('replaces a conversation, keeps the text after a refusal and tries again', async () => {

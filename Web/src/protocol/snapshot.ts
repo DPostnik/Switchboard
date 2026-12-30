@@ -180,6 +180,11 @@ export function agentTitle(model: Pick<RemoteModelOption, 'agent'>): string {
   return 'Codex'
 }
 
+/** The project the Mac starts the coordinator in; undefined when it cannot start one. */
+export function findCoordinatorHome(device: RemoteDevice): RemoteProject | undefined {
+  return device.snapshot.projects.find((project) => project.canStartCoordinator === true)
+}
+
 const composerRoleIDs = new Set(['developer', 'operator'])
 
 /** Roles offered in the web composer: Developer and Operator when available, otherwise the project's full list. */
