@@ -22,6 +22,7 @@ import { agentTitle, findProject, launchedChatID } from '../protocol/snapshot'
 import type { RemoteChat, RemoteDevice, RemoteHandoffPlan, RemoteHandoffPlanStep, RemoteHandoffPlanStepActionID, RemoteHandoffProposal } from '../protocol/types'
 import type { EngineState } from '../sync/engine'
 import { ChoiceMenu, type ChoiceOption } from './ComposerMenus'
+import { DirectConfirmDialog } from './DirectActionsContext'
 import type { EngineLike } from './engineLike'
 import { commandStatusText, statusTone } from './format'
 import { Icon, type IconName } from './Icon'
@@ -723,6 +724,7 @@ function PlanCard({ engine, device, chat, plan, compact = false, onOpen }: Props
   const [expandedSteps, setExpandedSteps] = useState<Set<string>>(() => new Set())
   const [reviewMode, setReviewMode] = useState<'enable' | 'reapprove' | null>(null)
   const [confirmCancel, setConfirmCancel] = useState(false)
+  const [confirmFullAccess, setConfirmFullAccess] = useState(false)
   const [acting, setActing] = useState(false)
   const [lastAutoCommandID, setLastAutoCommandID] = useState<string | null>(null)
 
@@ -906,6 +908,8 @@ function PlanCard({ engine, device, chat, plan, compact = false, onOpen }: Props
   const withdrawn = cancelled || closed
   const finished = plan.finished === true
   const operatorBlocked = plan.operatorBlocked === true
+  /** Only a manual launch with full access continues this plan, with or without auto-advance. */
+  const narrowBlocked = !withdrawn && !finished && plan.pausedReason === 'narrowAccessBlocked'
 
   const blocked = acting || engine.isBlocked(chatKey(device.id, chat.id))
   const base = { owner: engine.owner, device: device.id, project: chat.project }
@@ -1085,7 +1089,7 @@ function PlanCard({ engine, device, chat, plan, compact = false, onOpen }: Props
             </span>
           )}
           {finished && !withdrawn && <span className="handoff-plan-pill good">{s('handoffPlanStatusDone')}</span>}
-          {queued ? <span className="handoff-plan-pill">{s('handoffPlanQueuedBadge')}</span> : autoActive && (
+          {queued ? <span className="handoff-plan-pill">{s('handoffPlanQueuedBadge')}</span> : (autoActive || narrowBlocked) && (
             <span className={'handoff-plan-pill ' + (plan.pausedReason ? 'warn' : 'good')}>
               {plan.pausedReason ? s('handoffPlanPausedBadge') : s('handoffPlanAutoBadge')}
             </span>
@@ -1119,7 +1123,13 @@ function PlanCard({ engine, device, chat, plan, compact = false, onOpen }: Props
         <div className="status-line bad" role="alert">{s('handoffPlanAutoRejected')}</div>
       )}
 
-      {open && (
+      {/* Takes the place of the plan's sheet. It stays when the snapshot shows the launch before the answer comes. */}
+      {confirmFullAccess && (
+        <DirectConfirmDialog action="launch_plan_step_full_access" target={plan.id} title={s('handoffPlanLaunchFullAccess')} confirmLabel={s('handoffPlanLaunchFullAccess')}
+          onClose={() => setConfirmFullAccess(false)}
+          onSuccess={({ chatId }) => { if (chatId && openChat) openChat(chatId); else closeSheet() }} />
+      )}
+      {open && !confirmFullAccess && (
         <SheetModal title={plan.title} subtitle={s('handoffPlanTitle')} className="handoff-plan-body" onClose={closeSheet}>
           {plan.documentPath && (
             <div className="handoff-plan-meta">
@@ -1173,10 +1183,14 @@ function PlanCard({ engine, device, chat, plan, compact = false, onOpen }: Props
                 <p className="handoff-plan-warn">{s('handoffPlanPauseOperatorBlocked')}</p>
               )}
 
-              {plan.autoAdvanceEnabled && plan.pausedReason && (
+              {(plan.autoAdvanceEnabled || narrowBlocked) && plan.pausedReason && (
                 <div className="handoff-plan-paused">
                   <p className="handoff-plan-warn">{plan.pausedDetail || localizedPauseReason(plan.pausedReason)}</p>
-                  {plan.pausedRequiresReapproval ? !lacksPrompts && (
+                  {narrowBlocked ? (
+                    <button type="button" className="button small primary" disabled={blocked} onClick={() => setConfirmFullAccess(true)}>
+                      {s('handoffPlanLaunchFullAccess')}
+                    </button>
+                  ) : plan.pausedRequiresReapproval ? !lacksPrompts && (
                     <button
                       type="button"
                       className="button small primary"

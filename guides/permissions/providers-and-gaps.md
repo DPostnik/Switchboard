@@ -133,6 +133,25 @@ another worktree. Nothing answers a request from this verdict yet.
   Switchboard Web may freely toggle `My Chrome` (`userChrome`) and `Mail and connectors` (`mail`)
   just like on macOS (validated against `RoleAddOn.allCases`; strict Reader chats receive none;
   unknown IDs fail closed). Scheduled jobs stay within the project's job role; unknown role IDs fail closed.
+- **Direct-only confirmation gate for dangerous Web actions (2026-12-30):** dangerous actions from
+  Switchboard Web work only over the Direct Tailscale transport behind a paired Web session
+  (`sb_direct_session` cookie + `X-Switchboard-Origin-Token` + matching `Host`), never over Supabase.
+  The host issues a 60-second, in-memory, one-time 256-bit confirmation token (`POST /api/v1/confirm`)
+  bound to `(sessionID, action, canonicalTarget)` along with a host-verified effect summary, and
+  consumes it once on `POST /api/v1/actions/execute` (`DirectConfirmationGate`). Missing, expired,
+  reused, or mismatched confirmations, and any request arriving via Supabase (`executeRemote`), are
+  refused with explicit codes (`direct_only`, `confirmation_missing`, `confirmation_expired`,
+  `confirmation_reused`, `confirmation_mismatch`). Agents cannot obtain or use confirmations: no MCP
+  tool or admin socket mints them, tokens stay strictly in host memory (never logged or written to
+  disk), and Direct Web session credentials are never exposed to agents. Folder selection for adding
+  projects (`GET /api/v1/fs/folders`, `ProtectedFolderPolicy`) lists child directory names only
+  (never files or file contents), resolves symlinks, and refuses `~`, `/`, app data roots,
+  `Switchboard-sandbox`, `ExternalSandboxPlanner.protectedPaths`, `~/.config/gh`, provider homes
+  (`~/.claude`, `~/.codex`, `~/.gemini`), and system roots. Actions using this gate: `add_project`
+  (1/2), `delete_project` (2/9; archives active chats, leaves disk files untouched, refuses when
+  scheduled jobs exist), and `launch_plan_step_full_access` (18/10; `narrowAccessBlocked` plans,
+  target bound to step title/prompt/project); later steps reuse the same gate for widening project
+  rights and autonomy/Watchdog changes.
 - **All projects on the web (2026-12-22):** the Mac publishes active chats of every project except
   deleted ones to the owner's Supabase and accepts the owner's web commands for them
   (`SavedState.remoteProjectIDs`); no per-project opt-in. Projects hidden in the Mac sidebar are
@@ -267,6 +286,7 @@ Check this list before treating a failure as a new defect.
 | Claude wiring | `Sources/ClaudeAdapter/ClaudePermissions.swift`, `Sources/ClaudeAdapter/ClaudeIntegration.swift`, `Sources/ClaudeAdapter/ClaudeBoundary.swift`, `Sources/ClaudeAdapter/ClaudeOAuthRefresh.swift` |
 | Antigravity (ACP) wiring | `Sources/ACPAdapter/ACPIntegration.swift`, `Sources/ACPAdapter/AntigravityProfile.swift`, `Sources/ACPAdapter/ACPGeneration.swift` |
 | App-owned tools | `ChatDirectoryRuntime/`, `Sources/AppUI/AutonomySelfCheckRig.swift`, `Sources/AppUI/AppRestart.swift`, `Sources/AppCore/AntigravityToolGuidance.swift`, `BrowserRuntime/`, `Sources/AppCore/BrowserAssist.swift`, `Sources/AppUI/BrowserAssistCenter.swift`, `UserChromeRuntime/`, `MailRuntime/` |
+| Direct-only Web confirmation gate & folder policy | `Sources/AppCore/DirectConfirmationGate.swift`, `Sources/SwitchboardShared/DirectRemoteProtocol.swift`, `Sources/DirectRemote/DirectRemoteServer.swift`, `Sources/AppUI/DirectRemoteHost.swift`, `Sources/AppUI/WorkspaceModel+RemoteCommands.swift`, `Web/src/components/DirectActionsContext.tsx` |
 | Project card actions | `Sources/AppCore/OverviewAction.swift`, `Sources/AppCore/OverviewActionScript.swift`, `Sources/AppUI/OverviewActionCenter.swift`, `Sources/AppUI/WorkspaceModel+RemoteCommands.swift` |
 | Overview coordinator | `Sources/AppUI/OverviewCoordinator.swift`, `Sources/AppCore/AccountLimitsSnapshot.swift`, `Sources/AppUI/AccountLimitsSnapshotHandling.swift`, `ChatDirectoryRuntime/limits.py`, `Sources/AppUI/WorkspaceModel+BackgroundChats.swift`, `Sources/AppUI/ChatArchiveHandling.swift`, `Sources/AppCore/ChatArchiveRequests.swift`, `ChatDirectoryRuntime/archive.py`, `Sources/AppUI/CoordinatorChatControlHandling.swift`, `Sources/AppUI/CoordinatorPlanControlHandling.swift`, `Sources/AppUI/AutonomyPlanQueueReconciler.swift`, `Sources/AppUI/AutonomyBacklogExecutor.swift`, `Sources/AppUI/AutonomyDeploymentCoordinator.swift`, `Sources/AppUI/HandoffProposalHandling.swift`, `Sources/AppUI/HandoffPlanHandling.swift`, `Sources/AppCore/AutonomyLaunchGate.swift`, `Sources/AppCore/HandoffPlanAutoAdvance.swift`, `Sources/AppCore/CoordinatorChatControlRequests.swift`, `Sources/AppCore/CoordinatorActionLog.swift`, `Sources/AppCore/CoordinatorAccessTriage.swift`, `Sources/AppUI/CoordinatorAccessHandling.swift`, `ChatDirectoryRuntime/chat_control.py`, `Sources/AgentContract/AgentValues.swift` |
 | Settings proposals | `Sources/AppCore/SettingsProposals.swift`, `Sources/AppCore/SettingsProposalBoundary.swift`, `Sources/AppUI/SettingsProposalView.swift`, `Sources/AppUI/WorkspaceModel+SettingsProposals.swift` |

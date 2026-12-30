@@ -12,6 +12,7 @@ import { newChatProjects } from '../protocol/snapshot'
 import { purgeTranscriptCache } from '../sync/transcriptCache'
 import { ArchivePage } from './ArchivePage'
 import { ChatView } from './ChatView'
+import { DirectActionsProvider } from './DirectActionsContext'
 import { DirectBridgeProvider } from './DirectBridgeContext'
 import type { EngineLike } from './engineLike'
 import { EmptyState } from './EmptyState'
@@ -93,7 +94,9 @@ export function DirectWorkspace({ transport, owner, updateAvailable, onSignedOut
   }
   return (
     <DirectBridgeProvider transport={transport}>
-      <WorkspaceShell engine={engine} onSignOut={signOut} directUpdate={updateAvailable} {...screen} />
+      <DirectActionsProvider transport={transport}>
+        <WorkspaceShell engine={engine} onSignOut={signOut} directUpdate={updateAvailable} {...screen} />
+      </DirectActionsProvider>
     </DirectBridgeProvider>
   )
 }

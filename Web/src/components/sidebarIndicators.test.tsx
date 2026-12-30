@@ -206,7 +206,7 @@ describe('Sidebar indicators on a phone', () => {
     expect(host.querySelector('.git-badge')!.getAttribute('title')).toBe('Branch: feature/x\nCommits ahead: 2\nCommits behind: 1\nChanged files: 3')
     expect(marks('.project-toggle')).toEqual(['The project folder is missing on the Mac'])
     await click('Actions for switchboard')
-    expect(document.querySelectorAll('[role="menuitem"]')).toHaveLength(1)
+    expect(document.querySelectorAll('[role="menuitem"]')).toHaveLength(2)
     await click('Hide project')
     expect(JSON.parse(sent[0]!.text)).toEqual({ action: 'set_project_hidden', hidden: true })
     expect(document.querySelector('[role="menu"]')).toBeNull()

@@ -412,6 +412,12 @@ extension RemoteCommand {
             guard control.digest == alert.eventID else { throw RemoteFailure.invalidCommand }
             dismissedHostHealthEventID = alert.eventID
             return "submitted"
+        case RemoteControl.addProject, RemoteControl.deleteProject, RemoteControl.launchPlanStepFullAccess:
+            // A command carries no confirmation, whichever channel brought it.
+            if case .failure(let refusal) = directConfirmationGate.consume(token: nil, origin: .supabase, action: control.action, target: control.input ?? command.project) {
+                AppLog.remote.notice("Remote command \(control.action, privacy: .public) refused: \(refusal.rawValue, privacy: .public)")
+            }
+            throw RemoteFailure.invalidCommand
         default: throw RemoteFailure.invalidCommand
         }
     }
@@ -1268,4 +1274,159 @@ extension RemoteCommand {
         pending.removeAll { $0.id == action.id }; removeActionNotices([action])
         refreshDockBadge()
     }
+}
+
+// MARK: dangerous actions of the direct connection
+
+@MainActor extension WorkspaceModel {
+    private static func directError(_ status: Int, _ code: String, _ message: String) -> DirectActionError {
+        DirectActionError(status: status, errorCode: code, message: message)
+    }
+
+    func listDirectFolders(path: String?) async -> Result<DirectFolderListResponse, DirectActionError> {
+        let projects = Set(state.visibleProjects.map(\.path))
+        // A slow disk or a system permission dialog must not hold the main thread.
+        return await Task.detached { ProtectedFolderPolicy.listSubdirectories(at: path, existingProjectPaths: projects).mapError(\.directError) }.value
+    }
+
+    func confirmDirectDangerousAction(_ request: DirectConfirmRequest, sessionID: UUID) async -> Result<DirectConfirmResponse, DirectActionError> {
+        guard let action = DirectDangerousAction(rawValue: request.action) else { return .failure(Self.unknownDirectAction) }
+        let summary: (target: String, title: String, effect: String, details: [String])
+        do {
+            summary = switch action {
+            case .addProject: try addProjectSummary(request.target)
+            case .deleteProject: try await deleteProjectSummary(request.target)
+            case .launchPlanStepFullAccess: try launchPlanStepSummary(request.target)
+            }
+        } catch { return .failure(error) }
+        let issued = directConfirmationGate.issue(sessionID: sessionID, action: action.rawValue, target: confirmedSubject(action, summary.target))
+        return .success(DirectConfirmResponse(token: issued.token, expiresAt: Self.remoteTimestampFormatter.string(from: issued.expiresAt), action: action.rawValue,
+                                              target: summary.target, title: summary.title, effect: summary.effect, details: summary.details))
+    }
+
+    func executeDirectDangerousAction(_ request: DirectExecuteActionRequest, sessionID: UUID) async -> Result<DirectExecuteActionResponse, DirectActionError> {
+        guard let action = DirectDangerousAction(rawValue: request.action) else { return .failure(Self.unknownDirectAction) }
+        if case .failure(let refusal) = directConfirmationGate.consume(token: request.confirmationToken, origin: .direct(sessionID: sessionID), action: action.rawValue,
+                                                                       target: confirmedSubject(action, request.target)) {
+            AppLog.remote.notice("Direct action \(action.rawValue, privacy: .public) refused: \(refusal.rawValue, privacy: .public)")
+            return .failure(refusal.directError)
+        }
+        userActivityClock.recordRemoteActivity(at: coordinatorAutomation.clock())
+        do {
+            let response = switch action {
+            case .addProject: try addDirectProject(request.target)
+            case .deleteProject: try await deleteDirectProject(request.target)
+            case .launchPlanStepFullAccess: try await launchDirectPlanStep(request.target)
+            }
+            AppLog.remote.notice("Direct action \(action.rawValue, privacy: .public) done")
+            return .success(response)
+        } catch {
+            AppLog.remote.notice("Direct action \(action.rawValue, privacy: .public) failed: \(error.errorCode, privacy: .public)")
+            return .failure(error)
+        }
+    }
+
+    private static var unknownDirectAction: DirectActionError {
+        directError(400, "unknown_action", L10n.text("Mac не знает это действие. Обнови Switchboard.", "The Mac does not know this action. Update Switchboard."))
+    }
+
+    /// What a confirmation is bound to. For a plan also the step itself: an agent can rewrite the plan after the user confirmed.
+    private func confirmedSubject(_ action: DirectDangerousAction, _ target: String) -> String {
+        switch action {
+        case .addProject: return ProtectedFolderPolicy.canonicalPath(target) ?? target
+        case .deleteProject: return target.lowercased()
+        case .launchPlanStepFullAccess:
+            guard let (plan, step) = try? narrowBlockedStep(target) else { return target.lowercased() }
+            return [plan.id.lowercased(), step.id.lowercased(), step.targetProjectID.uuidString, step.title, step.prompt].joined(separator: "\n")
+        }
+    }
+
+    // MARK: add_project
+
+    private func newProjectFolder(_ target: String) throws(DirectActionError) -> String {
+        let path: String
+        switch ProtectedFolderPolicy.validateProjectFolder(target) {
+        case .success(let folder): path = folder
+        case .failure(let refusal): throw refusal.directError
+        }
+        guard !state.visibleProjects.contains(where: { ProtectedFolderPolicy.canonicalPath($0.path) == path }) else {
+            throw Self.directError(409, "already_project", ProtectedFolderPolicy.alreadyProjectMessage())
+        }
+        return path
+    }
+    private func addProjectSummary(_ target: String) throws(DirectActionError) -> (target: String, title: String, effect: String, details: [String]) {
+        let path = try newProjectFolder(target)
+        return (path, L10n.text("Добавить проект «\(URL(fileURLWithPath: path).lastPathComponent)»?", "Add the project “\(URL(fileURLWithPath: path).lastPathComponent)”?"),
+                L10n.text("Агенты в чатах этого проекта смогут читать и менять файлы в папке.", "Agents in this project's chats will be able to read and change files in the folder."),
+                [L10n.text("Папка на Mac: \(path)", "Folder on the Mac: \(path)"),
+                 L10n.text("Если проект уже был в Switchboard, вернутся его чаты.", "If the project was in Switchboard before, its chats come back.")])
+    }
+    private func addDirectProject(_ target: String) throws(DirectActionError) -> DirectExecuteActionResponse {
+        let id = addProjects(paths: [try newProjectFolder(target)])[0]
+        // The page that is open on the Mac stays.
+        if projectID == nil { selectProject(id) }
+        return DirectExecuteActionResponse(ok: true, projectId: id.uuidString)
+    }
+
+    // MARK: delete_project
+
+    private func deletableProject(_ target: String) async throws(DirectActionError) -> Project {
+        // Before that the job list may still be empty.
+        await ensureSchedulerReady()
+        guard let id = UUID(uuidString: target), let project = self.project(id), !project.isRemoved else {
+            throw Self.directError(404, "project_not_found", L10n.text("Такого проекта уже нет.", "This project no longer exists."))
+        }
+        if let blocker = projectDeletionBlocker(id) { throw Self.directError(409, "project_has_jobs", blocker) }
+        return project
+    }
+    private func deleteProjectSummary(_ target: String) async throws(DirectActionError) -> (target: String, title: String, effect: String, details: [String]) {
+        let project = try await deletableProject(target), count = state.chats.count { $0.projectID == project.id && !$0.isArchived }
+        return (project.id.uuidString, L10n.text("Удалить проект «\(project.name)»?", "Delete the project “\(project.name)”?"),
+                L10n.text("Проект пропадёт из Switchboard, а его активные чаты уйдут в архив.", "The project leaves Switchboard, and its active chats go to the archive."),
+                [L10n.text("Активных чатов в архив: \(count)", "Active chats to archive: \(count)"),
+                 L10n.text("Папка и файлы останутся на Mac: \(project.path)", "The folder and its files stay on the Mac: \(project.path)")])
+    }
+    private func deleteDirectProject(_ target: String) async throws(DirectActionError) -> DirectExecuteActionResponse {
+        let project = try await deletableProject(target), earlier = error
+        guard await deleteProject(project.id) else {
+            throw Self.directError(409, "project_not_deleted", newError(since: earlier)
+                ?? L10n.text("Не все чаты проекта удалось заархивировать, поэтому он остался. Останови их работу и повтори.",
+                             "Not all chats of the project could be archived, so it stays. Stop their work and try again."))
+        }
+        return DirectExecuteActionResponse(ok: true, projectId: project.id.uuidString)
+    }
+
+    // MARK: launch_plan_step_full_access
+
+    private func narrowBlockedStep(_ target: String) throws(DirectActionError) -> (plan: HandoffPlan, step: HandoffPlanStep) {
+        // From the disk, like the launch itself.
+        guard let plan = HandoffPlanStore.load(id: target.lowercased(), projects: state.projects, directory: handoffPlansDirectory),
+              isHandoffPlanShared(plan, projects: state.remoteProjectIDs) else {
+            throw Self.directError(404, "plan_not_found", L10n.text("Такого плана уже нет.", "This plan no longer exists."))
+        }
+        let control = handoffPlanControl(for: plan.id)
+        guard control.pausedReason == .narrowAccessBlocked, !control.isWithdrawn, control.finishedAt == nil,
+              let step = remainingStepsForAutoAdvanceReview(plan: plan).first else {
+            throw Self.directError(409, "plan_not_blocked", L10n.text("План больше не ждёт ручного запуска с полными правами.", "The plan no longer waits for a manual launch with full access."))
+        }
+        return (plan, step)
+    }
+    private func launchPlanStepSummary(_ target: String) throws(DirectActionError) -> (target: String, title: String, effect: String, details: [String]) {
+        let (plan, step) = try narrowBlockedStep(target), project = self.project(step.targetProjectID)?.name ?? step.targetProjectName
+        return (plan.id.lowercased(), L10n.text("Запустить шаг «\(step.title)» с полными правами?", "Launch the step “\(step.title)” with full access?"),
+                L10n.text("Агент получит все права проекта, в том числе его ключи, файлы .env и внешние папки.",
+                          "The agent gets the project's full access, including its secrets, .env files and outside folders."),
+                [L10n.text("План: \(plan.title)", "Plan: \(plan.title)"), L10n.text("Проект: \(project)", "Project: \(project)")])
+    }
+    private func launchDirectPlanStep(_ target: String) async throws(DirectActionError) -> DirectExecuteActionResponse {
+        let (plan, step) = try narrowBlockedStep(target), earlier = error
+        guard let chat = await launchNarrowBlockedStepManually(planID: plan.id) else {
+            throw Self.directError(409, "launch_failed", newError(since: earlier)
+                ?? L10n.text("Шаг не запустился. Проверь план на Mac.", "The step did not start. Check the plan on the Mac."))
+        }
+        return DirectExecuteActionResponse(ok: true, projectId: step.targetProjectID.uuidString, chatId: chat.id)
+    }
+
+    /// The reason an operation left in `error`, unless it was there before.
+    private func newError(since earlier: String?) -> String? { error == earlier ? nil : error }
 }

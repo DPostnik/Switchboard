@@ -905,6 +905,24 @@ enum DirectRemoteSystemEvent: Equatable, Sendable {
         return try await model.executeDirectRemote(local)
     }
 
+    // MARK: dangerous actions
+
+    func listFolders(path: String?) async -> Result<DirectFolderListResponse, DirectActionError> {
+        await model?.listDirectFolders(path: path) ?? .failure(.unavailable)
+    }
+    func confirmDangerousAction(_ request: DirectConfirmRequest, sessionID: UUID) async -> Result<DirectConfirmResponse, DirectActionError> {
+        await model?.confirmDirectDangerousAction(request, sessionID: sessionID) ?? .failure(.unavailable)
+    }
+    func executeDangerousAction(_ request: DirectExecuteActionRequest, sessionID: UUID) async -> Result<DirectExecuteActionResponse, DirectActionError> {
+        guard let model else { return .failure(.unavailable) }
+        let result = await model.executeDirectDangerousAction(request, sessionID: sessionID)
+        if case .success = result {
+            isDirty = true
+            requestPublication(delay: .zero)
+        }
+        return result
+    }
+
     // MARK: tabs
 
     func connected(_ peer: DirectEventsPeer) async {

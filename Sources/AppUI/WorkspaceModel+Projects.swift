@@ -24,15 +24,14 @@ import AppCore
         panel.allowsMultipleSelection = true; panel.prompt = L10n.text("Добавить проект", "Add project")
         panel.message = L10n.text("Выбери папку проекта. Можно выбрать несколько. Повторное добавление скрытого проекта вернёт его чаты.", "Choose a project folder. You can select more than one. Adding a hidden project again restores its chats.")
         guard panel.runModal() == .OK else { return }
-        var firstID: UUID?
-        for url in panel.urls {
-            let id = state.addProject(path: url.path)
-            if firstID == nil { firstID = id }
-        }
+        if let firstID = addProjects(paths: panel.urls.map(\.path)).first { selectProject(firstID) }
+    }
+    func addProjects(paths: [String]) -> [UUID] {
+        let ids = paths.map { state.addProject(path: $0) }
         // A new project starts with the presets its files suggest; project settings change them.
         _ = state.migrateAccessPresets()
         persist()
-        if let firstID { selectProject(firstID) }
+        return ids
     }
     func renameProject(_ id: UUID, to name: String) {
         if state.renameProject(id, to: name) { persist() }
@@ -138,25 +137,31 @@ import AppCore
     }
     /// Archives the project's chats and removes it from the sidebar; the archive keeps its chats, and restoring one
     /// brings the project back. Scheduled jobs block it: they would keep running in a project that is gone.
-    func deleteProject(_ id: UUID) async {
-        guard state.projects.contains(where: { $0.id == id }) else { return }
-        if jobLedger.jobs.contains(where: { $0.projectID == id }) {
-            error = L10n.text("У проекта есть задачи по расписанию. Удали их или перенеси в другой проект, потом удали проект.",
-                              "The project has scheduled jobs. Delete them or move them to another project, then delete the project.")
-            return
+    /// False when it stays; `error` then says why.
+    @discardableResult func deleteProject(_ id: UUID) async -> Bool {
+        guard state.projects.contains(where: { $0.id == id }) else { return false }
+        if let blocker = projectDeletionBlocker(id) {
+            error = blocker
+            return false
         }
         // First: wait for any running worker of this project to exit before archiving its chats.
         stopCodingWorkers(forProject: id, reason: .permissionRevoked)
         let active = state.chats.filter { $0.projectID == id && !$0.isArchived }.map(\.id)
         for chatID in active { await stoppingWorkers[chatID]?.task.value }
         await archiveChats(active)
-        guard !state.chats.contains(where: { $0.projectID == id && !$0.isArchived }) else { return } // archiveChats reported why.
-        guard state.removeProject(id) else { return }
+        guard !state.chats.contains(where: { $0.projectID == id && !$0.isArchived }) else { return false } // archiveChats reported why.
+        guard state.removeProject(id) else { return false }
         if projectID == id {
             projectID = state.visibleProjects.first?.id
             newChat()
         }
         persist()
+        return true
+    }
+    func projectDeletionBlocker(_ id: UUID) -> String? {
+        guard jobLedger.jobs.contains(where: { $0.projectID == id }) else { return nil }
+        return L10n.text("У проекта есть задачи по расписанию. Удали их или перенеси в другой проект, потом удали проект.",
+                         "The project has scheduled jobs. Delete them or move them to another project, then delete the project.")
     }
     func openArchive() {
         showingJobs = false; showingAttention = false

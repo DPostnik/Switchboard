@@ -205,7 +205,7 @@ Do not reopen these without the user. Full specifications live in the topic guid
   `run_autonomy_self_check` (2026-12-29; interactive Developer/Operator in Switchboard only): the app runs fixed scenarios in a temporary data folder; no path or command arguments (`channel3-tools.md`).
 - **Other standing decisions:** sub-agents inherit parent rights; newer stored rights fail closed on
   downgrade; a plan reviewer reads the project only inside `nono` (no shell or writes, `list_backlog` as the only MCP
-  tool, 15 turns or calls), else runs without tools; other surfaces (dictation, Web, plans, backlog, cards): section 5 guides.
+  tool, 15 turns or calls), else runs without tools; dangerous Web actions work only over Direct Tailscale with a separate one-time confirmation, never over Supabase (2026-12-30); other surfaces (dictation, Web, plans, backlog, cards): section 5 guides.
 
 ## 5. Current state and topic guides
 

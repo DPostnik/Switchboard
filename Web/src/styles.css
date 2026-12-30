@@ -444,7 +444,9 @@ button:disabled { cursor: default; }
 .sidebar-search input::-webkit-search-cancel-button { display: none; }
 .sidebar-search-note { padding: 6px 10px; color: var(--muted); font-size: var(--fs-caption); }
 .sidebar-search-note:empty { display: none; }
-.sidebar-projects-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.sidebar-projects-head { display: flex; align-items: center; gap: 8px; }
+.sidebar-projects-head > span { flex: 1; min-width: 0; }
+.add-project-sign { font-size: 19px; font-weight: 400; line-height: 1; }
 .sidebar-footer { display: flex; gap: 4px; padding: 8px 10px calc(8px + var(--mobile-safe-bottom)); border-top: 1px solid var(--border); }
 
 /* Compact dropdown trigger of pages and the drawer */
@@ -2834,3 +2836,20 @@ button.direct-crumb:hover { background: var(--row-hover); }
   .direct-entry, .direct-diff-toggle { min-height: 42px; }
   .direct-crumb { padding: 7px 6px; }
 }
+
+/* Confirmation of a dangerous action, and the folder list of a new project */
+.direct-confirm-title, .direct-confirm-effect, .direct-confirm-details { min-width: 0; overflow-wrap: anywhere; }
+.direct-confirm-details { display: flex; flex-direction: column; gap: 4px; margin: 0; padding-left: 18px; color: var(--muted); font-size: 13px; }
+.direct-confirm-error { padding: 8px 10px; border-radius: 8px; background: var(--problem-wash); color: var(--problem-ink); font-size: 13px; overflow-wrap: anywhere; }
+.modal-sheet-footer > .direct-confirm-button { min-width: 0; white-space: normal; }
+.folder-picker-nav { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.folder-picker-nav > .button { flex: none; }
+.folder-picker-path { min-width: 0; font-family: var(--mono); font-size: 12.5px; overflow-wrap: anywhere; }
+.folder-picker-list { height: min(44dvh, 360px); overflow-x: hidden; overflow-y: auto; overscroll-behavior: contain; outline: none; border: 1px solid var(--border); border-radius: 10px; padding: 4px; }
+.folder-picker-list[aria-busy='true'] { opacity: 0.6; }
+.folder-picker-row { display: flex; align-items: center; gap: 8px; width: 100%; min-width: 0; min-height: 32px; padding: 4px 8px; border: 0; border-radius: 7px; background: none; color: var(--ink); text-align: left; }
+.folder-picker-row:hover { background: var(--row-hover); }
+.folder-picker-row > .icon { flex: none; color: var(--muted-icon); }
+.folder-picker-row > .ellipsis { flex: 1; min-width: 0; }
+.folder-picker-note { padding: 8px; color: var(--muted); font-size: 13px; }
+@media (pointer: coarse) { .folder-picker-row { min-height: 42px; } }

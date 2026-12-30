@@ -88,6 +88,8 @@ struct ChatRunState: Equatable {
 @MainActor final class WorkspaceModel: ObservableObject {
     let mobileRemote = MobileRemoteHost()
     let directRemote = DirectRemoteHost()
+    /// Confirmations of dangerous Web actions. No agent tool or socket may reach it. Tests replace it to change the lifetime.
+    var directConfirmationGate = DirectConfirmationGate()
     /// Stops processes that chats leave behind (labelled through the launch environment).
     let orphanProcesses = OrphanProcessController()
     /// Watches `/Library/Logs/DiagnosticReports/syspolicyd-*.ips` for crash loops (`HostHealthWatching`).

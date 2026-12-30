@@ -40,6 +40,14 @@ public enum DirectRemoteProtocol {
     /// `GET`, bridges only, `?chat=<ID>`: a `DirectBridgeTerminalTarget` for a `switchboard://terminal` link.
     public static let bridgeTerminalTargetPath = "/api/v1/bridge/terminal-target"
 
+    // MARK: dangerous actions
+    /// `POST`, browsers only: `DirectConfirmRequest`.
+    public static let confirmActionPath = "/api/v1/confirm"
+    /// `POST`, browsers only: `DirectExecuteActionRequest`.
+    public static let executeActionPath = "/api/v1/actions/execute"
+    /// `GET`, browsers only, `?path=<folder>`: the folders inside it, or inside the home folder.
+    public static let foldersPath = "/api/v1/fs/folders"
+
     // MARK: files
     /// `GET` with the query of a `DirectMediaTokenResponse`; the link itself is the proof.
     public static let mediaSignedPath = "/api/v1/media-signed"
@@ -168,7 +176,103 @@ public struct DirectWebBuildInfo: Codable, Equatable, Sendable {
 
 public struct DirectErrorResponse: Codable, Equatable, Sendable {
     public var errorCode: String
-    public init(errorCode: String) { self.errorCode = errorCode }
+    /// Text for the user, in the language of the Mac; most refusals have only the code.
+    public var message: String?
+    public init(errorCode: String, message: String? = nil) { self.errorCode = errorCode; self.message = message }
+}
+
+// MARK: dangerous actions
+
+/// Web actions that only a paired browser on the direct connection can run, each after its own confirmation.
+public enum DirectDangerousAction: String, Codable, CaseIterable, Sendable {
+    case addProject = "add_project"
+    case deleteProject = "delete_project"
+    case launchPlanStepFullAccess = "launch_plan_step_full_access"
+}
+
+public struct DirectConfirmRequest: Codable, Equatable, Sendable {
+    /// A `DirectDangerousAction`; a plain string, so an unknown action gets its own answer.
+    public var action: String
+    /// A folder path, a project ID or a plan ID.
+    public var target: String
+
+    public init(action: String, target: String) { self.action = action; self.target = target }
+}
+
+/// What the user confirms, as the Mac sees it.
+public struct DirectConfirmResponse: Codable, Equatable, Sendable {
+    /// Works once, for this session, action and target, until `expiresAt`.
+    public var token: String
+    public var expiresAt: String
+    public var action: String
+    /// The canonical form; `DirectExecuteActionRequest` sends it back.
+    public var target: String
+    public var title: String
+    public var effect: String
+    public var details: [String]?
+
+    public init(token: String, expiresAt: String, action: String, target: String, title: String, effect: String, details: [String]? = nil) {
+        self.token = token; self.expiresAt = expiresAt; self.action = action; self.target = target
+        self.title = title; self.effect = effect; self.details = details
+    }
+}
+
+public struct DirectExecuteActionRequest: Codable, Equatable, Sendable {
+    public var action: String
+    public var target: String
+    public var confirmationToken: String?
+
+    public init(action: String, target: String, confirmationToken: String? = nil) {
+        self.action = action; self.target = target; self.confirmationToken = confirmationToken
+    }
+}
+
+public struct DirectExecuteActionResponse: Codable, Equatable, Sendable {
+    public var ok: Bool
+    public var projectId: String?
+    public var chatId: String?
+    public var message: String?
+
+    public init(ok: Bool, projectId: String? = nil, chatId: String? = nil, message: String? = nil) {
+        self.ok = ok; self.projectId = projectId; self.chatId = chatId; self.message = message
+    }
+}
+
+public struct DirectFolderEntry: Codable, Equatable, Sendable {
+    public var name: String
+    /// The real location when the entry is a link.
+    public var path: String
+    public var canSelect: Bool
+    public var isAlreadyProject: Bool?
+
+    public init(name: String, path: String, canSelect: Bool, isAlreadyProject: Bool? = nil) {
+        self.name = name; self.path = path; self.canSelect = canSelect; self.isAlreadyProject = isAlreadyProject
+    }
+}
+
+public struct DirectFolderListResponse: Codable, Equatable, Sendable {
+    public var path: String
+    /// Nil when the folder above cannot be listed.
+    public var parentPath: String?
+    public var homePath: String
+    public var canSelectCurrent: Bool
+    /// Text for the user: why this folder cannot become a project.
+    public var currentRefusalReason: String?
+    public var entries: [DirectFolderEntry]
+
+    public init(path: String, parentPath: String?, homePath: String, canSelectCurrent: Bool, currentRefusalReason: String?, entries: [DirectFolderEntry]) {
+        self.path = path; self.parentPath = parentPath; self.homePath = homePath
+        self.canSelectCurrent = canSelectCurrent; self.currentRefusalReason = currentRefusalReason; self.entries = entries
+    }
+}
+
+/// A refusal of the folder list or of a dangerous action; the server sends it as a `DirectErrorResponse`.
+public struct DirectActionError: Error, Equatable, Sendable {
+    public var status: Int
+    public var errorCode: String
+    public var message: String
+
+    public init(status: Int, errorCode: String, message: String) { self.status = status; self.errorCode = errorCode; self.message = message }
 }
 
 public struct DirectPairRequest: Codable, Equatable, Sendable {

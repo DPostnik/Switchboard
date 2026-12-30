@@ -380,6 +380,207 @@ import Testing
         #expect(await next.content.command(pin.id)?.status == "submitted", "Results survive a restart")
     }
 
+    // MARK: dangerous actions
+
+    /// The real server on a loopback port in front of the real content, with one paired browser.
+    @MainActor private final class WebRig {
+        let content: ContentRig, server: DirectRemoteServer, auth: DirectRemoteAuth
+        private let base: String, headers: [String: String], http = URLSession(configuration: .ephemeral)
+        init(_ model: WorkspaceModel, _ folder: URL) async throws {
+            content = ContentRig(model, folder)
+            let stored = Box<Data?>(nil)
+            auth = DirectRemoteAuth(storage: RemoteSessionStorage(read: { _ in stored.value }, write: { value, _ in stored.value = value }))
+            server = DirectRemoteServer(auth: auth, webDist: DirectWebDist(root: folder), attachments: content.uploads, lifecycle: DirectRemoteLifecycle())
+            let port = try await server.start(), web = try await auth.pairWeb(code: await auth.mintPairingCode().code, deviceName: "Safari")
+            // `URLSession` sends the loopback address as `Host`.
+            await server.setPublicOrigin("https://127.0.0.1:\(port)")
+            await server.setBackend(content.content)
+            base = "http://127.0.0.1:\(port)"
+            headers = ["Cookie": "\(DirectRemoteProtocol.sessionCookieName)=\(web.sessionToken)", DirectRemoteProtocol.originTokenHeader: web.originToken]
+        }
+        func request(_ method: String, _ path: String, body: Data? = nil, signedIn: Bool = true) async throws -> (status: Int, body: Data) {
+            var request = URLRequest(url: try #require(URL(string: base + path)))
+            request.httpMethod = method; request.httpBody = body; request.httpShouldHandleCookies = false
+            if signedIn { request.allHTTPHeaderFields = headers }
+            let (data, response) = try await http.data(for: request)
+            let answer = try #require(response as? HTTPURLResponse)
+            #expect(answer.value(forHTTPHeaderField: "Cache-Control") == "no-store")
+            return (answer.statusCode, data)
+        }
+        func confirm(_ action: DirectDangerousAction, _ target: String) async throws -> DirectConfirmResponse {
+            let answer = try await request("POST", DirectRemoteProtocol.confirmActionPath, body: JSONEncoder().encode(DirectConfirmRequest(action: action.rawValue, target: target)))
+            try #require(answer.status == 200, "\(String(decoding: answer.body, as: UTF8.self))")
+            return try JSONDecoder().decode(DirectConfirmResponse.self, from: answer.body)
+        }
+        func execute(_ action: DirectDangerousAction, _ target: String, _ token: String?) async throws -> (status: Int, body: Data) {
+            try await request("POST", DirectRemoteProtocol.executeActionPath,
+                              body: JSONEncoder().encode(DirectExecuteActionRequest(action: action.rawValue, target: target, confirmationToken: token)))
+        }
+        /// The status and code of a refusal, which also has a text for the user.
+        func refusal(_ answer: (status: Int, body: Data)) throws -> String {
+            let error = try JSONDecoder().decode(DirectErrorResponse.self, from: answer.body)
+            #expect(error.message?.isEmpty == false)
+            return "\(answer.status) \(error.errorCode)"
+        }
+        func stop() async { content.content.stop(); await server.stop() }
+    }
+    /// The usual temporary folder is inside protected ones.
+    private func openFolder() throws -> URL {
+        let folder = URL(fileURLWithPath: "/tmp/direct-actions-" + UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder.appendingPathComponent("New/src"), withIntermediateDirectories: true)
+        try Data("text".utf8).write(to: folder.appendingPathComponent("New/file.txt"))
+        return folder
+    }
+
+    @Test(.tags(.critical)) func dangerousActionsNeedAWebSession() async throws {
+        let folder = temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let (model, project) = try workspace(chats: 1, in: folder), rig = try await WebRig(model, folder)
+        let body = try JSONEncoder().encode(DirectConfirmRequest(action: "delete_project", target: project.id.uuidString))
+        for (method, path) in [("GET", DirectRemoteProtocol.foldersPath), ("POST", DirectRemoteProtocol.confirmActionPath), ("POST", DirectRemoteProtocol.executeActionPath)] {
+            #expect(try await rig.request(method, path, body: method == "POST" ? body : nil, signedIn: false).status == 401, "\(path)")
+            #expect(try await rig.request("DELETE", path).status == 405, "\(path)")
+        }
+        #expect(try await rig.request("POST", DirectRemoteProtocol.confirmActionPath, body: Data("{}".utf8)).status == 400)
+        let unknown = try JSONEncoder().encode(DirectConfirmRequest(action: "format_disk", target: "/"))
+        #expect(try rig.refusal(await rig.request("POST", DirectRemoteProtocol.confirmActionPath, body: unknown)) == "400 unknown_action")
+        await rig.server.setBackend(nil)
+        #expect(try rig.refusal(await rig.request("GET", DirectRemoteProtocol.foldersPath)) == "503 unavailable")
+        #expect(model.state.visibleProjects.map(\.id) == [project.id])
+        await rig.stop()
+    }
+
+    @Test(.tags(.critical)) func aConfirmedFolderBecomesAProjectAndLeavesAgain() async throws {
+        let folder = temporaryFolder(), open = try openFolder()
+        defer { for url in [folder, open] { try? FileManager.default.removeItem(at: url) } }
+        let (model, first) = try workspace(chats: 1, in: folder), rig = try await WebRig(model, folder), path = open.path + "/New"
+        model.projectID = first.id
+        await rig.content.content.connected(rig.content.peer)
+        let listed = try await rig.request("GET", DirectRemoteProtocol.foldersPath + "?path=" + open.path)
+        let list = try JSONDecoder().decode(DirectFolderListResponse.self, from: listed.body)
+        #expect(list.path == open.path && list.entries == [DirectFolderEntry(name: "New", path: path, canSelect: true, isAlreadyProject: false)])
+
+        let adding = try await rig.confirm(.addProject, path + "/../New/")
+        #expect(adding.target == path && adding.action == "add_project" && adding.title.contains("New") && adding.details?.contains { $0.contains(path) } == true)
+        #expect(model.state.projects.count == 1, "A confirmation alone changes nothing")
+        #expect(try rig.refusal(await rig.execute(.addProject, adding.target, nil)) == "403 confirmation_missing")
+        #expect(try rig.refusal(await rig.execute(.addProject, open.path, adding.token)) == "403 confirmation_mismatch")
+        #expect(try rig.refusal(await rig.execute(.deleteProject, adding.target, adding.token)) == "403 confirmation_mismatch")
+        let added = try await rig.execute(.addProject, adding.target, adding.token)
+        let id = try #require(JSONDecoder().decode(DirectExecuteActionResponse.self, from: added.body).projectId.flatMap(UUID.init(uuidString:)))
+        #expect(added.status == 200 && model.project(id)?.path == path && model.project(id)?.accessPresets != nil && model.projectID == first.id)
+        #expect(try rig.refusal(await rig.execute(.addProject, adding.target, adding.token)) == "403 confirmation_reused")
+        await rig.content.eventually { rig.content.packets("changed").contains { $0["entity"] == "device" } }
+        let again = try JSONEncoder().encode(DirectConfirmRequest(action: "add_project", target: path))
+        #expect(try rig.refusal(await rig.request("POST", DirectRemoteProtocol.confirmActionPath, body: again)) == "409 already_project")
+
+        var job = ManagedJob(); job.projectID = id
+        model.jobLedger.jobs = [job]
+        let deletion = try JSONEncoder().encode(DirectConfirmRequest(action: "delete_project", target: id.uuidString))
+        #expect(try rig.refusal(await rig.request("POST", DirectRemoteProtocol.confirmActionPath, body: deletion)) == "409 project_has_jobs")
+        model.jobLedger.jobs = []
+        let deleting = try await rig.confirm(.deleteProject, id.uuidString)
+        #expect(deleting.details?.contains { $0.contains(path) } == true)
+        #expect(try await rig.execute(.deleteProject, deleting.target, deleting.token).status == 200)
+        #expect(model.project(id)?.isRemoved == true && model.state.remoteProjectIDs == [first.id.uuidString])
+        #expect(FileManager.default.fileExists(atPath: path + "/file.txt"), "The folder stays")
+        #expect(try rig.refusal(await rig.request("POST", DirectRemoteProtocol.confirmActionPath, body: deletion)) == "404 project_not_found")
+        await rig.stop()
+    }
+
+    @Test(.tags(.critical)) func aDeletedProjectArchivesItsChats() async throws {
+        let fixture = try await CoordinatorAutomationFixture(), model = fixture.model, project = fixture.project, session = UUID()
+        model.state.chats.removeAll { $0.id == "boss" }
+        guard case .success(let confirmed) = await model.confirmDirectDangerousAction(.init(action: "delete_project", target: project.id.uuidString), sessionID: session) else {
+            Issue.record("not confirmed"); return
+        }
+        #expect(confirmed.details?.contains { $0.contains("2") } == true)
+        let result = await model.executeDirectDangerousAction(.init(action: "delete_project", target: confirmed.target, confirmationToken: confirmed.token), sessionID: session)
+        #expect(result == .success(.init(ok: true, projectId: project.id.uuidString)))
+        #expect(model.state.chats.count == 2 && model.state.chats.allSatisfy(\.isArchived) && model.project(project.id)?.isRemoved == true)
+        #expect(FileManager.default.fileExists(atPath: project.path))
+        await fixture.remove()
+    }
+
+    @Test(.tags(.critical)) func protectedFoldersAndOldConfirmationsAreRefused() async throws {
+        let folder = temporaryFolder(), open = try openFolder()
+        defer { for url in [folder, open] { try? FileManager.default.removeItem(at: url) } }
+        let (model, _) = try workspace(chats: 1, in: folder), rig = try await WebRig(model, folder), link = open.appendingPathComponent("link")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: URL(fileURLWithPath: "/etc"))
+        for path in ["~", "/", "~/.ssh", "/System", Locations.root.path, link.path] {
+            let body = try JSONEncoder().encode(DirectConfirmRequest(action: "add_project", target: path))
+            #expect(try rig.refusal(await rig.request("POST", DirectRemoteProtocol.confirmActionPath, body: body)) == "403 protected_folder", "\(path)")
+        }
+        #expect(try rig.refusal(await rig.request("GET", DirectRemoteProtocol.foldersPath + "?path=~/.ssh")) == "403 protected_folder")
+
+        let path = open.path + "/New"
+        model.directConfirmationGate = DirectConfirmationGate(ttl: -1)
+        let expired = try await rig.confirm(.addProject, path)
+        #expect(try rig.refusal(await rig.execute(.addProject, path, expired.token)) == "403 confirmation_expired")
+        model.directConfirmationGate = DirectConfirmationGate()
+        // Another paired browser cannot use the confirmation, and a folder replaced by a link is another target.
+        let confirmed = try await rig.confirm(.addProject, path)
+        let stranger = await model.executeDirectDangerousAction(.init(action: "add_project", target: path, confirmationToken: confirmed.token), sessionID: UUID())
+        guard case .failure(let error) = stranger else { Issue.record("another session"); return }
+        #expect(error.errorCode == "confirmation_mismatch")
+        try FileManager.default.removeItem(atPath: path)
+        try FileManager.default.createSymbolicLink(atPath: path, withDestinationPath: "/etc")
+        #expect(try rig.refusal(await rig.execute(.addProject, path, confirmed.token)) == "403 confirmation_mismatch")
+        #expect(model.state.projects.count == 1)
+        await rig.stop()
+    }
+
+    @Test(.tags(.critical)) func commandsCannotRunDangerousActions() async throws {
+        let folder = temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let (model, project) = try workspace(chats: 1, in: folder)
+        #expect(DirectDangerousAction.allCases.map(\.rawValue) == [RemoteControl.addProject, RemoteControl.deleteProject, RemoteControl.launchPlanStepFullAccess])
+        for action in DirectDangerousAction.allCases {
+            var command = RemoteCommand(owner: "o", device: "d", project: project.id.uuidString, chat: "x", kind: RemoteCommand.controlKind)
+            command.text = String(decoding: try JSONEncoder().encode(RemoteControl(action: action.rawValue, input: "/tmp", confirmed: true)), as: UTF8.self)
+            try command.validate()
+            for run in [model.executeRemote, model.executeDirectRemote] {
+                do { _ = try await run(command); Issue.record("\(action) ran") } catch RemoteFailure.invalidCommand {}
+            }
+        }
+        #expect(model.state.projects == [project])
+    }
+
+    @Test(.tags(.critical)) func aBlockedPlanStepIsLaunchedOnlyAfterItsConfirmation() async throws {
+        let fixture = try await CoordinatorPlanFixture(), model = fixture.model, session = UUID()
+        _ = try fixture.addSecrets()
+        let (plan, chat) = try await fixture.narrowStep()
+        func confirm() async throws -> DirectConfirmResponse {
+            try await model.confirmDirectDangerousAction(.init(action: "launch_plan_step_full_access", target: plan.id), sessionID: session).get()
+        }
+        func execute(_ token: String?) async -> Result<DirectExecuteActionResponse, DirectActionError> {
+            await model.executeDirectDangerousAction(.init(action: "launch_plan_step_full_access", target: plan.id, confirmationToken: token), sessionID: session)
+        }
+        func code(_ result: Result<DirectExecuteActionResponse, DirectActionError>) -> String? { if case .failure(let error) = result { error.errorCode } else { nil } }
+        await #expect(throws: DirectActionError.self) { try await confirm() }
+        await fixture.refuse(chat, reason: "secretEnvFile", target: ".env")
+        await model.evaluateHandoffPlanAutoAdvanceAfterTurn(threadID: chat.id, status: .completed, hasError: false, wasStopped: false, turnID: "t1")
+        #expect(fixture.control(plan).pausedReason == .narrowAccessBlocked)
+
+        let stale = try await confirm()
+        #expect(stale.title.contains("One") && stale.details?.contains { $0.contains("Rework") } == true)
+        #expect(code(await execute(nil)) == "confirmation_missing")
+        // The step the user confirmed is not the one in the plan now.
+        var changed = try fixture.load(plan)
+        changed.steps[0].prompt = "Something else"
+        try fixture.write(changed)
+        #expect(code(await execute(stale.token)) == "confirmation_mismatch")
+        #expect(fixture.control(plan).pausedReason == .narrowAccessBlocked)
+
+        let token = try await confirm().token, launched = try await execute(token).get()
+        #expect(launched.ok && launched.projectId == fixture.base.project.id.uuidString)
+        let started = try #require(launched.chatId.flatMap(model.chat))
+        #expect(started.id != chat.id && started.roleID == nil && started.handoffPlanRef?.stepID == plan.steps[0].id)
+        #expect(code(await execute(token)) != nil)
+        await #expect(throws: DirectActionError.self) { try await confirm() }
+        await fixture.base.remove()
+    }
+
     @Test func attachmentsReachTheCommandFolder() async throws {
         let folder = temporaryFolder()
         defer { try? FileManager.default.removeItem(at: folder) }

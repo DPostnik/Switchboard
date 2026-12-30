@@ -151,6 +151,11 @@ public protocol DirectRemoteBackend: Sendable {
     func chatRoot(chat: String) async -> String?
     /// Nil until this Mac knows its own name.
     func sshTarget() async -> DirectSSHTarget?
+    /// The folders inside `path`, or inside the home folder. Never files.
+    func listFolders(path: String?) async -> Result<DirectFolderListResponse, DirectActionError>
+    /// Describes the action and gives a one-time token bound to this Web session.
+    func confirmDangerousAction(_ request: DirectConfirmRequest, sessionID: UUID) async -> Result<DirectConfirmResponse, DirectActionError>
+    func executeDangerousAction(_ request: DirectExecuteActionRequest, sessionID: UUID) async -> Result<DirectExecuteActionResponse, DirectActionError>
 }
 
 /// A backend without dev servers, where every preview port needs a confirmation, and without folders to open.
@@ -161,4 +166,18 @@ extension DirectRemoteBackend {
     public func stopDevServer(chat: String, pid: Int32) async -> Bool { false }
     public func chatRoot(chat: String) async -> String? { nil }
     public func sshTarget() async -> DirectSSHTarget? { nil }
+    public func listFolders(path: String?) async -> Result<DirectFolderListResponse, DirectActionError> { .failure(.unavailable) }
+    public func confirmDangerousAction(_ request: DirectConfirmRequest, sessionID: UUID) async -> Result<DirectConfirmResponse, DirectActionError> {
+        .failure(.unavailable)
+    }
+    public func executeDangerousAction(_ request: DirectExecuteActionRequest, sessionID: UUID) async -> Result<DirectExecuteActionResponse, DirectActionError> {
+        .failure(.unavailable)
+    }
+}
+
+extension DirectActionError {
+    /// The app is still starting or already closing.
+    public static var unavailable: Self {
+        Self(status: 503, errorCode: "unavailable", message: L10n.text("Switchboard на Mac пока недоступен. Повтори позже.", "Switchboard on the Mac is not available yet. Try again later."))
+    }
 }

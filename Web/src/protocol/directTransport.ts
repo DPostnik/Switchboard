@@ -16,6 +16,8 @@ import type { RemoteCommand, RemoteDevice, RemoteSnapshotDelta, WebMessage, WebM
 const chunkTimeoutMs = 120_000
 /** The Mac waits 3 s for the bridge; the rest is for the way there and back. */
 const openTimeoutMs = 8000
+/** A dangerous action may archive many chats or create a worktree before the Mac answers. */
+const actionTimeoutMs = 120_000
 /** The browser reports this for every broken or refused connection. */
 const abnormalClose = 1006
 /** A restart takes seconds; after this the Mac counts as unreachable. Equal to `restartLimit` of the restart banner. */
@@ -67,6 +69,62 @@ export interface DirectBridgeOpenResult {
   sshStatus?: string
 }
 
+/** `DirectDangerousAction`; the Mac refuses an action it does not know. */
+export type DirectDangerousAction = 'add_project' | 'delete_project' | 'launch_plan_step_full_access' | (string & {})
+
+/** What the user confirms, as the Mac sees it. */
+export interface DirectConfirmResponse {
+  /** Works once, for this action and target, until `expiresAt`. */
+  token: string
+  expiresAt: string
+  action: string
+  /** The canonical form; the execution sends it back. */
+  target: string
+  title: string
+  effect: string
+  details?: string[]
+}
+
+export interface DirectExecuteActionResponse {
+  ok: boolean
+  projectId?: string
+  chatId?: string
+  message?: string
+}
+
+export interface DirectFolderEntry {
+  name: string
+  path: string
+  canSelect: boolean
+  isAlreadyProject?: boolean
+}
+
+export interface DirectFolderListResponse {
+  path: string
+  /** Missing when the folder above cannot be listed. */
+  parentPath?: string | null
+  homePath: string
+  canSelectCurrent: boolean
+  currentRefusalReason?: string | null
+  entries: DirectFolderEntry[]
+}
+
+/** The Mac answered and refused a folder list or a dangerous action. */
+export class DirectActionFailure extends Error {
+  readonly status: number
+  readonly errorCode?: string
+  /** Text for the user, in the language of the Mac. */
+  readonly serverMessage?: string
+
+  constructor(status: number, errorCode?: string, serverMessage?: string) {
+    super(serverMessage ?? errorCode ?? `HTTP ${status}`)
+    this.name = 'DirectActionFailure'
+    this.status = status
+    this.errorCode = errorCode
+    this.serverMessage = serverMessage
+  }
+}
+
 export interface DirectTransportOptions {
   bootstrap: Pick<DirectBootstrap, 'environmentId' | 'webBuildId'> & Partial<DirectBootstrap>
   /** This browser is not paired any more; its credentials are gone. Called once. */
@@ -84,6 +142,13 @@ async function errorCode(response: Response): Promise<string | undefined> {
   } catch {
     return undefined
   }
+}
+
+async function actionAnswer<T>(response: Response): Promise<T> {
+  if (response.ok) return (await response.json()) as T
+  const body = (await response.json().catch(() => null)) as { errorCode?: unknown; message?: unknown } | null
+  const text = (value: unknown) => (typeof value === 'string' && value ? value : undefined)
+  throw new DirectActionFailure(response.status, text(body?.errorCode), text(body?.message))
 }
 
 const requestFailed = async (response: Response) => new RemoteError('request', response.status, await errorCode(response))
@@ -386,6 +451,25 @@ export class DirectTailscaleTransport implements RemoteTransport {
   async chatFolder(chat: string): Promise<string | null> {
     if (!this.metadata?.chats[chat]) await this.envelope().catch(() => null)
     return this.metadata?.chats[chat]?.cwd ?? null
+  }
+
+  // MARK: Dangerous actions
+
+  /** The folders inside `path`, or inside the home folder of the Mac. */
+  async listFolders(path?: string): Promise<DirectFolderListResponse> {
+    await this.restarting?.ended
+    return actionAnswer(await this.request('/api/v1/fs/folders' + (path ? '?' + new URLSearchParams({ path }) : '')))
+  }
+
+  async confirmDangerousAction(action: DirectDangerousAction, target: string): Promise<DirectConfirmResponse> {
+    await this.restarting?.ended
+    return actionAnswer(await this.post('/api/v1/confirm', { action, target }))
+  }
+
+  /** Any failure except `DirectActionFailure` and `notStored` leaves the outcome unknown; never repeat the call after one. */
+  async executeDangerousAction(action: DirectDangerousAction, target: string, confirmationToken: string): Promise<DirectExecuteActionResponse> {
+    if (this.restarting) throw new RemoteError('notStored')
+    return actionAnswer(await this.post('/api/v1/actions/execute', { action, target, confirmationToken }, actionTimeoutMs))
   }
 
   // MARK: Attachments

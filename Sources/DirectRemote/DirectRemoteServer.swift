@@ -205,6 +205,20 @@ public actor DirectRemoteServer {
             guard request.method == "GET" else { return Self.methodNotAllowed("GET") }
             let grant = try await auth.verifyBridgeRequest(request, hostOrigin: origin)
             return try Self.signed(await relay.terminalTarget(chat: Self.query(request)["chat"], backend: backend), by: grant)
+        case DirectRemoteProtocol.foldersPath:
+            guard request.method == "GET" else { return Self.methodNotAllowed("GET") }
+            _ = try await webSession(request)
+            return try Self.answer(await backend?.listFolders(path: Self.query(request)["path"]))
+        case DirectRemoteProtocol.confirmActionPath:
+            guard request.method == "POST" else { return Self.methodNotAllowed("POST") }
+            let session = try await webSession(request).id
+            guard let body = try? DirectRemoteProtocol.decoder().decode(DirectConfirmRequest.self, from: request.body) else { return Self.failure(400, "bad_request") }
+            return try Self.answer(await backend?.confirmDangerousAction(body, sessionID: session))
+        case DirectRemoteProtocol.executeActionPath:
+            guard request.method == "POST" else { return Self.methodNotAllowed("POST") }
+            let session = try await webSession(request).id
+            guard let body = try? DirectRemoteProtocol.decoder().decode(DirectExecuteActionRequest.self, from: request.body) else { return Self.failure(400, "bad_request") }
+            return try Self.answer(await backend?.executeDangerousAction(body, sessionID: session))
         case let path where path.hasPrefix(Self.sessionsPrefix):
             guard request.method == "DELETE" else { return Self.methodNotAllowed("DELETE") }
             return try await deleteSession(request)
@@ -571,8 +585,16 @@ public actor DirectRemoteServer {
         ["Content-Type": "application/json", "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"]
     }
 
-    static func failure(_ status: Int, _ code: String) -> DirectHTTPResponse {
-        guard var response = try? json(DirectErrorResponse(errorCode: code)) else { preconditionFailure("A constant response is valid") }
+    /// Nil when there is no backend.
+    private static func answer(_ result: Result<some Encodable, DirectActionError>?) throws -> DirectHTTPResponse {
+        switch result ?? .failure(.unavailable) {
+        case .success(let value): try json(value)
+        case .failure(let error): failure(error.status, error.errorCode, message: error.message)
+        }
+    }
+
+    static func failure(_ status: Int, _ code: String, message: String? = nil) -> DirectHTTPResponse {
+        guard var response = try? json(DirectErrorResponse(errorCode: code, message: message)) else { preconditionFailure("A constant response is valid") }
         response.status = status
         return response
     }

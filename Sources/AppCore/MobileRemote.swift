@@ -3663,6 +3663,10 @@ public struct RemoteControl: Codable, Sendable, Equatable {
     public static let dismissHostHealthAlert = "dismiss_host_health_alert"
     /// Synthetic chat column prefix (`host-health-dismiss:<lowercase project ID>`).
     public static let dismissHostHealthAlertPrefix = "host-health-dismiss:"
+    /// Always refused as commands: they need a confirmation that only the direct connection gives (`DirectConfirmationGate`).
+    public static let addProject = DirectDangerousAction.addProject.rawValue
+    public static let deleteProject = DirectDangerousAction.deleteProject.rawValue
+    public static let launchPlanStepFullAccess = DirectDangerousAction.launchPlanStepFullAccess.rawValue
     public var action: String
     public var job: String?
     public var card: String?

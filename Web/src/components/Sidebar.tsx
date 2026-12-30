@@ -12,6 +12,7 @@ import type { RemoteChat, RemoteCommand, RemoteDevice, RemoteGitStatus, RemotePr
 import type { EngineState } from '../sync/engine'
 import { uiActions, UIElementID } from '../telemetry/uiActions'
 import { ChoiceMenu } from './ComposerMenus'
+import { AddProjectDialog, DirectConfirmDialog } from './DirectActionsContext'
 import type { EngineLike } from './engineLike'
 import { DeliveryNotice } from './Dock'
 import { commandStatusText, formatClockTime, formatDate, formatRelative } from './format'
@@ -201,6 +202,7 @@ export const Sidebar = memo(function Sidebar({ engine, state: stateProp, device,
     setMenuTarget({ projectID, ...point })
   }, [])
   const closeMenu = useCallback(() => setMenuTarget(null), [])
+  const [adding, setAdding] = useState(false)
 
   const toggleExpansion = useCallback((id: string, open: boolean) => {
     uiActions.record({
@@ -319,13 +321,16 @@ export const Sidebar = memo(function Sidebar({ engine, state: stateProp, device,
             </div>
           </>
         )}
-        {device && visibleProjects.length > 0 && (
+        {device && (
           <div className="section-header sidebar-projects-head">
             <span>{s(quietProjects.length > 0 && !filtered ? 'activeProjects' : 'projects')}</span>
             {narrow && visibleProjects.length > 1 && (
               <ChoiceMenu icon="folder" label={s('project')} value={filtered?.id ?? ''} onChange={chooseFilter} direction="down" triggerClassName="select-trigger"
                 options={[{ id: '', label: s('allProjects') }, ...visibleProjects.map((project) => ({ id: project.id, label: project.name }))]} />
             )}
+            <button type="button" className="row-tool" aria-haspopup="dialog" aria-label={s('addProject')} title={s('addProject')} onClick={() => setAdding(true)}>
+              <span className="add-project-sign" aria-hidden="true">+</span>
+            </button>
           </div>
         )}
         {device && shownProjects.map((project) => projectGroup(device, project))}
@@ -356,6 +361,7 @@ export const Sidebar = memo(function Sidebar({ engine, state: stateProp, device,
       {device && menuTarget && menuProject && (
         <ProjectMenu engine={engine} device={device} project={menuProject} point={menuTarget} onClose={closeMenu} />
       )}
+      {adding && <AddProjectDialog onClose={() => setAdding(false)} onAdded={(id) => { if (id) onSelectProject(id) }} />}
       <div className="sidebar-footer">
         <button type="button" className={'icon-button' + (view.kind === 'archive' ? ' active' : '')} disabled={!device}
           aria-label={s('archive')} title={s('archive')} aria-current={view.kind === 'archive' ? 'page' : undefined} onClick={() => { uiActions.record({ element: UIElementID.navArchive, action: 'click', category: 'navigation' }); onView({ kind: 'archive' }) }}>
@@ -939,7 +945,7 @@ export function ChatContextMenu({ engine, device, chat, point, onClose }: {
     </ContextMenu>
   )
 }
-/** The only action on a project: hides it from the list or returns it, as on the Mac. */
+/** Hides a project from the list or returns it, as on the Mac, and deletes it over the direct connection. */
 function ProjectMenu({ engine, device, project, point, onClose }: {
   engine: EngineLike
   device: RemoteDevice
@@ -953,18 +959,26 @@ function ProjectMenu({ engine, device, project, point, onClose }: {
   const latest = latestOwnCommand(state, device.id, column)
   const hidden = project.hidden === true
   const disabled = engine.isBlocked(key) || isWaitingForMac(latest)
+  const [deleting, setDeleting] = useState(false)
   const toggle = () => {
     if (disabled) return
     uiActions.record({ element: UIElementID.navSidebarProjectHidden, action: 'toggle', category: 'navigation', project: project.id, outcome: hidden ? 'show' : 'hide' })
     void engine.perform((owner) => commands.setProjectHidden({ owner, device: device.id, project: project.id }, !hidden))
     onClose()
   }
+  if (deleting) {
+    return <DirectConfirmDialog action="delete_project" target={project.id} title={s('deleteProject')} danger confirmLabel={s('deleteProject')} onClose={onClose} />
+  }
   return (
-    <ContextMenu title={project.name} label={s('projectActions')} point={point} height={90} onClose={onClose}>
+    <ContextMenu title={project.name} label={s('projectActions')} point={point} height={130} onClose={onClose}>
       <div className="composer-popover-list chat-menu-list">
         <button type="button" role="menuitem" className="composer-menu-row" disabled={disabled} onClick={toggle}>
           <Icon name={hidden ? 'tray' : 'minusCircle'} size={14} className="composer-menu-row-icon" />
           <span className="composer-menu-row-text"><span className="composer-menu-row-title">{s(hidden ? 'showProject' : 'hideProject')}</span></span>
+        </button>
+        <button type="button" role="menuitem" className="composer-menu-row danger" onClick={() => setDeleting(true)}>
+          <Icon name="trash" size={14} className="composer-menu-row-icon" />
+          <span className="composer-menu-row-text"><span className="composer-menu-row-title">{s('deleteProject')}</span></span>
         </button>
       </div>
       {isFailed(latest) && <div className="composer-note bad">{s('projectHideFailed')}: {commandStatusText(latest)}</div>}
