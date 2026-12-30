@@ -10,6 +10,7 @@ import { mergeTranscript, type TranscriptMessage } from '../protocol/messages'
 import { canRetry, deliveryPhase, outgoingKey, withOutgoing, type Outgoing } from '../protocol/outgoing'
 import { displayPastedTexts } from '../protocol/pastedText'
 import { chatKey, creationKey } from '../protocol/receipts'
+import type { FilePlace } from '../protocol/remoteEditors'
 import { agentTitle, expiryDate, findProject, isChatUnread } from '../protocol/snapshot'
 import type { RemoteChat, RemoteCommand, RemoteCompactionMarker, RemoteCrossReview, RemoteCrossReviewStage, RemoteDevice, RemoteMessage, RemoteTurnProgress, RemoteTurnSummary } from '../protocol/types'
 import { dismissChatTurnNotifications } from '../pwa'
@@ -21,6 +22,7 @@ import { AgentPlanCard } from './AgentPlanCard'
 import { isActivePlan } from '../protocol/overview'
 import { DevServersStrip } from './DevServersStrip'
 import { useDirectBridge } from './DirectBridgeContext'
+import { DirectFileDrawer } from './DirectFileDrawer'
 import { DeliveryNotice, Dock, isWorktreeMissing } from './Dock'
 import { HandoffLinks } from './HandoffCard'
 import type { EngineLike } from './engineLike'
@@ -538,7 +540,10 @@ function OpenChat({ engine, state, device, chat, covered, onOpen, onNewChat, onN
   // messages with 1 image step through all images in the chat (matching macOS NativeTranscript.gallery).
   const [lightbox, setLightbox] = useState<{ scope: 'message' | 'chat'; messageId: string; index: number } | null>(null)
   const [diagram, setDiagram] = useState<string | null>(null)
-  useEffect(() => { setLightbox(null); setDiagram(null) }, [chat.id])
+  /** Direct mode: the open file drawer. It names its chat, so another chat never asks for this one's file. */
+  const [files, setFiles] = useState<{ chat: string; file?: FilePlace } | null>(null)
+  const previewFile = useCallback((file: FilePlace) => setFiles({ chat: chat.id, file }), [chat.id])
+  useEffect(() => { setLightbox(null); setDiagram(null); setFiles(null) }, [chat.id])
   const messagesRef = useRef(messages)
   messagesRef.current = messages
   const openImage = useCallback((messageId: string, index: number) => {
@@ -960,7 +965,7 @@ function OpenChat({ engine, state, device, chat, covered, onOpen, onNewChat, onN
     const steps = chat.plan?.steps
     const hidePlan = id === turns.latestPlan && steps !== undefined && steps.length === summary.planTotal
       && steps.filter((step) => step.status === 'completed').length === (summary.planDone ?? 0)
-    return <TurnDetails key={chat.id + id} engine={engine} deviceID={device.id} chatID={chat.id} summary={summary} hidePlan={hidePlan} macOnline={macOnline} onToggle={holdPosition} lang={currentLang} />
+    return <TurnDetails key={chat.id + id} engine={engine} deviceID={device.id} chatID={chat.id} summary={summary} hidePlan={hidePlan} macOnline={macOnline} onToggle={holdPosition} onPreviewFile={bridge ? previewFile : undefined} lang={currentLang} />
   }
 
   return (
@@ -976,7 +981,7 @@ function OpenChat({ engine, state, device, chat, covered, onOpen, onNewChat, onN
         )}
         {onNewCoordinator && <NewConversationButton chat={chat} onClick={onNewCoordinator} />}
         {chat.launchedByCoordinator && <span className="handoff-plan-pill" title={s('launchedByCoordinator')}>{s('coordinator')}</span>}
-        <DirectChatActions chatID={chat.id} />
+        <DirectChatActions chatID={chat.id} onOpenFiles={() => setFiles({ chat: chat.id })} />
         {!phone && (
           <>
             {detail && <span className="toolbar-detail">{detail}</span>}
@@ -1103,6 +1108,7 @@ function OpenChat({ engine, state, device, chat, covered, onOpen, onNewChat, onN
           original={downloadOriginal}
         />
       )}
+      {files?.chat === chat.id && <DirectFileDrawer chatID={chat.id} file={files.file} onClose={() => setFiles(null)} />}
       {diagram !== null && <DiagramLightbox text={diagram} onClose={() => setDiagram(null)} />}
     </section>
   )

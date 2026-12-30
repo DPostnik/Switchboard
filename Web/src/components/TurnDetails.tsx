@@ -1,6 +1,6 @@
 import { memo, useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
-import { actionsTitle, exitCodeLabel, openInEditor, s, thinkingTitle, turnPlanTitle, type StringKey } from '../i18n/strings'
-import { editorTitle, parseFilePlace } from '../protocol/remoteEditors'
+import { actionsTitle, exitCodeLabel, openInEditor, previewFile, s, thinkingTitle, turnPlanTitle, type StringKey } from '../i18n/strings'
+import { editorTitle, parseFilePlace, type FilePlace } from '../protocol/remoteEditors'
 import type { RemoteTurnActionStep, RemoteTurnDetail, RemoteTurnDetailSection, RemoteTurnSummary } from '../protocol/types'
 import { PlanChecklist } from './AgentPlanCard'
 import { useDirectBridge } from './DirectBridgeContext'
@@ -15,6 +15,8 @@ interface TurnTarget {
   /** `RemoteTurnSummary.id`. */
   turn: string
   macOnline: boolean
+  /** Direct mode: shows a file of an action on this page. */
+  onPreviewFile?: (file: FilePlace) => void
 }
 
 interface Props extends Omit<TurnTarget, 'turn'> {
@@ -138,16 +140,24 @@ function CopyButton({ text, label }: { text: string; label: StringKey }) {
   return <button type="button" className="icon-button small" onClick={copy} aria-label={title} title={title}><Icon name={copied ? 'check' : 'copy'} size={14} /></button>
 }
 
-/** Direct mode: opens one file of an action in the MacBook's editor. The Mac shortens long paths, and those name no single file. */
-function OpenFileButton({ chatID, location }: { chatID: string; location: string }) {
+/** Direct mode: opens one file of an action on this page or in the MacBook's editor. The Mac shortens long paths, and those name no single file. */
+function OpenFileButtons({ chatID, location, onPreviewFile }: Pick<TurnTarget, 'chatID' | 'onPreviewFile'> & { location: string }) {
   const bridge = useDirectBridge()
   const file = bridge && parseFilePlace(location)
   if (!file) return null
   const title = openInEditor(editorTitle(bridge.editor), location)
   return (
-    <button type="button" className="icon-button small" disabled={bridge.busy} aria-label={title} title={title} onClick={() => void bridge.open(chatID, { kind: 'editor', file })}>
-      <Icon name="code" size={14} />
-    </button>
+    <>
+      {/* The Mac shows only files by their path in the chat's folder. */}
+      {onPreviewFile && !file.path.startsWith('/') && (
+        <button type="button" className="icon-button small" aria-haspopup="dialog" aria-label={previewFile(location)} title={previewFile(location)} onClick={() => onPreviewFile(file)}>
+          <Icon name="document" size={14} />
+        </button>
+      )}
+      <button type="button" className="icon-button small" disabled={bridge.busy} aria-label={title} title={title} onClick={() => void bridge.open(chatID, { kind: 'editor', file })}>
+        <Icon name="code" size={14} />
+      </button>
+    </>
   )
 }
 
@@ -167,7 +177,7 @@ function ActionDetail({ step, ...target }: TurnTarget & { step: RemoteTurnAction
           ) : first.title && <p className="turn-action-summary">{first.title}</p>}
           {first.inputSummary && <p className="turn-action-summary">{first.inputSummary}</p>}
           <Outcome value={first} full />
-          {first.locations && <ul className="turn-action-locations">{first.locations.map((location) => <li key={location}>{location}<OpenFileButton chatID={target.chatID} location={location} /></li>)}</ul>}
+          {first.locations && <ul className="turn-action-locations">{first.locations.map((location) => <li key={location}>{location}<OpenFileButtons chatID={target.chatID} location={location} onPreviewFile={target.onPreviewFile} /></li>)}</ul>}
           {output ? (
             <div className="turn-code">
               <pre className="turn-output" tabIndex={0} aria-label={s('workOutput')}>{output}</pre>
@@ -203,7 +213,7 @@ function ActionRow({ step, number, onToggle, ...target }: TurnTarget & { step: R
         : (
           <div className="turn-action-row">
             {row}
-            {step.locations?.map((location) => <OpenFileButton key={location} chatID={target.chatID} location={location} />)}
+            {step.locations?.map((location) => <OpenFileButtons key={location} chatID={target.chatID} location={location} onPreviewFile={target.onPreviewFile} />)}
           </div>
         )}
       {open && <ActionDetail {...target} step={step} />}
@@ -242,9 +252,9 @@ function Plan(props: TurnTarget) {
 type Section = Exclude<RemoteTurnDetailSection, 'step'>
 
 /** What the agent did in one turn besides its messages: thinking, actions and plan, each loaded from the Mac when opened. */
-export const TurnDetails = memo(function TurnDetails({ summary, hidePlan = false, onToggle, engine, deviceID, chatID, macOnline }: Props) {
+export const TurnDetails = memo(function TurnDetails({ summary, hidePlan = false, onToggle, engine, deviceID, chatID, macOnline, onPreviewFile }: Props) {
   const [open, setOpen] = useState<ReadonlySet<Section>>(new Set())
-  const target = { engine, deviceID, chatID, turn: summary.id, macOnline }
+  const target = { engine, deviceID, chatID, turn: summary.id, macOnline, onPreviewFile }
   const sections: { id: Section; icon: IconName; title: string; body: ReactNode }[] = []
   if (summary.thinking) {
     sections.push({ id: 'thinking', icon: 'sparkle', title: thinkingTitle(summary.thinkingSeconds != null ? formatElapsed(summary.thinkingSeconds) : null), body: <Thinking {...target} /> })

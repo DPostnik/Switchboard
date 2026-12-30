@@ -127,6 +127,9 @@ Native iOS is removed; product surfaces are **Mac + Web** (phone and desktop bro
   - Fix New Chat defaulting unexpectedly to SuperWiki.
   - Remove noisy elapsed duration text (e.g. "agent working 8m 30s") from the chat view; keep copy and core composer controls clean.
 
-### Mac Studio host topology [OPEN / DEFERRED]
-- **Target topology:** Mac Studio acts as the always-on execution host (builds, tests, agents, autonomy, restarts); MacBook and phone act as control clients.
-- **Undecided control mode for MacBook ↔ Mac Studio:** options under evaluation (separate research chat) are full-parity Web, a remote/thin-client mode of the native Mac app, or screen streaming to Mac Studio. Planning chats must treat the MacBook remote architecture as open until Daniil evaluates Mac Studio and chooses a direction.
+### Mac Studio ↔ MacBook topology (Flow 1 — Direct Tailscale, Bridge & VS Code)
+- **Host & clients:** Mac Studio runs as the always-on execution host (agents, builds, tests, autonomy, dev servers, staged restarts); MacBook drives it directly over Tailscale in Safari/Chrome (`https://<mac-studio>.ts.net[:port]`) with zero Supabase round-trips, while Phone Web stays on Supabase Mobile Remote.
+- **Daily MacBook loop (no IDE needed):**
+  1. **Direct Tailscale Web:** origin-bound dual-factor auth (`sb_direct_session` cookie + port-isolated `X-Switchboard-Origin-Token`), full Switchboard Web parity, and read-only Diff/File/Media inspection via `DirectFileDrawer` + reused `MessageImages` lightbox.
+  2. **`SwitchboardBridge.app` menu-bar helper:** mutual-HMAC tunnel forwarding Mac Studio `AgentServers` ports to MacBook `localhost` (with dual-stack conflict fallback, 1-click port release, and fail-closed UID socket verification) plus 1-click Bridge-relayed native MacBook Terminal (SSH into chat worktree) and VS Code / Cursor / Zed Remote-SSH handoff for occasional code editing.
+- **Setup & runbook:** see `docs/macbook-mac-studio-setup.md` (Tailscale MagicDNS + HTTPS certs, Mac Studio headless checklist, VS Code `"remote.autoForwardPorts": false`, SCP Bridge install/upgrade, and SSH pairing recovery).

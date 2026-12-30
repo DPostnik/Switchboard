@@ -20,6 +20,25 @@ const projectId = '33333333-3333-4333-8333-333333333333'
 const cookie = 'sb_direct_session=cookie-secret'
 const originToken = 'origin-secret'
 
+const modifiedAt = '2026-12-30T10:00:00Z'
+export const longFile = 'src/components/a-folder-with-a-long-name/another-folder-with-a-long-name/LandingPageHeader.tsx'
+const longFolder = longFile.slice(0, longFile.lastIndexOf('/'))
+/** The answers of `DirectFilePreviewHandler.swift`. */
+const folders: Record<string, Array<{ name: string; path: string; kind: 'file' | 'directory'; size?: number }>> = {
+  '': [{ name: 'src', path: 'src', kind: 'directory' }, { name: 'shot.png', path: 'shot.png', kind: 'file', size: 2048 }],
+  src: [{ name: 'components', path: 'src/components', kind: 'directory' }],
+  [longFolder]: [{ name: 'LandingPageHeader.tsx', path: longFile, kind: 'file', size: 4096 }],
+}
+const diff = {
+  files: [
+    { path: longFile, status: 'modified', added: 1, removed: 1, isBinary: false },
+    { path: '.env', status: 'modified', isBinary: false, omitted: 'secret_file' },
+    { path: 'shot.png', status: 'untracked', isBinary: false },
+  ],
+  patch: `diff --git a/${longFile} b/${longFile}\nindex 1..2 100644\n--- a/${longFile}\n+++ b/${longFile}\n@@ -700,3 +700,3 @@\n const before = 1\n-const title = 'Old'\n+const title = '${'New '.repeat(60)}'\n const after = 2\n`,
+  truncated: true,
+}
+
 export interface Mapping { remotePort: number; localPort: number; status: string; conflictOwner?: string; conflictPid?: number; conflictName?: string }
 
 export class FakeDirectServer {
@@ -84,8 +103,25 @@ export class FakeDirectServer {
       // `Secure` is left out: this server speaks plain HTTP.
       return json({ environmentId, protocolVersion: 1, sessionId: '55555555-5555-4555-8555-555555555555', originToken }, 200, { 'Set-Cookie': `${cookie}; HttpOnly; SameSite=Strict; Path=/` })
     }
+    // An `<img>` or `<video>` cannot send the origin token, so the signature is the proof.
+    if (url.pathname === '/api/v1/media-signed') {
+      if (url.searchParams.get('sig') !== 'signed') return json({ errorCode: 'unauthorized' }, 401)
+      response.writeHead(200, { 'Content-Type': 'image/png', 'Content-Security-Policy': "default-src 'none'" }).end(readFileSync(join(dist, 'icon-192.png')))
+      return
+    }
     if (!request.headers.cookie?.includes(cookie) || request.headers['x-switchboard-origin-token'] !== originToken) return json({ errorCode: 'unauthorized' }, 401)
+    const path = url.searchParams.get('path') ?? ''
     switch (`${request.method} ${url.pathname}`) {
+      case `GET /api/v1/chats/${chatId}/diff`: return json(diff)
+      case `GET /api/v1/chats/${chatId}/files`: {
+        const entries = folders[path]
+        return entries ? json({ path, entries: entries.map((entry) => ({ ...entry, modifiedAt })), truncated: false }) : json({ errorCode: 'not_found' }, 404)
+      }
+      case `GET /api/v1/chats/${chatId}/file`:
+        return path === longFile
+          ? json({ path, size: 4096, mediaType: 'application/octet-stream', isBinary: false, truncated: false, content: Array.from({ length: 1200 }, (_, index) => `const line${index + 1} = '${'x'.repeat(index % 160)}'\n`).join('') })
+          : json({ errorCode: 'secret_file' }, 403)
+      case `GET /api/v1/chats/${chatId}/media-token`: return json({ url: `/api/v1/media-signed?path=${encodeURIComponent(path)}&sig=signed`, expiresAt: modifiedAt })
       case 'GET /api/v1/bootstrap':
         return json({ environmentId, protocolVersion: 1, webBuildId: 'build', directOwner: `direct:${environmentId}`, bridgeState: this.bridgeState, versionStatus: this.versionStatus, bridges: this.bridges })
       case 'GET /api/v1/snapshot':

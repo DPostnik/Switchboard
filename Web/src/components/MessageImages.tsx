@@ -4,7 +4,7 @@ import { s } from '../i18n/strings'
 import type { RemoteImage } from '../protocol/types'
 import { Icon } from './Icon'
 
-const extensions: Record<string, string> = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp', 'image/gif': 'gif' }
+const extensions: Record<string, string> = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp', 'image/gif': 'gif', 'image/avif': 'avif' }
 
 /** Only host-delivered raster bytes are displayed. Agent Markdown cannot load arbitrary URLs. */
 function imageURL(image: RemoteImage): string | null {
@@ -20,7 +20,8 @@ function imageURL(image: RemoteImage): string | null {
 }
 
 type Original = (id: string) => Promise<Blob>
-export type ShownImage = { image: RemoteImage; url: string }
+/** `videoSrc` streams a video from a link instead of loading the original first; `renewVideoSrc` gets another link when it has expired. */
+export type ShownImage = { image: RemoteImage; url: string; videoSrc?: string; renewVideoSrc?: () => Promise<string> }
 type Shown = ShownImage
 
 /** Converts host-delivered base64 previews into stable object URLs, revoking them on change or unmount. */
@@ -95,6 +96,53 @@ function ImageActions({ image, url, original }: Shown & { original?: Original })
       )}
       {error && <span className="message-note error" role="alert">{s(image.video ? 'videoFailed' : 'imageUnavailable')}</span>}
     </>
+  )
+}
+
+/** A link that failed sooner than this did not expire. */
+const minimumLinkAge = 45_000
+
+/** Plays from a link with range requests. A long video outlives its link, so playback goes on from the same moment with a new one. */
+function StreamedVideo({ image, url, videoSrc, renewVideoSrc }: Shown & { videoSrc: string }) {
+  const [source, setSource] = useState({ src: videoSrc, time: 0, play: true, since: Date.now() })
+  const [problem, setProblem] = useState<'videoFailed' | 'videoUnplayable' | null>(null)
+  const closed = useRef(false)
+  useEffect(() => {
+    closed.current = false
+    return () => { closed.current = true }
+  }, [])
+
+  const renew = async (time: number, play: boolean) => {
+    if (!renewVideoSrc) return setProblem('videoFailed')
+    try {
+      const src = await renewVideoSrc()
+      if (closed.current) return
+      setSource({ src, time, play, since: Date.now() })
+      setProblem(null)
+    } catch {
+      if (closed.current) return
+      setSource((last) => ({ ...last, time, play }))
+      setProblem('videoFailed')
+    }
+  }
+
+  if (problem) {
+    return (
+      <div className="lightbox-status" role="alert">
+        <span>{s(problem)}</span>
+        {problem === 'videoFailed' && <button type="button" className="image-action" onClick={() => void renew(source.time, source.play)}>{s('tryAgain')}</button>}
+      </div>
+    )
+  }
+  return (
+    <video src={source.src} poster={url || undefined} controls autoPlay={source.play} playsInline aria-label={image.name}
+      onLoadedMetadata={(event) => { if (source.time > 0) event.currentTarget.currentTime = source.time }}
+      onError={(event) => {
+        const { currentTime, paused } = event.currentTarget
+        if (Date.now() - source.since < minimumLinkAge) setProblem('videoUnplayable')
+        else void renew(currentTime || source.time, !paused)
+      }}
+      ref={(player) => { if (player && document.activeElement?.matches('.lightbox')) player.focus() }} />
   )
 }
 
@@ -355,7 +403,9 @@ export function ImageLightbox({ items, index, onIndex, onClose, original }: {
         onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={onPointerUp} onPointerCancel={onPointerUp}
         onWheel={onWheel}
         onDoubleClick={() => (view.scale > 1 ? change(fitted) : change({ ...view, scale: Math.max(2, 1 / base()) }))}>
-        {image.video ? <LightboxVideo key={image.id} image={image} url={url} original={video} /> : (
+        {image.video ? (current.videoSrc
+          ? <StreamedVideo key={image.id} {...current} videoSrc={current.videoSrc} />
+          : <LightboxVideo key={image.id} image={image} url={url} original={video} />) : (
           <img ref={picture} src={url} alt={title} draggable={false} onLoad={() => setPercent(Math.round(base() * 100))}
             style={{ transform: `translate(${view.x}px, ${view.y}px) scale(${view.scale})` }} />
         )}

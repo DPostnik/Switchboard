@@ -2,7 +2,7 @@
 import { createServer } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import type { Page } from '@playwright/test'
-import { bridgeId, chatId, FakeDirectServer, pairingCode } from './fakeDirectServer.ts'
+import { bridgeId, chatId, FakeDirectServer, longFile, pairingCode } from './fakeDirectServer.ts'
 import { captureScreen, chatRoute, expect, expectNoOverflowX, openPreview, test as base } from './helpers.ts'
 
 const test = base.extend<{ mac: FakeDirectServer; origin: string }>({
@@ -172,6 +172,46 @@ test('links this browser, and explains an absent bridge', async ({ page, mac, or
   await captureScreen(page, testInfo, 'direct-setup')
 })
 
+test('shows changes, files and images of the chat folder in a drawer', async ({ page, mac, origin }, testInfo) => {
+  await pair(page, origin)
+  await page.getByRole('button', { name: 'Files and changes' }).click()
+  const drawer = page.getByRole('dialog', { name: 'Files and changes' }), lightbox = page.locator('.lightbox')
+  await expect(drawer.locator('.direct-line.added')).toContainText('+const title')
+  await expect(drawer).toContainText('Secret file: its changes are hidden.')
+  await expect(drawer).toContainText('only a part is shown')
+  await expect.poll(async () => { const box = (await drawer.boundingBox())!; return Math.round(box.x + box.width) }).toBe(page.viewportSize()!.width)
+  await expectComposerInView(page)
+  await captureScreen(page, testInfo, 'direct-diff')
+  await drawer.getByRole('button', { name: `Open ${longFile} in VS Code` }).click()
+  await expect.poll(() => mac.calls('/api/v1/bridge/open')).toEqual([{ bridgeDeviceId: bridgeId, kind: 'editor', chatId, editor: 'vscode', path: longFile, line: 701 }])
+
+  await drawer.getByRole('button', { name: `Show ${longFile}` }).click()
+  await expect(drawer.locator('.direct-line')).toHaveCount(1200)
+  await expect(drawer.locator('.direct-crumbs [aria-current]')).toBeInViewport({ ratio: 0.9 })
+  await expectComposerInView(page)
+  await captureScreen(page, testInfo, 'direct-file')
+  const line = drawer.locator('[data-line="1150"]')
+  await line.scrollIntoViewIfNeeded()
+  await line.click()
+  await expect.poll(() => mac.calls('/api/v1/bridge/open').at(-1)).toEqual({ bridgeDeviceId: bridgeId, kind: 'editor', chatId, editor: 'vscode', path: longFile, line: 1150 })
+
+  await drawer.getByRole('button', { name: 'Chat folder' }).click()
+  await expect(drawer.getByRole('button', { name: 'src' })).toBeVisible()
+  await captureScreen(page, testInfo, 'direct-folder')
+  await drawer.getByRole('button', { name: 'shot.png' }).click()
+  await expect(lightbox).toHaveCount(1)
+  await expect.poll(() => lightbox.locator('img').evaluate((image: HTMLImageElement) => image.naturalWidth)).toBe(192)
+  // The viewer stands above the drawer.
+  await lightbox.getByRole('button', { name: 'Close' }).click({ trial: true })
+  await captureScreen(page, testInfo, 'direct-image')
+  await page.keyboard.press('Escape')
+  await expect(lightbox).toHaveCount(0)
+  await expect(drawer).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(drawer).toHaveCount(0)
+  await expectComposerInView(page)
+})
+
 test('has its own settings', async ({ page, origin }, testInfo) => {
   await pair(page, origin)
   await page.goto(origin + '/#/settings')
@@ -197,7 +237,7 @@ test('shows nothing of this without Direct mode', async ({ page }) => {
   await page.evaluate((route) => { location.hash = route }, chatRoute('web:44444444-4444-4444-8444-444444444444'))
   await expect(page.locator('.composer-input')).toBeVisible()
   await expect(page.locator('.dev-servers, .bridge-link, .bridge-fallback')).toHaveCount(0)
-  await expect(page.getByRole('button', { name: /VS Code|Open a terminal/ })).toHaveCount(0)
+  await expect(page.getByRole('button', { name: /VS Code|Open a terminal|Files and changes/ })).toHaveCount(0)
   await openPreview(page, '#/settings')
   await expect(page.getByRole('heading', { name: 'Settings' })).toBeVisible()
   await expect(page.getByText(/Tailscale|Bridge|remote\.autoForwardPorts/)).toHaveCount(0)

@@ -36,13 +36,18 @@ export function SidebarToggle() {
   )
 }
 
-/** Direct mode: the chat's folder on the Mac in a terminal and in the editor of the MacBook. */
-export function DirectChatActions({ chatID }: { chatID: string }) {
+/** Direct mode: the chat's folder on the Mac in the file drawer, and in a terminal and the editor of the MacBook. */
+export function DirectChatActions({ chatID, onOpenFiles }: { chatID: string; onOpenFiles?: () => void }) {
   const bridge = useDirectBridge()
   if (!bridge) return null
   const editor = openInEditor(editorTitle(bridge.editor))
   return (
     <>
+      {onOpenFiles && (
+        <button type="button" className="icon-button" aria-haspopup="dialog" onClick={onOpenFiles} aria-label={s('directFiles')} title={s('directFiles')}>
+          <Icon name="diff" size={16} />
+        </button>
+      )}
       <button type="button" className="icon-button" disabled={bridge.busy} onClick={() => void bridge.open(chatID, { kind: 'terminal' })} aria-label={s('openTerminal')} title={s('openTerminal')}>
         <Icon name="terminal" size={16} />
       </button>

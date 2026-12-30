@@ -36,15 +36,17 @@ public actor DirectRemoteServer {
     private let hub = DirectEventsHub()
     private let attachments: DirectAttachmentsHandler
     private let previews: PreviewTunnelHandler
+    private let files: DirectFilePreviewHandler
     private let relay: BridgeRelayHandler
     private var publicOrigin: String?
     private var backend: (any DirectRemoteBackend)?
 
     /// `bridgeArchive` is the signed bridge app inside this app. `lifecycle` closes the server when the app quits.
     public init(auth: DirectRemoteAuth, webDist: DirectWebDist = DirectWebDist(), attachments: DirectAttachmentsHandler = DirectAttachmentsHandler(),
-                previews: PreviewTunnelHandler = PreviewTunnelHandler(), bridgeArchive: URL? = Bundle.main.url(forResource: "SwitchboardBridge", withExtension: "zip"),
+                previews: PreviewTunnelHandler = PreviewTunnelHandler(), files: DirectFilePreviewHandler = DirectFilePreviewHandler(),
+                bridgeArchive: URL? = Bundle.main.url(forResource: "SwitchboardBridge", withExtension: "zip"),
                 timing: Timing = Timing(), lifecycle: DirectRemoteLifecycle = .shared) {
-        self.auth = auth; self.webDist = webDist; self.attachments = attachments; self.previews = previews; self.timing = timing
+        self.auth = auth; self.webDist = webDist; self.attachments = attachments; self.previews = previews; self.files = files; self.timing = timing
         relay = BridgeRelayHandler(auth: auth, archive: bridgeArchive, ackTimeout: timing.bridgeAck) { [hub] in hub.send($0, to: $1) }
         lifecycle.onShutdown { [hub] in hub.shutdown() }
     }
@@ -209,6 +211,9 @@ public actor DirectRemoteServer {
         case DirectAttachmentsHandler.signedPath:
             guard request.method == "GET" else { return Self.methodNotAllowed("GET") }
             return try await attachments.signed(request, query: Self.query(request), auth: auth, backend: backend)
+        case DirectRemoteProtocol.mediaSignedPath:
+            guard request.method == "GET" else { return Self.methodNotAllowed("GET") }
+            return try await files.signed(request, query: Self.query(request), auth: auth, backend: backend)
         default:
             return try await content(request)
         }
@@ -227,6 +232,11 @@ public actor DirectRemoteServer {
             let session = try await webSession(request)
             return isToken ? try await attachments.token(id: path[0], query: query, session: session.id, backend: backend)
                 : try await attachments.upload(request, path: path)
+        }
+        if parts[0] == "chats", parts.count == 3, let route = DirectFilePreviewHandler.Route(rawValue: parts[2]) {
+            guard isGet else { return Self.methodNotAllowed("GET") }
+            let session = try await webSession(request)
+            return try await files.respond(route, request, chat: parts[1], query: query, session: session.id, backend: backend)
         }
         let isSubmit = parts == ["commands"] && request.method == "POST"
         switch (parts[0], parts.count) {

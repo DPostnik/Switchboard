@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Add Direct Tailscale read-only file, diff, and signed media previews (`DirectFilePreviewHandler` with canonical root containment, `.git`/secret exclusions, hardened git diff, and `Range`/`206` signed media streaming), the `DirectFileDrawer` slide-over reusing the `MessageImages` lightbox, and the MacBook ↔ Mac Studio Tailscale setup guide (`docs/macbook-mac-studio-setup.md`).
+
 - Switchboard starts its host services at launch without waiting for the main window (`--no-window` launches without one on macOS 15 and later), always restores remote access that was left on, and always keeps the Mac awake on external power; the launch toggles and the sleep setting are gone.
 
 - Add Direct Tailscale Web dev-server strip (`DevServersStrip` with `<=3` pills, `+N` overflow, fallback conflict tooltips, `cap_queued`, 1-click browser link, offline Bridge setup/SCP/`ssh -L` fallback, and version mismatch states), synchronous mapped `localhost` preview links, Bridge-relayed Terminal and Remote-SSH editor actions (VS Code/Cursor/Zed) with 3 s timeout fallback links, and Direct Tailscale settings with Chromium & WebKit E2E coverage.

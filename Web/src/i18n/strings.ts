@@ -1042,6 +1042,36 @@ export const strings = {
   bridgeForwardTitle: ['Без Bridge: порты через SSH', 'Without Bridge: ports over SSH'],
   bridgeForwardHint: ['Пока команда работает, страницы открываются на тех же портах localhost.', 'While the command runs, the pages open on the same localhost ports.'],
   openTerminal: ['Открыть терминал в папке чата', 'Open a terminal in the chat folder'],
+  directFiles: ['Файлы и изменения', 'Files and changes'],
+  directDiffTab: ['Изменения', 'Changes'],
+  directFilesTab: ['Файлы', 'Files'],
+  directRoot: ['Папка чата', 'Chat folder'],
+  directPath: ['Путь', 'Path'],
+  directRefresh: ['Обновить', 'Refresh'],
+  directNoChanges: ['Изменений нет.', 'No changes.'],
+  directEmptyFolder: ['Здесь нет файлов.', 'No files here.'],
+  directEmptyFile: ['Файл пустой.', 'The file is empty.'],
+  directBinary: ['Двоичный файл: текста нет.', 'Binary file: there is no text to show.'],
+  directDiffCut: ['Изменений слишком много: показана только часть.', 'There are too many changes: only a part is shown.'],
+  directListCut: ['Файлов слишком много: показана только часть.', 'There are too many files: only a part is shown.'],
+  directFileCut: ['Файл большой: показано только начало.', 'The file is large: only the start is shown.'],
+  directSecretOmitted: ['Файл с секретами: изменения скрыты.', 'Secret file: its changes are hidden.'],
+  directOmitted: ['Mac не показывает изменения этого файла.', 'The Mac does not show the changes of this file.'],
+  directUntracked: ['Нового файла ещё нет в Git. Открой его, чтобы увидеть содержимое.', 'The new file is not in Git yet. Open it to see its content.'],
+  directPatchMissing: ['Изменения этого файла не поместились.', 'The changes of this file did not fit.'],
+  directNoTextChanges: ['Текст не изменился.', 'The text did not change.'],
+  directSecretFile: ['Mac не открывает файлы с секретами.', 'The Mac does not open secret files.'],
+  directGitDir: ['Mac не открывает служебные файлы Git.', 'The Mac does not open internal files of Git.'],
+  directTooLarge: ['Файл слишком большой.', 'The file is too large.'],
+  directNoRepository: ['В папке чата нет репозитория Git.', 'The chat folder has no Git repository.'],
+  directUnauthorized: ['Mac больше не принимает этот браузер. Обнови страницу.', 'The Mac no longer accepts this browser. Reload the page.'],
+  directLoadFailed: ['Не удалось загрузить с Mac.', 'Could not load it from the Mac.'],
+  directAdded: ['добавлен', 'added'],
+  directModified: ['изменён', 'modified'],
+  directDeleted: ['удалён', 'deleted'],
+  directUnmerged: ['конфликт', 'conflict'],
+  directUntrackedTag: ['новый', 'new'],
+  directTypeChanged: ['сменил тип', 'type changed'],
   settingsDirect: ['Прямой Tailscale', 'Direct Tailscale'],
   remoteEditor: ['Редактор на MacBook', 'Editor on the MacBook'],
   remoteEditorHint: ['Открывает файлы Mac через SSH.', 'Opens files of the Mac over SSH.'],
@@ -1175,6 +1205,15 @@ export function bridgeConnectedTo(device: string): string {
 
 export function editorNotFound(editor: string): string {
   return t(`${editor} не найден на MacBook. Выбери другой редактор в настройках.`, `${editor} was not found on the MacBook. Choose another editor in Settings.`)
+}
+
+/** Shows the file on this page. */
+export function previewFile(file: string): string {
+  return t(`Показать ${file}`, `Show ${file}`)
+}
+
+export function openLineInEditor(editor: string): string {
+  return t(`Открыть строку в ${editor}`, `Open the line in ${editor}`)
 }
 
 /** `file` as the action list shows it; without it the folder of the chat opens. */

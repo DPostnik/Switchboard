@@ -171,7 +171,7 @@ function noticeText({ status, target, sshStatus, mapping }: BridgeNotice, bridge
   return s(noticeKeys.get(status) ?? 'bridgeOpenFailed')
 }
 
-function Notice({ bridge, notice }: { bridge: DirectBridge; notice: BridgeNotice }) {
+export function Notice({ bridge, notice }: { bridge: DirectBridge; notice: BridgeNotice }) {
   const { target, href } = notice
   const isPage = target?.kind === 'preview' && /^https?:/.test(href ?? '')
   const label = isPage ? href : href === bridgeWakeURL ? s('bridgeLaunch') : target?.kind === 'editor' ? openInEditor(editorTitle(bridge.editor)) : s('openTerminal')

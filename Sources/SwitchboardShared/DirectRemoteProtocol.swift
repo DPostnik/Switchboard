@@ -40,6 +40,10 @@ public enum DirectRemoteProtocol {
     /// `GET`, bridges only, `?chat=<ID>`: a `DirectBridgeTerminalTarget` for a `switchboard://terminal` link.
     public static let bridgeTerminalTargetPath = "/api/v1/bridge/terminal-target"
 
+    // MARK: files
+    /// `GET` with the query of a `DirectMediaTokenResponse`; the link itself is the proof.
+    public static let mediaSignedPath = "/api/v1/media-signed"
+
     /// The pairing-code socket in the app's data folder; `scripts/direct-pair-code.sh` connects to it.
     public static let adminSocketName = "direct-admin.sock"
 }
@@ -553,6 +557,92 @@ public struct DirectAttachmentCommit: Codable, Equatable, Sendable {
 }
 
 public struct DirectAttachmentToken: Codable, Equatable, Sendable {
+    /// A path with a query on the same origin.
+    public var url: String
+    public var expiresAt: Date
+    public init(url: String, expiresAt: Date) { self.url = url; self.expiresAt = expiresAt }
+}
+
+// MARK: files
+
+public enum DirectFileKind: String, Codable, CaseIterable, Sendable { case file, directory }
+
+/// A file or folder of a chat. A link has the kind and size of its target.
+public struct DirectFileEntry: Codable, Equatable, Sendable {
+    public var name: String
+    /// Relative to the folder of the chat.
+    public var path: String
+    public var kind: DirectFileKind
+    /// Only for a file.
+    public var size: Int?
+    public var modifiedAt: Date
+
+    public init(name: String, path: String, kind: DirectFileKind, size: Int?, modifiedAt: Date) {
+        self.name = name; self.path = path; self.kind = kind; self.size = size; self.modifiedAt = modifiedAt
+    }
+}
+
+/// The answer of `GET /api/v1/chats/:id/files`: folders first. Entries the server does not open are left out.
+public struct DirectFileListResponse: Codable, Equatable, Sendable {
+    /// Relative to the folder of the chat; empty for that folder.
+    public var path: String
+    public var entries: [DirectFileEntry]
+    public var truncated: Bool
+
+    public init(path: String, entries: [DirectFileEntry], truncated: Bool) { self.path = path; self.entries = entries; self.truncated = truncated }
+}
+
+/// The answer of `GET /api/v1/chats/:id/file`.
+public struct DirectFileContentResponse: Codable, Equatable, Sendable {
+    public var path: String
+    /// Of the whole file.
+    public var size: Int
+    public var mediaType: String
+    public var isBinary: Bool
+    /// `content` is only the start of the file.
+    public var truncated: Bool
+    /// Nil for a binary file.
+    public var content: String?
+
+    public init(path: String, size: Int, mediaType: String, isBinary: Bool, truncated: Bool, content: String?) {
+        self.path = path; self.size = size; self.mediaType = mediaType
+        self.isBinary = isBinary; self.truncated = truncated; self.content = content
+    }
+}
+
+public enum DirectDiffFileStatus: String, Codable, CaseIterable, Sendable {
+    case added, modified, deleted, unmerged, untracked
+    case typeChanged = "type_changed"
+}
+
+public struct DirectDiffFileSummary: Codable, Equatable, Sendable {
+    /// Relative to the folder of the chat.
+    public var path: String
+    public var status: DirectDiffFileStatus
+    /// Nil for a binary, untracked or omitted file.
+    public var added: Int?
+    public var removed: Int?
+    public var isBinary: Bool
+    /// The error code of the file, such as `secret_file`, when its changes are not in the patch.
+    public var omitted: String?
+
+    public init(path: String, status: DirectDiffFileStatus, added: Int? = nil, removed: Int? = nil, isBinary: Bool = false, omitted: String? = nil) {
+        self.path = path; self.status = status; self.added = added; self.removed = removed; self.isBinary = isBinary; self.omitted = omitted
+    }
+}
+
+/// The answer of `GET /api/v1/chats/:id/diff`: the working tree against the last commit.
+public struct DirectDiffResponse: Codable, Equatable, Sendable {
+    public var files: [DirectDiffFileSummary]
+    /// A unified diff without untracked and omitted files.
+    public var patch: String
+    /// The list or the patch reached its limit.
+    public var truncated: Bool
+
+    public init(files: [DirectDiffFileSummary], patch: String, truncated: Bool) { self.files = files; self.patch = patch; self.truncated = truncated }
+}
+
+public struct DirectMediaTokenResponse: Codable, Equatable, Sendable {
     /// A path with a query on the same origin.
     public var url: String
     public var expiresAt: Date

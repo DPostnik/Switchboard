@@ -354,6 +354,136 @@ function isPort(value: unknown): value is number {
   return Number.isInteger(value) && Number(value) > 0 && Number(value) <= 65_535
 }
 
+// MARK: files
+
+export interface DirectFileEntry {
+  name: string
+  /** Relative to the folder of the chat, like every path here. */
+  path: string
+  kind: 'file' | 'directory'
+  size?: number
+  modifiedAt: string
+}
+
+export interface DirectFileListResponse {
+  path: string
+  entries: DirectFileEntry[]
+  truncated: boolean
+}
+
+export interface DirectFileContentResponse {
+  path: string
+  size: number
+  mediaType: string
+  isBinary: boolean
+  truncated: boolean
+  /** Absent for a binary file. */
+  content?: string
+}
+
+export interface DirectDiffFileSummary {
+  path: string
+  /** A `DirectDiffFileStatus` code. */
+  status: string
+  added?: number
+  removed?: number
+  isBinary: boolean
+  /** The error code of a file whose changes the Mac keeps out of the patch, such as `secret_file`. */
+  omitted?: string
+}
+
+export interface DirectDiffResponse {
+  files: DirectDiffFileSummary[]
+  patch: string
+  truncated: boolean
+}
+
+export interface DirectMediaTokenResponse {
+  /** A signed path on this origin, valid for a minute. */
+  url: string
+  expiresAt: string
+}
+
+/** `code` is the `errorCode` of the Mac, or `request` when no usable answer came. */
+export class DirectFileError extends Error {
+  readonly code: string
+  constructor(code: string) {
+    super(code)
+    this.name = 'DirectFileError'
+    this.code = code
+  }
+}
+
+const mediaTimeoutMs = 60_000
+
+export async function fetchDirectFiles(chat: string, path: string, fetchFn: Fetch = fetch): Promise<DirectFileListResponse> {
+  const body = await readChat(chat, 'files', path, fetchFn)
+  if (typeof body.path !== 'string' || !Array.isArray(body.entries)) throw new DirectFileError('request')
+  const entries = body.entries.flatMap((value): DirectFileEntry[] => {
+    const entry = asObject(value)
+    if (!entry || !isText(entry.name) || !isText(entry.path) || (entry.kind !== 'file' && entry.kind !== 'directory')) return []
+    return [{ name: entry.name, path: entry.path, kind: entry.kind, ...(typeof entry.size === 'number' ? { size: entry.size } : {}), modifiedAt: String(entry.modifiedAt) }]
+  })
+  return { path: body.path, entries, truncated: body.truncated === true }
+}
+
+export async function fetchDirectFile(chat: string, path: string, fetchFn: Fetch = fetch): Promise<DirectFileContentResponse> {
+  const body = await readChat(chat, 'file', path, fetchFn)
+  if (typeof body.path !== 'string' || typeof body.size !== 'number') throw new DirectFileError('request')
+  return {
+    path: body.path, size: body.size, mediaType: String(body.mediaType), isBinary: body.isBinary === true, truncated: body.truncated === true,
+    ...(typeof body.content === 'string' ? { content: body.content } : {}),
+  }
+}
+
+export async function fetchDirectDiff(chat: string, fetchFn: Fetch = fetch): Promise<DirectDiffResponse> {
+  const body = await readChat(chat, 'diff', null, fetchFn)
+  if (!Array.isArray(body.files) || typeof body.patch !== 'string') throw new DirectFileError('request')
+  const files = body.files.flatMap((value): DirectDiffFileSummary[] => {
+    const file = asObject(value)
+    if (!file || !isText(file.path) || !isText(file.status)) return []
+    return [{
+      path: file.path, status: file.status, isBinary: file.isBinary === true,
+      ...(typeof file.added === 'number' ? { added: file.added } : {}),
+      ...(typeof file.removed === 'number' ? { removed: file.removed } : {}),
+      ...(isText(file.omitted) ? { omitted: file.omitted } : {}),
+    }]
+  })
+  return { files, patch: body.patch, truncated: body.truncated === true }
+}
+
+/** A link for an `<img>` or `<video>`, which cannot send the origin token. */
+export async function fetchDirectMediaToken(chat: string, path: string, fetchFn: Fetch = fetch): Promise<DirectMediaTokenResponse> {
+  const body = await readChat(chat, 'media-token', path, fetchFn)
+  if (!isText(body.url) || !body.url.startsWith('/api/v1/media-signed?')) throw new DirectFileError('request')
+  return { url: body.url, expiresAt: String(body.expiresAt) }
+}
+
+/** The bytes of an image, which stay usable after the link has expired. */
+export async function fetchDirectMedia(chat: string, path: string, fetchFn: Fetch = fetch): Promise<Blob> {
+  const { url } = await fetchDirectMediaToken(chat, path, fetchFn)
+  return answered(fetchFn(url, { credentials: 'same-origin', signal: AbortSignal.timeout(mediaTimeoutMs) }), (response) => response.blob())
+}
+
+async function readChat(chat: string, route: string, path: string | null, fetchFn: Fetch): Promise<Record<string, unknown>> {
+  const query = path ? `?path=${encodeURIComponent(path)}` : ''
+  const request = directFetch(`/api/v1/chats/${encodeURIComponent(chat)}/${route}${query}`, { signal: AbortSignal.timeout(directRequestTimeoutMs) }, fetchFn)
+  const body = await answered(request, readObject)
+  if (!body) throw new DirectFileError('request')
+  return body
+}
+
+async function answered<T>(request: Promise<Response>, read: (response: Response) => Promise<T>): Promise<T> {
+  try {
+    const response = await request
+    if (response.ok) return await read(response)
+    const code = (await readObject(response).catch(() => null))?.errorCode
+    throw new DirectFileError(isText(code) ? code : 'request')
+  } catch (error) {
+    throw error instanceof DirectFileError ? error : new DirectFileError('request')
+  }
+}
+
 // MARK: parsing
 
 function isText(value: unknown): value is string {
