@@ -498,3 +498,73 @@ describe('SupabaseTransport', () => {
     expect(transport.isSubscribed).toBe(false)
   })
 })
+
+describe('Direct bridge', () => {
+  const bridge = { id: 'AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA', deviceName: 'MacBook', isLinked: true }
+  const server = { chatId: 'a', pid: 7, name: 'next', ports: [{ port: 3000, addressKind: 'ipv4_loopback', autoForward: true }], confidence: 'env' }
+  const mapping = { remotePort: 3000, localPort: 43_000, status: 'fallback', conflictOwner: 'same_user', conflictPid: 9, conflictName: 'node' }
+  const data = (value: unknown) => ({ data: JSON.stringify(value) })
+
+  it('keeps the servers and tunnels of the packets and reports only changes', async () => {
+    const { transport } = make()
+    expect(transport.getBridge()).toMatchObject({ bridgeState: 'bridge_offline', servers: [], tunnels: {} })
+    await transport.subscribe('tab', handlers())
+    signIn()
+    const changed = vi.fn(), stop = transport.subscribeBridge(changed)
+    packet('servers.updated', data({ servers: [server, { chatId: 'a' }] }))
+    packet('servers.updated', data({ servers: [server] }))
+    expect(transport.getBridge().servers).toEqual([server])
+    expect(changed).toHaveBeenCalledOnce()
+    packet('servers.updated', { data: 'broken' })
+    packet('bridge.tunnels', data({ mappings: [] }))
+    expect(changed).toHaveBeenCalledOnce()
+
+    packet('bridge.tunnels', data({ bridgeDeviceId: bridge.id, deviceName: 'MacBook', mappings: [mapping, { remotePort: 0 }] }))
+    expect(transport.getBridge()).toMatchObject({ bridgeState: 'bridge_online', bridges: [bridge], tunnels: { [bridge.id.toLowerCase()]: { mappings: [mapping] } } })
+    answers['GET /api/v1/bootstrap'] = () => json({ ...bootstrap, bridges: [] })
+    await transport.refreshBridge()
+    expect(transport.getBridge()).toMatchObject({ bridgeState: 'bridge_offline', bridges: [] })
+    stop()
+    packet('servers.updated', data({ servers: [] }))
+    expect(changed).toHaveBeenCalledTimes(3)
+  })
+
+  it('asks the bridge to open and tells an answer, a refusal and silence apart', async () => {
+    const { transport, onRevoked } = make()
+    const request = { bridgeDeviceId: bridge.id, kind: 'terminal' as const, chatId: 'a' }
+    answers['POST /api/v1/bridge/open'] = (init) => {
+      expect(JSON.parse(String(init.body))).toEqual(request)
+      return json({ requestId: 'r', status: 'ssh_failed', sshStatus: 'ssh_auth_failed' })
+    }
+    expect(await transport.openOnBridge(request)).toEqual({ status: 'ssh_failed', sshStatus: 'ssh_auth_failed' })
+    answers['POST /api/v1/bridge/open'] = () => failure(429, 'rate_limited')
+    expect(await transport.openOnBridge(request)).toEqual({ status: 'rate_limited' })
+    answers['POST /api/v1/bridge/open'] = () => { throw new TypeError('offline') }
+    expect(await transport.openOnBridge(request)).toEqual({ status: 'timeout' })
+    expect(onRevoked).not.toHaveBeenCalled()
+    answers['POST /api/v1/bridge/open'] = () => failure(401, 'unauthorized')
+    expect(await transport.openOnBridge(request)).toEqual({ status: 'failed' })
+    expect(onRevoked).toHaveBeenCalledOnce()
+  })
+
+  it('links, downloads and reads the folder of a new chat', async () => {
+    const { transport } = make()
+    answers['POST /api/v1/bridge/link'] = () => json({ bridgeDeviceId: bridge.id, deviceName: 'MacBook', bridgeState: 'bridge_online' })
+    answers['GET /api/v1/bootstrap'] = () => json({ ...bootstrap, bridgeState: 'bridge_online', bridges: [bridge] })
+    expect(await transport.linkBridge(bridge.id)).toBe(true)
+    expect(transport.getBridge().bridgeState).toBe('bridge_online')
+    answers['POST /api/v1/bridge/link'] = () => failure(409, 'bridge_offline')
+    expect(await transport.linkBridge(bridge.id)).toBe(false)
+
+    answers['GET /api/v1/bridge/download'] = () => new Response('zip')
+    expect(await (await transport.bridgeArchive())!.text()).toBe('zip')
+    answers['GET /api/v1/bridge/download'] = () => failure(404, 'not_found')
+    expect(await transport.bridgeArchive()).toBeNull()
+
+    answers['GET /api/v1/snapshot'] = () => envelope(device(5))
+    expect(await transport.chatFolder('a')).toBe('/p/a')
+    expect(transport.getBridge().ssh).toEqual({ host: 'mac.ts.net', user: 'me' })
+    expect(await transport.chatFolder('missing')).toBeNull()
+    for (const { init } of calls) expect(new Headers(init.headers).get(DIRECT_ORIGIN_TOKEN_HEADER)).toBe('token-1')
+  })
+})

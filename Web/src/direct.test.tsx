@@ -118,6 +118,9 @@ describe('Direct pairing and requests', () => {
 
     storeDirectCredentials('S-1', 'token-1')
     expect(await fetchDirectBootstrap(ok)).toEqual({ status: 'ok', bootstrap: { environmentId, webBuildId: 'abcdef0123456789', bridgeState: 'bridge_offline' } })
+    const bridge = { id: 'B-1', deviceName: 'MacBook', isLinked: false }
+    expect(await fetchDirectBootstrap(answering(() => json({ ...bootstrapAnswer, bridgeState: 'bridge_update_required', versionStatus: 'bridge_too_old', bridges: [bridge, { id: 4 }] }))))
+      .toMatchObject({ status: 'ok', bootstrap: { bridgeState: 'bridge_update_required', versionStatus: 'bridge_too_old', bridges: [bridge] } })
     const init = ok.mock.calls[0]![1]!
     expect(new Headers(init.headers).get(DIRECT_ORIGIN_TOKEN_HEADER)).toBe('token-1')
     expect(init.credentials).toBe('same-origin')

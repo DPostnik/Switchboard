@@ -2712,3 +2712,44 @@ button.turn-action-row:hover { color: var(--ink); }
   .sidebar-footer .icon-button { width: 44px; height: 42px; }
   .composer-sheet:has(.chat-menu-list) .sheet-header .icon-button, .modal-sheet-head .icon-button { width: 40px; height: 40px; }
 }
+
+/* Direct mode: dev servers of the Mac above the transcript */
+.dev-servers { position: relative; flex: none; display: flex; flex-direction: column; gap: 6px; padding: 6px calc(12px + env(safe-area-inset-right)) 6px calc(12px + env(safe-area-inset-left)); border-bottom: 1px solid var(--border); font-size: var(--fs-caption); }
+.dev-servers-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; }
+.dev-server {
+  display: inline-flex; align-items: center; gap: 5px; min-width: 0; max-width: 240px; height: 26px; padding: 0 9px; border: 1px solid var(--border); border-radius: 13px;
+  background: var(--surface); color: var(--ink); font-size: var(--fs-caption); text-decoration: none; white-space: nowrap; transition: background-color 0.12s;
+}
+.dev-server:is(a, button):hover:not(:disabled) { background: var(--row-hover); }
+.dev-server.of-other-chat { background: var(--subtle); color: var(--ink-soft); }
+.dev-server.unavailable, .dev-server:disabled { color: var(--muted); }
+.dev-server-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.dev-server-port { flex: none; font-variant-numeric: tabular-nums; }
+.dev-server-tag { flex: none; color: var(--attention); }
+.dev-servers-popover {
+  position: absolute; top: calc(100% - 2px); left: 12px; z-index: 8; display: flex; flex-direction: column; align-items: stretch; gap: 4px;
+  width: min(300px, calc(100% - 24px)); max-height: min(320px, 45dvh); overflow-y: auto; padding: 8px; border-radius: 12px; background: var(--surface); box-shadow: var(--popover-shadow);
+}
+.dev-servers-popover .dev-server { flex: none; max-width: none; height: 32px; border-radius: 8px; }
+.dev-servers-popover .dev-server-name { flex: 1; text-align: left; }
+.dev-servers-problem { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; color: var(--ink-soft); overflow-wrap: anywhere; }
+.dev-servers-problem .button { min-height: 26px; padding: 2px 10px; font-size: var(--fs-caption); text-decoration: none; }
+.dev-servers-notice { display: flex; align-items: flex-start; gap: 7px; padding: 5px 5px 5px 9px; border: 1px solid var(--attention-border); border-radius: 9px; background: var(--attention-wash); color: var(--attention-ink); }
+.dev-servers-notice > .icon { flex: none; margin-top: 4px; color: var(--attention); }
+.dev-servers-notice-text { flex: 1; min-width: 0; padding: 3px 0; overflow-wrap: anywhere; }
+.bridge-fallback { font-weight: 600; }
+.settings-row > .segmented button { white-space: nowrap; }
+.bridge-link {
+  display: inline; padding: 0; border: 0; background: none; color: var(--accent-deep); font: inherit; text-align: start; overflow-wrap: anywhere;
+  text-decoration: underline; text-decoration-color: color-mix(in srgb, var(--accent-deep) 35%, transparent); text-underline-offset: 2px;
+}
+.bridge-link:hover { text-decoration-color: currentColor; }
+.bridge-setup > section { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; }
+.bridge-setup p, .settings-hint { color: var(--muted); font-size: 13px; }
+.bridge-setup p.error { color: var(--problem); }
+.bridge-setup .backup-command-line, .settings-block > .backup-command-line { width: 100%; }
+@media (pointer: coarse) {
+  .dev-server { height: 34px; border-radius: 17px; padding: 0 12px; }
+  .dev-servers-popover .dev-server { height: 40px; }
+  .dev-servers-problem .button { min-height: 34px; }
+}

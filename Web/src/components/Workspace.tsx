@@ -2,6 +2,7 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { t, tx, type Language } from '../i18n'
 import { s } from '../i18n/strings'
+import type { DirectTailscaleTransport } from '../protocol/directTransport'
 import type { RemoteTransport } from '../protocol/transport'
 import { useWebPush, type WebPushController } from '../protocol/webPush'
 import { outgoingStorageKey } from '../protocol/outgoing'
@@ -11,6 +12,7 @@ import { newChatProjects } from '../protocol/snapshot'
 import { purgeTranscriptCache } from '../sync/transcriptCache'
 import { ArchivePage } from './ArchivePage'
 import { ChatView } from './ChatView'
+import { DirectBridgeProvider } from './DirectBridgeContext'
 import type { EngineLike } from './engineLike'
 import { EmptyState } from './EmptyState'
 import { Icon } from './Icon'
@@ -77,7 +79,7 @@ export function Workspace({ client, owner, ...screen }: ScreenProps & { client: 
 
 /** The same workspace on a page the Mac serves itself. Web Push needs the cloud, so its settings are left out. */
 export function DirectWorkspace({ transport, owner, updateAvailable, onSignedOut, ...screen }: ScreenProps & {
-  transport: RemoteTransport
+  transport: DirectTailscaleTransport
   /** The Mac serves a newer build of this page. */
   updateAvailable: boolean
   onSignedOut: () => void
@@ -88,7 +90,11 @@ export function DirectWorkspace({ transport, owner, updateAvailable, onSignedOut
     await transport.signOut()
     onSignedOut()
   }
-  return <WorkspaceShell engine={engine} onSignOut={signOut} directUpdate={updateAvailable} {...screen} />
+  return (
+    <DirectBridgeProvider transport={transport}>
+      <WorkspaceShell engine={engine} onSignOut={signOut} directUpdate={updateAvailable} {...screen} />
+    </DirectBridgeProvider>
+  )
 }
 
 /** Large phones in landscape are wider than the drawer layout but still have an on-screen keyboard. */

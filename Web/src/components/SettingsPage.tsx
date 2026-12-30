@@ -1,14 +1,17 @@
 import { useEffect, useId, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { t, tx, type Bilingual, type Language } from '../i18n'
-import { s, type StringKey } from '../i18n/strings'
+import { bridgeConnectedTo, s, type StringKey } from '../i18n/strings'
 import { formatBytes } from '../protocol/attachments'
 import { commands, invalidBackupField, normalizeBackupConfig, type BackupConfigField } from '../protocol/commands'
+import { remoteEditors } from '../protocol/remoteEditors'
 import type { RemoteBackupConfig, RemoteBackupStatus, RemoteCommand, RemoteDevice } from '../protocol/types'
 import type { WebPushController } from '../protocol/webPush'
 import { isRemarqEnabled, setRemarqEnabled, subscribeRemarq } from '../remarq'
 import type { Connection } from '../sync/engine'
 import { uiActions, UIElementID } from '../telemetry/uiActions'
 import { ChoiceMenu } from './ComposerMenus'
+import { CopyLine, sshProblem } from './DevServersStrip'
+import { useDirectBridge, type DirectBridge } from './DirectBridgeContext'
 import type { EngineLike } from './engineLike'
 import { formatRelative } from './format'
 import { Icon } from './Icon'
@@ -45,6 +48,15 @@ interface Props {
 export function SettingsPage({ engine, lang, theme, push, connection, error, device, devices, online, onChooseDevice, onToggleLanguage, onSignOut }: Props) {
   const tone = connection === 'connected' ? 'ok' : ['failed', 'signedOut', 'offline'].includes(connection) ? 'bad' : 'wait'
   const remarqOn = useSyncExternalStore(subscribeRemarq, isRemarqEnabled)
+  const bridge = useDirectBridge()
+  const signOut = (
+    <Row title={s('thisBrowser')} detail={s('signOutHint')}>
+      <button type="button" className="button settings-sign-out" onClick={onSignOut}>
+        <Icon name="signOut" size={14} />
+        {s('signOut')}
+      </button>
+    </Row>
+  )
   const backupStatus = device?.snapshot.projects.find((project) => project.backupStatus != null)?.backupStatus
   return (
     <section className="page">
@@ -131,17 +143,45 @@ export function SettingsPage({ engine, lang, theme, push, connection, error, dev
             <VersionInfo mac={device?.snapshot.projects.find((project) => project.appVersion)?.appVersion} />
           </Group>
 
-          <Group title={s('account')}>
-            <Row title={s('thisBrowser')} detail={s('signOutHint')}>
-              <button type="button" className="button settings-sign-out" onClick={onSignOut}>
-                <Icon name="signOut" size={14} />
-                {s('signOut')}
-              </button>
-            </Row>
-          </Group>
+          {bridge ? <DirectSection bridge={bridge}>{signOut}</DirectSection> : <Group title={s('account')}>{signOut}</Group>}
         </div>
       </div>
     </section>
+  )
+}
+
+const bridgeText = new Map<string, StringKey>([['bridge_unlinked', 'bridgeUnlinkedNotice'], ['bridge_update_required', 'bridgeUpdateNotice']])
+const portSetting = '{"remote.autoForwardPorts": false}'
+
+/** The direct connection to the Mac: the MacBook's editor and bridge. `children` ends the pairing. */
+function DirectSection({ bridge, children }: { bridge: DirectBridge; children: ReactNode }) {
+  const { linked, sshStatus } = bridge
+  return (
+    <Group title={s('settingsDirect')}>
+      <Row title={s('remoteEditor')} detail={s('remoteEditorHint')}>
+        <div className="segmented" role="group" aria-label={s('remoteEditor')}>
+          {remoteEditors.map(({ id, title }) => <button key={id} type="button" aria-pressed={id === bridge.editor} onClick={() => bridge.setEditor(id)}>{title}</button>)}
+        </div>
+      </Row>
+      <Row title={s('bridgeName')} detail={linked ? undefined : s('bridgeHint')}>
+        <span className="settings-value">
+          <span className={'dot ' + (linked ? 'ok' : bridgeText.has(bridge.bridgeState) ? 'wait' : 'off')} aria-hidden="true" />
+          {linked ? bridgeConnectedTo(linked.deviceName) : s(bridgeText.get(bridge.bridgeState) ?? 'bridgeOffline')}
+        </span>
+      </Row>
+      <Row title={s('sshCheck')} detail={sshStatus && sshStatus !== 'ok' ? sshProblem(sshStatus) : undefined}>
+        <span className="settings-value">
+          <span className={'dot ' + (sshStatus === null ? 'off' : sshStatus === 'ok' ? 'ok' : 'bad')} aria-hidden="true" />
+          {s(sshStatus === null ? 'sshUnchecked' : sshStatus === 'ok' ? 'sshOK' : 'sshFailed')}
+        </span>
+      </Row>
+      <div className="settings-block">
+        <strong>{s('portSetting')}</strong>
+        <p className="settings-hint">{s('portSettingHint')}</p>
+        <CopyLine text={portSetting} label="copyPortSetting" />
+      </div>
+      {children}
+    </Group>
   )
 }
 

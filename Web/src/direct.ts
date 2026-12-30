@@ -136,6 +136,10 @@ export interface DirectBootstrap {
   webBuildId: string | null
   /** A `DirectBridgeState` code; a newer Mac may send one this client does not know. */
   bridgeState: string
+  /** A `DirectVersionStatus` code. */
+  versionStatus?: string
+  /** The connected bridges, so that an unlinked browser can choose one. */
+  bridges?: DirectBridgeSummary[]
 }
 
 export type DirectBootstrapResult =
@@ -163,6 +167,8 @@ export async function fetchDirectBootstrap(fetchFn: Fetch = fetch): Promise<Dire
         environmentId: body.environmentId,
         webBuildId: isText(body.webBuildId) ? body.webBuildId : null,
         bridgeState: body.bridgeState,
+        ...(isText(body.versionStatus) ? { versionStatus: body.versionStatus } : {}),
+        ...(Array.isArray(body.bridges) ? { bridges: body.bridges.flatMap((value) => parseBridge(value) ?? []) } : {}),
       },
     }
   } catch {
@@ -260,6 +266,92 @@ export function connectDirectEvents({ originToken, onStatus, onRevoked, onServic
       socket.close()
     },
   }
+}
+
+// MARK: dev servers and bridges
+
+export interface DirectBridgeSummary {
+  id: string
+  deviceName: string
+  /** Whether it serves this browser. */
+  isLinked: boolean
+}
+
+export interface DirectDevServerPort {
+  port: number
+  addressKind: string
+  autoForward: boolean
+}
+
+export interface DirectDevServer {
+  chatId: string
+  pid: number
+  name: string
+  ports: DirectDevServerPort[]
+  confidence: string
+}
+
+export interface DirectBridgePortMapping {
+  remotePort: number
+  localPort: number
+  /** A `DirectBridgeMappingStatus` code. */
+  status: string
+  conflictOwner?: string
+  conflictPid?: number
+  conflictName?: string
+}
+
+export interface DirectBridgeTunnels {
+  bridgeDeviceId: string
+  deviceName: string
+  mappings: DirectBridgePortMapping[]
+}
+
+/** Null for anything malformed: the last good list stays. */
+export function parseServersUpdated(payload: unknown): DirectDevServer[] | null {
+  const servers = packetData(payload)?.servers
+  if (!Array.isArray(servers)) return null
+  return servers.flatMap((value) => {
+    const server = asObject(value)
+    if (!server || !isText(server.chatId) || typeof server.pid !== 'number' || !isText(server.name) || !Array.isArray(server.ports)) return []
+    const ports = server.ports.flatMap((item) => {
+      const port = asObject(item)
+      return port && isPort(port.port) ? [{ port: port.port, addressKind: String(port.addressKind), autoForward: port.autoForward === true }] : []
+    })
+    return [{ chatId: server.chatId, pid: server.pid, name: server.name, ports, confidence: String(server.confidence) }]
+  })
+}
+
+export function parseBridgeTunnels(payload: unknown): DirectBridgeTunnels | null {
+  const data = packetData(payload)
+  if (!data || !isText(data.bridgeDeviceId) || typeof data.deviceName !== 'string' || !Array.isArray(data.mappings)) return null
+  const mappings = data.mappings.flatMap((value) => {
+    const mapping = asObject(value)
+    if (!mapping || !isPort(mapping.remotePort) || typeof mapping.localPort !== 'number' || !isText(mapping.status)) return []
+    return [{
+      remotePort: mapping.remotePort, localPort: mapping.localPort, status: mapping.status,
+      ...(isText(mapping.conflictOwner) ? { conflictOwner: mapping.conflictOwner } : {}),
+      ...(typeof mapping.conflictPid === 'number' ? { conflictPid: mapping.conflictPid } : {}),
+      ...(isText(mapping.conflictName) ? { conflictName: mapping.conflictName } : {}),
+    }]
+  })
+  return { bridgeDeviceId: data.bridgeDeviceId, deviceName: data.deviceName, mappings }
+}
+
+function parseBridge(value: unknown): DirectBridgeSummary | null {
+  const bridge = asObject(value)
+  return bridge && isText(bridge.id) && typeof bridge.deviceName === 'string'
+    ? { id: bridge.id, deviceName: bridge.deviceName, isLinked: bridge.isLinked === true } : null
+}
+
+/** The payload of these packets is one JSON text in `data`. */
+function packetData(payload: unknown): Record<string, unknown> | null {
+  const data = asObject(payload)?.data
+  return typeof data === 'string' ? parseMessage(data) : null
+}
+
+function isPort(value: unknown): value is number {
+  return Number.isInteger(value) && Number(value) > 0 && Number(value) <= 65_535
 }
 
 // MARK: parsing

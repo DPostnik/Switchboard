@@ -1,5 +1,6 @@
 import { APP_NAME } from '../identity'
 import { isDirectMode } from '../direct'
+import type { DirectBridgePortMapping } from '../direct'
 import { t } from './index'
 
 /** Static UI strings: [Russian, English]. Parameterized strings use `t(ru, en)` at the call site. */
@@ -1001,6 +1002,61 @@ export const strings = {
   mermaidZoomOut: ['Уменьшить', 'Zoom out'],
   mermaidZoomReset: ['Сбросить масштаб', 'Reset zoom'],
   mermaidTitle: ['Диаграмма Mermaid', 'Mermaid diagram'],
+  devServers: ['Dev-серверы на Mac', 'Dev servers on the Mac'],
+  devServerOpen: ['Открыть страницу с Mac в этом браузере', 'Open the page from the Mac in this browser'],
+  devServerQueued: ['в очереди', 'queued'],
+  devServerQueuedHint: ['Bridge уже держит максимум портов. Освободи один в меню Bridge.', 'Bridge already forwards the maximum number of ports. Release one in the Bridge menu.'],
+  devServerErrorHint: ['Bridge не смог занять порт. Нажми, чтобы попробовать ещё раз.', 'Bridge could not take a port. Click to try again.'],
+  bridgeName: ['Bridge на MacBook', 'Bridge on the MacBook'],
+  bridgeHint: ['Открывает страницы, терминал и редактор одним нажатием.', 'Opens pages, the terminal and the editor in one click.'],
+  bridgeLink: ['Связать этот браузер', 'Link this browser'],
+  bridgeLinkFailed: ['Связать не удалось. Проверь, что Bridge запущен.', 'Linking failed. Check that Bridge is running.'],
+  bridgeUnlinkedNotice: ['Этот браузер не связан с Bridge.', 'This browser is not linked to Bridge.'],
+  bridgeUpdateNotice: ['Версии Bridge и Mac не совпадают.', 'Bridge and the Mac have different versions.'],
+  bridgeOffline: ['Bridge на MacBook не подключён.', 'Bridge on the MacBook is not connected.'],
+  bridgeLaunch: ['Запустить Bridge', 'Launch Bridge'],
+  bridgeSetup: ['Установка…', 'Set up…'],
+  bridgeUpdate: ['Обновить…', 'Update…'],
+  bridgeTooOld: ['Bridge на MacBook устарел.', 'Bridge on the MacBook is out of date.'],
+  bridgeServerTooOld: [`Bridge новее, чем ${APP_NAME} на Mac. Обнови ${APP_NAME} на Mac.`, `Bridge is newer than ${APP_NAME} on the Mac. Update ${APP_NAME} on the Mac.`],
+  bridgeTimeout: ['Bridge не ответил вовремя.', 'Bridge did not answer in time.'],
+  bridgeFallbackPageHint: ['Если порт на MacBook занят другой программой, откроется она.', 'If another program on the MacBook uses the port, that program opens.'],
+  bridgeApprovalRequired: ['Подтверди этот порт в меню Bridge.', 'Confirm this port in the Bridge menu.'],
+  bridgeDenied: ['Этот порт Mac не открывает.', 'The Mac does not open this port.'],
+  bridgeRateLimited: ['Слишком много запросов подряд. Подожди 10 секунд.', 'Too many requests in a row. Wait 10 seconds.'],
+  bridgeTunnelLimit: ['Открыто слишком много соединений с Mac. Закрой лишние страницы.', 'Too many connections to the Mac are open. Close some pages.'],
+  bridgeOutsideRoot: ['Файл лежит вне папки чата.', 'The file is outside the folder of the chat.'],
+  bridgeNotFound: ['Файла или папки уже нет на Mac.', 'The file or folder no longer exists on the Mac.'],
+  bridgeSSHUnavailable: ['Mac не знает своё имя для SSH. Проверь Tailscale в настройках на Mac.', 'The Mac does not know its SSH name. Check Tailscale in Settings on the Mac.'],
+  bridgeTerminalNotFound: ['Терминал не найден. Выбери другой в меню Bridge.', 'The terminal was not found. Choose another one in the Bridge menu.'],
+  bridgeOpenFailed: ['Не удалось открыть.', 'Could not open it.'],
+  bridgeSetupTitle: ['Bridge для MacBook', 'Bridge for the MacBook'],
+  bridgeInstallTitle: ['Установить или обновить через SSH', 'Install or update over SSH'],
+  bridgeInstallHint: ['Выполни команду в терминале MacBook. Она копирует Bridge с Mac.', 'Run the command in a terminal on the MacBook. It copies Bridge from the Mac.'],
+  bridgeNoSSH: ['Mac не сообщил имя для SSH. Проверь Tailscale в настройках на Mac.', 'The Mac did not report an SSH name. Check Tailscale in Settings on the Mac.'],
+  bridgeDownloadTitle: ['Или скачать архив', 'Or download the archive'],
+  bridgeDownloadHint: ['Перенеси приложение в «Программы». macOS может заблокировать его: разреши запуск в настройках безопасности или сними карантин командой.', 'Move the app to Applications. macOS may block it: click Open Anyway in the security settings, or remove the quarantine with the command.'],
+  bridgeDownload: ['Скачать Bridge', 'Download Bridge'],
+  bridgeDownloadMissing: ['В этой сборке на Mac нет архива. Используй команду выше.', 'This build on the Mac has no archive. Use the command above.'],
+  bridgeDownloadFailed: ['Скачать не удалось. Попробуй ещё раз.', 'The download failed. Try again.'],
+  bridgeForwardTitle: ['Без Bridge: порты через SSH', 'Without Bridge: ports over SSH'],
+  bridgeForwardHint: ['Пока команда работает, страницы открываются на тех же портах localhost.', 'While the command runs, the pages open on the same localhost ports.'],
+  openTerminal: ['Открыть терминал в папке чата', 'Open a terminal in the chat folder'],
+  settingsDirect: ['Прямой Tailscale', 'Direct Tailscale'],
+  remoteEditor: ['Редактор на MacBook', 'Editor on the MacBook'],
+  remoteEditorHint: ['Открывает файлы Mac через SSH.', 'Opens files of the Mac over SSH.'],
+  sshCheck: ['Вход по SSH', 'SSH sign-in'],
+  sshUnchecked: ['Ещё не проверен: открой терминал из чата', 'Not checked yet: open a terminal from a chat'],
+  sshOK: ['Работает', 'Works'],
+  sshFailed: ['Не работает', 'Does not work'],
+  sshConnectionRefused: ['Mac не принимает SSH. Включи «Удалённый вход» в настройках общего доступа.', 'The Mac refuses SSH. Turn on Remote Login in its Sharing settings.'],
+  sshHostKeyUnknown: ['Ключ SSH этого Mac не совпал с ожидаемым.', 'The SSH key of this Mac is not the expected one.'],
+  sshAuthFailed: ['Mac не принял ключ SSH. Добавь ключ MacBook в authorized_keys на Mac.', 'The Mac did not accept the SSH key. Add the key of the MacBook to authorized_keys on the Mac.'],
+  sshTimeout: ['Mac не ответил по SSH. Проверь Tailscale.', 'The Mac did not answer over SSH. Check Tailscale.'],
+  sshError: ['Подключиться по SSH не удалось.', 'The SSH connection failed.'],
+  portSetting: ['Порты в VS Code', 'Ports in VS Code'],
+  portSettingHint: ['Добавь это в настройки VS Code для Mac, чтобы порты открывал только Bridge.', 'Add this to the VS Code settings for the Mac, so that only Bridge opens ports.'],
+  copyPortSetting: ['Копировать настройку', 'Copy the setting'],
 } as const satisfies Record<string, readonly [string, string]>
 
 export type StringKey = keyof typeof strings
@@ -1085,4 +1141,43 @@ export function trainBatchLabel(count: number): string {
   const tens = count % 100, ones = count % 10
   const word = tens >= 11 && tens <= 14 ? 'задач' : ones === 1 ? 'задача' : ones >= 2 && ones <= 4 ? 'задачи' : 'задач'
   return t(`Пачка: ${count} ${word}`, `Batch: ${count} ${count === 1 ? 'task' : 'tasks'}`)
+}
+
+export function devServersMore(count: number): string {
+  return t(`Ещё серверы: ${count}`, `More servers: ${count}`)
+}
+
+export function devServerOfChat(title: string): string {
+  return t(`Из чата «${title}»`, `From the chat “${title}”`)
+}
+
+/** Why a preview has another port on the MacBook, and who holds its own. */
+export function devServerFallback({ remotePort, localPort, conflictOwner, conflictName, conflictPid }: DirectBridgePortMapping): string {
+  const pid = conflictPid === undefined ? '' : ` (PID ${conflictPid})`
+  const holder = conflictOwner === 'other_user' ? t('другой пользователь или системная служба', 'another local user or system service')
+    : conflictName ? conflictName + pid : conflictPid === undefined ? null : `PID ${conflictPid}`
+  return holder
+    ? t(`Порт ${remotePort} на MacBook занимает ${holder}. Страница открывается на порту ${localPort}.`, `Port ${remotePort} on the MacBook is used by ${holder}. The page opens on port ${localPort}.`)
+    : t(`Порт ${remotePort} на MacBook освобождён или занят. Страница открывается на порту ${localPort}.`, `Port ${remotePort} on the MacBook is released or in use. The page opens on port ${localPort}.`)
+}
+
+export function bridgeNeedsLink(device: string | null): string {
+  return device ? t(`Bridge на «${device}» не связан с этим браузером.`, `Bridge on ${device} is not linked to this browser.`) : s('bridgeUnlinkedNotice')
+}
+
+export function bridgeLinkTo(device: string): string {
+  return t(`Связать с «${device}»`, `Link to ${device}`)
+}
+
+export function bridgeConnectedTo(device: string): string {
+  return t(`Подключён: ${device}`, `Connected: ${device}`)
+}
+
+export function editorNotFound(editor: string): string {
+  return t(`${editor} не найден на MacBook. Выбери другой редактор в настройках.`, `${editor} was not found on the MacBook. Choose another editor in Settings.`)
+}
+
+/** `file` as the action list shows it; without it the folder of the chat opens. */
+export function openInEditor(editor: string, file?: string): string {
+  return file ? t(`Открыть ${file} в ${editor}`, `Open ${file} in ${editor}`) : t(`Открыть папку чата в ${editor}`, `Open the chat folder in ${editor}`)
 }

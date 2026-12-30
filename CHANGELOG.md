@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Add Direct Tailscale Web dev-server strip (`DevServersStrip` with `<=3` pills, `+N` overflow, fallback conflict tooltips, `cap_queued`, 1-click browser link, offline Bridge setup/SCP/`ssh -L` fallback, and version mismatch states), synchronous mapped `localhost` preview links, Bridge-relayed Terminal and Remote-SSH editor actions (VS Code/Cursor/Zed) with 3 s timeout fallback links, and Direct Tailscale settings with Chromium & WebKit E2E coverage.
+
 - Add MacBook Bridge SSH terminal launcher (zero-AppleScript per-terminal launch, fish-safe base64 remote `cd`, Bridge-managed `known_hosts`, and coded SSH preflight), safe `switchboard://` URL routing with pair confirmation, and multi-browser Bridge relay (`/api/v1/bridge/link`, `/api/v1/bridge/open` with 3 s ack, `/api/v1/bridge/download`, and scoped `bridge.tunnels` forwarding).
 
 - Add Direct Tailscale dev-server discovery, hardened Bridge-only preview tunneling (`/api/preview/tunnel`, `/api/v1/preview/ensure`, `/api/v1/preview/approve-port`, `/api/v1/preview/stop-dev-server`), and the `SwitchboardBridge.app` MacBook menu-bar helper with 3-layer dual-stack port conflict fallback, 16-port FIFO cap, reverse-conflict port release, fail-closed local UID socket verification, and RU/EN UI.

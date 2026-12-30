@@ -1,7 +1,9 @@
 import { memo, useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
-import { actionsTitle, exitCodeLabel, s, thinkingTitle, turnPlanTitle, type StringKey } from '../i18n/strings'
+import { actionsTitle, exitCodeLabel, openInEditor, s, thinkingTitle, turnPlanTitle, type StringKey } from '../i18n/strings'
+import { editorTitle, parseFilePlace } from '../protocol/remoteEditors'
 import type { RemoteTurnActionStep, RemoteTurnDetail, RemoteTurnDetailSection, RemoteTurnSummary } from '../protocol/types'
 import { PlanChecklist } from './AgentPlanCard'
+import { useDirectBridge } from './DirectBridgeContext'
 import type { EngineLike } from './engineLike'
 import { formatElapsed } from './format'
 import { Icon, type IconName } from './Icon'
@@ -136,6 +138,19 @@ function CopyButton({ text, label }: { text: string; label: StringKey }) {
   return <button type="button" className="icon-button small" onClick={copy} aria-label={title} title={title}><Icon name={copied ? 'check' : 'copy'} size={14} /></button>
 }
 
+/** Direct mode: opens one file of an action in the MacBook's editor. The Mac shortens long paths, and those name no single file. */
+function OpenFileButton({ chatID, location }: { chatID: string; location: string }) {
+  const bridge = useDirectBridge()
+  const file = bridge && parseFilePlace(location)
+  if (!file) return null
+  const title = openInEditor(editorTitle(bridge.editor), location)
+  return (
+    <button type="button" className="icon-button small" disabled={bridge.busy} aria-label={title} title={title} onClick={() => void bridge.open(chatID, { kind: 'editor', file })}>
+      <Icon name="code" size={14} />
+    </button>
+  )
+}
+
 function ActionDetail({ step, ...target }: TurnTarget & { step: RemoteTurnActionStep }) {
   const detail = useDetailPages(target, 'step', step.id)
   const first = detail.pages[0]
@@ -152,7 +167,7 @@ function ActionDetail({ step, ...target }: TurnTarget & { step: RemoteTurnAction
           ) : first.title && <p className="turn-action-summary">{first.title}</p>}
           {first.inputSummary && <p className="turn-action-summary">{first.inputSummary}</p>}
           <Outcome value={first} full />
-          {first.locations && <ul className="turn-action-locations">{first.locations.map((location) => <li key={location}>{location}</li>)}</ul>}
+          {first.locations && <ul className="turn-action-locations">{first.locations.map((location) => <li key={location}>{location}<OpenFileButton chatID={target.chatID} location={location} /></li>)}</ul>}
           {output ? (
             <div className="turn-code">
               <pre className="turn-output" tabIndex={0} aria-label={s('workOutput')}>{output}</pre>
@@ -185,7 +200,12 @@ function ActionRow({ step, number, onToggle, ...target }: TurnTarget & { step: R
     <li>
       {step.hasDetail
         ? <button type="button" className="turn-action-row" aria-expanded={open} onClick={() => { onToggle?.(); setOpen(!open) }}>{row}</button>
-        : <div className="turn-action-row">{row}</div>}
+        : (
+          <div className="turn-action-row">
+            {row}
+            {step.locations?.map((location) => <OpenFileButton key={location} chatID={target.chatID} location={location} />)}
+          </div>
+        )}
       {open && <ActionDetail {...target} step={step} />}
     </li>
   )

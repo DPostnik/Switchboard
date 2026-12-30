@@ -4,6 +4,7 @@ import { language, t, tx } from '../i18n'
 import { s, sourcesTitle } from '../i18n/strings'
 import { commands } from '../protocol/commands'
 import { chatLinkID, chatReferenceLink, chatReferencePattern, extractChatLinkIDs } from '../protocol/links'
+import { mentionsLocalhost, parseLocalhostURL, type LocalhostLookup } from '../protocol/localhostLinks'
 import { mergeLive, withLiveActivity, withLiveWork } from '../protocol/live'
 import { mergeTranscript, type TranscriptMessage } from '../protocol/messages'
 import { canRetry, deliveryPhase, outgoingKey, withOutgoing, type Outgoing } from '../protocol/outgoing'
@@ -18,6 +19,8 @@ import { Composer, returnToDraft } from './Composer'
 import { CompactionDivider, compactionsByMessage } from './ContextIndicator'
 import { AgentPlanCard } from './AgentPlanCard'
 import { isActivePlan } from '../protocol/overview'
+import { DevServersStrip } from './DevServersStrip'
+import { useDirectBridge } from './DirectBridgeContext'
 import { DeliveryNotice, Dock, isWorktreeMissing } from './Dock'
 import { HandoffLinks } from './HandoffCard'
 import type { EngineLike } from './engineLike'
@@ -48,7 +51,7 @@ import { extractMarkdownSection, extractShellCommands, extractWebSources, quoteT
 import { chatOutgoing, deliveryText, latestOwnCommand, pendingCreations } from './selectors'
 import { ChatContextMenu, chatMenuWidth } from './Sidebar'
 import { SheetModal } from './SheetModal'
-import { Toolbar } from './Toolbar'
+import { DirectChatActions, Toolbar } from './Toolbar'
 import { TurnDetails } from './TurnDetails'
 import { useEngineSelector } from './useEngineSelector'
 import { useMediaQuery } from './useMediaQuery'
@@ -395,6 +398,7 @@ function OpenChat({ engine, state, device, chat, covered, onOpen, onNewChat, onN
     engine.watch(device.id, chat.id)
     return () => engine.watch(null, null)
   }, [engine, device.id, chat.id])
+  const bridge = useDirectBridge()
   const project = findProject(device, chat.project)
   const key = chatKey(device.id, chat.id)
   const web = state.web[key]
@@ -586,6 +590,13 @@ function OpenChat({ engine, state, device, chat, covered, onOpen, onNewChat, onN
       const messageID = inlineImage.closest<HTMLElement>('[data-message-id]')?.dataset.messageId
       const index = Number(inlineImage.dataset.inlineImage)
       if (messageID && Number.isInteger(index) && index >= 0) openImage(messageID, index)
+      return
+    }
+    const page = target.closest<HTMLElement>('button[data-bridge-open]')
+    if (page) {
+      event.preventDefault()
+      const url = parseLocalhostURL(page.dataset.bridgeOpen ?? '')
+      if (url) void bridge?.open(chat.id, { kind: 'preview', url })
       return
     }
     const button = target.closest('button[data-restore]') as HTMLButtonElement | null
@@ -965,6 +976,7 @@ function OpenChat({ engine, state, device, chat, covered, onOpen, onNewChat, onN
         )}
         {onNewCoordinator && <NewConversationButton chat={chat} onClick={onNewCoordinator} />}
         {chat.launchedByCoordinator && <span className="handoff-plan-pill" title={s('launchedByCoordinator')}>{s('coordinator')}</span>}
+        <DirectChatActions chatID={chat.id} />
         {!phone && (
           <>
             {detail && <span className="toolbar-detail">{detail}</span>}
@@ -996,6 +1008,7 @@ function OpenChat({ engine, state, device, chat, covered, onOpen, onNewChat, onN
       )}
       {menuPoint && <ChatContextMenu engine={engine} device={device} chat={chat} point={menuPoint} onClose={closeMenu} />}
       <HandoffLinks key={chat.id} parentID={chat.handoffParentChatID} parentTitle={chat.handoffParentChatTitle} items={chat.handoffChildren} onOpen={onOpen} />
+      <DevServersStrip chatID={chat.id} chats={device.snapshot.chats} />
       <div className="transcript-wrap">
         <div className="transcript" ref={scroller} onScroll={onScroll} onClick={onTranscriptClick}>
           <div className="column" ref={column}>
@@ -1020,7 +1033,7 @@ function OpenChat({ engine, state, device, chat, covered, onOpen, onNewChat, onN
             {messages.map((message, index) => (
               <Fragment key={message.id}>
                 {!turns.byMessage.get(message.id)?.after && turnDetails(message.id)}
-                <Message message={message} links={linkRender} original={downloadOriginal}
+                <Message message={message} links={linkRender} localhost={bridge?.localhost} original={downloadOriginal}
                   onImageLoad={onImageLoad}
                   onOpenImage={openImage}
                   streaming={chat.running && index === messages.length - 1 && message.role !== 'user'}
@@ -1617,6 +1630,8 @@ interface MessageProps {
   original?: (id: string) => Promise<Blob>
   message: TranscriptMessage
   links?: ChatLinkRender | null
+  /** Direct mode only. */
+  localhost?: LocalhostLookup | null
   author?: string | null
   authorProvider?: ProviderKind
   onImageLoad?: () => void
@@ -1633,6 +1648,7 @@ function areMessagePropsEqual(prev: MessageProps, next: MessageProps): boolean {
     prev.author === next.author &&
     prev.authorProvider === next.authorProvider &&
     prev.links === next.links &&
+    prev.localhost === next.localhost &&
     prev.onImageLoad === next.onImageLoad &&
     prev.onOpenImage === next.onOpenImage &&
     prev.original === next.original &&
@@ -1661,7 +1677,7 @@ function userText(text: string, links: ChatLinkRender | null): ReactNode {
   })
 }
 
-export const Message = memo(function Message({ message, links: allLinks = null, author = null, authorProvider = 'openai', onImageLoad, onOpenImage, original, streaming = false, lang: langProp, delivery }: MessageProps) {
+export const Message = memo(function Message({ message, links: allLinks = null, localhost = null, author = null, authorProvider = 'openai', onImageLoad, onOpenImage, original, streaming = false, lang: langProp, delivery }: MessageProps) {
   const user = message.role === 'user'
   const isAutoReply = user && message.origin === 'coordinatorAutoReply'
   const fromCoordinator = user && (message.origin === 'coordinator' || isAutoReply)
@@ -1685,16 +1701,17 @@ export const Message = memo(function Message({ message, links: allLinks = null, 
   }, [user, resolvedImages.shown])
   // Messages without chat links keep the cached block render.
   const links = allLinks && /switchboard-chat:/i.test(message.text) ? allLinks : null
+  const pages = localhost && mentionsLocalhost(message.text) ? localhost : null
   // Link and copy labels change with the restore state and the language; the HTML is rebuilt when they do.
   const labels = links ? collectLabels(message.text, links).join('|') : ''
   const lang = langProp ?? language()
   const hasMermaid = !user && hasMermaidFence(message.text)
   const segments = useMemo(() => (hasMermaid ? splitMarkdownMermaid(message.text) : null), [hasMermaid, message.text])
   const segmentHtmls = useMemo(
-    () => (segments ? segments.map((segment) => (segment.kind === 'markdown' ? renderMarkdown(segment.text, links, inlineImages) : '')) : null),
-    [segments, links, inlineImages, labels, lang],
+    () => (segments ? segments.map((segment) => (segment.kind === 'markdown' ? renderMarkdown(segment.text, links, inlineImages, pages) : '')) : null),
+    [segments, links, inlineImages, pages, labels, lang],
   )
-  const html = useMemo(() => (user || hasMermaid ? '' : renderMarkdown(message.text, links, inlineImages)), [user, hasMermaid, message.text, labels, links === null, inlineImages, lang])
+  const html = useMemo(() => (user || hasMermaid ? '' : renderMarkdown(message.text, links, inlineImages, pages)), [user, hasMermaid, message.text, labels, links === null, inlineImages, pages, lang])
   const inlineImageIndices = useMemo(() => {
     if (user || !inlineImages) return undefined
     const combined = segmentHtmls ? segmentHtmls.join('\n') : html
@@ -1782,7 +1799,7 @@ export const Message = memo(function Message({ message, links: allLinks = null, 
         onOpen={openThisMessageImage}
         resolved={resolvedImages}
       />
-      {!user && !streaming && <MessageSources text={message.text} />}
+      {!user && !streaming && <MessageSources text={message.text} hidesLocalhost={localhost !== null} />}
       {message.truncated && <div className="message-note">{s('messageTruncated')}</div>}
       {delivery}
       <div className="message-footer">
@@ -1808,8 +1825,9 @@ export const Message = memo(function Message({ message, links: allLinks = null, 
 }, areMessagePropsEqual)
 
 /** The web pages an answer links to, collapsed until the reader opens the list. */
-function MessageSources({ text }: { text: string }) {
-  const sources = useMemo(() => extractWebSources(text), [text])
+/** `hidesLocalhost`: such an address means the Mac here, and the list would open it on the reader's Mac. */
+function MessageSources({ text, hidesLocalhost }: { text: string; hidesLocalhost: boolean }) {
+  const sources = useMemo(() => extractWebSources(text).filter((source) => !hidesLocalhost || !parseLocalhostURL(source.url)), [text, hidesLocalhost])
   const [open, setOpen] = useState(false)
   if (sources.length < sourcesThreshold) return null
   return (

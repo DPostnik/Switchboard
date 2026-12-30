@@ -5,7 +5,7 @@ export type IconName =
   | 'hourglass' | 'close' | 'arrowDown' | 'tray' | 'cpu' | 'person' | 'phone' | 'interrupt'
   | 'sun' | 'moon' | 'paperclip' | 'audio' | 'image' | 'download' | 'external' | 'pencil' | 'pin' | 'bell' | 'bellOff' | 'link' | 'mic' | 'refresh' | 'calendar' | 'play' | 'document' | 'more' | 'gear' | 'terminal' | 'chart'
   | 'archive' | 'trash' | 'branch' | 'clock' | 'pause' | 'question'
-  | 'checklist' | 'circle' | 'circleHalf' | 'checkCircle' | 'minusCircle' | 'xCircle'
+  | 'code' | 'checklist' | 'circle' | 'circleHalf' | 'checkCircle' | 'minusCircle' | 'xCircle'
 
 const paths: Record<IconName, string> = {
   home: 'M2 7.6 8 2.4l6 5.2M3.6 6.4v6.2a1 1 0 0 0 1 1h6.8a1 1 0 0 0 1-1V6.4M6.5 13.4V9.8h3v3.6',
@@ -64,6 +64,7 @@ const paths: Record<IconName, string> = {
   clock: 'M8 14.2A6.2 6.2 0 1 0 8 1.8a6.2 6.2 0 0 0 0 12.4ZM8 4.6V8l2.4 1.6',
   pause: 'M8 14.2A6.2 6.2 0 1 0 8 1.8a6.2 6.2 0 0 0 0 12.4ZM6.4 5.8v4.4M9.6 5.8v4.4',
   question: 'M8 14.2A6.2 6.2 0 1 0 8 1.8a6.2 6.2 0 0 0 0 12.4ZM6.2 6.4a1.8 1.8 0 1 1 2.6 1.6c-.5.3-.8.6-.8 1.2M8 11.3v.1',
+  code: 'M5.4 4.4 1.9 8l3.5 3.6M10.6 4.4 14.1 8l-3.5 3.6M9.1 3.2 6.9 12.8',
   checklist: 'M1.8 4.2 3 5.4 5.2 3M1.8 10.8 3 12l2.2-2.4M8 4.5h6.2M8 11.2h6.2',
   circle: 'M8 13.7A5.7 5.7 0 1 0 8 2.3a5.7 5.7 0 0 0 0 11.4Z',
   // The strokes overlap, so the left half looks solid.

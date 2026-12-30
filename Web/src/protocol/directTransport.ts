@@ -2,7 +2,8 @@
 // `DirectRemoteServer.swift`, messages `DirectRemoteProtocol.swift` and `DirectRemoteSnapshot.swift`.
 import {
   clearDirectCredentials, connectDirectEvents, directFetch, directRequestTimeoutMs, fetchDirectBootstrap, readDirectCredentials, unpairDirectSession,
-  type DirectBootstrap, type DirectEventsConnection,
+  parseBridgeTunnels, parseServersUpdated,
+  type DirectBootstrap, type DirectBridgeSummary, type DirectBridgeTunnels, type DirectDevServer, type DirectEventsConnection,
 } from '../direct'
 import { classifyInsert, RemoteError } from './api'
 import { chunkSize, defaultSleep, prepareUpload, retryStep, sha256Hex, type AttachmentUpload, type PreparedUpload } from './attachment'
@@ -13,6 +14,8 @@ import type { RealtimeHandlers, RemoteTransport } from './transport'
 import type { RemoteCommand, RemoteDevice, RemoteSnapshotDelta, WebMessage, WebMessageStub, WebMessagesProbe } from './types'
 
 const chunkTimeoutMs = 120_000
+/** The Mac waits 3 s for the bridge; the rest is for the way there and back. */
+const openTimeoutMs = 8000
 /** A restart takes seconds; after this the Mac counts as unreachable. Equal to `restartLimit` of the restart banner. */
 export const directRestartLimitMs = 60_000
 /** Keeps the request line well below the server's 16 KB of headers. */
@@ -32,8 +35,38 @@ export interface DirectHostMetadata {
 
 type DirectEnvelope = Partial<DirectHostMetadata> & { device: RemoteDevice }
 
+/** What the Mac and the MacBook bridge last reported. Replaced as a whole on every change. */
+export interface DirectBridgeStatus {
+  /** A `DirectBridgeState` code. */
+  bridgeState: string
+  versionStatus: string | null
+  bridges: DirectBridgeSummary[]
+  servers: DirectDevServer[]
+  /** By bridge ID in lower case. */
+  tunnels: Record<string, DirectBridgeTunnels>
+  ssh: { host: string; user: string } | null
+}
+
+/** `DirectBridgeOpenRequest`. */
+export interface DirectBridgeOpenRequest {
+  bridgeDeviceId: string
+  kind: 'preview' | 'terminal' | 'editor'
+  chatId?: string
+  port?: number
+  path?: string
+  line?: number
+  col?: number
+  editor?: string
+}
+
+/** `status` is a `DirectBridgeOpenStatus` code or the server's error code. */
+export interface DirectBridgeOpenResult {
+  status: string
+  sshStatus?: string
+}
+
 export interface DirectTransportOptions {
-  bootstrap: Pick<DirectBootstrap, 'environmentId' | 'webBuildId'>
+  bootstrap: Pick<DirectBootstrap, 'environmentId' | 'webBuildId'> & Partial<DirectBootstrap>
   /** This browser is not paired any more; its credentials are gone. Called once. */
   onRevoked: () => void
   onProtocolMismatch: (serverVersion: number) => void
@@ -72,6 +105,8 @@ export class DirectTailscaleTransport implements RemoteTransport {
   private last: { device: RemoteDevice; order: string[]; revision: number } | null = null
   /** The revision of the latest `changed` event since the last full read. */
   private announced: number | null = null
+  private bridgeStatus: DirectBridgeStatus
+  private readonly bridgeListeners = new Set<() => void>()
   /** Added to the server's revisions, so that they still grow for the engine when the server starts over from a lower one. */
   private revisionOffset = 0
 
@@ -79,6 +114,8 @@ export class DirectTailscaleTransport implements RemoteTransport {
     this.options = options
     this.device = options.bootstrap.environmentId.toLowerCase()
     this.webBuildId = options.bootstrap.webBuildId
+    const { bridgeState = 'bridge_offline', versionStatus = null, bridges = [] } = options.bootstrap
+    this.bridgeStatus = { bridgeState, versionStatus, bridges, servers: [], tunnels: {}, ssh: null }
   }
 
   // MARK: Session
@@ -105,7 +142,8 @@ export class DirectTailscaleTransport implements RemoteTransport {
       case 'error':
         throw new RemoteError('request')
       case 'ok': {
-        const { webBuildId } = result.bootstrap
+        const { webBuildId, bridgeState, versionStatus = null, bridges = [] } = result.bootstrap
+        this.updateBridge({ bridgeState, versionStatus, bridges })
         if (webBuildId && this.webBuildId && webBuildId !== this.webBuildId) this.options.onWebBuildChanged()
         this.webBuildId = webBuildId ?? this.webBuildId
       }
@@ -163,14 +201,22 @@ export class DirectTailscaleTransport implements RemoteTransport {
 
   // MARK: Snapshot
 
-  private async snapshot(): Promise<RemoteDevice | null> {
-    const known = this.last?.revision ?? null
+  private async envelope(): Promise<DirectEnvelope | null> {
     const envelope = await this.read<DirectEnvelope>('/api/v1/snapshot')
     if (envelope?.device?.snapshot?.version !== 1) return null
     this.metadata = {
       sshHost: envelope.sshHost ?? null, sshUser: envelope.sshUser ?? null, sshHostPublicKey: envelope.sshHostPublicKey ?? null,
       projects: envelope.projects ?? {}, chats: envelope.chats ?? {},
     }
+    const { sshHost, sshUser } = this.metadata
+    this.updateBridge({ ssh: sshHost && sshUser ? { host: sshHost, user: sshUser } : null })
+    return envelope
+  }
+
+  private async snapshot(): Promise<RemoteDevice | null> {
+    const known = this.last?.revision ?? null
+    const envelope = await this.envelope()
+    if (!envelope) return null
     const { device } = envelope
     const revision = device.revision ?? 0
     if (known !== null && revision < known) {
@@ -278,6 +324,65 @@ export class DirectTailscaleTransport implements RemoteTransport {
   async webChats(device: string): Promise<Record<string, string> | null> {
     if (!isUUID(device)) throw new RemoteError('invalid')
     return this.read<Record<string, string>>('/api/v1/chats/activity')
+  }
+
+  // MARK: Bridge
+
+  readonly getBridge = (): DirectBridgeStatus => this.bridgeStatus
+
+  readonly subscribeBridge = (listener: () => void): (() => void) => {
+    this.bridgeListeners.add(listener)
+    return () => { this.bridgeListeners.delete(listener) }
+  }
+
+  private updateBridge(patch: Partial<DirectBridgeStatus>): void {
+    const next = { ...this.bridgeStatus, ...patch }
+    if (JSON.stringify(next) === JSON.stringify(this.bridgeStatus)) return
+    this.bridgeStatus = next
+    for (const listener of this.bridgeListeners) listener()
+  }
+
+  /** The Mac does not announce that a bridge came or went, so the page asks. */
+  async refreshBridge(): Promise<void> {
+    if (this.revoked || this.restarting) return
+    await this.bootstrap().catch(() => {})
+  }
+
+  /** Never throws. Without an answer the outcome is unknown, as when the bridge itself did not answer. */
+  async openOnBridge(request: DirectBridgeOpenRequest): Promise<DirectBridgeOpenResult> {
+    try {
+      const response = await this.post('/api/v1/bridge/open', request, openTimeoutMs)
+      if (!response.ok) return { status: await errorCode(response) ?? 'failed' }
+      const ack = (await response.json()) as { status?: unknown; sshStatus?: unknown } | null
+      if (typeof ack?.status !== 'string') return { status: 'failed' }
+      return { status: ack.status, ...(typeof ack.sshStatus === 'string' ? { sshStatus: ack.sshStatus } : {}) }
+    } catch (error) {
+      return { status: error instanceof RemoteError && error.status === 0 ? 'timeout' : 'failed' }
+    }
+  }
+
+  async linkBridge(bridgeDeviceId: string): Promise<boolean> {
+    const linked = await this.post('/api/v1/bridge/link', { bridgeDeviceId }).then((response) => response.ok, () => false)
+    await this.refreshBridge()
+    return linked
+  }
+
+  private post(path: string, body: unknown, timeout?: number): Promise<Response> {
+    return this.request(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }, timeout)
+  }
+
+  /** The signed bridge app as a zip; null when the Mac app was built without it. A plain link could not send the origin token. */
+  async bridgeArchive(): Promise<Blob | null> {
+    const response = await this.request('/api/v1/bridge/download', {}, chunkTimeoutMs)
+    if (response.status === 404) return null
+    if (!response.ok) throw await requestFailed(response)
+    return response.blob()
+  }
+
+  /** The folder of a chat on the Mac. A chat that is newer than the last full read needs another one. */
+  async chatFolder(chat: string): Promise<string | null> {
+    if (!this.metadata?.chats[chat]) await this.envelope().catch(() => null)
+    return this.metadata?.chats[chat]?.cwd ?? null
   }
 
   // MARK: Attachments
@@ -419,6 +524,24 @@ export class DirectTailscaleTransport implements RemoteTransport {
       case 'restart': {
         const status = (payload as { status?: unknown } | null)?.status
         this.present(status === 'pending' || status === 'restarting' ? status : null)
+        break
+      }
+      case 'servers.updated': {
+        const servers = parseServersUpdated(payload)
+        if (servers) this.updateBridge({ servers })
+        break
+      }
+      case 'bridge.tunnels': {
+        const tunnels = parseBridgeTunnels(payload)
+        if (!tunnels) break
+        // Only a connected bridge that serves this browser gets here, so this is news about its state too.
+        const id = tunnels.bridgeDeviceId.toLowerCase()
+        const others = this.bridgeStatus.bridges.filter((bridge) => bridge.id.toLowerCase() !== id)
+        this.updateBridge({
+          bridgeState: this.bridgeStatus.bridgeState === 'bridge_update_required' ? 'bridge_update_required' : 'bridge_online',
+          bridges: [...others, { id: tunnels.bridgeDeviceId, deviceName: tunnels.deviceName, isLinked: true }],
+          tunnels: { ...this.bridgeStatus.tunnels, [id]: tunnels },
+        })
       }
     }
   }

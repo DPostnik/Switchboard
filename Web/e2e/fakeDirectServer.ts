@@ -1,0 +1,193 @@
+// The Direct server of the Mac as `DirectRemoteServer.swift` behaves towards a browser: it serves the built page with the tag,
+// wants the cookie and the origin token for every request, and signs a WebSocket in with its first frame.
+import { createHash } from 'node:crypto'
+import { existsSync, readFileSync } from 'node:fs'
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
+import type { AddressInfo } from 'node:net'
+import { extname, join, resolve, sep } from 'node:path'
+import type { Duplex } from 'node:stream'
+
+const dist = resolve(import.meta.dirname, '../dist')
+const types: Record<string, string> = {
+  '.js': 'text/javascript', '.css': 'text/css', '.html': 'text/html', '.svg': 'image/svg+xml', '.png': 'image/png', '.webmanifest': 'application/manifest+json', '.json': 'application/json',
+}
+
+export const environmentId = '22222222-2222-4222-8222-222222222222'
+export const chatId = '44444444-4444-4444-8444-444444444444'
+export const bridgeId = 'AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA'
+export const pairingCode = 'ABCDEFGH'
+const projectId = '33333333-3333-4333-8333-333333333333'
+const cookie = 'sb_direct_session=cookie-secret'
+const originToken = 'origin-secret'
+
+export interface Mapping { remotePort: number; localPort: number; status: string; conflictOwner?: string; conflictPid?: number; conflictName?: string }
+
+export class FakeDirectServer {
+  /** `METHOD path` of every request, with its body. */
+  readonly requests: Array<{ call: string; body: string }> = []
+  bridgeState = 'bridge_online'
+  versionStatus: string | undefined
+  bridges = [{ id: bridgeId, deviceName: 'MacBook Pro', isLinked: true }]
+  servers: Array<{ name: string; port: number }> = []
+  mappings: Mapping[] = []
+  /** The bridge's answer. `timeout` comes after the 3 s that the Mac waits. */
+  ack: { status: string; sshStatus?: string } = { status: 'opened' }
+  answer = 'Done.'
+  signedInSockets = 0
+  private readonly sockets = new Set<Duplex>()
+  private readonly signedIn = new Set<Duplex>()
+  private readonly server: Server = createServer((request, response) => void this.handle(request, response))
+
+  async start(): Promise<string> {
+    if (!existsSync(join(dist, 'index.html'))) throw new Error('Web/dist is missing: run `npm run build` first.')
+    this.server.on('upgrade', (request: IncomingMessage, socket: Duplex) => this.upgrade(request, socket))
+    await new Promise<void>((done) => this.server.listen(0, '127.0.0.1', done))
+    return `http://127.0.0.1:${(this.server.address() as AddressInfo).port}`
+  }
+
+  async stop(): Promise<void> {
+    for (const socket of this.sockets) socket.destroy()
+    this.server.closeAllConnections()
+    await new Promise((done) => this.server.close(done))
+  }
+
+  calls(path: string): Array<Record<string, unknown>> {
+    return this.requests.filter(({ call }) => call === `POST ${path}`).map(({ body }) => JSON.parse(body) as Record<string, unknown>)
+  }
+
+  /** Sends the servers and the ports of the bridge to every tab. */
+  publish(): void {
+    for (const socket of this.signedIn) this.publishTo(socket)
+  }
+
+  private publishTo(socket: Duplex): void {
+    const servers = this.servers.map(({ name, port }, index) => ({
+      chatId, pid: 100 + index, name, ports: [{ port, addressKind: 'ipv4_loopback', autoForward: true }], confidence: 'env',
+    }))
+    send(socket, { type: 'servers.updated', payload: { device: environmentId, data: JSON.stringify({ servers }) } })
+    if (this.bridgeState === 'bridge_online') {
+      send(socket, { type: 'bridge.tunnels', payload: { data: JSON.stringify({ bridgeDeviceId: bridgeId, deviceName: 'MacBook Pro', mappings: this.mappings }) } })
+    }
+  }
+
+  private async handle(request: IncomingMessage, response: ServerResponse): Promise<void> {
+    const url = new URL(request.url ?? '/', 'http://localhost')
+    let body = ''
+    for await (const chunk of request) body += String(chunk)
+    this.requests.push({ call: `${request.method} ${url.pathname}`, body })
+    const json = (value: unknown, status = 200, headers: Record<string, string> = {}) => {
+      response.writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store', ...headers }).end(JSON.stringify(value))
+    }
+    if (!url.pathname.startsWith('/api/')) return this.file(url.pathname, response)
+    if (url.pathname === '/api/v1/pair') {
+      if ((JSON.parse(body) as { code?: string }).code !== pairingCode) return json({ errorCode: 'unauthorized' }, 401)
+      // `Secure` is left out: this server speaks plain HTTP.
+      return json({ environmentId, protocolVersion: 1, sessionId: '55555555-5555-4555-8555-555555555555', originToken }, 200, { 'Set-Cookie': `${cookie}; HttpOnly; SameSite=Strict; Path=/` })
+    }
+    if (!request.headers.cookie?.includes(cookie) || request.headers['x-switchboard-origin-token'] !== originToken) return json({ errorCode: 'unauthorized' }, 401)
+    switch (`${request.method} ${url.pathname}`) {
+      case 'GET /api/v1/bootstrap':
+        return json({ environmentId, protocolVersion: 1, webBuildId: 'build', directOwner: `direct:${environmentId}`, bridgeState: this.bridgeState, versionStatus: this.versionStatus, bridges: this.bridges })
+      case 'GET /api/v1/snapshot':
+        return json({ device: this.device(), sshHost: 'studio.example.ts.net', sshUser: 'me', projects: { [projectId]: { projectRoot: '/work/app' } }, chats: { [chatId]: { cwd: '/work/app' } } })
+      case 'GET /api/v1/changes': return json(null)
+      case 'GET /api/v1/commands': return json([])
+      case 'GET /api/v1/chats/activity': return json({})
+      case 'POST /api/v1/commands': return json({}, 201)
+      case 'POST /api/v1/bridge/link':
+        this.bridgeState = 'bridge_online'
+        this.bridges = this.bridges.map((bridge) => ({ ...bridge, isLinked: true }))
+        json({ bridgeDeviceId: bridgeId, deviceName: 'MacBook Pro', bridgeState: 'bridge_online' })
+        return this.publish()
+      case 'POST /api/v1/bridge/open': {
+        const answer = { requestId: '66666666-6666-4666-8666-666666666666', ...this.ack }
+        if (this.ack.status === 'timeout') setTimeout(() => json(answer), 3000)
+        else json(answer)
+        return
+      }
+      case 'DELETE /api/v1/sessions/55555555-5555-4555-8555-555555555555':
+        response.writeHead(204).end()
+        return
+      default: return json({ errorCode: 'not_found' }, 404)
+    }
+  }
+
+  private device() {
+    return {
+      id: environmentId, owner: `direct:${environmentId}`, name: 'Mac Studio', seen: new Date().toISOString(), revision: 1, projects: [projectId],
+      snapshot: {
+        version: 1,
+        projects: [{ id: projectId, name: 'app', canCreateChat: true, canUseWeb: true }],
+        chats: [{
+          id: chatId, project: projectId, title: 'A chat with quite a long title about the new landing page', running: false, approvals: [],
+          messages: [{ id: 'm1', role: 'user', text: 'Start the app' }, { id: 'm2', role: 'assistant', text: this.answer }],
+        }],
+      },
+    }
+  }
+
+  private file(path: string, response: ServerResponse): void {
+    const file = resolve(dist, '.' + path)
+    if (path !== '/' && file.startsWith(dist + sep) && existsSync(file)) {
+      response.writeHead(200, { 'Content-Type': types[extname(file)] ?? 'application/octet-stream' }).end(readFileSync(file))
+      return
+    }
+    const html = readFileSync(join(dist, 'index.html'), 'utf8').replace('<head>', `<head><meta name="switchboard-direct" content="${environmentId}">`)
+    response.writeHead(200, { 'Content-Type': 'text/html', 'Cache-Control': 'no-store' }).end(html)
+  }
+
+  private upgrade(request: IncomingMessage, socket: Duplex): void {
+    this.sockets.add(socket)
+    socket.on('error', () => {})
+    socket.on('close', () => { this.sockets.delete(socket); this.signedIn.delete(socket) })
+    if (request.url !== '/api/v1/events' || !request.headers.cookie?.includes(cookie)) {
+      socket.end('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\nContent-Length: 0\r\n\r\n')
+      return
+    }
+    const accept = createHash('sha1').update(request.headers['sec-websocket-key'] + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11').digest('base64')
+    socket.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`)
+    let buffer = Buffer.alloc(0)
+    socket.on('data', (chunk: Buffer) => {
+      buffer = Buffer.concat([buffer, chunk])
+      for (let frame = readFrame(buffer); frame; frame = readFrame(buffer)) {
+        buffer = buffer.subarray(frame.length)
+        if (frame.opcode === 8) {
+          socket.end()
+          return
+        }
+        if (frame.opcode !== 1 || this.signedIn.has(socket)) continue
+        const hello = JSON.parse(frame.text) as { type?: string; originToken?: string }
+        if (hello.type !== 'hello' || hello.originToken !== originToken) {
+          socket.end(Buffer.from([0x88, 2, 4001 >> 8, 4001 & 255]))
+          return
+        }
+        this.signedIn.add(socket)
+        this.signedInSockets += 1
+        send(socket, { type: 'hello_ack', environmentId, protocolVersion: 1 })
+        this.publishTo(socket)
+      }
+    })
+  }
+}
+
+/** One masked frame of a browser; null until it is complete. */
+function readFrame(buffer: Buffer): { opcode: number; text: string; length: number } | null {
+  if (buffer.length < 2) return null
+  let size = buffer[1]! & 127, offset = 2
+  if (size === 126) {
+    if (buffer.length < 4) return null
+    size = buffer.readUInt16BE(2)
+    offset = 4
+  } else if (size === 127) throw new Error('The page sent a frame of more than 64 KB.')
+  const length = offset + 4 + size
+  if (buffer.length < length) return null
+  const mask = buffer.subarray(offset, offset + 4)
+  const data = Buffer.from(buffer.subarray(offset + 4, length)).map((byte, index) => byte ^ mask[index % 4]!)
+  return { opcode: buffer[0]! & 15, text: Buffer.from(data).toString(), length }
+}
+
+function send(socket: Duplex, message: unknown): void {
+  const data = Buffer.from(JSON.stringify(message))
+  const head = data.length < 126 ? Buffer.from([0x81, data.length]) : Buffer.from([0x81, 126, data.length >> 8, data.length & 255])
+  socket.write(Buffer.concat([head, data]))
+}

@@ -1,6 +1,8 @@
 import { createContext, useContext, type ReactNode } from 'react'
 import { flushSync } from 'react-dom'
-import { s } from '../i18n/strings'
+import { openInEditor, s } from '../i18n/strings'
+import { editorTitle } from '../protocol/remoteEditors'
+import { useDirectBridge } from './DirectBridgeContext'
 import { Icon } from './Icon'
 
 export interface Shell {
@@ -31,6 +33,23 @@ export function SidebarToggle() {
       aria-expanded={shell.sidebarVisible} aria-controls="sidebar">
       <Icon name="sidebar" size={18} />
     </button>
+  )
+}
+
+/** Direct mode: the chat's folder on the Mac in a terminal and in the editor of the MacBook. */
+export function DirectChatActions({ chatID }: { chatID: string }) {
+  const bridge = useDirectBridge()
+  if (!bridge) return null
+  const editor = openInEditor(editorTitle(bridge.editor))
+  return (
+    <>
+      <button type="button" className="icon-button" disabled={bridge.busy} onClick={() => void bridge.open(chatID, { kind: 'terminal' })} aria-label={s('openTerminal')} title={s('openTerminal')}>
+        <Icon name="terminal" size={16} />
+      </button>
+      <button type="button" className="icon-button" disabled={bridge.busy} onClick={() => void bridge.open(chatID, { kind: 'editor' })} aria-label={editor} title={editor}>
+        <Icon name="code" size={16} />
+      </button>
+    </>
   )
 }
 

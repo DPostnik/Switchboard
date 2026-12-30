@@ -4,6 +4,7 @@ import { Marked, Renderer, type Token, type Tokens } from 'marked'
 import { language } from '../i18n'
 import { s } from '../i18n/strings'
 import { chatLinkID, chatLinkScheme, chatReferencePattern } from '../protocol/links'
+import { localhostURL, parseLocalhostURL, type LocalhostLookup } from '../protocol/localhostLinks'
 import { codeLanguage, extractShellCommands, isClosedCode, isDrawingCode, parseDrawnTable, type DrawnTable } from './markdownHelpers'
 
 function escapeHTML(value: string): string {
@@ -76,6 +77,30 @@ function chatLinkHTML(id: string, label: string, links: ChatLinkRender): string 
 /** Per-render options; parsing is synchronous, so a module slot is safe. */
 let chatLinks: ChatLinkRender | null = null
 let inlineImages: InlineImageLookup | null = null
+let localhost: LocalhostLookup | null = null
+
+/** Text inside a link: a second link in it would not be valid HTML. */
+function insideLink(render: () => string): string {
+  const before = localhost
+  localhost = null
+  try {
+    return render()
+  } finally {
+    localhost = before
+  }
+}
+
+/** A page of a dev server on the Mac: a plain link to its forwarded port, or a button that asks the bridge to open it.
+ *  `label` is safe HTML. Null when it is another address or the page has no bridge. */
+function localhostLinkHTML(href: string, label: () => string): string | null {
+  const target = localhost && parseLocalhostURL(href)
+  if (!target) return null
+  const port = localhost!.localPort(target.port)
+  const text = insideLink(label)
+  return port === null
+    ? `<button type="button" class="bridge-link" data-bridge-open="${escapeHTML(href)}" title="${escapeHTML(s('devServerOpen'))}">${text}</button>`
+    : `<a href="${escapeHTML(localhostURL(target, port))}">${text}</a>`
+}
 /** Blocks around the current one: only top-level headings and outer quotes get a copy button. */
 let nesting = { block: false, quote: false }
 
@@ -138,7 +163,7 @@ marked.use({
         // A reference in inline code inside this link must not become a nested button.
         const links = chatLinks
         chatLinks = null
-        const label = this.parser.parseInline(token.tokens)
+        const label = insideLink(() => this.parser.parseInline(token.tokens))
         chatLinks = links
         const id = chatLinkID(token.href)
         if (!id || !chatLinks) return `<span class="chat-link">${label}</span>`
@@ -150,15 +175,18 @@ marked.use({
         const images = inlineImages
         chatLinks = null
         inlineImages = null
-        const label = this.parser.parseInline(token.tokens)
+        const label = insideLink(() => this.parser.parseInline(token.tokens))
         chatLinks = links
         inlineImages = images
         return `<button type="button" class="md-image-link" data-inline-image="${matchedImage.index}" title="${escapeHTML(s(matchedImage.video ? 'playVideo' : 'openImage'))}">${label}</button>`
       }
-      return false
+      if (!localhost) return false
+      return localhostLinkHTML(token.href, () => this.parser.parseInline(token.tokens)) ?? insideLink(() => Renderer.prototype.link.call(this, token))
     },
-    // Agents often cite chats in inline code.
+    // Agents often cite chats and local pages in inline code.
     codespan(token: Tokens.Codespan) {
+      const page = localhostLinkHTML(token.text, () => `<code>${escapeHTML(token.text)}</code>`)
+      if (page) return page
       const id = chatReferencePattern.exec(token.text)?.[0] === token.text ? chatLinkID(token.text) : null
       if (!id || !chatLinks) return false
       return chatLinkHTML(id, `<code>${escapeHTML(token.text)}</code>`, chatLinks)
@@ -263,14 +291,16 @@ function sanitize(html: string): string {
 }
 
 /** Uncached full-document Markdown render; used as fallback for def/html/footnotes/chatLinks/inlineImages and for differential tests. */
-export function renderMarkdownFull(text: string, links: ChatLinkRender | null = null, images: InlineImageLookup | null = null): string {
+export function renderMarkdownFull(text: string, links: ChatLinkRender | null = null, images: InlineImageLookup | null = null, pages: LocalhostLookup | null = null): string {
   chatLinks = links
   inlineImages = images
+  localhost = pages
   try {
     return sanitize(marked.parse(text) as string)
   } finally {
     chatLinks = null
     inlineImages = null
+    localhost = null
   }
 }
 
@@ -299,10 +329,10 @@ function needsFullRender(text: string, tokens: ReturnType<Marked['lexer']>): boo
   return false
 }
 
-export function renderMarkdown(text: string, links: ChatLinkRender | null = null, images: InlineImageLookup | null = null): string {
+export function renderMarkdown(text: string, links: ChatLinkRender | null = null, images: InlineImageLookup | null = null, pages: LocalhostLookup | null = null): string {
   if (!text) return ''
-  // Dynamic archive-search restore buttons and message-scoped inline images skip the shared block cache.
-  if (links !== null || images !== null) return renderMarkdownFull(text, links, images)
+  // Dynamic archive-search restore buttons, message-scoped inline images and forwarded ports skip the shared block cache.
+  if (links !== null || images !== null || pages !== null) return renderMarkdownFull(text, links, images, pages)
 
   const tokens = marked.lexer(text)
   if (needsFullRender(text, tokens)) return renderMarkdownFull(text, null)
