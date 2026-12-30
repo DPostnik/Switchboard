@@ -273,6 +273,8 @@ struct OverviewCompletedPlan: Identifiable, Equatable {
     let finishedAt: Date
     let steps: [OverviewPlanStep]
     var deliverables: [HandoffPlanDeliverable] = []
+    var finalSummary: String? = nil
+    var needsVideoGuide: Bool = false
     var doneSteps: Int { steps.count { $0.status == .completed } }
     /// A step was skipped, reported as not done or left open, so the plan is not a plain success.
     var hasIssues: Bool { doneSteps < steps.count }
@@ -292,9 +294,15 @@ struct OverviewCompletedPlan: Identifiable, Equatable {
         let dates = plan.steps.compactMap { $0.completedAt ?? OverviewPlanProgress.manualCompletion(of: $0, control)?.completedAt }
         let steps = OverviewPlanProgress.steps(of: plan, control: control, chatStates: chatStates, activeChatIDs: activeChatIDs, chat: chat, projectPath: projectPath).map(\.step)
         let deliverables = HandoffPlanDeliverables.planDeliverables(for: plan, control: control, projectPath: projectPath)
-        return OverviewCompletedPlan(id: plan.id, title: plan.title, projectID: projects.last { counts[$0] == most } ?? first.targetProjectID,
+        let primaryProjectID = projects.last { counts[$0] == most } ?? first.targetProjectID
+        let needsVideoGuide = HandoffPlanCompletion.needsVideoGuide(plan: plan, control: control, deliverables: deliverables)
+        let finalSummary = control.finalSummary ?? HandoffPlanCompletion.buildFinalSummary(
+            plan: plan, control: control, deliverables: deliverables, projectPath: projectPath(primaryProjectID)
+        )
+        return OverviewCompletedPlan(id: plan.id, title: plan.title, projectID: primaryProjectID,
                                      finishedAt: control.finishedAt ?? dates.max() ?? plan.updatedAt,
-                                     steps: steps, deliverables: deliverables)
+                                     steps: steps, deliverables: deliverables,
+                                     finalSummary: finalSummary, needsVideoGuide: needsVideoGuide)
     }
 }
 

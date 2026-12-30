@@ -231,6 +231,38 @@ private struct PlanDeliverableChip: View {
         return handoffPlanDeliverables(for: plan)
     }
 
+    /// Returns the persisted user-facing final summary for a finished plan, or synthesizes a deterministic fallback.
+    func handoffPlanFinalSummary(for plan: HandoffPlan) -> String? {
+        let control = handoffPlanControl(for: plan.id)
+        guard !control.isWithdrawn, control.finishedAt != nil || plan.isFinished(control: control) else { return nil }
+        if let stored = control.finalSummary, !stored.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return stored
+        }
+        let deliverables = handoffPlanDeliverables(for: plan)
+        let projectPath = primaryDeliverableProjectID(for: plan).flatMap { project($0)?.path }
+        return HandoffPlanCompletion.buildFinalSummary(
+            plan: plan,
+            control: control,
+            deliverables: deliverables,
+            projectPath: projectPath
+        )
+    }
+
+    /// True when a finished UI feature plan still lacks a video guide step and a video deliverable.
+    func handoffPlanNeedsVideoGuide(for plan: HandoffPlan) -> Bool {
+        HandoffPlanCompletion.needsVideoGuide(
+            plan: plan,
+            control: handoffPlanControl(for: plan.id),
+            deliverables: handoffPlanDeliverables(for: plan)
+        )
+    }
+
+    /// True when the loaded plan with `planID` is a finished UI feature plan missing a video guide.
+    func handoffPlanNeedsVideoGuide(forPlanID planID: String?) -> Bool {
+        guard let planID, let plan = handoffPlan(id: planID) else { return false }
+        return handoffPlanNeedsVideoGuide(for: plan)
+    }
+
     /// Collects user-facing deliverables from completed steps of a finished plan (including step chat transcripts
     /// before they are auto-archived), persists them on `HandoffPlanControl`, and tells about them in Overview once.
     /// A plan that finished more than `surfaceMaxAge` ago is only marked as told.
@@ -294,44 +326,79 @@ private struct PlanDeliverableChip: View {
         }
 
         let updatedControl = handoffPlanControl(for: planKey)
-        guard updatedControl.deliverablesSurfacedAt == nil, updatedControl.deliverablesDismissedAt == nil else { return }
-        let stepDates = plan.steps.compactMap { step in
-            step.completedAt ?? (updatedControl.manualStepCompletions[step.id.lowercased()] ?? updatedControl.manualStepCompletions[step.id])?.completedAt
+        let deliverables = handoffPlanDeliverables(for: plan)
+        let primaryProjectID = primaryDeliverableProjectID(for: plan)
+        let primaryProjectPath = primaryProjectID.flatMap { project($0)?.path }
+        let synthesizedSummary = HandoffPlanCompletion.buildFinalSummary(
+            plan: plan,
+            control: updatedControl,
+            deliverables: deliverables,
+            projectPath: primaryProjectPath
+        )
+        if updatedControl.finalSummary == nil {
+            mutateHandoffPlanControl(for: planKey) { $0.finalSummary = synthesizedSummary }
+            persist()
         }
-        let finishedAt = updatedControl.finishedAt ?? stepDates.max() ?? plan.updatedAt
+
+        let controlForSurfacing = handoffPlanControl(for: planKey)
+        guard controlForSurfacing.deliverablesSurfacedAt == nil, controlForSurfacing.deliverablesDismissedAt == nil else { return }
+        let stepDates = plan.steps.compactMap { step in
+            step.completedAt ?? (controlForSurfacing.manualStepCompletions[step.id.lowercased()] ?? controlForSurfacing.manualStepCompletions[step.id])?.completedAt
+        }
+        let finishedAt = controlForSurfacing.finishedAt ?? stepDates.max() ?? plan.updatedAt
         guard now.timeIntervalSince(finishedAt) <= HandoffPlanDeliverables.surfaceMaxAge else {
             mutateHandoffPlanControl(for: planKey) { $0.deliverablesSurfacedAt = now }
             persist()
             return
         }
-        let deliverables = handoffPlanDeliverables(for: plan)
-        guard !deliverables.isEmpty else { return }
 
-        let primaryProjectID = primaryDeliverableProjectID(for: plan)
-        let primaryProjectPath = primaryProjectID.flatMap { project($0)?.path }
+        let needsVideo = HandoffPlanCompletion.needsVideoGuide(plan: plan, control: controlForSurfacing, deliverables: deliverables)
+        let shouldSurfaceSummary = needsVideo
+            || controlForSurfacing.coordinatorDigestEligible != true
+            || !state.isCoordinatorAutonomyEnabled
+        guard !deliverables.isEmpty || shouldSurfaceSummary else { return }
+
         let sourceChatID = deliverables.reversed().lazy.compactMap { item -> String? in
             guard let stepID = item.stepID, let step = plan.step(id: stepID) else { return nil }
             return self.stepChat(step, of: plan)?.id
         }.first ?? plan.steps.reversed().lazy.compactMap { self.stepChat($0, of: plan)?.id }.first
 
-        let detail = HandoffPlanDeliverables.summaryLine(for: deliverables, projectPath: primaryProjectPath)
-        let event = OverviewAutonomyEvent(
-            episodeKey: Self.deliverablesEpisodeKey(planKey),
-            kind: .deliverables,
-            tone: .success,
-            title: L10n.text("Материалы плана: \(plan.title)", "Plan deliverables: \(plan.title)"),
-            detail: detail,
-            projectID: primaryProjectID,
-            chatID: sourceChatID,
-            planID: planKey,
-            needsAttention: false,
-            createdAt: now,
-            updatedAt: now
-        )
+        let detail = controlForSurfacing.finalSummary ?? synthesizedSummary
+        let hasIssues = plan.completedCount(control: controlForSurfacing) < plan.steps.count
+        let event: OverviewAutonomyEvent
+        if !deliverables.isEmpty {
+            event = OverviewAutonomyEvent(
+                episodeKey: Self.deliverablesEpisodeKey(planKey),
+                kind: .deliverables,
+                tone: hasIssues ? .warning : .success,
+                title: L10n.text("Материалы плана: \(plan.title)", "Plan deliverables: \(plan.title)"),
+                detail: detail,
+                projectID: primaryProjectID,
+                chatID: sourceChatID,
+                planID: planKey,
+                needsAttention: false,
+                createdAt: now,
+                updatedAt: now
+            )
+        } else {
+            event = OverviewAutonomyEvent(
+                episodeKey: "digest:plan:\(planKey)",
+                kind: .digest,
+                tone: hasIssues ? .warning : .success,
+                title: L10n.text("Готово: \(plan.title)", "Finished: \(plan.title)"),
+                detail: detail,
+                projectID: primaryProjectID,
+                chatID: sourceChatID,
+                planID: planKey,
+                needsAttention: false,
+                createdAt: now,
+                updatedAt: now
+            )
+        }
         if await autonomyIntake.recordOverviewEvent(event) != nil {
             mutateHandoffPlanControl(for: planKey) { $0.deliverablesSurfacedAt = now }
             persist()
-            AppLog.lifecycle.notice("Surfaced \(deliverables.count, privacy: .public) deliverable(s) in Overview for plan \(planKey, privacy: .public)")
+            AppLog.lifecycle.notice("Surfaced completion summary and \(deliverables.count, privacy: .public) deliverable(s) in Overview for plan \(planKey, privacy: .public)")
         }
     }
 

@@ -350,6 +350,8 @@ struct HandoffPlanPopover: View {
         let children = HandoffNavigationBar.links(model: model, chat: chat).children
         let currentIndex = plan.highlightedStepIndex(chat: chat, control: control, activeChatIDs: activeChatIDs)
         let planDeliverables = model.handoffPlanDeliverables(for: plan)
+        let planFinalSummary = finished && !withdrawn ? model.handoffPlanFinalSummary(for: plan) : nil
+        let needsVideoGuide = finished && !withdrawn && model.handoffPlanNeedsVideoGuide(for: plan)
         let planProjectPath = plan.steps.first.flatMap { model.project($0.targetProjectID)?.path }
 
         VStack(alignment: .leading, spacing: .ui(10)) {
@@ -553,6 +555,50 @@ struct HandoffPlanPopover: View {
                 .padding(.ui(8))
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background(AppPalette.subtle, in: RoundedRectangle(cornerRadius: 8))
+            }
+
+            if let planFinalSummary, !planFinalSummary.isEmpty {
+                VStack(alignment: .leading, spacing: .ui(6)) {
+                    sectionTitle(L10n.text("Итог плана", "Plan summary"))
+                    BoundedVerticalScroll(maxHeight: .ui(150)) {
+                        Text(verbatim: planFinalSummary)
+                            .font(.ui(.caption))
+                            .foregroundStyle(AppPalette.inkSoft)
+                            .textSelection(.enabled)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .padding(.ui(8))
+                    .background(AppPalette.subtle, in: RoundedRectangle(cornerRadius: 8))
+                }
+            }
+
+            if needsVideoGuide {
+                VStack(alignment: .leading, spacing: .ui(6)) {
+                    HStack(spacing: .ui(6)) {
+                        Image(systemName: "film")
+                            .font(.ui(.caption))
+                            .foregroundStyle(AppPalette.attention)
+                            .accessibilityHidden(true)
+                        Text(HandoffPlanCompletion.missingVideoGuideNote())
+                            .font(.ui(.caption))
+                            .foregroundStyle(AppPalette.attentionInk)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    WrapLayout(spacing: .ui(6)) {
+                        Button(L10n.text("Записать видеогайд", "Record video guide")) {
+                            Task { _ = await model.appendAndLaunchVideoGuideStep(forPlanID: plan.id) }
+                        }
+                        .buttonStyle(AppButtonStyle(kind: .primary, compact: true)).fixedSize()
+                        Button(L10n.text("Не нужен", "Not needed")) {
+                            model.dismissPlanVideoGuide(planID: plan.id)
+                        }
+                        .buttonStyle(AppButtonStyle(kind: .text, compact: true)).fixedSize()
+                    }
+                }
+                .padding(.ui(8))
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(AppPalette.attentionWash, in: RoundedRectangle(cornerRadius: 8))
             }
 
             if !planDeliverables.isEmpty {

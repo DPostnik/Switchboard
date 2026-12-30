@@ -161,7 +161,11 @@ public struct HandoffPlanControl: Codable, Equatable, Sendable {
     public var deliverablesSurfacedAt: Date?
     /// When the user dismissed the plan's deliverables: nothing lists or surfaces them any more.
     public var deliverablesDismissedAt: Date?
-    /// Set on plans of the coordinator made since digests exist; an earlier plan never gets one.
+    /// User-facing final summary of the completed plan (from coordinator digest or deterministic step synthesis).
+    public var finalSummary: String?
+    /// When the user dismissed the missing video-guide prompt for this plan.
+    public var videoGuideDismissedAt: Date?
+    /// Set on plans made since digests exist; an earlier plan never gets one.
     public var coordinatorDigestEligible: Bool?
     /// The coordinator turned auto-advance on: each launch also needs its mandate, budget and quota. An approval by the user clears it.
     public var coordinatorManagedAutoAdvance: Bool?
@@ -211,6 +215,8 @@ public struct HandoffPlanControl: Codable, Equatable, Sendable {
         stepDeliverables: [String: [HandoffPlanDeliverable]] = [:],
         deliverablesSurfacedAt: Date? = nil,
         deliverablesDismissedAt: Date? = nil,
+        finalSummary: String? = nil,
+        videoGuideDismissedAt: Date? = nil,
         coordinatorDigestEligible: Bool? = nil,
         coordinatorManagedAutoAdvance: Bool? = nil,
         queueState: HandoffPlanQueueState? = nil,
@@ -248,6 +254,8 @@ public struct HandoffPlanControl: Codable, Equatable, Sendable {
         self.stepDeliverables = stepDeliverables
         self.deliverablesSurfacedAt = deliverablesSurfacedAt
         self.deliverablesDismissedAt = deliverablesDismissedAt
+        self.finalSummary = finalSummary
+        self.videoGuideDismissedAt = videoGuideDismissedAt
         self.coordinatorDigestEligible = coordinatorDigestEligible
         self.coordinatorManagedAutoAdvance = coordinatorManagedAutoAdvance
         self.queueState = queueState
@@ -267,7 +275,7 @@ public struct HandoffPlanControl: Codable, Equatable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case stepChatIDs, stepLaunchStates, dismissedStepIDs, dismissedRestoredAt, skippedStepIDs, manualStepCompletions, cancelledAt, finishedAt, closedAt, replacedAt
-        case autoAdvanceEnabled, autoAdvanceOpenChat, planImmutableDigest, approvedSteps, stepOverrides, pausedReason, pausedDetail, evaluatedAutoAdvanceStepIDs, completionArchiveEvaluatedStepIDs, stepDeliverables, deliverablesSurfacedAt, deliverablesDismissedAt
+        case autoAdvanceEnabled, autoAdvanceOpenChat, planImmutableDigest, approvedSteps, stepOverrides, pausedReason, pausedDetail, evaluatedAutoAdvanceStepIDs, completionArchiveEvaluatedStepIDs, stepDeliverables, deliverablesSurfacedAt, deliverablesDismissedAt, finalSummary, videoGuideDismissedAt
         case coordinatorDigestEligible, coordinatorManagedAutoAdvance
         case queueState, queuedAfterPlanID, queuedForProjectID, queuedAt, queuedEligibleSince, queuedAutoAdvance, queuedByCoordinatorChatID
         case queuedLaunchClaimID, resumeAfter, transientWaitSince, quotaUnknownSince
@@ -298,6 +306,8 @@ public struct HandoffPlanControl: Codable, Equatable, Sendable {
         stepDeliverables = try container.decodeIfPresent([String: [HandoffPlanDeliverable]].self, forKey: .stepDeliverables) ?? [:]
         deliverablesSurfacedAt = try container.decodeIfPresent(Date.self, forKey: .deliverablesSurfacedAt)
         deliverablesDismissedAt = try container.decodeIfPresent(Date.self, forKey: .deliverablesDismissedAt)
+        finalSummary = try container.decodeIfPresent(String.self, forKey: .finalSummary)
+        videoGuideDismissedAt = try container.decodeIfPresent(Date.self, forKey: .videoGuideDismissedAt)
         coordinatorDigestEligible = try container.decodeIfPresent(Bool.self, forKey: .coordinatorDigestEligible)
         coordinatorManagedAutoAdvance = try container.decodeIfPresent(Bool.self, forKey: .coordinatorManagedAutoAdvance)
         queueState = try container.decodeIfPresent(HandoffPlanQueueState.self, forKey: .queueState)
@@ -836,20 +846,22 @@ public enum HandoffPlanStore {
         }
     }
 
-    /// Adds a `pending` step at the end of the plan, within `maximumSteps` and `maximumFileBytes`.
+    /// Adds a step at the end of the plan, within `maximumSteps` and `maximumFileBytes`.
     @discardableResult
     public static func appendStepLocked(
-        planID: String, step: HandoffPlanStep, now: Date = Date(), directory: URL = directory, manager: FileManager = .default
+        planID: String, step: HandoffPlanStep, status: HandoffPlanStepStatus = .pending,
+        now: Date = Date(), directory: URL = directory, manager: FileManager = .default
     ) throws -> HandoffPlan {
         let step = try cleaned(step)
         return try mutatePlanLocked(planID: planID, now: now, directory: directory, manager: manager) { plan in
             guard plan.steps.count < HandoffPlan.maximumSteps else { throw HandoffPlanStoreError.tooManySteps }
+            let proposalID = status == .staged ? HandoffPlan.deterministicProposalID(planID: plan.id, stepID: step.id) : nil
             plan.steps.append(HandoffPlanStep(
                 id: step.id, title: step.title, targetProjectID: step.targetProjectID, targetProjectName: step.targetProjectName,
                 prompt: step.prompt, useWorktree: step.useWorktree, acceptanceCriteria: step.acceptanceCriteria,
                 model: step.model, effort: step.effort, skipVerifyBuild: step.skipVerifyBuild,
                 requiredKeychainItems: step.requiredKeychainItems, requiredExtraRoots: step.requiredExtraRoots,
-                requiredDevEnvFiles: step.requiredDevEnvFiles))
+                requiredDevEnvFiles: step.requiredDevEnvFiles, status: status, proposalID: proposalID))
         }
     }
 

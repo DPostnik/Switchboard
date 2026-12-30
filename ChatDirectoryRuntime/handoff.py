@@ -948,7 +948,8 @@ def create_handoff_plan(options, arguments):
             _write_replacing(inbox, replaced, plan_id, first_proposal, (plans_dir / f"{plan_id}.json", encoded_plan))
 
     selections = _resolve_step_selections(options, steps, app)
-    return {
+    missing_video_guide = _looks_like_ui_feature_plan(title, steps) and not _has_video_guide_step(steps)
+    result = {
         "created": True,
         "plan_id": plan_id,
         "title": title,
@@ -963,9 +964,53 @@ def create_handoff_plan(options, arguments):
             "if the user asked to do this work, call launch_plan now with this plan_id; if the user asked only to prepare it, leave the plan."
             if getattr(options, "coordinator", False) else "wait for the user to confirm."),
     }
+    if missing_video_guide:
+        result["missing_video_guide_step"] = True
+        result["video_guide_warning"] = (
+            "This multi-step plan appears to ship a user-facing UI feature but has no final feature-video-guide step. "
+            "Add a final video guide step (pass replaces=plan_id) unless this is a non-UI or minor change."
+        )
+    return result
 
 
 HANDOFF_PLAN_STEP_RESULTS = ("done", "not_done")
+VIDEO_GUIDE_MARKERS = (
+    "feature-video-guide", "video guide", "video-guide", "demo video", "screencast",
+    "walkthrough video", "feature video", "видеогайд", "видео-гайд", "видеообзор", "демо-видео", "демо видео",
+)
+UI_FEATURE_SIGNALS = (
+    "screen", "panel", "drawer", "modal", "sheet", "popover", "sidebar", "toolbar",
+    "dashboard", "lightbox", "preview", "overlay", "onboarding", "settings ui",
+    "settings view", "settings page", "ui ", " ui", "ux ", " ux", "view", "page",
+    "tab", "card", "widget", "gallery", "player", "viewer",
+    "экран", "панел", "шторк", "модалк", "сайдер", "сайдбар", "тулбар", "дашборд",
+    "превью", "просмотр", "интерфейс", "вкладк", "карточк", "виджет", "галере", "настройк",
+)
+NON_FEATURE_TITLE_SIGNALS = (
+    "fix ", "bugfix", "hotfix", "refactor", "cleanup", "clean up", "lint", "chore",
+    "ci ", "test ", "tests", "migration", "backend", "permission", "sandbox", "script",
+    "исправлен", "почин", "багфикс", "рефактор", "очистк", "тест", "доступ", "песочниц", "скрипт", "бэкенд",
+)
+
+
+def _has_video_guide_step(steps):
+    for step in steps or ():
+        combined = f"{step.get('title') or ''}\n{step.get('prompt') or ''}".lower()
+        if any(marker in combined for marker in VIDEO_GUIDE_MARKERS):
+            return True
+    return False
+
+
+def _looks_like_ui_feature_plan(title, steps):
+    if len(steps or ()) < 2:
+        return False
+    title_lower = (title or "").lower()
+    non_feature = any(sig in title_lower for sig in NON_FEATURE_TITLE_SIGNALS)
+    title_has_ui = any(sig in title_lower for sig in UI_FEATURE_SIGNALS)
+    if non_feature and not title_has_ui:
+        return False
+    combined = " ".join([title or "", *(str(step.get("title") or "") for step in steps)]).lower()
+    return any(sig in combined for sig in UI_FEATURE_SIGNALS)
 
 
 def _changed_files(app, chat, commit_sha):
@@ -1144,7 +1189,7 @@ def complete_handoff_step(options, arguments):
             proposal = _build_plan_proposal(plan_id, next_step, next_index + 1, len(steps), options.chat, now_iso)
             _atomic_write_json(inbox / f"{det_id}.json", json.dumps(proposal, ensure_ascii=False).encode("utf-8"))
 
-    return {
+    response = {
         "completed": True,
         "already_completed": False,
         "result": result,
@@ -1159,3 +1204,10 @@ def complete_handoff_step(options, arguments):
         "plan_finished": next_step is None,
         **_next_step_selection(options, next_step, control, app),
     }
+    if next_step is None:
+        response["plan_summary_hint"] = (
+            "Plan finished. Include a clear user-facing final summary in your reply: what shipped, key user scenarios, and how to start using it."
+        )
+        if _looks_like_ui_feature_plan(plan.get("title", ""), steps) and not _has_video_guide_step(steps):
+            response["missing_video_guide_step"] = True
+    return response

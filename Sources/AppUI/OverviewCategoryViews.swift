@@ -521,7 +521,21 @@ struct OverviewCategoryRow: View {
                     Text(verbatim: detail).font(.ui(.callout)).foregroundStyle(AppPalette.inkSoft).textSelection(.enabled).lineLimit(4)
                         .frame(maxWidth: .ui(680), alignment: .leading).fixedSize(horizontal: false, vertical: true).help(Text(verbatim: detail))
                 }
-                if !deliverables.isEmpty {
+                if let planID = event.planID, model.handoffPlanNeedsVideoGuide(forPlanID: planID) {
+                WrapLayout(spacing: .ui(6)) {
+                    Button(L10n.text("Записать видеогайд", "Record video guide")) {
+                        Task { _ = await model.appendAndLaunchVideoGuideStep(forPlanID: planID) }
+                    }
+                    .buttonStyle(AppButtonStyle(kind: .primary, compact: true)).fixedSize()
+                    Button(L10n.text("Не нужен", "Not needed")) {
+                        model.dismissPlanVideoGuide(planID: planID)
+                    }
+                    .buttonStyle(AppButtonStyle(kind: .text, compact: true)).fixedSize()
+                }
+                .padding(.leading, .ui(8))
+                .padding(.bottom, .ui(4))
+            }
+            if !deliverables.isEmpty {
                     PlanDeliverablesStrip(deliverables: deliverables, projectPath: projectPath)
                         .padding(.top, .ui(2))
                 }
@@ -529,6 +543,12 @@ struct OverviewCategoryRow: View {
         } buttons: {
             Button(event.kind == .deliverables ? L10n.text("Готово", "Done") : L10n.text("Решено", "Resolved")) { model.autonomyIntake.resolveOverviewEvent(id: event.id) }
                 .buttonStyle(AppButtonStyle(kind: .primary, compact: true)).fixedSize()
+            if let planID = event.planID, model.handoffPlanNeedsVideoGuide(forPlanID: planID) {
+                Button(L10n.text("Записать видеогайд", "Record video guide")) {
+                    Task { _ = await model.appendAndLaunchVideoGuideStep(forPlanID: planID) }
+                }
+                .buttonStyle(AppButtonStyle(compact: true)).foregroundStyle(AppPalette.ink).fixedSize()
+            }
             if let chat {
                 Button(L10n.text("Открыть чат", "Open chat")) { Task { await model.openChat(chat) } }
                     .buttonStyle(AppButtonStyle(compact: true)).foregroundStyle(AppPalette.ink).fixedSize()
@@ -592,6 +612,20 @@ struct OverviewCategoryRow: View {
             }
             .help(Text(verbatim: event.detail ?? event.title))
             .overviewChatMenu(chat)
+            if let planID = event.planID, model.handoffPlanNeedsVideoGuide(forPlanID: planID) {
+                WrapLayout(spacing: .ui(6)) {
+                    Button(L10n.text("Записать видеогайд", "Record video guide")) {
+                        Task { _ = await model.appendAndLaunchVideoGuideStep(forPlanID: planID) }
+                    }
+                    .buttonStyle(AppButtonStyle(kind: .primary, compact: true)).fixedSize()
+                    Button(L10n.text("Не нужен", "Not needed")) {
+                        model.dismissPlanVideoGuide(planID: planID)
+                    }
+                    .buttonStyle(AppButtonStyle(kind: .text, compact: true)).fixedSize()
+                }
+                .padding(.leading, .ui(8))
+                .padding(.bottom, .ui(4))
+            }
             if !deliverables.isEmpty {
                 PlanDeliverablesStrip(
                     deliverables: deliverables,

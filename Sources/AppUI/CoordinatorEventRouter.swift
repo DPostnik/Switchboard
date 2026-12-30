@@ -484,12 +484,18 @@ import Foundation
         let deliverables = handoffPlanDeliverables(forPlanID: planID)
         let primaryProjectPath = chats.first.flatMap { project($0.projectID)?.path }
         let deliverableLine = HandoffPlanDeliverables.summaryLine(for: deliverables, projectPath: primaryProjectPath)
-        let deliveredText = deliverableLine.map { text + "\n" + $0 } ?? text
+        var deliveredText = deliverableLine.map { text + "\n" + $0 } ?? text
+        if let planID, handoffPlanNeedsVideoGuide(forPlanID: planID) {
+            deliveredText += "\n" + HandoffPlanCompletion.missingVideoGuideNote()
+        }
         guard await autonomyIntake.recordOverviewEvent(.init(
             episodeKey: "digest:" + groupID, kind: .digest, tone: hasFailure ? .warning : .success,
             title: L10n.text("Готово: \(record.title)", "Finished: \(record.title)"), detail: deliveredText, projectID: chats.first?.projectID, chatID: chats.last?.id,
             planID: planID)) != nil else { return delay(.failed) }
         guard !Task.isCancelled else { return nil }
+        if let planID {
+            mutateHandoffPlanControl(for: planID) { $0.finalSummary = deliveredText }
+        }
         // The coordinator's agent gets the text with the next message of the user (`CoordinatorDigestContext`).
         let digest = AnchoredCoordinatorDigest(groupID: groupID, text: deliveredText, deliveredAt: Date(), after: nil)
         updateDigestOutbox { _ = $0.markDelivered(groupID, digest: digest, coordinatorChatID: target.id, now: digest.deliveredAt) }

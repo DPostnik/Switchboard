@@ -605,6 +605,8 @@ private struct OverviewPlanLine: View, Equatable {
     let symbol: String
     let steps: [OverviewPlanStep]
     let deliverables: [HandoffPlanDeliverable]
+    let finalSummary: String?
+    let needsVideoGuide: Bool
     let projectPath: String?
     let projectName: String?
     let action: Action
@@ -614,14 +616,16 @@ private struct OverviewPlanLine: View, Equatable {
 
     init(completed plan: OverviewCompletedPlan, projectName: String?, isExpanded: Bool, model: WorkspaceModel) {
         id = plan.id; title = plan.title; summary = plan.summary(); steps = plan.steps
-        deliverables = plan.deliverables; projectPath = model.project(plan.projectID)?.path
+        deliverables = plan.deliverables; finalSummary = plan.finalSummary; needsVideoGuide = plan.needsVideoGuide
+        projectPath = model.project(plan.projectID)?.path
         symbol = plan.hasIssues ? "exclamationmark.circle" : "checkmark.circle"
         action = .none
         self.projectName = projectName; self.isExpanded = isExpanded; self.model = model
     }
     init(old plan: OverviewPlanProgress, projectName: String?, isExpanded: Bool, model: WorkspaceModel) {
         id = plan.id; title = plan.title; summary = plan.summary(project: nil); steps = plan.steps
-        deliverables = []; projectPath = model.project(plan.targetProjectID)?.path
+        deliverables = []; finalSummary = nil; needsVideoGuide = false
+        projectPath = model.project(plan.targetProjectID)?.path
         symbol = plan.closedAt == nil ? "clock" : "archivebox"
         action = plan.closedAt != nil ? .restore : plan.canClose ? .close : .none
         self.projectName = projectName; self.isExpanded = isExpanded; self.model = model
@@ -629,7 +633,8 @@ private struct OverviewPlanLine: View, Equatable {
 
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.id == rhs.id && lhs.title == rhs.title && lhs.summary == rhs.summary && lhs.symbol == rhs.symbol && lhs.steps == rhs.steps
-            && lhs.deliverables == rhs.deliverables && lhs.projectPath == rhs.projectPath
+            && lhs.deliverables == rhs.deliverables && lhs.finalSummary == rhs.finalSummary && lhs.needsVideoGuide == rhs.needsVideoGuide
+            && lhs.projectPath == rhs.projectPath
             && lhs.projectName == rhs.projectName && lhs.action == rhs.action && lhs.isExpanded == rhs.isExpanded && lhs.model === rhs.model
     }
 
@@ -646,6 +651,9 @@ private struct OverviewPlanLine: View, Equatable {
                             if !deliverables.isEmpty {
                                 OverviewChip(text: L10n.text("материалы: \(deliverables.count)", "deliverables: \(deliverables.count)"))
                             }
+                            if needsVideoGuide {
+                                OverviewChip(text: L10n.text("нет видеогайда", "no video guide"))
+                            }
                         }
                         Spacer(minLength: 0)
                     }.foregroundStyle(AppPalette.muted).contentShape(Rectangle()).accessibilityElement(children: .combine)
@@ -661,6 +669,31 @@ private struct OverviewPlanLine: View, Equatable {
             }
             OverviewDisclosureBody(isExpanded: isExpanded) {
                 VStack(alignment: .leading, spacing: .ui(4)) {
+                    if let finalSummary, !finalSummary.isEmpty {
+                        Text(verbatim: finalSummary)
+                            .font(.ui(.caption))
+                            .foregroundStyle(AppPalette.inkSoft)
+                            .textSelection(.enabled)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .padding(.horizontal, .ui(8))
+                            .padding(.vertical, .ui(6))
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(AppPalette.subtle, in: RoundedRectangle(cornerRadius: 6))
+                    }
+                    if needsVideoGuide {
+                        WrapLayout(spacing: .ui(6)) {
+                            Button(L10n.text("Записать видеогайд", "Record video guide")) {
+                                Task { _ = await model.appendAndLaunchVideoGuideStep(forPlanID: id) }
+                            }
+                            .buttonStyle(AppButtonStyle(kind: .primary, compact: true)).fixedSize()
+                            Button(L10n.text("Не нужен", "Not needed")) {
+                                model.dismissPlanVideoGuide(planID: id)
+                            }
+                            .buttonStyle(AppButtonStyle(kind: .text, compact: true)).fixedSize()
+                        }
+                        .padding(.horizontal, .ui(8))
+                        .padding(.vertical, .ui(2))
+                    }
                     if !deliverables.isEmpty {
                         PlanDeliverablesStrip(deliverables: deliverables, projectPath: projectPath, onDismiss: { model.dismissPlanDeliverables(planID: id) })
                             .padding(.horizontal, .ui(8))

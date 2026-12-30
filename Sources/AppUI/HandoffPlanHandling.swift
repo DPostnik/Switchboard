@@ -1042,15 +1042,105 @@ enum HandoffModelValidationOutcome: Equatable {
         reconcileHandoffPlanProposals(plans: loaded)
     }
 
-    /// Plans the coordinator made since this launch get a digest when they finish; an earlier plan never gets a late one.
+    /// Plans made since this launch get a digest when they finish; an earlier plan never gets a late one.
     private func markCoordinatorDigestPlans(_ plans: [HandoffPlan]) {
         // Plan files keep whole seconds.
-        for plan in plans where plan.createdAt.addingTimeInterval(1) >= launchedAt && chat(plan.sourceChatID)?.isCoordinator == true
+        for plan in plans where plan.createdAt.addingTimeInterval(1) >= launchedAt
             && handoffPlanControl(for: plan.id).coordinatorDigestEligible == nil {
             mutateHandoffPlanControl(for: plan.id) { $0.coordinatorDigestEligible = true }
             persist()
         }
         reconcileCoordinatorDigests()
+    }
+
+    /// Dismisses the missing video-guide prompt for a completed UI feature plan.
+    func dismissPlanVideoGuide(planID: String) {
+        mutateHandoffPlanControl(for: planID) { $0.videoGuideDismissedAt = Date() }
+        persist()
+        mobileRemote.requestPublication(immediate: true)
+    }
+
+    /// Appends a final `feature-video-guide` step to a finished UI feature plan, stages its card, and launches it.
+    @discardableResult
+    func appendAndLaunchVideoGuideStep(forPlanID planID: String) async -> Bool {
+        let planKey = planID.lowercased()
+        guard let plan = handoffPlan(id: planKey) else { return false }
+        let control = handoffPlanControl(for: planKey)
+        guard !control.isWithdrawn,
+              !HandoffPlanCompletion.hasVideoGuideStep(in: plan, control: control),
+              plan.steps.count < HandoffPlan.maximumSteps else {
+            return false
+        }
+        let validProjects = plan.steps.map(\.targetProjectID).filter { project($0)?.isRemoved == false }
+        let counts = Dictionary(validProjects.map { ($0, 1) }, uniquingKeysWith: +)
+        let most = counts.values.max()
+        let primaryID = validProjects.last { counts[$0] == most } ?? plan.steps.first?.targetProjectID
+        guard let primaryID, let targetProject = project(primaryID), !targetProject.isRemoved else { return false }
+
+        let newStep = HandoffPlanCompletion.makeVideoGuideStep(
+            for: plan,
+            control: control,
+            projectID: targetProject.id,
+            projectName: targetProject.name
+        )
+        let updatedPlan: HandoffPlan
+        do {
+            updatedPlan = try HandoffPlanStore.appendStepLocked(
+                planID: plan.id,
+                step: newStep,
+                status: .staged,
+                directory: handoffPlansDirectory
+            )
+        } catch {
+            AppLog.lifecycle.warning("Failed to append video guide step to plan \(planKey, privacy: .public): \(String(describing: error), privacy: .public)")
+            return false
+        }
+
+        let detID = HandoffPlan.deterministicProposalID(planID: planKey, stepID: newStep.id)
+        let activeByID = Dictionary(uniqueKeysWithValues: activeChats.filter { !$0.isScheduledRecord }.map { ($0.id, $0) })
+        let hostChatID = preferredStagingChatID(for: updatedPlan, beforeIndex: updatedPlan.steps.count - 1, activeChats: activeByID)
+            ?? plan.sourceChatID
+        let proposal = HandoffProposal(
+            id: detID,
+            sourceChatID: hostChatID,
+            targetProjectID: targetProject.id,
+            targetProjectName: targetProject.name,
+            title: String(newStep.title.prefix(HandoffProposal.maximumTitleLength)),
+            prompt: newStep.prompt,
+            useWorktree: false,
+            createdAt: Date(),
+            planID: planKey,
+            stepID: newStep.id,
+            stepPosition: updatedPlan.steps.count,
+            totalSteps: updatedPlan.steps.count
+        )
+        _ = try? HandoffProposalInbox.write(proposal, directory: handoffProposalDirectory)
+
+        mutateHandoffPlanControl(for: planKey) { current in
+            current.finishedAt = nil
+            current.deliverablesSurfacedAt = nil
+            current.videoGuideDismissedAt = nil
+            current.finalSummary = nil
+        }
+        persist()
+        await refreshHandoffPlansAsync()
+        await refreshHandoffProposalsAsync()
+
+        let resolvedConfig = resolvedHandoffStepConfig(for: newStep, control: handoffPlanControl(for: planKey))
+        _ = await launchHandoffProposal(
+            proposal.id,
+            projectID: targetProject.id,
+            agent: resolvedConfig.agent,
+            model: resolvedConfig.model,
+            effort: resolvedConfig.effort,
+            roleAddOns: resolvedConfig.roleAddOns,
+            skipVerifyBuild: true,
+            title: proposal.title,
+            prompt: proposal.prompt,
+            useWorktree: false,
+            openAfterLaunch: true
+        )
+        return true
     }
 
     /// Deterministic reconciliation planner using a single proposal list and a `Set<String>` of active IDs.

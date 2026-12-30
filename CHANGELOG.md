@@ -4,6 +4,10 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Completed multi-step handoff plans (including plans created outside the Overview coordinator) now build, persist, and surface a readable user-facing final summary in Overview and the plan popover.
+
+- Completed UI feature plans without a video guide now flag the missing guide and offer one-click Record video guide and Not needed actions to append and launch a `feature-video-guide` step.
+
 - Stopped chats now show a one-click Continue button in the chat dock and Overview on both Mac and Web so you can resume where the agent stopped without typing a manual message.
 
 - Switchboard Web: add the Routines page from the sidebar and Overview for all projects, with All/Active/Paused filters, schedule rules, on-demand instructions and run history (including collapsed skipped checks and failure reasons for runs without a chat), Run now with duplicate-start protection, On/Pause, Stop, Delete with confirmation, quota-wait check/cancel controls, and actionable scheduler error messages.
