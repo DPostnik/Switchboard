@@ -83,7 +83,7 @@ project used by the Mac and iPhone. Use an unversioned private Storage bucket.
 Before the cleanup migration, provision the project HTTPS origin as
 `project_url` and a server-only service-role JWT as
 `attachment_cleanup_service_jwt` in Supabase Vault. The cleanup job uses the
-Storage API every minute. Check the cron run status and Storage usage in that
+Storage API every 15 minutes (after `202612300003_remote_attachment_cleanup_interval.sql`). Check the cron run status and Storage usage in that
 project. Keep these Vault values out of the web and iOS configuration.
 
 The Mac's Mobile access settings include **Accept original files**, initially
@@ -117,3 +117,11 @@ Apply both `20261230` migrations in this order. Each one can be applied again.
   `remote_attachment_version()` stays 1 and clients offer only the audio and image types.
 - `202612300002_remote_web_timestamps.sql` (after `202611100001_remote_web_images.sql`): messages store their time
   (`at`) and the duration of a reply (`duration`). Older Macs omit both, and the values stay empty.
+
+### Attachment cleanup interval
+
+Apply `202612300003_remote_attachment_cleanup_interval.sql` (after
+`202612060002_remote_attachment_cleanup.sql`, safe to apply again) to run the
+`switchboard-attachment-cleanup` pg_cron job every 15 minutes (`*/15 * * * *`)
+instead of every minute. Throughput is up to 512 objects per 15 minutes; the
+24-hour TTL for unhandled attachments is unchanged.
