@@ -84,6 +84,8 @@ struct AdvancedSettings: View {
             AppSettingsPage(scrollTo: scrollTarget, scrollTrigger: scrollTrigger) {
                 MobileRemoteSettings(host: model.mobileRemote, model: model)
                     .settingsAnchor("advanced.mobile", highlighted: highlightedAnchor)
+                DirectRemoteSettingsView(host: model.directRemote)
+                    .settingsAnchor("advanced.directRemote", highlighted: highlightedAnchor)
             }
         case .permissions:
             PermissionsLedgerView(model: model, scrollTo: scrollTarget, scrollTrigger: scrollTrigger, highlightedAnchor: highlightedAnchor)

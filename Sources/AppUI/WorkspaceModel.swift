@@ -87,6 +87,7 @@ struct ChatRunState: Equatable {
 
 @MainActor final class WorkspaceModel: ObservableObject {
     let mobileRemote = MobileRemoteHost()
+    let directRemote = DirectRemoteHost()
     /// Stops processes that chats leave behind (labelled through the launch environment).
     let orphanProcesses = OrphanProcessController()
     /// Watches `/Library/Logs/DiagnosticReports/syspolicyd-*.ips` for crash loops (`HostHealthWatching`).
@@ -1186,7 +1187,9 @@ struct ChatRunState: Equatable {
             startAutoArchiveClock()
             resumeTurnChecks()
             remoteReadyTask = Task { @MainActor [weak self] in
-                guard let self else { return }
+                guard let self, !Task.isCancelled else { return }
+                // Starts in the background: a slow Tailscale must not hold back the phone.
+                self.directRemote.restoreOnLaunch(model: self)
                 await self.mobileRemote.restoreOnLaunch(model: self)
             }
             if state.userChromeEnabled != false {
@@ -3159,6 +3162,7 @@ struct ChatRunState: Equatable {
         accountLimitsSharing.stop()
         step("database backup"); await stopSQLiteBackups()
         step("mobile remote"); await mobileRemote.disable()
+        step("direct remote"); await directRemote.disable(restarting: restartRequested)
         for slot in slots.values { slot.historyBackfillTask?.cancel() }
         activityCleanupTask?.cancel()
         stopAutoArchiveClock()

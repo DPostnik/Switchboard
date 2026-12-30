@@ -1,4 +1,5 @@
 import Foundation
+import SwitchboardShared
 
 // Shared push contract of the Mac and Switchboard Web.
 // The cloud stores browser push subscriptions only; notification text is end-to-end encrypted via Web Push.
@@ -10,13 +11,14 @@ public enum PushSubject: Sendable, Hashable {
     case blocker(job: String), taskProblem(job: String), quotaWait(job: String)
     case queueWaiting(reason: QueueWaitReasonCode)
     case hostHealth(crashes: Int, fixture: String?)
+    case directRemoteAlert(code: DirectRemoteAlertCode)
     case test
     public var kind: PushMarker.Kind {
         switch self {
         case .approval, .question, .accessRequest: .action
         case .turnReady, .turnStopped, .turnFailed: .turn
         case .blocker, .taskProblem, .quotaWait, .queueWaiting: .attention
-        case .hostHealth: .hostHealth
+        case .hostHealth, .directRemoteAlert: .hostHealth
         case .test: .test
         }
     }
@@ -38,7 +40,31 @@ public enum PushSubject: Sendable, Hashable {
         case .quotaWait(let job): L10n.text("Задача «\(name(job))» ждёт лимита", "Task “\(name(job))” is waiting for usage limits", language: language)
         case .queueWaiting(let reason): reason.localizedTitle(language: language)
         case .hostHealth(let crashes, _): HostHealthAlert.localizedTitle(crashes: crashes, language: language)
+        case .directRemoteAlert(let code): code.localizedTitle(language: language)
         case .test: L10n.text("Тестовое уведомление Switchboard", "Switchboard test notification", language: language)
+        }
+    }
+}
+
+extension DirectRemoteAlertCode {
+    public func localizedTitle(language: AppLanguage = L10n.language) -> String {
+        switch self {
+        case .tailscaleConflict: L10n.text("Прямой Tailscale: порт занят", "Direct Tailscale: port in use", language: language)
+        case .bindFailed: L10n.text("Прямой Tailscale не запустился", "Direct Tailscale did not start", language: language)
+        case .funnelEnabled: L10n.text("Прямой Tailscale остановлен: включён Funnel", "Direct Tailscale stopped: Funnel is on", language: language)
+        }
+    }
+    public func localizedBody(language: AppLanguage = L10n.language) -> String {
+        switch self {
+        case .tailscaleConflict:
+            L10n.text("Другой сервис Tailscale использует этот порт HTTPS. Выбери другой порт в настройках Switchboard на Mac.",
+                      "Another Tailscale service uses this HTTPS port. Choose another port in Switchboard settings on the Mac.", language: language)
+        case .bindFailed:
+            L10n.text("Локальный сервер не запустился после нескольких попыток. Нажми «Повторить» в настройках Switchboard на Mac.",
+                      "The local server did not start after several attempts. Click Retry in Switchboard settings on the Mac.", language: language)
+        case .funnelEnabled:
+            L10n.text("Funnel открыл бы доступ из интернета. Выключи Funnel для этого порта и нажми «Повторить» в настройках Switchboard на Mac.",
+                      "Funnel would open access from the internet. Turn Funnel off for this port and click Retry in Switchboard settings on the Mac.", language: language)
         }
     }
 }

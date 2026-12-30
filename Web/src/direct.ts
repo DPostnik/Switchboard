@@ -1,0 +1,257 @@
+// `vite.config.ts` loads this file too, and Vite's native config loader needs the extension.
+import { store, stored } from './components/storage.ts'
+
+/** Direct Tailscale mode: the Mac serves this page itself. Names and messages match
+ *  `Sources/SwitchboardShared/DirectRemoteProtocol.swift`. */
+export const DIRECT_PROTOCOL_VERSION = 1
+export const DIRECT_META_NAME = 'switchboard-direct'
+export const DIRECT_ORIGIN_TOKEN_HEADER = 'X-Switchboard-Origin-Token'
+export const DIRECT_ORIGIN_TOKEN_KEY = 'switchboard.direct.originToken'
+export const DIRECT_SESSION_ID_KEY = 'switchboard.direct.sessionId'
+
+const unauthorizedClose = 4001
+const reconnectBaseMs = 1000
+const reconnectMaxMs = 30_000
+const unpairTimeoutMs = 5000
+
+type Fetch = typeof fetch
+
+// MARK: detection
+
+/** The environment id from the tag the Mac adds to `index.html`, or `null` on the cloud site. */
+export function detectDirectEnvironment(doc: Document | undefined = typeof document !== 'undefined' ? document : undefined): string | null {
+  return doc?.querySelector(`meta[name="${DIRECT_META_NAME}"]`)?.getAttribute('content')?.trim() || null
+}
+
+export function isDirectMode(doc?: Document): boolean {
+  return detectDirectEnvironment(doc) !== null
+}
+
+export interface DirectEnvironment {
+  environmentId: string
+  protocolVersion: number
+}
+
+/** Vite dev server only: its `index.html` has no tag, so a proxied Mac is asked instead. The dev server answers
+ *  unknown paths with its own HTML, hence the content type check. */
+export async function probeDevDirectEnvironment(fetchFn: Fetch = fetch): Promise<DirectEnvironment | null> {
+  if (!import.meta.env.DEV) return null
+  try {
+    const response = await fetchFn('/.well-known/switchboard/environment', { credentials: 'same-origin' })
+    if (!response.ok || !response.headers.get('content-type')?.includes('application/json')) return null
+    const body = await readObject(response)
+    if (!isText(body?.environmentId) || typeof body.protocolVersion !== 'number') return null
+    return { environmentId: body.environmentId, protocolVersion: body.protocolVersion }
+  } catch {
+    return null
+  }
+}
+
+// MARK: credentials
+
+export interface DirectCredentials {
+  sessionId: string
+  originToken: string
+}
+
+export function readDirectCredentials(): DirectCredentials | null {
+  const sessionId = stored(DIRECT_SESSION_ID_KEY), originToken = stored(DIRECT_ORIGIN_TOKEN_KEY)
+  return sessionId && originToken ? { sessionId, originToken } : null
+}
+
+export function storeDirectCredentials(sessionId: string, originToken: string): void {
+  store(DIRECT_SESSION_ID_KEY, sessionId)
+  store(DIRECT_ORIGIN_TOKEN_KEY, originToken)
+}
+
+/** With `originToken`, clears only that pairing: another tab may have paired again in the meantime. */
+export function clearDirectCredentials(originToken?: string): void {
+  if (originToken !== undefined && stored(DIRECT_ORIGIN_TOKEN_KEY) !== originToken) return
+  try {
+    localStorage.removeItem(DIRECT_SESSION_ID_KEY)
+    localStorage.removeItem(DIRECT_ORIGIN_TOKEN_KEY)
+  } catch {
+    // Nothing was stored in private mode.
+  }
+}
+
+// MARK: pairing code
+
+const codeLength = 8
+
+/** Crockford Base32: upper case, no separators, and the letters people read as digits. */
+export function normalizePairingCode(raw: string): string {
+  return raw.toUpperCase().replace(/[\s-]/g, '').replace(/[IL]/g, '1').replace(/O/g, '0')
+}
+
+export function formatPairingCode(raw: string): string {
+  const code = normalizePairingCode(raw).slice(0, codeLength)
+  return code.length > 4 ? `${code.slice(0, 4)}-${code.slice(4)}` : code
+}
+
+export function isValidPairingCode(raw: string): boolean {
+  return /^[0-9A-HJKMNP-TV-Z]{8}$/.test(normalizePairingCode(raw))
+}
+
+// MARK: requests
+
+/** The Mac wants both the session cookie and the origin token: the browser sends the cookie to every port of the host. */
+export function directFetch(path: string, init: RequestInit = {}, fetchFn: Fetch = fetch): Promise<Response> {
+  const headers = new Headers(init.headers)
+  const credentials = readDirectCredentials()
+  if (credentials) headers.set(DIRECT_ORIGIN_TOKEN_HEADER, credentials.originToken)
+  return fetchFn(path, { ...init, headers, credentials: 'same-origin' })
+}
+
+export type DirectPairResult =
+  | { status: 'ok' }
+  | { status: 'invalid_code' }
+  | { status: 'protocol_mismatch'; serverVersion: number }
+  | { status: 'error' }
+
+export async function pairDirectBrowser(code: string, deviceName: string, fetchFn: Fetch = fetch): Promise<DirectPairResult> {
+  try {
+    const response = await fetchFn('/api/v1/pair', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ code: normalizePairingCode(code), kind: 'web', deviceName }),
+    })
+    if (response.status === 401) return { status: 'invalid_code' }
+    const body = response.ok ? await readObject(response) : null
+    if (typeof body?.protocolVersion !== 'number') return { status: 'error' }
+    if (body.protocolVersion !== DIRECT_PROTOCOL_VERSION) return { status: 'protocol_mismatch', serverVersion: body.protocolVersion }
+    if (!isText(body.sessionId) || !isText(body.originToken)) return { status: 'error' }
+    storeDirectCredentials(body.sessionId, body.originToken)
+    return { status: 'ok' }
+  } catch {
+    return { status: 'error' }
+  }
+}
+
+export interface DirectBootstrap {
+  environmentId: string
+  webBuildId: string | null
+  /** A `DirectBridgeState` code; a newer Mac may send one this client does not know. */
+  bridgeState: string
+}
+
+export type DirectBootstrapResult =
+  | { status: 'ok'; bootstrap: DirectBootstrap }
+  | { status: 'unauthenticated' }
+  | { status: 'protocol_mismatch'; serverVersion: number }
+  | { status: 'error' }
+
+export async function fetchDirectBootstrap(fetchFn: Fetch = fetch): Promise<DirectBootstrapResult> {
+  const credentials = readDirectCredentials()
+  if (!credentials) return { status: 'unauthenticated' }
+  try {
+    const response = await directFetch('/api/v1/bootstrap', {}, fetchFn)
+    if (response.status === 401) {
+      clearDirectCredentials(credentials.originToken)
+      return { status: 'unauthenticated' }
+    }
+    const body = response.ok ? await readObject(response) : null
+    if (typeof body?.protocolVersion !== 'number') return { status: 'error' }
+    if (body.protocolVersion !== DIRECT_PROTOCOL_VERSION) return { status: 'protocol_mismatch', serverVersion: body.protocolVersion }
+    if (!isText(body.environmentId) || !isText(body.bridgeState)) return { status: 'error' }
+    return {
+      status: 'ok',
+      bootstrap: {
+        environmentId: body.environmentId,
+        webBuildId: isText(body.webBuildId) ? body.webBuildId : null,
+        bridgeState: body.bridgeState,
+      },
+    }
+  } catch {
+    return { status: 'error' }
+  }
+}
+
+/** Always forgets the pairing here; without a connection the Mac still lists the session until it is revoked there. */
+export async function unpairDirectSession(sessionId: string, fetchFn: Fetch = fetch): Promise<void> {
+  const originToken = readDirectCredentials()?.originToken
+  try {
+    await directFetch(`/api/v1/sessions/${encodeURIComponent(sessionId)}`, { method: 'DELETE', signal: AbortSignal.timeout(unpairTimeoutMs) }, fetchFn)
+  } catch {
+    // Signing out works offline too.
+  }
+  clearDirectCredentials(originToken)
+}
+
+// MARK: events
+
+export type DirectEventsStatus = 'connecting' | 'connected' | 'reconnecting'
+
+export type DirectSocket = Pick<WebSocket, 'send' | 'close' | 'onopen' | 'onmessage' | 'onclose'>
+
+export interface DirectEventsOptions {
+  originToken: string
+  /** Called with `reconnecting` after every lost or failed connection. */
+  onStatus: (status: DirectEventsStatus) => void
+  onRevoked: () => void
+  wsFactory?: (url: string) => DirectSocket
+}
+
+export function connectDirectEvents({ originToken, onStatus, onRevoked, wsFactory = (url) => new WebSocket(url) }: DirectEventsOptions): { close: () => void } {
+  const url = new URL('/api/v1/events', window.location.href)
+  url.protocol = url.protocol === 'http:' ? 'ws:' : 'wss:'
+  let socket: DirectSocket
+  let timer: ReturnType<typeof setTimeout> | undefined
+  let failures = 0
+  let stopped = false
+
+  const open = () => {
+    socket = wsFactory(url.href)
+    socket.onopen = () => socket.send(JSON.stringify({ type: 'hello', originToken }))
+    socket.onmessage = (event) => {
+      if (stopped || messageType(event.data) !== 'hello_ack') return
+      failures = 0
+      onStatus('connected')
+    }
+    socket.onclose = (event) => {
+      if (stopped) return
+      if (event.code === unauthorizedClose) {
+        stopped = true
+        clearDirectCredentials(originToken)
+        onRevoked()
+        return
+      }
+      timer = setTimeout(open, Math.min(reconnectBaseMs * 2 ** failures, reconnectMaxMs))
+      failures += 1
+      onStatus('reconnecting')
+    }
+  }
+  onStatus('connecting')
+  open()
+
+  return {
+    close() {
+      stopped = true
+      clearTimeout(timer)
+      socket.close()
+    },
+  }
+}
+
+// MARK: parsing
+
+function isText(value: unknown): value is string {
+  return typeof value === 'string' && value !== ''
+}
+
+function asObject(value: unknown): Record<string, unknown> | null {
+  return value && typeof value === 'object' ? (value as Record<string, unknown>) : null
+}
+
+async function readObject(response: Response): Promise<Record<string, unknown> | null> {
+  return asObject(await response.json())
+}
+
+function messageType(data: unknown): unknown {
+  try {
+    return asObject(JSON.parse(String(data)))?.type
+  } catch {
+    return undefined
+  }
+}

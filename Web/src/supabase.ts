@@ -30,9 +30,14 @@ const key = import.meta.env.VITE_SUPABASE_KEY as string | undefined
 
 export const configProblem = checkConfig(url, key)
 
-export const supabase: SupabaseClient | null = configProblem
-  ? null
-  : createClient(url!, key!, {
+let client: SupabaseClient | null = null
+
+/** Created on first use: a page in Direct mode never talks to Supabase. */
+export function getSupabaseClient(): SupabaseClient | null {
+  if (configProblem) return null
+  client ??= createClient(url!, key!, {
     auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: false, storageKey: 'switchboard.auth' },
     realtime: { params: { eventsPerSecond: 10 } },
   })
+  return client
+}

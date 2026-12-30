@@ -177,6 +177,8 @@ public struct WebPushRequest: Sendable, Equatable {
         var body = Self.clip(event.project, 200)
         if case .hostHealth(_, let fixture) = event.subject {
             body = Self.clip(HostHealthAlert.localizedBody(fixture: fixture, language: language), detailLimit)
+        } else if case .directRemoteAlert(let code) = event.subject {
+            body = Self.clip(code.localizedBody(language: language), detailLimit)
         } else if detail {
             var parts: [String] = []
             if let chatTitle = event.chatTitle?.trimmingCharacters(in: .whitespacesAndNewlines), !chatTitle.isEmpty {

@@ -3,6 +3,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import type { Language } from '../i18n'
 import type { StringKey } from '../i18n/strings'
 import { store, stored } from '../components/storage'
+import { isDirectMode } from '../direct'
 import { isStandaloneDisplay } from '../pwa'
 
 const subscriptionIdKey = 'switchboard.webPush.id'
@@ -43,6 +44,7 @@ export function isIOSNonStandalone(
 
 export function detectInitialPushStatus(): WebPushStatus {
   if (typeof window === 'undefined' || typeof navigator === 'undefined') return 'unsupported'
+  if (isDirectMode()) return 'unsupported'
   if (isIOSNonStandalone()) return 'installRequired'
   if (!('serviceWorker' in navigator) || !('PushManager' in window) || !('Notification' in window)) return 'unsupported'
   if (Notification.permission === 'denied') return 'denied'

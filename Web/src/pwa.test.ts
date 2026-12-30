@@ -148,6 +148,15 @@ describe('pwa', () => {
     expect(() => registerServiceWorker(undefined)).not.toThrow()
   })
 
+  it('never registers a service worker in Direct mode', () => {
+    const register = vi.fn().mockResolvedValue(undefined)
+    const addEventListener = vi.fn()
+    registerServiceWorker({ register }, undefined, 'complete', true)
+    registerServiceWorker({ register }, { addEventListener }, 'loading', true)
+    expect(register).not.toHaveBeenCalled()
+    expect(addEventListener).not.toHaveBeenCalled()
+  })
+
   it('detects standalone mode from navigator.standalone or display-mode media query', () => {
     expect(isStandaloneDisplay({ matchMedia: () => ({ matches: false }) }, { standalone: true })).toBe(true)
     expect(isStandaloneDisplay({ matchMedia: () => ({ matches: true }) }, { standalone: false })).toBe(true)

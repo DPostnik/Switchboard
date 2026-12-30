@@ -390,6 +390,16 @@ enum AppSettingsCatalog {
                 keywords: ["телефон", "phone", "мобильный", "mobile", "supabase", "облако", "cloud", "push", "пуши", "удаленный", "remote", "веб", "web"]
             ),
             .init(
+                id: "advanced.directRemote",
+                target: .init(tab: .advanced, advancedPanel: .mobile, anchor: "advanced.directRemote"),
+                title: L10n.text("Прямой Tailscale (MacBook)", "Direct Tailscale (MacBook)"),
+                subtitle: L10n.text("Доступ с MacBook через Tailscale: порт, код подключения, браузеры и Bridge",
+                                    "Access from a MacBook over Tailscale: port, pairing code, browsers and Bridge"),
+                location: "\(advanced) → \(AdvancedSettings.Panel.mobile.title)",
+                icon: "laptopcomputer",
+                keywords: ["tailscale", "macbook", "direct", "прямой", "bridge", "мост", "ssh", "pair", "код", "code", "funnel"]
+            ),
+            .init(
                 id: "advanced.permissions",
                 target: .init(tab: .advanced, advancedPanel: .permissions, anchor: "advanced.permissions"),
                 title: L10n.text("Журнал разрешений", "Permission log"),

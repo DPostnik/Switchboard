@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Add Mac Studio Direct Tailscale Remote server, origin-bound dual-factor Web auth & Bridge mutual-HMAC verification, supervised `tailscale serve` management with Funnel refusal and port-conflict prompts, RU/EN Direct Tailscale Settings panel, and 0 ms `<meta>` Direct boot with `#/pair` shell in Switchboard Web.
+
 - Fix `switchboard_user_chrome_release` (`close: true`) hanging and disconnecting the paired Chrome profile when closing an agent-created tab with a `beforeunload` ("Leave site?") dialog by accepting only `beforeunload` dialogs via CDP while closing that tab.
 
 - Switchboard Web: Overview is now the home button at the top of the sidebar, next to the button that hides the sidebar; Archive, Usage & limits and Settings are one row of icons; chat search opens with Cmd+K in a wide window; New chat is the last button of a project row; and the thinking, actions and plan of a turn stand one under another.

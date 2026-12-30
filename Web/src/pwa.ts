@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from 'react'
+import { isDirectMode } from './direct'
 import { waitingCount } from './protocol/overview'
 import type { RemoteDevice } from './protocol/types'
 
@@ -210,8 +211,9 @@ export function registerServiceWorker(
   sw: ServiceWorkerContainerLike | undefined = typeof navigator !== 'undefined' ? navigator.serviceWorker : undefined,
   win: Pick<Window, 'addEventListener'> | undefined = typeof window !== 'undefined' ? window : undefined,
   readyState: DocumentReadyState | undefined = typeof document !== 'undefined' ? document.readyState : undefined,
+  directMode: boolean = isDirectMode(),
 ): void {
-  if (!sw) return
+  if (!sw || directMode) return
   const run = () => {
     void sw.register('/sw.js', { scope: '/' })
       .then((reg) => {

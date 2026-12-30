@@ -5,6 +5,8 @@ import { resolve } from 'node:path'
 import { defineConfig, type Plugin } from 'vite'
 import react from '@vitejs/plugin-react'
 import { resolveBuildVersion } from './buildVersion.ts'
+import { DIRECT_PROTOCOL_VERSION } from './src/direct.ts'
+import { computeWebSourceHash } from './webBuildInfo.ts'
 
 /** Dev server only: `/?preview=1` loads `src/preview/main.tsx` (sample data, no Supabase) instead of the app.
  *  `apply: 'serve'` keeps it out of `vite build`, so the preview code and its fixtures never reach the bundle. */
@@ -75,8 +77,25 @@ const stampServiceWorker: Plugin = {
   },
 }
 
+let webSourceHash = ''
+
+/** Names the sources of this build; `scripts/build-app.sh` puts `dist` into the Mac app only when they are current. */
+const stampBuildInfo: Plugin = {
+  name: 'switchboard-build-info',
+  apply: 'build',
+  // Before the sources are read: an edit during the build then makes the stamp stale, not wrong.
+  buildStart() {
+    webSourceHash = computeWebSourceHash(resolve(import.meta.dirname, '..'))
+  },
+  writeBundle(options) {
+    const outDir = options.dir ?? resolve(import.meta.dirname, 'dist')
+    const info = { commit: buildCommit(), protocolVersion: DIRECT_PROTOCOL_VERSION, webSourceHash }
+    writeFileSync(resolve(outDir, 'web-build-info.json'), JSON.stringify(info) + '\n')
+  },
+}
+
 export default defineConfig(({ command }) => ({
-  plugins: [react(), preview, stampBuild(command), stampServiceWorker],
+  plugins: [react(), preview, stampBuild(command), stampServiceWorker, stampBuildInfo],
   // For a checkout whose node_modules is read-only.
   cacheDir: process.env.VITE_CACHE_DIR || undefined,
   // One bundle (React, supabase-js, marked, DOMPurify) of about 170 KB gzipped.
