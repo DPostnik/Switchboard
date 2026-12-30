@@ -6,6 +6,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 - Made `switchboard-chat:` links in Switchboard Web (UUID, `web:`, and `mobile:`) clickable for archived chats, loading and opening them on demand without manual unarchiving and showing an unavailable status when a link cannot be opened.
 
+- Recover handoff plan auto-advance when a step completes and stages the next step, even if the turn-end event is missed or interrupted by a provider server disconnect or restart.
+
 - Add on-demand full chat history and turn details to Switchboard Web: scrolling up loads earlier messages from the Mac while keeping the scroll position, restores answer timestamps and durations across full history, and lets you expand Thinking, "Actions · N", action details, paged command output, and per-turn agent plans on demand over the live channel with secret redaction, 32 KiB packet limits, and clear offline notices without storing extra transcript data in the cloud database.
 
 - Add chat context usage, compaction, new-chat nudge, and default model settings to Switchboard Web: show host-computed context percentage, token/cache breakdown, an inline auto-compaction warning with a duplicate-safe Compact button (refused while running), the high-context new-chat suggestion strip, transcript compaction dividers, and per-project or global default model actions in the model menu.

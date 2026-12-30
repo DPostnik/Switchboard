@@ -1929,6 +1929,101 @@ enum HandoffModelValidationOutcome: Equatable {
         await evaluateHandoffPlanAutoAdvanceAfterTurn(threadID: chat.id, status: chat.lastTurnOutcome ?? .completed, hasError: chat.lastTurnFailed == true, wasStopped: false)
     }
 
+    private struct StalledAutoAdvanceCandidate {
+        let planKey: String
+        let previousStep: HandoffPlanStep
+        let nextStep: HandoffPlanStep
+        let chat: Chat
+    }
+
+    /// Identifies an active `autoAdvance` plan whose previous step already completed and staged the next unlaunched step,
+    /// while the step chat is now idle without an active countdown (e.g. missed turn-end event or server disconnect/restart).
+    private func stalledAutoAdvanceCandidate(for plan: HandoffPlan, allowCoordinatorManaged: Bool = true) -> StalledAutoAdvanceCandidate? {
+        guard !shuttingDown, !restartRequested, restartWaitingChatIDs.isEmpty,
+              !autonomyDeployment.isDrainingForAutonomousRestart else { return nil }
+        let planKey = plan.id.lowercased()
+        let control = handoffPlanControl(for: planKey)
+        guard control.autoAdvanceEnabled,
+              control.pausedReason == nil,
+              !control.isWithdrawn,
+              control.finishedAt == nil,
+              control.queueState == nil,
+              handoffPlanCountdowns[planKey] == nil,
+              pendingPlannedRestartAutoAdvancePlans[planKey] == nil,
+              !handoffPlanCountdownStore.recoveringAutoAdvancePlanIDs.contains(planKey) else {
+            return nil
+        }
+        if !allowCoordinatorManaged, control.coordinatorManagedAutoAdvance == true {
+            return nil
+        }
+        guard let nextStep = remainingStepsForAutoAdvanceReview(plan: plan).first else { return nil }
+        let nextKey = nextStep.id.lowercased()
+        guard nextStep.status == .staged else { return nil }
+        guard !control.dismissedStepIDs.contains(nextKey),
+              !control.dismissedStepIDs.contains(nextStep.id),
+              !control.evaluatedAutoAdvanceStepIDs.contains(nextKey),
+              !control.evaluatedAutoAdvanceStepIDs.contains(nextStep.id),
+              control.stepLaunchStates[nextKey] == nil,
+              control.stepLaunchStates[nextStep.id] == nil,
+              !isStartedStep(nextStep, of: plan) else {
+            return nil
+        }
+        let detID = HandoffPlan.deterministicProposalID(planID: planKey, stepID: nextKey)
+        guard handoffProposals.contains(where: { $0.id == detID }) else { return nil }
+        guard let nextIndex = plan.stepIndex(id: nextStep.id), nextIndex > 0 else { return nil }
+        guard let previous = plan.steps[..<nextIndex].last(where: {
+            $0.status == .completed && stepChat($0, of: plan)?.handoffPlanRef?.planID.lowercased() == planKey
+        }),
+        let chat = stepChat(previous, of: plan) else { return nil }
+        guard plan.nextPendingStep(after: previous.id, control: control)?.id.lowercased() == nextKey else { return nil }
+        guard isChatIdleForAutoAdvance(chat.id) else { return nil }
+
+        // If the target provider is installed and connects at launch (e.g. a shared engine server
+        // mid-restart), defer recovery until it reconnects instead of pausing with `.targetUnavailable`.
+        let approved = control.approvedSteps[nextKey] ?? control.approvedSteps[nextStep.id]
+        let targetAgent = approved?.agent ?? defaultHandoffAgent(for: nextStep.targetProjectID)
+        let agentStateValue = agentState(targetAgent)
+        let agentReachable = (agentStateValue.connected && agentStateValue.authenticated)
+            || (!traits(targetAgent).contains(.connectsAtLaunch) && client(targetAgent) != nil)
+        if agentStateValue.installed && traits(targetAgent).contains(.connectsAtLaunch) && !agentReachable {
+            return nil
+        }
+        return StalledAutoAdvanceCandidate(planKey: planKey, previousStep: previous, nextStep: nextStep, chat: chat)
+    }
+
+    func hasRecoverableStalledAutoAdvancePlan(allowCoordinatorManaged: Bool = true) -> Bool {
+        handoffPlans.contains { stalledAutoAdvanceCandidate(for: $0, allowCoordinatorManaged: allowCoordinatorManaged) != nil }
+    }
+
+    /// Recovers active `autoAdvance` plans whose previous step already completed (`complete_handoff_step`)
+    /// and staged the next unlaunched step, but whose live turn-end event was missed or interrupted by a
+    /// server disconnect/restart.
+    func recoverStalledHandoffPlanAutoAdvance(allowCoordinatorManaged: Bool = true) async {
+        let candidates = handoffPlans.compactMap { stalledAutoAdvanceCandidate(for: $0, allowCoordinatorManaged: allowCoordinatorManaged) }
+        guard !candidates.isEmpty else { return }
+        for candidate in candidates {
+            guard let freshPlan = handoffPlan(id: candidate.planKey),
+                  let current = stalledAutoAdvanceCandidate(for: freshPlan, allowCoordinatorManaged: allowCoordinatorManaged) else {
+                continue
+            }
+            handoffPlanCountdownStore.recoveringAutoAdvancePlanIDs.insert(current.planKey)
+            defer { handoffPlanCountdownStore.recoveringAutoAdvancePlanIDs.remove(current.planKey) }
+
+            let completedAfterLastRecordedTurn = current.previousStep.completedAt.map { $0 > current.chat.updated } ?? false
+            let status: AgentExecutionOutcome = completedAfterLastRecordedTurn ? .completed : (current.chat.lastTurnOutcome ?? .completed)
+            let hasError = completedAfterLastRecordedTurn ? false : (current.chat.lastTurnFailed == true)
+            AppLog.lifecycle.notice(
+                "Recovering stalled auto-advance for handoff plan \(current.planKey, privacy: .public) step \(current.nextStep.id.lowercased(), privacy: .public) from idle chat \(current.chat.id, privacy: .public)"
+            )
+            await evaluateHandoffPlanAutoAdvanceAfterTurn(
+                threadID: current.chat.id,
+                status: status,
+                hasError: hasError,
+                wasStopped: false
+            )
+        }
+    }
+
     /// Re-approves remaining steps after a security-change pause (`planModified`, `proposalMismatch`, `roleChanged`) and resumes `autoAdvance`.
     @discardableResult
     func reapproveAndResumeHandoffPlanAutoAdvance(

@@ -2615,3 +2615,127 @@ func coordinatorHandoffsStartWithTheTargetProjectsDefault(coordinatorAgent: Agen
     await model.autonomyIntake.settle()
     #expect(events().isEmpty)
 }
+
+@Suite @MainActor struct StalledAutoAdvanceRecoveryTests {
+    @Test func recoversWhenTurnEndIsMissedAfterCompleteHandoffStep() async throws {
+        let fixture = try await RestartFixture(completed: true), model = fixture.model, plan = fixture.plan
+        model.handoffPlanCountdownDuration = 60
+        await model.refreshHandoffPlansAsync()
+        await model.refreshHandoffProposalsAsync()
+
+        // While the step chat is still running its turn, recovery must wait and not pause the plan.
+        model.runs["a"] = ChatRunState(running: true, turnID: "turn-1")
+        await model.recoverStalledHandoffPlanAutoAdvance()
+        #expect(model.handoffPlanCountdowns[plan.id] == nil && fixture.reason == nil)
+
+        // Turn-end event is missed and the run is cleared (e.g. server disconnect/reset): recovery launches the countdown.
+        model.runs["a"] = nil
+        await model.recoverStalledHandoffPlanAutoAdvance()
+        #expect(model.handoffPlanCountdowns[plan.id]?.nextStepID == plan.steps[1].id && fixture.reason == nil, "\(String(describing: fixture.reason))")
+        model.cancelHandoffPlanCountdown(planID: plan.id)
+        await fixture.plans.base.remove()
+    }
+
+    @Test func defersRecoveryWhileProviderServerIsDisconnectedAndResumesOnReconnect() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("stalled-reconnect-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: root.appendingPathComponent("Shop"), withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        var profile = AgentIntegrationFactory.codexProfile
+        profile.installation = nil
+        let connection = profile.connection
+        let agent = PlanModelTestAgent(connection: connection, models: [
+            AgentModelInfo(id: "gpt-5.4", displayName: "GPT-5.4", isDefault: true, defaultEffort: "medium", efforts: ["medium", "high"])
+        ])
+        let project = Project(path: root.appendingPathComponent("Shop").path)
+        var step1Chat = Chat(id: "a", projectID: project.id, title: "Step 1", model: "gpt-5.4")
+        step1Chat.nativeSession = AgentSessionReference(connection: connection, nativeID: "s1")
+        let step1 = HandoffPlanStep(title: "Step 1", targetProjectID: project.id, targetProjectName: project.name,
+                                    prompt: "Do step 1", status: .completed, result: .done, completedByChatID: "a")
+        let step2 = HandoffPlanStep(title: "Step 2", targetProjectID: project.id, targetProjectName: project.name,
+                                    prompt: "Do step 2", status: .staged)
+        let plan = HandoffPlan(sourceChatID: "boss", title: "Reconnect Plan", steps: [step1, step2])
+        step1Chat.handoffPlanRef = HandoffPlanRef(planID: plan.id, stepID: step1.id)
+
+        let model = WorkspaceModel(
+            agents: [AgentRegistration(profile: profile, integration: agent, home: root, generationHome: root, generationExecutable: nil)],
+            store: AppStore(file: root.appendingPathComponent("meta.sqlite")),
+            capabilityLedger: CapabilityLedger(file: root.appendingPathComponent("ledger.sqlite")),
+            summaryResources: nil, summaryHome: root.appendingPathComponent("claude"),
+            jobStore: JobStore(file: root.appendingPathComponent("jobs.json"))
+        )
+        model.handoffPlansDirectory = root.appendingPathComponent("plans")
+        model.handoffProposalDirectory = root.appendingPathComponent("proposals")
+        try FileManager.default.createDirectory(at: model.handoffPlansDirectory, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: model.handoffProposalDirectory, withIntermediateDirectories: true)
+        model.state.projects = [project]
+        model.state.chats = [Chat(id: "boss", projectID: project.id, title: "Boss", model: "gpt-5.4"), step1Chat]
+        model.handoffPlanCountdownDuration = 60
+        model.planQueue.settleDelay = .zero; model.planQueue.safetyInterval = .seconds(3600)
+
+        await model.connect(connection)
+        let encoder = JSONEncoder(); encoder.dateEncodingStrategy = .iso8601
+        try encoder.encode(plan).write(to: HandoffPlanStore.planURL(id: plan.id, directory: model.handoffPlansDirectory))
+        model.mutateHandoffPlanControl(for: plan.id) {
+            $0.stepChatIDs[step1.id.lowercased()] = "a"
+            $0.stepLaunchStates[step1.id.lowercased()] = .launched
+        }
+        #expect(model.enableHandoffPlanAutoAdvance(planID: plan.id, agent: connection, model: "gpt-5.4", effort: "medium", openChat: false) == nil)
+        await model.refreshHandoffPlansAsync()
+        await model.refreshHandoffProposalsAsync()
+
+        // Simulate provider server disconnect (shared connectsAtLaunch engine) after complete_handoff_step.
+        model.agentStates[connection]?.connected = false
+        await model.recoverStalledHandoffPlanAutoAdvance()
+        #expect(model.handoffPlanCountdowns[plan.id] == nil && model.handoffPlanControl(for: plan.id).pausedReason == nil)
+
+        // Once the provider server finishes restarting and reconnects, planQueue reconciliation recovers the stalled step.
+        model.agentStates[connection]?.connected = true
+        model.planQueue.start()
+        let deadline = Date().addingTimeInterval(5)
+        while model.handoffPlanCountdowns[plan.id] == nil && model.handoffPlanControl(for: plan.id).pausedReason == nil && Date() < deadline {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        #expect(model.handoffPlanCountdowns[plan.id]?.nextStepID == step2.id && model.handoffPlanControl(for: plan.id).pausedReason == nil,
+                "\(String(describing: model.handoffPlanControl(for: plan.id).pausedReason))")
+        model.cancelHandoffPlanCountdown(planID: plan.id)
+        model.planQueue.stop()
+    }
+
+    @Test func recoversAfterEarlierFailedTurnWhenStepCompletedLater() async throws {
+        let fixture = try await RestartFixture(completed: true), model = fixture.model, plan = fixture.plan
+        model.handoffPlanCountdownDuration = 60
+        let earlier = Date().addingTimeInterval(-120)
+        try fixture.plans.base.change("a") {
+            $0.updated = earlier
+            $0.lastTurnOutcome = .failed
+            $0.lastTurnFailed = true
+        }
+        var updatedPlan = plan
+        updatedPlan.steps[0].completedAt = earlier.addingTimeInterval(60)
+        try fixture.plans.write(updatedPlan)
+        await model.refreshHandoffPlansAsync()
+        await model.refreshHandoffProposalsAsync()
+
+        await model.recoverStalledHandoffPlanAutoAdvance()
+        #expect(model.handoffPlanCountdowns[plan.id]?.nextStepID == plan.steps[1].id && fixture.reason == nil, "\(String(describing: fixture.reason))")
+        model.cancelHandoffPlanCountdown(planID: plan.id)
+        await fixture.plans.base.remove()
+    }
+
+    @Test func doesNotRecoverPausedOrDisabledPlans() async throws {
+        let fixture = try await RestartFixture(completed: true), model = fixture.model, plan = fixture.plan
+        model.handoffPlanCountdownDuration = 60
+        await model.refreshHandoffPlansAsync()
+        await model.refreshHandoffProposalsAsync()
+
+        model.pauseHandoffPlanAutoAdvance(planID: plan.id, reason: .userPaused)
+        await model.recoverStalledHandoffPlanAutoAdvance()
+        #expect(model.handoffPlanCountdowns[plan.id] == nil && fixture.reason == .userPaused)
+
+        model.disableHandoffPlanAutoAdvance(planID: plan.id)
+        await model.recoverStalledHandoffPlanAutoAdvance()
+        #expect(model.handoffPlanCountdowns[plan.id] == nil && !fixture.plans.control(plan).autoAdvanceEnabled)
+        await fixture.plans.base.remove()
+    }
+}

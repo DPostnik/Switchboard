@@ -88,7 +88,7 @@ import Foundation
         guard isReady else { return }
         model.wakeups.reconcileIdleTakeovers()
         if mayWork { wakeFailedSteps() }
-        guard (mayWork && hasWork) || hasRestartedWork else { return settleEvents() }
+        guard (mayWork && hasWork) || hasRestartedWork || hasStalledAutoAdvanceWork else { return settleEvents() }
         needsAnotherPass = true
         guard !isReconciling else { return }
         isReconciling = true
@@ -134,6 +134,9 @@ import Foundation
             mayWork || model.handoffPlanControl(for: planKey).coordinatorManagedAutoAdvance != true
         }
     }
+    private var hasStalledAutoAdvanceWork: Bool {
+        canResumeRestarted && model.hasRecoverableStalledAutoAdvancePlan(allowCoordinatorManaged: mayWork)
+    }
 
     /// A plan that the coordinator runs stopped because the last turn of a step failed.
     private func wakeFailedSteps() {
@@ -155,13 +158,16 @@ import Foundation
     // MARK: - Pass
 
     private func pass() async {
-        guard isReady, mayWork || hasRestartedWork else { return }
+        guard isReady, mayWork || hasRestartedWork || hasStalledAutoAdvanceWork else { return }
         await model.refreshHandoffProposalsAsync()
         await model.refreshHandoffPlansAsync()
         for planKey in queuedPlans() where mayWork { await checkPredecessor(planKey) }
         for planKey in waitingActivePlans() where mayWork { await resumeActive(planKey) }
         for planKey in restarted.sorted() where mayWork || (canResumeRestarted && model.handoffPlanControl(for: planKey).coordinatorManagedAutoAdvance != true) {
             await goOnAfterRestart(planKey)
+        }
+        if canResumeRestarted {
+            await model.recoverStalledHandoffPlanAutoAdvance(allowCoordinatorManaged: mayWork)
         }
         for entry in deferredCards where mayWork { await launchDeferredCard(entry.proposalID) }
         for planKey in queuedPlans() where mayWork { await launch(planKey) }

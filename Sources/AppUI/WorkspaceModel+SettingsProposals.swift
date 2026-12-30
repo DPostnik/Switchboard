@@ -11,17 +11,21 @@ import AgentContract
         Task { [weak self] in
             while !Task.isCancelled {
                 guard let self else { return }
-                let activeWork = self.anyBusy || !self.settingsProposals.isEmpty || !self.handoffProposals.isEmpty
+                let hasActiveAutoAdvance = (self.state.handoffPlanControls ?? [:]).values.contains {
+                    $0.autoAdvanceEnabled && $0.pausedReason == nil && !$0.isWithdrawn && $0.finishedAt == nil
+                }
+                let activeWork = self.anyBusy || !self.settingsProposals.isEmpty || !self.handoffProposals.isEmpty || hasActiveAutoAdvance
                 if activeWork || NSApplication.shared.isActive || !self.settingsProposalsLoaded || !self.handoffProposalsLoaded || !self.handoffPlansLoaded {
                     await self.refreshSettingsProposalsAsync()
                     // Plans first: a plan step's card reads its model and approvals from the plan.
                     await self.refreshHandoffPlansAsync()
                     await self.refreshHandoffProposalsAsync()
+                    await self.recoverStalledHandoffPlanAutoAdvance()
                     await self.processCrossReviewRequestsAsync()
                     await self.processCodingWorkerRequestsAsync()
                     guard !Task.isCancelled else { return }
                 }
-                let delay: Duration = (self.anyBusy || !self.settingsProposals.isEmpty || !self.handoffProposals.isEmpty) ? .seconds(2) : .seconds(10)
+                let delay: Duration = (self.anyBusy || !self.settingsProposals.isEmpty || !self.handoffProposals.isEmpty || hasActiveAutoAdvance) ? .seconds(2) : .seconds(10)
                 try? await Task.sleep(for: delay)
             }
         }

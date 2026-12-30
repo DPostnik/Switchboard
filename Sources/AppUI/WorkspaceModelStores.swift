@@ -9,6 +9,7 @@ import AppCore
 @MainActor @Observable final class HandoffPlanCountdownStore {
     private(set) var countdowns: [String: HandoffPlanAutoAdvanceCountdown] = [:]
     @ObservationIgnored let changes = PassthroughSubject<Void, Never>()
+    @ObservationIgnored var recoveringAutoAdvancePlanIDs: Set<String> = []
 
     func replace(_ value: [String: HandoffPlanAutoAdvanceCountdown]) {
         guard countdowns != value else { return }

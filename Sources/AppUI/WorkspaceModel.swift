@@ -1363,6 +1363,7 @@ struct ChatRunState: Equatable {
             }
             if shared { clearConnectionError() }
             await refreshAccount(id)
+            planQueue.reconcile()
             // Reading every history takes seconds with many long chats; it must not hold up launch or compete with initial opens.
             let chats = state.chats.filter { $0.nativeSession?.connection == id }
             let delay = backfillLaunchDelay
