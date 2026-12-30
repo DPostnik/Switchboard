@@ -16,6 +16,25 @@ const statuses: Record<StepStatus, { icon: IconName; label: StringKey }> = {
 /** A status from a newer host shows as a step still to do. */
 const known = (status: string): StepStatus => (Object.hasOwn(statuses, status) ? status as StepStatus : 'pending')
 
+export function PlanChecklist({ plan }: { plan: RemoteChatPlan }) {
+  return (
+    <>
+      {plan.explanation && <p className="agent-plan-explanation">{plan.explanation}</p>}
+      <ol className="turn-progress-list">
+        {plan.steps.map((step, index) => {
+          const status = known(step.status)
+          return (
+            <li key={index} className={'agent-plan-step ' + status}>
+              <Icon name={statuses[status].icon} size={14} label={s(statuses[status].label)} />
+              <span className="agent-plan-step-title">{step.title}</span>
+            </li>
+          )
+        })}
+      </ol>
+    </>
+  )
+}
+
 /** Chat ID -> open state the user chose; it outlives the card, which unmounts when another chat opens. */
 const chosen = new Map<string, boolean>()
 
@@ -45,15 +64,7 @@ export const AgentPlanCard = memo(function AgentPlanCard({ plan, chatID }: { pla
       </div>
       {open && (
         <div className="turn-progress-body">
-          {plan.explanation && <p className="agent-plan-explanation">{plan.explanation}</p>}
-          <ol className="turn-progress-list">
-            {steps.map((step, index) => (
-              <li key={index} className={'agent-plan-step ' + step.status}>
-                <Icon name={statuses[step.status].icon} size={14} label={s(statuses[step.status].label)} />
-                <span className="agent-plan-step-title">{step.title}</span>
-              </li>
-            ))}
-          </ol>
+          <PlanChecklist plan={plan} />
         </div>
       )}
     </section>

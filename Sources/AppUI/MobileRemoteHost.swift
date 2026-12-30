@@ -945,6 +945,10 @@ import UniformTypeIdentifiers
             receiveArchiveRequest(packet)
             return
         }
+        if packet["kind"] == "chat_history" || packet["kind"] == "turn_detail" {
+            receiveHistoryRequest(packet)
+            return
+        }
         if packet["kind"] == "project_chats" {
             receiveProjectChatsRequest(packet)
             return
@@ -1086,6 +1090,41 @@ import UniformTypeIdentifiers
                                                             offset: packet["offset"].flatMap(Int.init) ?? 0,
                                                             scope: "remote-archive-" + phone.lowercased()) else { return nil }
         return ["project": packet["project"] ?? "", "data": list.encodedJSON()]
+    }
+    /// Sends older messages of a chat, or what the agent did in one turn, to the web client that shows the chat. Neither is stored in the cloud.
+    private func receiveHistoryRequest(_ packet: [String: String]) {
+        guard realtime?.canSendPackets == true, packet["device"]?.lowercased() == device.lowercased(),
+              let phone = packet["phone"], UUID(uuidString: phone) != nil,
+              let req = packet["req"], !req.isEmpty, req.count <= 64, let kind = packet["kind"] else { return }
+        let reply = ["kind": kind, "device": device, "phone": phone, "req": req]
+        Task { [weak self] in
+            guard let self, let model = self.model else { return }
+            let answer = kind == "chat_history" ? await Self.chatHistoryAnswer(packet, model: model, projects: self.projects)
+                : await Self.turnDetailAnswer(packet, model: model, projects: self.projects)
+            // The project may have left the shared ones while the page was built.
+            guard let answer, self.enabled, !self.sleeping, let realtime = self.realtime, realtime.canSendPackets,
+                  answer["chat"].flatMap(model.chat).map({ self.projects.contains($0.projectID.uuidString) }) != false else { return }
+            try? await realtime.sendLive(reply.merging(answer) { own, _ in own })
+        }
+    }
+    /// The request's chat and `data`; nil for an invalid request.
+    static func chatHistoryAnswer(_ packet: [String: String], model: WorkspaceModel, projects: Set<String>) async -> [String: String]? {
+        guard let chat = packet["chat"], !chat.isEmpty, chat.count <= 200, (packet["before"]?.count ?? 0) <= 500 else { return nil }
+        let before = packet["before"].flatMap { $0.isEmpty ? nil : $0 }
+        return ["chat": chat, "data": await model.remoteChatHistory(chat, projects: projects, before: before).encodedJSON()]
+    }
+    /// The request's own fields and `data`; nil for an invalid request.
+    static func turnDetailAnswer(_ packet: [String: String], model: WorkspaceModel, projects: Set<String>) async -> [String: String]? {
+        guard let chat = packet["chat"], !chat.isEmpty, chat.count <= 200,
+              let turn = packet["turn"], !turn.isEmpty, turn.count <= 500,
+              let section = packet["section"].flatMap(RemoteTurnDetail.Section.init(rawValue:)),
+              let offset = Int(packet["offset"] ?? "0"), offset >= 0 else { return nil }
+        let step = packet["step"].flatMap { $0.isEmpty ? nil : $0 }
+        guard (step?.count ?? 0) <= 500, section != .step || step != nil else { return nil }
+        let detail = await model.remoteTurnDetail(chat, projects: projects, turn: turn, section: section.rawValue, step: step, offset: offset)
+        var answer = ["chat": chat, "turn": turn, "section": section.rawValue, "offset": String(offset), "data": detail.encodedJSON()]
+        answer["step"] = step
+        return answer
     }
     /// Sends a page of one project's active chats to the web client that lists them all. It is not stored in the cloud.
     private func receiveProjectChatsRequest(_ packet: [String: String]) {

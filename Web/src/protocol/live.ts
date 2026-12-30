@@ -3,7 +3,7 @@
 // the text (`at`, in UTF-16 units) and its `run`; a newer run repeats a message from the start or begins the next one.
 import { isUUID } from './commands'
 import type { TranscriptMessage } from './messages'
-import type { RemoteArchiveChat, RemoteArchiveChatDetail, RemoteArchiveList, RemoteBackgroundTask, RemoteBacklogDetail, RemoteChat, RemoteMessage, RemoteOverviewCardBody, RemoteProjectChatsPage, RemoteQueuedMessageDetail, RemoteSidebarChat, RemoteSkillItem, RemoteSkillsList, RemoteSubagent, RemoteWorkDetail, WebMessage } from './types'
+import type { RemoteArchiveChat, RemoteArchiveChatDetail, RemoteArchiveList, RemoteBackgroundTask, RemoteBacklogDetail, RemoteChat, RemoteChatHistoryPage, RemoteCompactionMarker, RemoteMessage, RemoteOverviewCardBody, RemoteProjectChatsPage, RemoteQueuedMessageDetail, RemoteSidebarChat, RemoteSkillItem, RemoteSkillsList, RemoteSubagent, RemoteTurnActionStep, RemoteTurnDetail, RemoteTurnDetailSection, RemoteTurnSummary, RemoteWorkDetail, WebMessage } from './types'
 
 interface LivePart {
   at: number
@@ -118,6 +118,27 @@ export interface LiveOverviewCardBodyPacket {
   detail: RemoteOverviewCardBody
 }
 
+export interface LiveChatHistoryPacket {
+  kind: 'chat_history'
+  device: string
+  chat: string
+  phone: string
+  req: string
+  detail: RemoteChatHistoryPage
+}
+
+export interface LiveTurnDetailPacket {
+  kind: 'turn_detail'
+  device: string
+  chat: string
+  phone: string
+  req: string
+  turn: string
+  section: RemoteTurnDetailSection
+  step?: string
+  detail: RemoteTurnDetail
+}
+
 export type LivePacket =
   | LiveTextPacket
   | (LiveActivity & { kind: 'activity'; device: string; chat: string })
@@ -130,6 +151,8 @@ export type LivePacket =
   | LiveProjectChatsPacket
   | LiveBacklogDetailPacket
   | LiveOverviewCardBodyPacket
+  | LiveChatHistoryPacket
+  | LiveTurnDetailPacket
 
 export interface LiveText {
   message: string
@@ -280,6 +303,74 @@ function parseOverviewDetail(kind: 'backlog_detail' | 'overview_card_body', payl
   }
 }
 
+type Fields = Record<string, unknown>
+const isText = (value: unknown): value is string => typeof value === 'string' && value !== ''
+const isInteger = (value: unknown): value is number => Number.isSafeInteger(value)
+const isTrue = (value: unknown): value is true => value === true
+const texts = (value: unknown): value is string[] => Array.isArray(value) && value.length > 0 && value.every(isText)
+const rows = (value: unknown): Fields[] => (Array.isArray(value) ? value.filter((row): row is Fields => row !== null && typeof row === 'object') : [])
+
+/** The fields of `source` that pass their check; the others are left out. */
+function pick<Checks extends Record<string, (value: unknown) => boolean>>(source: Fields, checks: Checks) {
+  return Object.fromEntries(Object.entries(checks).flatMap(([key, check]) => (check(source[key]) ? [[key, source[key]]] : []))) as {
+    [Key in keyof Checks]?: Checks[Key] extends (value: unknown) => value is infer Value ? Value : never
+  }
+}
+
+const outcomeChecks = { status: isText, exitCode: isInteger, failed: isTrue, seconds: isCount, locations: texts }
+
+function parseHistory(kind: 'chat_history' | 'turn_detail', payload: Fields): LiveChatHistoryPacket | LiveTurnDetailPacket | null {
+  const { device, chat, phone, req, turn, section, step, data } = payload
+  if (typeof device !== 'string' || !isUUID(device) || typeof phone !== 'string' || !isUUID(phone)) return null
+  if (!isText(chat) || chat.length > 200 || !isText(req) || req.length > 64) return null
+  if (typeof data !== 'string' || data.length > maxLiveJSONBytes) return null
+  const target = { device: device.toLowerCase(), chat, phone: phone.toLowerCase(), req }
+  try {
+    const value = JSON.parse(data) as Fields | null
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return null
+    const failure = pick(value, { notFound: isTrue, unavailable: isTrue })
+    if (kind === 'chat_history') {
+      if (!Array.isArray(value.messages) || !isCount(value.total)) return null
+      const messages = rows(value.messages).flatMap((row): RemoteMessage[] => (isText(row.id) && isText(row.role) && typeof row.text === 'string'
+        ? [{ id: row.id, role: row.role, text: row.text, ...pick(row, { truncated: isTrue, at: isText, duration: isCount }), ...(isText(row.origin) ? { origin: row.origin as RemoteMessage['origin'] } : {}) }] : []))
+      const turnSummaries = rows(value.turnSummaries).flatMap((row): RemoteTurnSummary[] => (isText(row.id)
+        ? [{ id: row.id, ...pick(row, { after: isTrue, actions: isCount, thinking: isTrue, thinkingSeconds: isCount, planDone: isCount, planTotal: isCount }) }] : []))
+      const compactions = rows(value.compactions).flatMap((row): RemoteCompactionMarker[] => (isText(row.id)
+        ? [{ id: row.id, ...pick(row, { afterMessageID: isText, before: isCount, after: isCount, trigger: isText, inProgress: isTrue }) }] : []))
+      return {
+        kind, ...target,
+        detail: {
+          messages, total: value.total, ...pick(value, { before: isText }), ...failure,
+          ...(turnSummaries.length ? { turnSummaries } : {}), ...(compactions.length ? { compactions } : {}),
+        },
+      }
+    }
+    if (!isText(turn) || turn.length > 500 || (section !== 'thinking' && section !== 'actions' && section !== 'step' && section !== 'plan')) return null
+    if (section === 'step' && !isText(step)) return null
+    const offset = isCount(value.offset) ? value.offset : 0
+    const steps = rows(value.steps).flatMap((row): RemoteTurnActionStep[] => (isText(row.id) && typeof row.title === 'string'
+      ? [{ id: row.id, title: row.title, ...pick(row, { command: isText, badge: isText, ...outcomeChecks, hasDetail: isTrue }) }] : []))
+    const plan = value.plan as Fields | null | undefined
+    const planSteps = rows(plan?.steps).flatMap((row) => (typeof row.title === 'string' && typeof row.status === 'string' ? [{ title: row.title, status: row.status }] : []))
+    return {
+      kind, ...target, turn, section, ...(isText(step) ? { step } : {}),
+      detail: {
+        ...pick(value, {
+          text: (text): text is string => typeof text === 'string', offset: isCount, totalChars: isCount, thinkingSeconds: isCount, totalSteps: isCount,
+          title: isText, command: isText, inputSummary: isText, ...outcomeChecks, capped: isTrue, archived: isTrue,
+          // A next page at or before this one would load the same part for ever.
+          nextOffset: (next): next is number => isCount(next) && next > offset,
+        }),
+        ...failure,
+        ...(Array.isArray(value.steps) ? { steps } : {}),
+        ...(planSteps.length ? { plan: { ...pick(plan!, { turnID: isText, explanation: isText }), steps: planSteps } } : {}),
+      },
+    }
+  } catch {
+    return null
+  }
+}
+
 /** Parses a `live` broadcast of the Mac; malformed or unknown payloads return null. */
 export function parseLivePacket(payload: unknown): LivePacket | null {
   if (!payload || typeof payload !== 'object') return null
@@ -289,6 +380,7 @@ export function parseLivePacket(payload: unknown): LivePacket | null {
   if (fields.kind === 'project_chats') return parseProjectChats(fields)
   if (fields.kind === 'archive_list' || fields.kind === 'archive_chat') return parseArchive(fields.kind, fields)
   if (fields.kind === 'backlog_detail' || fields.kind === 'overview_card_body') return parseOverviewDetail(fields.kind, fields)
+  if (fields.kind === 'chat_history' || fields.kind === 'turn_detail') return parseHistory(fields.kind, fields)
   const { device, chat, kind, text, message, run, at, done, turn, tool, data, phone, req, target, id } = payload as Record<string, unknown>
   if (typeof device !== 'string' || !isUUID(device) || typeof chat !== 'string' || !chat) return null
   const targetChat = { device: device.toLowerCase(), chat }

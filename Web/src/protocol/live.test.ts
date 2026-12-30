@@ -202,3 +202,48 @@ describe('details of the Overview', () => {
     }
   })
 })
+
+describe('chat history and turn details', () => {
+  const target = { device, chat: 'c', phone: '33333333-3333-4333-8333-333333333333', req: 'r1' }
+  const history = { ...target, kind: 'chat_history' }
+  const turn = { ...target, kind: 'turn_detail', turn: 'm2', section: 'actions' }
+  const detailOf = (packet: object, data: object) => (parseLivePacket({ ...packet, data: JSON.stringify(data) }) as { detail: unknown } | null)?.detail
+
+  it('parses a history page and drops broken rows and fields', () => {
+    const message = { id: 'm1', role: 'user', text: 'Hi', at: '2026-12-01T10:00:00Z' }
+    const answer = { id: 'm2', role: 'assistant', text: 'Hello', duration: 12, truncated: true }
+    const summary = { id: 'm2', actions: 3, thinking: true, thinkingSeconds: 12, planDone: 1, planTotal: 2 }
+    const page = { messages: [message, answer], turnSummaries: [summary, { id: 'm1', after: true }], compactions: [{ id: 'k', afterMessageID: 'm2', before: 10 }], before: 'm1', total: 60 }
+    expect(parseLivePacket({ ...history, data: JSON.stringify(page) })).toEqual({ ...history, detail: page })
+    expect(detailOf(history, { messages: [null, { id: 'x' }, { ...message, duration: -1 }], turnSummaries: [{ id: 'm2', actions: -3 }, {}], total: 1, before: '' }))
+      .toEqual({ messages: [message], turnSummaries: [{ id: 'm2' }], total: 1 })
+    expect(detailOf(history, { messages: [], total: 0, notFound: true })).toEqual({ messages: [], total: 0, notFound: true })
+  })
+
+  it('parses each section of a turn', () => {
+    const step = { id: 's1', title: 'npm test', command: 'npm test', badge: 'Bash', status: 'failed', exitCode: -1, failed: true, seconds: 4, locations: ['a.ts:1'], hasDetail: true }
+    const actions = { steps: [step], offset: 0, totalSteps: 50, nextOffset: 40 }
+    expect(parseLivePacket({ ...turn, offset: '0', data: JSON.stringify(actions) })).toEqual({ ...turn, detail: actions })
+    expect(detailOf(turn, { steps: [step, { id: 'x' }, null] })).toEqual({ steps: [step] })
+    const output = { text: '', offset: 0, totalChars: 0, command: 'ls', status: 'completed', exitCode: 0, capped: true, archived: true }
+    expect(detailOf({ ...turn, section: 'step', step: 's1' }, output)).toEqual(output)
+    const plan = { plan: { explanation: 'Why', steps: [{ title: 'One', status: 'completed' }] } }
+    expect(detailOf({ ...turn, section: 'plan' }, plan)).toEqual(plan)
+  })
+
+  it('drops a next page that does not come after this one', () => {
+    for (const nextOffset of [0, 10, 9.5, -1, '20']) expect(detailOf({ ...turn, section: 'thinking' }, { text: 'a', offset: 10, nextOffset })).toEqual({ text: 'a', offset: 10 })
+    expect(detailOf({ ...turn, section: 'thinking' }, { text: 'a', nextOffset: 0 })).toEqual({ text: 'a' })
+    expect(detailOf({ ...turn, section: 'thinking' }, { text: 'a', offset: 10, nextOffset: 11 })).toEqual({ text: 'a', offset: 10, nextOffset: 11 })
+  })
+
+  it('refuses invalid packets', () => {
+    const large = JSON.stringify({ messages: [], total: 0, text: 'x'.repeat(48_000) })
+    for (const bad of [{ data: 'null' }, { data: '[]' }, { data: '{bad' }, { data: undefined }, { data: large }, { phone: 'p' }, { device: 'd' }, { chat: '' }, { req: '' }, { req: 'r'.repeat(65) }]) {
+      expect(parseLivePacket({ ...history, data: '{"messages":[],"total":0}', ...bad })).toBeNull()
+      expect(parseLivePacket({ ...turn, data: '{"steps":[]}', ...bad })).toBeNull()
+    }
+    for (const data of ['{"messages":[]}', '{"total":1}', '{"messages":[],"total":-1}']) expect(parseLivePacket({ ...history, data })).toBeNull()
+    for (const bad of [{ turn: '' }, { turn: 't'.repeat(501) }, { section: 'diff' }, { section: 'step' }]) expect(parseLivePacket({ ...turn, data: '{}', ...bad })).toBeNull()
+  })
+})

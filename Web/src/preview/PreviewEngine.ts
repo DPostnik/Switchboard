@@ -3,12 +3,12 @@ import type { EngineLike } from '../components/engineLike'
 import type { AttachmentUpload } from '../protocol/attachment'
 import { commands, handoffCommandProposalID, handoffLaunchPrefix, handoffPlanClosePrefix, handoffPlanDequeuePrefix, handoffPlanPausePrefix, handoffPlanStepActionPrefix, isHandoffControlText, isQueueControlText, queueEditFullPrefix, queuePromoteAllPrefix, queuePromotePrefix, queueSendAllNowPrefix, queueSendNowPrefix, validateCommand } from '../protocol/commands'
 import { chatKey, receiptKey } from '../protocol/receipts'
-import type { RemoteArchiveChat, RemoteArchiveChatDetail, RemoteArchiveList, RemoteBacklogCard, RemoteBacklogDetail, RemoteBackupConfig, RemoteBackupStatus, RemoteChat, RemoteCommand, RemoteDevice, RemoteHandoffLaunch, RemoteHandoffPlan, RemoteHandoffPlanStepAction, RemoteOverviewCard, RemoteOverviewCardBody, RemoteProject, RemoteProjectChatsPage, RemoteQueuedMessageDetail, RemoteSkillsList, RemoteWorkDetail } from '../protocol/types'
+import type { RemoteArchiveChat, RemoteArchiveChatDetail, RemoteArchiveList, RemoteBacklogCard, RemoteBacklogDetail, RemoteBackupConfig, RemoteBackupStatus, RemoteChat, RemoteChatHistoryPage, RemoteCommand, RemoteDevice, RemoteHandoffLaunch, RemoteHandoffPlan, RemoteHandoffPlanStepAction, RemoteOverviewCard, RemoteOverviewCardBody, RemoteProject, RemoteProjectChatsPage, RemoteQueuedMessageDetail, RemoteSkillsList, RemoteTurnDetail, RemoteTurnDetailSection, RemoteWorkDetail } from '../protocol/types'
 import { mergeTranscript } from '../protocol/messages'
 import { isMessageCommand, retryCommand, trackOutgoing } from '../protocol/outgoing'
 import { idleVoice, settledOutgoing, type EngineState } from '../sync/engine'
 import { compareSidebarChats } from '../protocol/snapshot'
-import { previewArchive, previewBacklogDetails, previewCardBody, previewOwner, previewQueueTexts, previewSkills, previewState, previewUnlistedChats } from './fixtures'
+import { previewArchive, previewBacklogDetails, previewCardBody, previewHistory, previewHistoryChat, previewOwner, previewQueueTexts, previewSkills, previewState, previewTurnDetail, previewTurnSummary, previewUnlistedChats } from './fixtures'
 
 /** Backlog actions that start work on the Mac; the others settle the card. */
 const startingActions = new Set(['deliver', 'retry', 'fixMerge', 'resume', 'retryPublish'])
@@ -26,6 +26,7 @@ function afterBacklogAction(card: RemoteBacklogCard, action: string): RemoteBack
 const archivePageSize = 6
 const archiveMessagePage = 10
 const projectChatsPage = 30
+const historyPage = 20
 
 export class PreviewEngine implements EngineLike {
   readonly owner = previewOwner
@@ -338,6 +339,25 @@ export class PreviewEngine implements EngineLike {
     const start = Math.max(0, end - archiveMessagePage)
     const messages = chat.messages.slice(start, end)
     return { chat: this.archiveRow(chat), messages, ...(start > 0 ? { before: messages[0]!.id } : {}) }
+  }
+
+  async fetchChatHistory(_device: string, id: string, before?: string | null): Promise<RemoteChatHistoryPage> {
+    if (!this.state.macs.size) throw new Error('mac_offline')
+    await new Promise((resolve) => setTimeout(resolve, 400))
+    const all = [...(id === previewHistoryChat ? previewHistory : []), ...this.chat(id)?.messages ?? []]
+    const end = before ? Math.max(0, all.findIndex((message) => message.id === before)) : all.length
+    const start = Math.max(0, end - historyPage)
+    const messages = all.slice(start, end)
+    return {
+      messages, total: all.length, turnSummaries: messages.filter((message) => message.role === 'assistant').map((message) => previewTurnSummary(message.id)),
+      ...(start > 0 ? { before: messages[0]!.id } : {}),
+    }
+  }
+
+  async fetchTurnDetail(_device: string, _chat: string, _turn: string, section: RemoteTurnDetailSection, opts?: { step?: string; offset?: number }): Promise<RemoteTurnDetail> {
+    if (!this.state.macs.size) throw new Error('mac_offline')
+    await new Promise((resolve) => setTimeout(resolve, 300))
+    return previewTurnDetail(section, opts?.step, opts?.offset)
   }
 
   async fetchProjectChats(_device: string, project: string, offset = 0): Promise<RemoteProjectChatsPage> {

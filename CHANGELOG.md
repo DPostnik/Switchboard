@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Add on-demand full chat history and turn details to Switchboard Web: scrolling up loads earlier messages from the Mac while keeping the scroll position, restores answer timestamps and durations across full history, and lets you expand Thinking, "Actions · N", action details, paged command output, and per-turn agent plans on demand over the live channel with secret redaction, 32 KiB packet limits, and clear offline notices without storing extra transcript data in the cloud database.
+
 - Add chat context usage, compaction, new-chat nudge, and default model settings to Switchboard Web: show host-computed context percentage, token/cache breakdown, an inline auto-compaction warning with a duplicate-safe Compact button (refused while running), the high-context new-chat suggestion strip, transcript compaction dividers, and per-project or global default model actions in the model menu.
 
 - Unify handoff and multi-step plan cards in Switchboard Web and expand Overview, Project, and Decisions: launch from collapsed handoff cards, see previous-step summary/notes during countdown, open created chats and source/child handoff links, open step chats, repair stuck steps, skip/return steps, inspect and dequeue queued plans, close plans, group "In progress" by project with plan progress chips, resolve autonomy events, view recently resolved items, copy chat links from Overview cards, load full project card bodies and backlog source text/files on demand, hide failure incidents, and replace the in-card coordinator prompt with "Discuss in new chat".

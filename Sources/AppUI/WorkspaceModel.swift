@@ -113,8 +113,9 @@ struct ChatRunState: Equatable {
     var configuringRemoteChats: Set<String> = [] {
         didSet { sidebarInputsRevision &+= 1 }
     }
-    /// Chat ID -> last stored messages and latest plan sent to the phone, keyed by store revision and native session.
-    var remoteHistoryCache: [String: (revision: Int, session: AgentSessionReference?, messages: [TranscriptItem], plan: RemoteChatPlan?, compactions: [RemoteCompactionMarker])] = [:]
+    /// Chat ID -> last `limit` stored messages, latest plan and turn summaries sent to the phone, keyed by store revision, native session and limit.
+    var remoteHistoryCache: [String: (revision: Int, session: AgentSessionReference?, limit: Int, messages: [TranscriptItem], plan: RemoteChatPlan?, compactions: [RemoteCompactionMarker],
+                                      totalMessages: Int, turnSummaries: [RemoteTurnSummary])] = [:]
     /// Chat ID -> cached `RemoteChat` snapshot entry, keyed by every input field of `RemoteChat`.
     var remoteChatCache: [String: (key: RemoteChatCacheKey, value: RemoteChat)] = [:]
     /// Chat ID -> the latest stored messages of a web chat in full (`WebChats.messageLimit`), keyed the same way.

@@ -10,7 +10,7 @@ import { canRetry, deliveryPhase, outgoingKey, withOutgoing, type Outgoing } fro
 import { displayPastedTexts } from '../protocol/pastedText'
 import { chatKey, creationKey } from '../protocol/receipts'
 import { agentTitle, expiryDate, findProject, isChatUnread } from '../protocol/snapshot'
-import type { RemoteChat, RemoteCommand, RemoteCrossReview, RemoteCrossReviewStage, RemoteDevice, RemoteTurnProgress } from '../protocol/types'
+import type { RemoteChat, RemoteCommand, RemoteCompactionMarker, RemoteCrossReview, RemoteCrossReviewStage, RemoteDevice, RemoteMessage, RemoteTurnProgress, RemoteTurnSummary } from '../protocol/types'
 import { dismissChatTurnNotifications } from '../pwa'
 import { creationListingMs, type EngineState } from '../sync/engine'
 import { uiActions, UIElementID } from '../telemetry/uiActions'
@@ -49,6 +49,7 @@ import { chatOutgoing, deliveryText, latestOwnCommand, pendingCreations } from '
 import { ChatContextMenu, chatMenuWidth } from './Sidebar'
 import { SheetModal } from './SheetModal'
 import { Toolbar } from './Toolbar'
+import { TurnDetails } from './TurnDetails'
 import { useEngineSelector } from './useEngineSelector'
 import { useMediaQuery } from './useMediaQuery'
 import { useNow } from './useNow'
@@ -227,6 +228,162 @@ export function runMarkdownAction(event: MouseEvent, messages: readonly Transcri
 
 /** Messages of a chat in one snapshot (`MobileRemoteHost`). */
 const snapshotMessageLimit = 20
+/** Distance from the oldest loaded history at which the next page is requested. */
+const historyLoadPx = 160
+
+/** Older messages of the open chat, read from the Mac while the reader scrolls up. */
+interface ChatHistory {
+  key: string
+  /** Oldest first: the loaded pages, and messages that later snapshots left out. */
+  messages: RemoteMessage[]
+  turnSummaries: RemoteTurnSummary[]
+  compactions: RemoteCompactionMarker[]
+  /** A page was loaded, so `before` is known; null then means that the chat starts here. */
+  started: boolean
+  before: string | null
+  status: 'idle' | 'loading' | 'failed'
+  error: string | null
+}
+
+const noHistory: ChatHistory = { key: '', messages: [], turnSummaries: [], compactions: [], started: false, before: null, status: 'idle', error: null }
+
+/** Two ordered lists as one; an item of both keeps its `newer` version. */
+function mergeOrdered<Item extends { id: string }>(older: readonly Item[], newer: readonly Item[]): Item[] {
+  const places = new Map(newer.map((item, index) => [item.id, index]))
+  const result: Item[] = []
+  let next = 0
+  for (const item of older) {
+    const place = places.get(item.id)
+    if (place === undefined) result.push(item)
+    else if (place >= next) {
+      result.push(...newer.slice(next, place + 1))
+      next = place + 1
+    }
+  }
+  return [...result, ...newer.slice(next)]
+}
+
+/** The transcript with the history around it. A message that is already here only gets its time, and its text if that was a shorter cut. */
+function withHistory(stored: TranscriptMessage[], history: readonly RemoteMessage[]): TranscriptMessage[] {
+  if (history.length === 0) return stored
+  const past = new Map(history.map((message) => [message.id, message]))
+  return mergeOrdered(mergeTranscript(null, [...history]), stored.map((message) => {
+    const known = past.get(message.id)
+    if (!known) return message
+    const longer = message.truncated && !message.full && known.text.length > message.text.length
+    return {
+      ...message,
+      ...(longer ? { text: known.text, truncated: known.truncated === true } : {}),
+      at: message.at ?? known.at, duration: message.duration ?? known.duration,
+    }
+  }))
+}
+
+/** Turn summaries by the message they stand at. */
+function placeTurnSummaries(history: readonly RemoteTurnSummary[], snapshot: readonly RemoteTurnSummary[], messages: readonly TranscriptMessage[]) {
+  const places = new Map(messages.map((message, index) => [message.id, index]))
+  const current = new Set(snapshot.map((summary) => summary.id))
+  const byMessage = new Map<string, RemoteTurnSummary>()
+  for (const summary of [...history, ...snapshot]) {
+    const place = places.get(summary.id)
+    // A turn moves its summary from the user message to the first answer; the old place is then out of date.
+    const moved = summary.after === true && !current.has(summary.id) && place !== undefined && messages[place + 1]?.role === 'assistant'
+    if (!moved) byMessage.set(summary.id, summary)
+  }
+  const latestPlan = messages.findLast((message) => byMessage.get(message.id)?.planTotal != null)?.id
+  return { byMessage, latestPlan: latestPlan ?? (byMessage.get('leading')?.planTotal != null ? 'leading' : null) }
+}
+
+function useChatHistory(engine: EngineLike, deviceID: string, chat: RemoteChat, key: string, macOnline: boolean, beforeChange: () => void) {
+  const [state, setState] = useState<ChatHistory>(noHistory)
+  const history = state.key === key ? state : noHistory
+  const latest = useRef({ history, chat, beforeChange })
+  latest.current = { history, chat, beforeChange }
+  /** Requests of another chat, or from before a reset, do not count any more. */
+  const generation = useRef(0)
+  const loading = useRef(false)
+  const reset = useCallback(() => {
+    generation.current += 1
+    loading.current = false
+    setState(noHistory)
+  }, [])
+  useEffect(() => {
+    reset()
+    return () => { generation.current += 1 }
+  }, [key, reset])
+
+  // The snapshot holds the last messages only: the ones that a new message pushes out stay in the history.
+  const previous = useRef<{ key: string; chat: RemoteChat } | null>(null)
+  useEffect(() => {
+    const before = previous.current?.key === key ? previous.current.chat : null
+    previous.current = { key, chat }
+    if (!before || before.messages === chat.messages || before.messages.length === 0 || chat.messages.length === 0) return
+    const first = before.messages.findIndex((message) => message.id === chat.messages[0]!.id)
+    if (first < 0) {
+      // Not a continuation: the chat was rewound, or too much changed at once. A longer snapshot of the same messages is fine.
+      const ids = new Set(chat.messages.map((message) => message.id))
+      if (!before.messages.every((message) => ids.has(message.id))) reset()
+      return
+    }
+    if (first === 0) return
+    const left = before.messages.slice(0, first)
+    const ids = new Set(left.map((message) => message.id))
+    setState((value) => {
+      const base = value.key === key ? value : { ...noHistory, key }
+      return {
+        ...base,
+        messages: mergeOrdered(base.messages, left),
+        turnSummaries: mergeOrdered(base.turnSummaries, (before.turnSummaries ?? []).filter((summary) => ids.has(summary.id))),
+        compactions: mergeOrdered(base.compactions, (before.compactions ?? []).filter((marker) => marker.afterMessageID != null && ids.has(marker.afterMessageID))),
+      }
+    })
+  }, [key, chat, reset])
+
+  /** Loads the page before the loaded ones; with `untilNew`, pages with known messages only are followed by the next one. */
+  const load = useCallback(async (known: ReadonlySet<string>, untilNew: boolean) => {
+    if (!engine.fetchChatHistory || loading.current) return
+    loading.current = true
+    const id = generation.current
+    const { history: loaded, chat: open } = latest.current
+    let cursor = loaded.started ? loaded.before : open.messages[0]?.id ?? null
+    const change = (patch: (value: ChatHistory) => Partial<ChatHistory>) => {
+      latest.current.beforeChange()
+      setState((value) => {
+        const base = value.key === key ? value : { ...noHistory, key }
+        return { ...base, ...patch(base) }
+      })
+    }
+    change(() => ({ status: 'loading', error: null }))
+    try {
+      for (let more = true; more;) {
+        let page = await engine.fetchChatHistory(deviceID, open.id, cursor)
+        // The Mac does not know this message any more, so the pages start again from the latest one.
+        if (id === generation.current && cursor && page.messages.length === 0 && page.total > 0) page = await engine.fetchChatHistory(deviceID, open.id)
+        if (id !== generation.current) return
+        if (page.notFound || page.unavailable) throw new Error('unavailable')
+        const next = page.messages.length > 0 && page.before !== cursor ? page.before ?? null : null
+        more = untilNew && next !== null && page.messages.every((message) => known.has(message.id))
+        const status = more ? 'loading' as const : 'idle' as const
+        change((value) => ({
+          messages: mergeOrdered(page.messages, value.messages),
+          turnSummaries: mergeOrdered(page.turnSummaries ?? [], value.turnSummaries),
+          compactions: mergeOrdered(page.compactions ?? [], value.compactions),
+          started: true, before: next, status,
+        }))
+        cursor = next
+      }
+    } catch (error) {
+      if (id !== generation.current) return
+      change(() => ({ status: 'failed', error: error instanceof Error ? error.message : 'failed' }))
+    }
+    loading.current = false
+  }, [engine, deviceID, key])
+
+  useEffect(() => {
+    if (macOnline) setState((value) => (value.status === 'failed' && value.error === 'mac_offline' ? { ...value, status: 'idle', error: null } : value))
+  }, [macOnline])
+  return { history, load }
+}
 
 function OpenChat({ engine, state, device, chat, covered, onOpen, onNewChat, onNewCoordinator }: { engine: EngineLike; state: EngineState; device: RemoteDevice; chat: RemoteChat; covered: boolean; onOpen: (id: string) => void; onNewChat?: (project: string) => void; onNewCoordinator?: () => void }) {
   // Only a published chat: the Mac does not answer for any other.
@@ -238,7 +395,11 @@ function OpenChat({ engine, state, device, chat, covered, onOpen, onNewChat, onN
   const key = chatKey(device.id, chat.id)
   const web = state.web[key]
   const texts = state.live[key]
-  const stored = useMemo(() => mergeTranscript(web?.messages, chat.messages), [web?.messages, chat.messages])
+  const macOnline = state.macs.has(device.id.toLowerCase())
+  // `scrollHeight` before the history above the reader changes.
+  const heightBefore = useRef<number | null>(null)
+  const { history, load: loadHistory } = useChatHistory(engine, device.id, chat, key, macOnline, () => { heightBefore.current = scroller.current?.scrollHeight ?? null })
+  const stored = useMemo(() => withHistory(mergeTranscript(web?.messages, chat.messages), history.messages), [web?.messages, chat.messages, history.messages])
   const published = useMemo(() => mergeLive(stored, texts, chat.running), [stored, texts, chat.running])
   const { outgoing, receipts, undelivered, inFlight } = state
   const messages = useMemo(
@@ -246,8 +407,19 @@ function OpenChat({ engine, state, device, chat, covered, onOpen, onNewChat, onN
     [published, outgoing, receipts, undelivered, inFlight, chat, key],
   )
   // Without a count from the web table, the page has the snapshot's last messages only.
-  const complete = chat.webMessages != null ? stored.length >= chat.webMessages && stored.length < 500 : stored.length < snapshotMessageLimit
-  const compactions = useMemo(() => compactionsByMessage(chat.compactions, messages.map((message) => message.id), complete), [chat.compactions, messages, complete])
+  const complete = chat.totalMessages != null ? stored.length >= chat.totalMessages
+    : chat.webMessages != null ? stored.length >= chat.webMessages && stored.length < 500 : stored.length < snapshotMessageLimit
+  const compactions = useMemo(
+    () => compactionsByMessage(mergeOrdered(history.compactions, chat.compactions ?? []), messages.map((message) => message.id), complete),
+    [history.compactions, chat.compactions, messages, complete],
+  )
+  const turns = useMemo(() => placeTurnSummaries(history.turnSummaries, chat.turnSummaries ?? [], messages), [history.turnSummaries, chat.turnSummaries, messages])
+  // An older host does not count the messages and does not answer for them.
+  const canLoadHistory = engine.fetchChatHistory !== undefined && chat.totalMessages != null
+  /** Messages that are not here; without them, pages may still bring times and turn details of the cloud's messages. */
+  const missingEarlier = canLoadHistory && !complete && (!history.started || history.before !== null)
+  const hasEarlier = canLoadHistory && (history.started ? history.before !== null
+    : missingEarlier || (chat.messages.length > 0 && stored[0]?.id !== chat.messages[0]!.id))
   const lastActive = state.lastActive[device.id]?.[chat.id] ?? chat.updated ?? undefined
   const expiry = chat.web === true ? expiryDate(lastActive) : null
   const showExpiry = expiry && expiry.getTime() > Date.now()
@@ -517,6 +689,31 @@ function OpenChat({ engine, state, device, chat, covered, onOpen, onNewChat, onN
   const alignScrollRef = useRef(alignScroll)
   alignScrollRef.current = alignScroll
 
+  const loadEarlier = (untilNew: boolean) => { void loadHistory(new Set(published.map((message) => message.id)), untilNew) }
+  /** Requests the next page once the reader is close to the oldest message that the loaded history covers. */
+  const loadNearby = () => {
+    const element = scroller.current
+    if (!element || !userScrolled.current || !hasEarlier || !macOnline || loading || history.status !== 'idle') return
+    const oldest = history.started ? history.before : chat.messages[0]?.id
+    const node = oldest ? findMessageElement(element, oldest) : null
+    const covered = node && hasMeasuredLayout(node) ? Math.max(0, measureAnchorTop(element, node)) : 0
+    if (element.scrollTop < covered + historyLoadPx) loadEarlier(false)
+  }
+  const loadNearbyRef = useRef(loadNearby)
+  loadNearbyRef.current = loadNearby
+  // A page with nothing new above leaves the reader where the next one is needed.
+  useEffect(() => { loadNearbyRef.current() }, [history, macOnline])
+
+  const holdPosition = useCallback(() => {
+    const element = scroller.current
+    if (!element) return
+    openUnread.current = false
+    userScrolled.current = true
+    atBottom.current = false
+    lastTop.current = element.scrollTop
+    viewportAnchor.current = captureViewportAnchor(element)
+  }, [])
+
   const onScroll = () => {
     const element = scroller.current
     if (!element) return
@@ -527,6 +724,7 @@ function OpenChat({ engine, state, device, chat, covered, onOpen, onNewChat, onN
       return
     }
     readerScrolled(element)
+    loadNearby()
   }
 
   // Sending a message brings the reader to it, wherever they were in the transcript.
@@ -541,6 +739,18 @@ function OpenChat({ engine, state, device, chat, covered, onOpen, onNewChat, onN
     lastTop.current = null
     alignScrollRef.current()
   }, [sendingID])
+
+  // Runs before `alignScroll`, which keeps the place by a measured message; without one, what was added above moves the reader down.
+  useLayoutEffect(() => {
+    const element = scroller.current
+    const height = heightBefore.current
+    heightBefore.current = null
+    if (!element || height === null || !userScrolled.current || atBottom.current) return
+    const anchor = viewportAnchor.current && findMessageElement(element, viewportAnchor.current.id)
+    if ((anchor && hasMeasuredLayout(anchor)) || element.scrollHeight === height) return
+    scrollToTop(element, element.scrollTop + element.scrollHeight - height)
+    viewportAnchor.current = captureViewportAnchor(element)
+  }, [history, scrollToTop])
 
   useLayoutEffect(() => {
     alignScroll()
@@ -558,6 +768,7 @@ function OpenChat({ engine, state, device, chat, covered, onOpen, onNewChat, onN
     chat.crossReview,
     chat.plan,
     chat.compactions,
+    turns,
     chat.progress?.updatedAt,
     chat.progress?.current,
     chat.progress?.steps?.length,
@@ -636,7 +847,6 @@ function OpenChat({ engine, state, device, chat, covered, onOpen, onNewChat, onN
     if (!visible || covered || away || waitingForLatestMessage || state.connection !== 'connected') return
     void engine.markRead(device.id, chat.project, chat.id, unreadCompletionID)
   }, [engine, device.id, chat.project, chat.id, unreadCompletionID, acknowledgedCompletionID, visible, covered, away, waitingForLatestMessage, state.connection])
-  const macOnline = state.macs.has(device.id.toLowerCase())
   const supportsControl = project?.overview != null || typeof chat.disableIdleTakeover === 'boolean'
   // Focus heartbeat every 30s while this chat tab is visible and focused so 5-min idle takeover stays paused.
   useEffect(() => {
@@ -689,6 +899,15 @@ function OpenChat({ engine, state, device, chat, covered, onOpen, onNewChat, onN
   // It has nothing left to do, so it waits behind a button instead of staying under the last message.
   const endedPlan = chat.handoffPlan && !isActivePlan(chat.handoffPlan) ? chat.handoffPlan : null
 
+  const turnDetails = (id: string) => {
+    const summary = turns.byMessage.get(id)
+    if (!summary || !engine.fetchTurnDetail) return null
+    const steps = chat.plan?.steps
+    const hidePlan = id === turns.latestPlan && steps !== undefined && steps.length === summary.planTotal
+      && steps.filter((step) => step.status === 'completed').length === (summary.planDone ?? 0)
+    return <TurnDetails key={chat.id + id} engine={engine} deviceID={device.id} chatID={chat.id} summary={summary} hidePlan={hidePlan} macOnline={macOnline} onToggle={holdPosition} lang={currentLang} />
+  }
+
   return (
     <section className="chat">
       <Toolbar title={chat.title || s('newChat')} subtitle={project?.name}>
@@ -736,13 +955,27 @@ function OpenChat({ engine, state, device, chat, covered, onOpen, onNewChat, onN
       <div className="transcript-wrap">
         <div className="transcript" ref={scroller} onScroll={onScroll} onClick={onTranscriptClick}>
           <div className="column" ref={column}>
-            {web?.messages && web.messages.length >= 500 && <p className="transcript-note">{s('olderOnMac')}</p>}
+            {!canLoadHistory && web?.messages && web.messages.length >= 500 && <p className="transcript-note">{s('olderOnMac')}</p>}
             {loading && <p className="transcript-note" role="status"><span className="pulse-dot" aria-hidden="true" /> {s('loadingMessages')}</p>}
             {web?.error && <p className="transcript-note error">{tx(web.error)}</p>}
             {messages.length === 0 && !loading && <p className="transcript-note">{s('emptyChat')}</p>}
+            {!loading && (missingEarlier || history.status === 'failed') && (
+              <div className="history-more">
+                {!macOnline ? <p className="transcript-note" role="status">{s('historyMacOffline')}</p>
+                  : history.status === 'loading' ? <p className="transcript-note" role="status"><span className="pulse-dot" aria-hidden="true" /> {s('loadingMessages')}</p>
+                    : (
+                      <>
+                        {history.status === 'failed' && <p className="transcript-note error" role="alert">{s(history.error === 'mac_offline' ? 'historyMacOffline' : 'historyLoadFailed')}</p>}
+                        <button type="button" className="button text" onClick={() => loadEarlier(true)}>{s(history.status === 'failed' ? 'tryAgain' : 'archiveLoadEarlier')}</button>
+                      </>
+                    )}
+              </div>
+            )}
+            {!missingEarlier && turnDetails('leading')}
             {compactions.leading.map((marker) => <CompactionDivider key={marker.id} marker={marker} />)}
             {messages.map((message, index) => (
               <Fragment key={message.id}>
+                {!turns.byMessage.get(message.id)?.after && turnDetails(message.id)}
                 <Message message={message} links={linkRender} original={downloadOriginal}
                   onImageLoad={onImageLoad}
                   onOpenImage={openImage}
@@ -750,6 +983,7 @@ function OpenChat({ engine, state, device, chat, covered, onOpen, onNewChat, onN
                   author={message.role !== 'user' && (index === 0 || messages[index - 1].role === 'user') ? author : null}
                   authorProvider={authorProvider} lang={currentLang}
                   delivery={message.outgoing && <Delivery engine={engine} state={state} item={message.outgoing} worktreeMissing={isWorktreeMissing(chat)} />} />
+                {turns.byMessage.get(message.id)?.after && turnDetails(message.id)}
                 {compactions.after.get(message.id)?.map((marker) => <CompactionDivider key={marker.id} marker={marker} />)}
               </Fragment>
             ))}

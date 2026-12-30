@@ -53,6 +53,8 @@ struct RemoteChatCacheKey: Equatable {
     var handoffProposalID: String?
     var context: RemoteChatContext?
     var compactions: [RemoteCompactionMarker]?
+    var totalMessages: Int?
+    var turnSummaries: [RemoteTurnSummary]?
 }
 
 @MainActor extension WorkspaceModel {
@@ -108,23 +110,31 @@ struct RemoteChatCacheKey: Equatable {
             let messages: [TranscriptItem]
             let plan: RemoteChatPlan?
             let compactions: [RemoteCompactionMarker]
+            let totalMessages: Int, turnSummaries: [RemoteTurnSummary]
+            let shown = phoneIDs.contains(chat.id) ? 20 : WebChats.snapshotMessages
             if chat.id == chatID {
                 messages = items
                 compactions = RemoteCompactionMarker.extract(from: items)
                 plan = AgentPlan.latest(in: items).flatMap { RemoteChatPlan(plan: $0.plan, turnID: $0.turnID) }
+                totalMessages = items.count(where: RemoteTurnHistory.isMessage)
+                turnSummaries = RemoteTurnHistory.summaries(in: items, lastMessages: shown)
             } else {
                 // Publication runs on every model change; decode stored transcripts only when they changed.
                 let revision = await store.transcriptRevision(conversationID: chat.id)
-                if let cached = remoteHistoryCache[chat.id], cached.revision == revision, cached.session == chat.nativeSession {
+                if let cached = remoteHistoryCache[chat.id], cached.revision == revision, cached.session == chat.nativeSession, cached.limit == shown {
                     messages = cached.messages
                     plan = cached.plan
                     compactions = cached.compactions
+                    totalMessages = cached.totalMessages
+                    turnSummaries = cached.turnSummaries
                 } else {
-                    let stored = try? await store.recentMessagesAndPlan(conversationID: chat.id, limit: 20)
+                    let stored = try? await store.recentMessagesAndPlan(conversationID: chat.id, limit: shown)
                     messages = stored?.messages ?? []
                     plan = stored?.plan.flatMap { RemoteChatPlan(plan: $0.plan, turnID: $0.turnID) }
                     compactions = stored?.compactions ?? []
-                    remoteHistoryCache[chat.id] = (revision, chat.nativeSession, messages, plan, compactions)
+                    totalMessages = stored?.totalMessages ?? 0
+                    turnSummaries = stored?.turnSummaries ?? []
+                    remoteHistoryCache[chat.id] = (revision, chat.nativeSession, shown, messages, plan, compactions, totalMessages, turnSummaries)
                 }
             }
             let chatPending = pendingByChat[chat.id] ?? []
@@ -134,41 +144,17 @@ struct RemoteChatCacheKey: Equatable {
                                       canAllowTurn: action.interaction.canAllowTurn, canAllowChat: action.interaction.canAllowChat)
             }
             let allApprovals = (projectApprovals[chat.id] ?? []) + approvals
-            let shown = phoneIDs.contains(chat.id) ? 20 : WebChats.snapshotMessages
-            let visibleMessages = Array(messages.filter { ["user", "assistant"].contains($0.kind) }.suffix(shown))
+            let visibleMessages = Array(messages.filter(RemoteTurnHistory.isMessage).suffix(shown))
             let running = isChatWorking(chat.id)
             let run = runs[chat.id]
             let isWebVisible = chat.isWebVisible
             let (activityStatus, runningSince) = runActivity(threadID: chat.id)
             let lastActivityAt: Date? = running ? (turnStallClock.turns[chat.id]?.lastEventAt ?? runningSince) : nil
             let stalledSince: Date? = running ? activity.turnStalls[chat.id]?.since : nil
-            var turnStartByID: [String: Date] = [:]
-            for item in visibleMessages {
-                if let turnID = item.turnID, let startedAt = item.timing?.startedAt, turnStartByID[turnID] == nil {
-                    turnStartByID[turnID] = startedAt
-                }
-            }
-            if running, let turnID = run?.turnID, let runningSince, turnStartByID[turnID] == nil {
-                turnStartByID[turnID] = runningSince
-            }
-            let messageInputs: [RemoteChatCacheKey.MessageInput] = visibleMessages.enumerated().map { index, item in
-                let at: String?
-                let duration: Int?
-                if item.kind == "assistant", let timing = item.timing {
-                    at = Self.remoteTimestampFormatter.string(from: timing.completedAt)
-                    duration = timing.resolvedDurationSeconds
-                } else if item.kind == "user" {
-                    let started: Date? = item.turnID.flatMap { turnStartByID[$0] }
-                        ?? (index + 1 < visibleMessages.count && visibleMessages[index + 1].kind == "assistant"
-                            ? visibleMessages[index + 1].timing?.startedAt : nil)
-                        ?? (running && index == visibleMessages.count - 1 ? runningSince : nil)
-                    at = started.map { Self.remoteTimestampFormatter.string(from: $0) }
-                    duration = nil
-                } else {
-                    at = nil
-                    duration = nil
-                }
-                return RemoteChatCacheKey.MessageInput(id: item.id, kind: item.kind, text: item.text, origin: item.origin, at: at, duration: duration)
+            let times = RemoteTurnHistory.messageTimes(visibleMessages, running: running, turnID: run?.turnID, runningSince: runningSince)
+            let messageInputs = zip(visibleMessages, times).map { item, time in
+                RemoteChatCacheKey.MessageInput(id: item.id, kind: item.kind, text: item.text, origin: item.origin,
+                                                at: time.at.map { Self.remoteTimestampFormatter.string(from: $0) }, duration: time.duration)
             }
             let turnProgress: TurnProgressState?
             if let run, run.running {
@@ -297,7 +283,9 @@ struct RemoteChatCacheKey: Equatable {
                 handoffChildren: handoffChildren[chat.id].map { $0.suffix(RemoteHandoffLink.chatLimit).map(Self.remoteHandoffLink) },
                 handoffProposalID: handoffProposalIDByChat[chat.id],
                 context: context,
-                compactions: compactions.isEmpty ? nil : compactions
+                compactions: compactions.isEmpty ? nil : compactions,
+                totalMessages: chat.isWakeupAudit || totalMessages == 0 ? nil : totalMessages, // `chat_history` refuses a wakeup log.
+                turnSummaries: chat.isWakeupAudit || turnSummaries.isEmpty ? nil : turnSummaries
             )
             if useCache, let cached = remoteChatCache[chat.id], cached.key == cacheKey {
                 chats.append(cached.value)
@@ -371,6 +359,8 @@ struct RemoteChatCacheKey: Equatable {
             remote.handoffProposalID = cacheKey.handoffProposalID
             remote.context = cacheKey.context
             remote.compactions = cacheKey.compactions
+            remote.totalMessages = cacheKey.totalMessages
+            remote.turnSummaries = cacheKey.turnSummaries
             if useCache {
                 remoteChatCache[chat.id] = (cacheKey, remote)
             }
@@ -761,8 +751,44 @@ struct RemoteChatCacheKey: Equatable {
         guard let chat = archived() else { return RemoteArchiveChatDetail(notFound: true) }
         let header = remoteArchiveChat(chat)
         guard let stored else { return RemoteArchiveChatDetail(unavailable: true, chat: header) }
-        return RemoteArchiveChatDetail(chat: header, history: stored.map { RemoteMessage(id: $0.id, role: $0.kind, text: $0.text, origin: $0.origin) },
-                                       before: before)
+        let history = zip(stored, RemoteTurnHistory.messageTimes(stored)).map { item, time in
+            RemoteMessage(id: item.id, role: item.kind, text: item.text, origin: item.origin,
+                          at: time.at.map { Self.remoteTimestampFormatter.string(from: $0) }, duration: time.duration)
+        }
+        return RemoteArchiveChatDetail(chat: header, history: history, before: before)
+    }
+    // MARK: Chat history
+    /// One page of a shared chat's messages, for the web client that scrolls past the ones it has.
+    func remoteChatHistory(_ id: String, projects: Set<String>, before: String?) async -> RemoteChatHistoryPage {
+        guard isRemoteHistoryShared(id, projects) else { return RemoteChatHistoryPage(notFound: true) }
+        let stored = await remoteTranscript(id)
+        guard isRemoteHistoryShared(id, projects) else { return RemoteChatHistoryPage(notFound: true) }
+        guard let stored else { return RemoteChatHistoryPage(unavailable: true) }
+        let running = isChatWorking(id), turnID = runs[id]?.turnID, since = runActivity(threadID: id).since
+        return await Task.detached(priority: .userInitiated) {
+            RemoteChatHistoryPage(items: stored, before: before, running: running, turnID: turnID, runningSince: since)
+        }.value
+    }
+    /// Thinking, actions, one action (`step`) or the plan of one turn of a shared chat; `turn` is `RemoteTurnSummary.id`.
+    func remoteTurnDetail(_ id: String, projects: Set<String>, turn: String, section: String, step: String?, offset: Int) async -> RemoteTurnDetail {
+        guard let section = RemoteTurnDetail.Section(rawValue: section), isRemoteHistoryShared(id, projects) else { return RemoteTurnDetail(notFound: true) }
+        let stored = await remoteTranscript(id)
+        guard isRemoteHistoryShared(id, projects) else { return RemoteTurnDetail(notFound: true) }
+        guard let stored else { return RemoteTurnDetail(unavailable: true) }
+        return await Task.detached(priority: .userInitiated) {
+            RemoteTurnHistory.detail(stored, turn: turn, section: section, step: step, offset: offset)
+        }.value
+    }
+    private func isRemoteHistoryShared(_ id: String, _ projects: Set<String>) -> Bool {
+        chat(id).map { !$0.isWakeupAudit && projects.contains($0.projectID.uuidString) } ?? false
+    }
+    /// Nil when the stored transcript cannot be read; empty for a chat without one.
+    private func remoteTranscript(_ id: String) async -> [TranscriptItem]? {
+        if id == chatID { return items }
+        do { return try await store.loadTranscriptItems(conversationID: id) ?? [] } catch {
+            AppLog.remote.error("Chat history read failed for \(id, privacy: .public): \(error.localizedDescription, privacy: .public)")
+            return nil
+        }
     }
     private func remoteArchiveChat(_ chat: Chat, snippet: String? = nil) -> RemoteArchiveChat {
         RemoteArchiveChat(id: chat.id, project: chat.projectID.uuidString, title: chat.title,

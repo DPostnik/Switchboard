@@ -30,7 +30,7 @@ import {
 } from '../protocol/outgoing'
 import { channelName, parseInvalidation, presenceRole, presentMacs, type MacRestart } from '../protocol/realtime'
 import { changedChats, mergeFetched, pruneReadCompletions, replaceDevice } from '../protocol/snapshot'
-import type { RemoteArchiveChatDetail, RemoteArchiveList, RemoteBacklogDetail, RemoteChat, RemoteCommand, RemoteDevice, RemoteOverviewCardBody, RemoteProjectChatsPage, RemoteQueuedMessageDetail, RemoteSkillsList, RemoteWorkDetail, WebMessage } from '../protocol/types'
+import type { RemoteArchiveChatDetail, RemoteArchiveList, RemoteBacklogDetail, RemoteChat, RemoteChatHistoryPage, RemoteCommand, RemoteDevice, RemoteOverviewCardBody, RemoteProjectChatsPage, RemoteQueuedMessageDetail, RemoteSkillsList, RemoteTurnDetail, RemoteTurnDetailSection, RemoteWorkDetail, WebMessage } from '../protocol/types'
 import { dismissChatTurnNotifications } from '../pwa'
 import { DictationCapture, DictationCaptureError } from './dictationCapture'
 import { describeError } from './errors'
@@ -351,6 +351,8 @@ export class Engine {
   private projectChatsWaiters = new Map<string, DetailWaiter<RemoteProjectChatsPage>>()
   private backlogDetailWaiters = new Map<string, DetailWaiter<RemoteBacklogDetail>>()
   private cardBodyWaiters = new Map<string, DetailWaiter<RemoteOverviewCardBody>>()
+  private chatHistoryWaiters = new Map<string, DetailWaiter<RemoteChatHistoryPage>>()
+  private turnDetailWaiters = new Map<string, DetailWaiter<RemoteTurnDetail>>()
   private skillsCache = new Map<string, { until: number; list: Promise<RemoteSkillsList> }>()
   private hiddenTimer: ReturnType<typeof setTimeout> | null = null
   private stopped = true
@@ -1236,7 +1238,7 @@ export class Engine {
 
   private rejectDetailWaiters(reason: string): void {
     this.skillsCache.clear()
-    for (const waiters of [this.workDetailWaiters, this.queueDetailWaiters, this.skillsWaiters, this.archiveListWaiters, this.archiveChatWaiters, this.projectChatsWaiters, this.backlogDetailWaiters, this.cardBodyWaiters]) {
+    for (const waiters of [this.workDetailWaiters, this.queueDetailWaiters, this.skillsWaiters, this.archiveListWaiters, this.archiveChatWaiters, this.projectChatsWaiters, this.backlogDetailWaiters, this.cardBodyWaiters, this.chatHistoryWaiters, this.turnDetailWaiters]) {
       for (const waiter of waiters.values()) {
         clearTimeout(waiter.timer)
         waiter.reject(new Error(reason))
@@ -1294,6 +1296,18 @@ export class Engine {
     return this.requestDetail(this.cardBodyWaiters, device, { kind: 'overview_card_body', project, card, digest })
   }
 
+  /** Requests messages of a listed chat; `before` is the cursor of the page after the wanted one, and without it come the latest. */
+  fetchChatHistory(device: string, chat: string, before?: string | null): Promise<RemoteChatHistoryPage> {
+    return this.requestDetail(this.chatHistoryWaiters, device, { kind: 'chat_history', chat, ...(before ? { before } : {}) })
+  }
+
+  /** Requests one page of a turn's thinking, actions, plan or single action (`step`). `offset` is the `nextOffset` of the page before it, unchanged. */
+  fetchTurnDetail(device: string, chat: string, turn: string, section: RemoteTurnDetailSection, opts?: { step?: string; offset?: number }): Promise<RemoteTurnDetail> {
+    return this.requestDetail(this.turnDetailWaiters, device, {
+      kind: 'turn_detail', chat, turn, section, ...(opts?.step ? { step: opts.step } : {}), ...(opts?.offset ? { offset: String(opts.offset) } : {}),
+    })
+  }
+
   private requestDetail<Detail>(waiters: Map<string, DetailWaiter<Detail>>, device: string, request: Record<string, string>): Promise<Detail> {
     const channel = this.voiceChannel
     const deviceID = device.toLowerCase()
@@ -1341,6 +1355,8 @@ export class Engine {
     if (packet.kind === 'backlog_detail') return this.settleDetail(this.backlogDetailWaiters, packet)
     if (packet.kind === 'overview_card_body') return this.settleDetail(this.cardBodyWaiters, packet)
     if (packet.kind === 'queue_detail') return this.settleDetail(this.queueDetailWaiters, packet)
+    if (packet.kind === 'chat_history') return this.settleDetail(this.chatHistoryWaiters, packet)
+    if (packet.kind === 'turn_detail') return this.settleDetail(this.turnDetailWaiters, packet)
     if (!this.isWatched(packet.device, packet.chat)) return
     if (this.liveTimer) clearTimeout(this.liveTimer)
     this.liveTimer = null

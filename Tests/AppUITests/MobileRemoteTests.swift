@@ -2208,6 +2208,114 @@ private func isUncertain(_ error: any Error) -> Bool { if case RemoteFailure.unc
     await fixture.close()
 }
 
+@Test(.tags(.critical)) @MainActor func remoteChatHistoryServesOnlySharedChatsFromMemoryAndStore() async throws {
+    let fixture = try await RemoteChatMenuFixture(["Open", "Stored", "Audit", "Foreign", "Archived"])
+    let model = fixture.model, other = Project(path: "/tmp/other-history")
+    model.state.projects.append(other)
+    fixture.update("Audit") { $0.autonomyRoleKind = .wakeupAudit; $0.webSince = Date() }
+    fixture.update("Foreign") { $0.projectID = other.id }
+    fixture.update("Archived") { $0.archived = true }
+    let started = Date(timeIntervalSince1970: 1_800_000_000)
+    func items(_ name: String) -> [TranscriptItem] {
+        var user = TranscriptItem(id: name + "-u", kind: "user", text: "Ask " + name); user.turnID = "t"
+        var thinking = TranscriptItem(id: name + "-k", kind: "thinking", text: "Thoughts of " + name); thinking.seconds = 4
+        let call = TranscriptItem(id: name + "-c", kind: "activity", text: "Bash\n{\"command\":\"echo \(name)\"}")
+        var result = TranscriptItem(id: name + "-c:result", kind: "activity", text: name); result.exitCode = 0
+        var answer = TranscriptItem(id: name + "-a", kind: "assistant", text: "Answer " + name,
+                                    timing: ResponseTiming(startedAt: started, completedAt: started.addingTimeInterval(75)))
+        answer.turnID = "t"
+        return [user, thinking, call, result, answer]
+    }
+    for name in ["Open", "Stored", "Audit", "Foreign", "Archived"] {
+        let chat = try #require(model.chat(name))
+        try await model.store.saveTranscript(LocalHistory.snapshot(conversation: chat.conversationID, source: try #require(chat.nativeSession), items: items(name)))
+    }
+    model.chatID = "Open"; model.items = items("Open")
+
+    let shared: Set<String> = [fixture.id]
+    func history(_ chat: String, before: String = "") async throws -> RemoteChatHistoryPage {
+        let answer = await MobileRemoteHost.chatHistoryAnswer(["chat": chat, "before": before], model: model, projects: shared)
+        #expect(answer?["chat"] == chat)
+        return try JSONDecoder().decode(RemoteChatHistoryPage.self, from: Data(try #require(answer?["data"]).utf8))
+    }
+    func detail(_ chat: String, _ fields: [String: String]) async throws -> RemoteTurnDetail? {
+        guard let answer = await MobileRemoteHost.turnDetailAnswer(fields.merging(["chat": chat]) { $1 }, model: model, projects: shared) else { return nil }
+        return try JSONDecoder().decode(RemoteTurnDetail.self, from: Data(try #require(answer["data"]).utf8))
+    }
+    let format = WorkspaceModel.remoteTimestampFormatter
+    for name in ["Open", "Stored", "Archived"] {
+        let page = try await history(name)
+        #expect(page.messages.map(\.id) == [name + "-u", name + "-a"] && page.total == 2 && page.before == nil)
+        #expect(page.messages.map(\.at) == [format.string(from: started), format.string(from: started.addingTimeInterval(75))])
+        #expect(page.messages.map(\.duration) == [nil, 75])
+        #expect(page.turnSummaries == [RemoteTurnSummary(id: name + "-a", actions: 1, thinking: true, thinkingSeconds: 4)])
+        #expect(try await history(name, before: name + "-a").messages.map(\.id) == [name + "-u"])
+        #expect(try await detail(name, ["turn": name + "-a", "section": "thinking"])?.text == "Thoughts of " + name)
+        #expect(try await detail(name, ["turn": name + "-a", "section": "step", "step": name + "-c"])?.text == name)
+        // Another chat's turn is not found here.
+        #expect(try await detail(name, ["turn": "Foreign-a", "section": "thinking"])?.notFound == true)
+    }
+    for name in ["Audit", "Foreign", "Unknown"] {
+        #expect(try await history(name) == RemoteChatHistoryPage(notFound: true))
+        for section in ["thinking", "actions", "step", "plan"] {
+            #expect(try await detail(name, ["turn": name + "-a", "section": section, "step": name + "-c"]) == RemoteTurnDetail(notFound: true))
+        }
+    }
+    let valid = ["turn": "Open-a", "section": "actions"]
+    #expect(try await detail("Open", valid)?.totalSteps == 1)
+    for broken in [["section": "diff"], ["offset": "-1"], ["offset": "x"], ["turn": ""], ["section": "step"], ["turn": String(repeating: "t", count: 501)]] {
+        #expect(try await detail("Open", valid.merging(broken) { $1 }) == nil)
+    }
+    #expect(await MobileRemoteHost.chatHistoryAnswer(["chat": ""], model: model, projects: shared) == nil)
+
+    let archived = await model.remoteArchiveChatDetail("Archived", projects: shared, before: nil)
+    #expect(archived.messages.map(\.at) == [format.string(from: started), format.string(from: started.addingTimeInterval(75))])
+    #expect(archived.messages.last?.duration == 75)
+    // A chat that is not open publishes the same fields as the open one, also when its transcript is not cached.
+    await model.store.flushTranscripts()
+    await model.store.releaseCachedTranscripts(keeping: nil)
+    let snapshot = await model.remoteSnapshot(projects: shared, useCache: false)
+    for name in ["Open", "Stored"] {
+        let chat = try #require(snapshot.chats.first { $0.id == name })
+        #expect(chat.totalMessages == 2 && chat.messages.last?.duration == 75 && chat.messages.allSatisfy { $0.at != nil })
+        #expect(chat.turnSummaries == [RemoteTurnSummary(id: name + "-a", actions: 1, thinking: true, thinkingSeconds: 4)])
+    }
+    let audit = try #require(snapshot.chats.first { $0.id == "Audit" })
+    #expect(audit.totalMessages == nil && audit.turnSummaries == nil)
+    await fixture.close()
+}
+
+@Test @MainActor func remoteTurnSummariesAddLittleToTheSnapshotOfALongChat() async throws {
+    let model = WorkspaceModel(), project = Project(path: "/tmp/long-chat")
+    model.state.projects = [project]
+    model.state.chats = [Chat(id: "long", projectID: project.id, title: "Long", model: "")]
+    model.chatID = "long"
+    let started = Date(timeIntervalSince1970: 1_800_000_000)
+    model.items = (0..<50).flatMap { turn -> [TranscriptItem] in
+        var thinking = TranscriptItem(id: UUID().uuidString, kind: "thinking", text: String(repeating: "Consider the options. ", count: 100))
+        thinking.seconds = 12
+        let actions = (0..<8).flatMap { _ -> [TranscriptItem] in
+            let id = UUID().uuidString
+            return [TranscriptItem(id: id, kind: "activity", text: "Bash\n{\"command\":\"swift build\"}"),
+                    TranscriptItem(id: ActivityDetail.resultID(of: id), kind: "activity", text: String(repeating: "Compiling module\n", count: 100))]
+        }
+        let plan = AgentPlan(entries: (0..<5).map { .init(content: "Step \($0)", status: $0 < 3 ? .completed : .pending) })
+        let at = started.addingTimeInterval(Double(turn) * 600)
+        return [TranscriptItem(id: UUID().uuidString, kind: "user", text: String(repeating: "Question \(turn). ", count: 20)), thinking] + actions
+            + [plan.transcriptItem(turn: "t\(turn)"),
+               TranscriptItem(id: UUID().uuidString, kind: "assistant", text: String(repeating: "Answer \(turn). ", count: 60),
+                              timing: ResponseTiming(startedAt: at, completedAt: at.addingTimeInterval(90)))]
+    }
+    let after = try #require(await model.remoteSnapshot(projects: [project.id.uuidString], useCache: false).chats.first)
+    #expect(after.totalMessages == 100 && after.messages.count == 20 && after.turnSummaries?.count == 10)
+    #expect(after.turnSummaries?.allSatisfy { $0.actions == 8 && $0.thinkingSeconds == 12 && $0.planDone == 3 && $0.planTotal == 5 } == true)
+    var before = after
+    before.totalMessages = nil; before.turnSummaries = nil
+    let sizes = (before: try JSONEncoder().encode(before).count, after: try JSONEncoder().encode(after).count)
+    print("RemoteChat JSON, 100 messages: \(sizes.before) bytes before, \(sizes.after) bytes after, +\(sizes.after - sizes.before)")
+    #expect(sizes.after - sizes.before < 2_000)
+}
+
 @Test @MainActor func remoteProjectChatsPageListsTheWholeSidebarOfOneProject() async throws {
     let model = WorkspaceModel()
     let missing = Project(path: "/tmp/missing-" + UUID().uuidString), other = Project(path: FileManager.default.temporaryDirectory.path)

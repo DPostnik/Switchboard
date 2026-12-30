@@ -2191,3 +2191,55 @@ describe('Engine archive requests', () => {
     expect((await all).total).toBe(0)
   })
 })
+
+describe('Engine chat history and turn details', () => {
+  const setUp = (online = true) => {
+    const engine = new Engine({} as SupabaseClient, OWNER)
+    const requests: Record<string, string>[] = []
+    Object.assign(engine, {
+      voiceSubscribed: true,
+      voiceChannel: { send: async ({ payload }: { payload: Record<string, string> }) => { requests.push(payload); return 'ok' } },
+      state: { ...engine.getState(), macs: new Map(online ? [[DEVICE, null]] : []) },
+    })
+    const receive = (request: Record<string, string>, detail: object) => (engine as unknown as { receiveLive(payload: unknown): void })
+      .receiveLive({ ...request, data: JSON.stringify(detail) })
+    return { engine, requests, receive }
+  }
+
+  it('sends text fields only and gives each answer to its own request', async () => {
+    const { engine, requests, receive } = setUp()
+    const latest = engine.fetchChatHistory(DEVICE, 'chat-1')
+    const older = engine.fetchChatHistory(DEVICE, 'chat-1', 'm-9')
+    const thinking = engine.fetchTurnDetail(DEVICE, 'chat-1', 'm-2', 'thinking')
+    const step = engine.fetchTurnDetail(DEVICE, 'chat-1', 'm-2', 'step', { step: 's-1', offset: 10_000 })
+    const common = ['device', 'kind', 'phone', 'req', 'chat']
+    expect(requests.map((request) => Object.keys(request).sort())).toEqual([
+      common, [...common, 'before'], [...common, 'turn', 'section'], [...common, 'turn', 'section', 'step', 'offset'],
+    ].map((keys) => keys.sort()))
+    expect(requests).toMatchObject([
+      { kind: 'chat_history', device: DEVICE, chat: 'chat-1' }, { kind: 'chat_history', before: 'm-9' },
+      { kind: 'turn_detail', chat: 'chat-1', turn: 'm-2', section: 'thinking' }, { kind: 'turn_detail', section: 'step', step: 's-1', offset: '10000' },
+    ])
+    receive(requests[3]!, { text: 'end', offset: 10_000 })
+    receive(requests[2]!, { text: 'why', offset: 0 })
+    receive(requests[1]!, { messages: [], total: 9 })
+    receive(requests[0]!, { messages: [], total: 10 })
+    expect(await step).toEqual({ text: 'end', offset: 10_000 })
+    expect(await thinking).toEqual({ text: 'why', offset: 0 })
+    expect(await older).toEqual({ messages: [], total: 9 })
+    expect(await latest).toEqual({ messages: [], total: 10 })
+  })
+
+  it('fails at once without the Mac, and when the engine stops', async () => {
+    const offline = setUp(false)
+    await expect(offline.engine.fetchChatHistory(DEVICE, 'c')).rejects.toThrow('mac_offline')
+    await expect(offline.engine.fetchTurnDetail(DEVICE, 'c', 't', 'plan')).rejects.toThrow('mac_offline')
+    expect(offline.requests).toEqual([])
+
+    const { engine } = setUp()
+    const waiting = [engine.fetchChatHistory(DEVICE, 'c'), engine.fetchTurnDetail(DEVICE, 'c', 't', 'plan')]
+    const failed = waiting.map((request) => expect(request).rejects.toThrow('stopped'))
+    ;(engine as unknown as { rejectDetailWaiters(reason: string): void }).rejectDetailWaiters('stopped')
+    await Promise.all(failed)
+  })
+})

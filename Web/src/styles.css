@@ -825,6 +825,55 @@ button:disabled { cursor: default; }
 .agent-plan-step.failed .icon { color: var(--problem); }
 @media (max-width: 640px), (pointer: coarse) { .agent-plan .turn-progress-toggle { min-height: 40px; } }
 
+/* Earlier messages, loaded from the Mac */
+.history-more { min-height: 34px; display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 4px 8px; }
+
+/* Thinking, actions and plan of one turn */
+.turn-details { min-width: 0; font-size: 13px; color: var(--ink-soft); }
+.turn-details-bar { display: flex; flex-wrap: wrap; gap: 2px 14px; }
+.turn-details-toggle {
+  display: inline-flex; align-items: center; gap: 5px; border: 0; background: none; padding: 4px 0;
+  color: var(--muted); font-size: 12px; font-weight: 500; font-variant-numeric: tabular-nums;
+}
+.turn-details-toggle:hover, .turn-details-toggle[aria-expanded='true'] { color: var(--ink); }
+.turn-details-body {
+  margin-top: 6px; padding: 10px 12px; border: 1px solid var(--border); border-radius: 12px; background: var(--surface);
+  display: flex; flex-direction: column; align-items: stretch; gap: 8px;
+}
+.turn-details-note { margin: 0; font-size: 12px; color: var(--muted); }
+.turn-details-link { align-self: flex-start; border: 0; background: none; padding: 2px 0; color: var(--accent-deep); font-size: 12px; font-weight: 500; }
+.turn-details-link:hover { text-decoration: underline; }
+.turn-thinking { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.5; }
+.turn-thinking strong { font-weight: 600; color: var(--ink); }
+.turn-actions { list-style: none; margin: 0; padding: 0; }
+.turn-actions > li + li { border-top: 1px solid var(--border); }
+.turn-action-row {
+  width: 100%; min-width: 0; display: flex; align-items: center; gap: 8px; padding: 6px 0;
+  border: 0; background: none; color: inherit; font-size: 13px; text-align: left;
+}
+button.turn-action-row:hover { color: var(--ink); }
+.turn-action-number { flex: none; min-width: 18px; color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; }
+.turn-action-main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.turn-action-title, .turn-action-command, .turn-action-files { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.turn-action-command { font-family: var(--mono); font-size: 12px; }
+.turn-action-files { font-size: 11px; color: var(--muted); }
+.turn-action-outcome { flex: none; display: inline-flex; align-items: center; gap: 6px; font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.turn-action-status.failed, .turn-action-status.rejected { color: var(--problem); }
+.turn-action-status.inProgress, .turn-action-status.awaitingApproval { color: var(--attention); }
+.turn-action-detail { min-width: 0; display: flex; flex-direction: column; gap: 6px; padding: 2px 0 10px 26px; }
+.turn-action-summary { margin: 0; font-size: 12px; overflow-wrap: anywhere; }
+.turn-action-locations { list-style: none; margin: 0; padding: 0; font-family: var(--mono); font-size: 11px; color: var(--muted); overflow-wrap: anywhere; }
+.turn-code { display: flex; align-items: flex-start; min-width: 0; border-radius: 8px; background: var(--code); }
+.turn-code pre {
+  flex: 1; min-width: 0; margin: 0; padding: 9px 10px; max-height: 360px; overflow-x: auto; overflow-y: auto; scrollbar-width: thin;
+  font-family: var(--mono); font-size: 12px; line-height: 1.5; white-space: pre; tab-size: 4;
+}
+.turn-code .icon-button { flex: none; margin: 4px; }
+@media (max-width: 640px), (pointer: coarse) {
+  .turn-details-toggle, .turn-action-row, .turn-details-link { min-height: 40px; }
+  .turn-action-detail { padding-left: 0; }
+}
+
 /* Persistent cross-review stage tracker */
 .cross-review {
   margin: 4px 0 6px; border-radius: 12px; background: var(--surface); border: 1px solid var(--border);

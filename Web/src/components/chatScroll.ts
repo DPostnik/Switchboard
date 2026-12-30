@@ -61,13 +61,17 @@ export function computeOpenScrollTop(metrics: OpenScrollMetrics): { top: number;
   return { top: maxScrollTop, mode: 'bottom' }
 }
 
-/** Finds a rendered message article inside `container` by its `data-message-id` attribute. */
+/** What can hold the reading position: messages, and the turn details between them, which grow when they are opened. */
+const anchorSelector = '[data-message-id], [data-turn-anchor]'
+const anchorID = (node: HTMLElement) => node.dataset.messageId ?? node.dataset.turnAnchor
+
+/** Finds a rendered message article, or turn details, inside `container` by its ID attribute. */
 export function findMessageElement(container: HTMLElement, id: string): HTMLElement | null {
   if (typeof CSS !== 'undefined' && typeof CSS.escape === 'function') {
-    return container.querySelector<HTMLElement>(`[data-message-id="${CSS.escape(id)}"]`)
+    return container.querySelector<HTMLElement>(`[data-message-id="${CSS.escape(id)}"], [data-turn-anchor="${CSS.escape(id)}"]`)
   }
-  for (const node of container.querySelectorAll<HTMLElement>('[data-message-id]')) {
-    if (node.dataset.messageId === id) return node
+  for (const node of container.querySelectorAll<HTMLElement>(anchorSelector)) {
+    if (anchorID(node) === id) return node
   }
   return null
 }
@@ -100,7 +104,7 @@ export function hasMeasuredLayout(node: HTMLElement): boolean {
  * history or layout growth above can be compensated without disturbing user scrolling.
  */
 export function captureViewportAnchor(scroller: HTMLElement): ViewportScrollAnchor | null {
-  const nodes = scroller.querySelectorAll<HTMLElement>('[data-message-id]')
+  const nodes = scroller.querySelectorAll<HTMLElement>(anchorSelector)
   if (nodes.length === 0) return null
   const scrollerTop = scroller.getBoundingClientRect().top
   let chosen: HTMLElement | null = null
@@ -115,7 +119,7 @@ export function captureViewportAnchor(scroller: HTMLElement): ViewportScrollAnch
     }
   }
   const target = chosen ?? lastMeasured
-  const id = target?.dataset.messageId
+  const id = target && anchorID(target)
   if (!target || !id) return null
   return { id, contentTop: measureAnchorTop(scroller, target) }
 }

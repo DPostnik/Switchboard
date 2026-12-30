@@ -651,6 +651,82 @@ export interface RemoteArchiveChatDetail {
   unavailable?: boolean | null
 }
 
+/** What the agent did in one turn besides its messages, in counts only; `RemoteTurnDetail` has the bodies. */
+export interface RemoteTurnSummary {
+  /** The first agent message of the turn; its user message while there is none; `leading` for what precedes the first message. */
+  id: string
+  /** `id` is a user message, so the summary goes after it; otherwise it goes before the message. */
+  after?: boolean | null
+  actions?: number | null
+  thinking?: boolean | null
+  thinkingSeconds?: number | null
+  planDone?: number | null
+  planTotal?: number | null
+}
+
+/** One page of a chat's messages, loaded from the Mac on demand (`chat_history`). */
+export interface RemoteChatHistoryPage {
+  /** Oldest first. */
+  messages: RemoteMessage[]
+  turnSummaries?: RemoteTurnSummary[] | null
+  compactions?: RemoteCompactionMarker[] | null
+  /** Message ID to send as `before` for the previous page; absent when nothing older is left. */
+  before?: string | null
+  /** All user and agent messages of the chat. */
+  total: number
+  /** The chat is not in a shared project. */
+  notFound?: boolean | null
+  /** The Mac could not read the stored messages. */
+  unavailable?: boolean | null
+}
+
+/** One shell command or tool call of a turn, together with its result. */
+export interface RemoteTurnActionStep {
+  id: string
+  title: string
+  /** First line of a shell command. */
+  command?: string | null
+  badge?: string | null
+  status?: 'pending' | 'inProgress' | 'completed' | 'failed' | 'awaitingApproval' | 'rejected' | 'cancelled' | (string & {}) | null
+  exitCode?: number | null
+  failed?: boolean | null
+  seconds?: number | null
+  locations?: string[] | null
+  /** The `step` section has more than this row. */
+  hasDetail?: boolean | null
+}
+
+export type RemoteTurnDetailSection = 'thinking' | 'actions' | 'step' | 'plan'
+
+/** A part of one turn, loaded from the Mac on demand (`turn_detail`). */
+export interface RemoteTurnDetail {
+  /** The thinking, or the output of a step, from `offset` on. */
+  text?: string | null
+  /** Unicode scalars of the text, or rows of the actions list; not a length of a JavaScript string. */
+  offset?: number | null
+  /** `offset` of the next page; absent on the last one. */
+  nextOffset?: number | null
+  totalChars?: number | null
+  thinkingSeconds?: number | null
+  steps?: RemoteTurnActionStep[] | null
+  totalSteps?: number | null
+  title?: string | null
+  command?: string | null
+  inputSummary?: string | null
+  status?: RemoteTurnActionStep['status']
+  exitCode?: number | null
+  failed?: boolean | null
+  seconds?: number | null
+  locations?: string[] | null
+  plan?: RemoteChatPlan | null
+  /** The Mac stores a long text or command without a part of it. */
+  capped?: boolean | null
+  /** The chat was archived, so the Mac keeps only the first line. */
+  archived?: boolean | null
+  notFound?: boolean | null
+  unavailable?: boolean | null
+}
+
 export interface RemoteTurnProgressStep {
   title: string
   status: 'pending' | 'in_progress' | 'completed' | 'skipped' | 'failed' | string
@@ -1057,6 +1133,10 @@ export interface RemoteChat {
   context?: RemoteChatContext | null
   /** The latest context compactions, oldest first; absent when there are none and on older hosts. */
   compactions?: RemoteCompactionMarker[] | null
+  /** All user and agent messages on the Mac, which `chat_history` pages through; absent on older hosts. */
+  totalMessages?: number | null
+  /** The turns that `messages` belong to; absent on older hosts. */
+  turnSummaries?: RemoteTurnSummary[] | null
   /** Compact current state of sub-agents in this chat; absent when empty or on older hosts. */
   subagents?: RemoteSubagent[] | null
   /** Compact current state of background tasks in this chat; absent when empty or on older hosts. */

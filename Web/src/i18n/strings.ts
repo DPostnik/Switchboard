@@ -193,6 +193,8 @@ export const strings = {
   agentWorking: ['Агент работает…', 'Agent is working…'],
   messageTruncated: ['Сообщение сокращено. Полный текст — на Mac.', 'Message shortened. The full text is on the Mac.'],
   loadingMessages: ['Загружаем сообщения…', 'Loading messages…'],
+  historyLoadFailed: ['Не удалось загрузить ранние сообщения с Mac.', 'Could not load earlier messages from the Mac.'],
+  historyMacOffline: ['Mac не в сети. Ранние сообщения появятся, когда он подключится.', 'The Mac is offline. Earlier messages will load when it connects.'],
   olderOnMac: ['Ранние сообщения хранятся на Mac.', 'Earlier messages are kept on the Mac.'],
   readOnly: ['Запись запуска задания Claude — только для чтения. Чтобы продолжить, начни новый чат.', 'A Claude scheduled run record is read-only. Start a new chat to follow up.'],
   emptyChat: ['Сообщений пока нет.', 'No messages yet.'],
@@ -939,6 +941,26 @@ export const strings = {
   trainCulprits: ['С ошибкой', 'Failing'],
   trainConflicts: ['Конфликты', 'Conflicts'],
 
+  // Thinking, actions and plan of one turn
+  turnDetails: ['Ход работы', 'Turn details'],
+  turnLoading: ['Загружаем с Mac…', 'Loading from the Mac…'],
+  turnMacOffline: ['Mac не в сети. Подробности доступны, когда он на связи.', 'The Mac is offline. Details are available when it is connected.'],
+  turnLoadFailed: ['Mac не ответил.', 'The Mac did not answer.'],
+  turnNotFound: ['Этих подробностей больше нет на Mac.', 'The Mac no longer has these details.'],
+  turnUnavailable: ['Mac не смог прочитать историю чата.', 'The Mac could not read the chat history.'],
+  turnArchivedNote: ['Чат был в архиве, поэтому Mac хранит только первую строку.', 'The chat was archived, so the Mac keeps only the first line.'],
+  turnCappedNote: ['Показано не полностью: Mac не хранит длинный текст целиком.', 'Not complete: the Mac does not keep the whole long text.'],
+  turnNoOutput: ['Вывода нет.', 'No output.'],
+  copyCommand: ['Копировать команду', 'Copy command'],
+  copyOutput: ['Копировать вывод', 'Copy output'],
+  actionPending: ['Ожидает', 'Pending'],
+  actionInProgress: ['Выполняется', 'Running'],
+  actionCompleted: ['Готово', 'Done'],
+  actionFailed: ['Ошибка', 'Failed'],
+  actionAwaitingApproval: ['Ждёт подтверждения', 'Awaiting approval'],
+  actionRejected: ['Отклонено', 'Rejected'],
+  actionCancelled: ['Отменено', 'Cancelled'],
+
   // Mermaid diagrams
   mermaidDiagram: ['Диаграмма', 'Diagram'],
   mermaidSource: ['Исходник', 'Source'],
@@ -982,6 +1004,23 @@ export function makeDefaultInProject(name: string): string {
 /** The header of a plan checklist, worded as on the Mac. */
 export function agentPlanProgress(done: number, total: number): string {
   return t(`План · ${done} из ${total}`, `Plan · ${done} of ${total}`)
+}
+
+/** `duration` is already formatted; it is absent when the Mac does not know it. */
+export function thinkingTitle(duration: string | null): string {
+  return t('Размышления', 'Thinking') + (duration ? ` · ${duration}` : '')
+}
+
+export function actionsTitle(count: number): string {
+  return t(`Действия · ${count}`, `Actions · ${count}`)
+}
+
+export function turnPlanTitle(done: number, total: number): string {
+  return t(`План · ${done}/${total}`, `Plan · ${done}/${total}`)
+}
+
+export function exitCodeLabel(code: number): string {
+  return t(`код ${code}`, `exit ${code}`)
 }
 
 /** The title of the list of web pages an answer links to, worded as on the Mac. */

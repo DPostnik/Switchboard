@@ -873,6 +873,10 @@ public struct RemoteChat: Codable, Identifiable, Sendable, Equatable {
     public var context: RemoteChatContext?
     /// The latest context compactions, oldest first, at most `RemoteCompactionMarker.chatLimit`; nil when none or on older hosts.
     public var compactions: [RemoteCompactionMarker]?
+    /// All user and agent messages of the chat on the Mac, which `chat_history` pages through; nil when none or on older hosts.
+    public var totalMessages: Int?
+    /// Thinking, actions and plans of the turns that `messages` belong to; nil when none or on older hosts.
+    public var turnSummaries: [RemoteTurnSummary]?
     public static let activityLimit = 160
     public init(id: String, project: String, title: String, running: Bool, messages: [RemoteMessage], approvals: [RemoteApproval], turn: String? = nil) { self.id = id; self.project = project; self.title = title; self.running = running; self.messages = messages; self.approvals = approvals; self.turn = turn; supportsPhotos = true }
     public static var readOnlyNotice: String {
@@ -980,7 +984,7 @@ public struct RemoteCompactionMarker: Codable, Identifiable, Sendable, Equatable
         self.id = id; self.afterMessageID = afterMessageID; self.before = before; self.after = after
         self.trigger = trigger; self.inProgress = inProgress
     }
-    public static func extract(from items: [TranscriptItem]) -> [RemoteCompactionMarker] {
+    public static func extract(from items: [TranscriptItem], limit: Int = chatLimit) -> [RemoteCompactionMarker] {
         var markers: [RemoteCompactionMarker] = [], message: String?
         for item in items {
             switch item.kind {
@@ -991,7 +995,7 @@ public struct RemoteCompactionMarker: Codable, Identifiable, Sendable, Equatable
             default: break
             }
         }
-        return Array(markers.suffix(chatLimit))
+        return Array(markers.suffix(limit))
     }
 }
 /// A bounded live progress snapshot published inside a running `RemoteChat` (optional; ignored by older clients).

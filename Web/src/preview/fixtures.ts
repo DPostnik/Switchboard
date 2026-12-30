@@ -1,6 +1,6 @@
 // Dev-only sample data for `?preview=1`: never imported by the production entry.
 import { Receipts } from '../protocol/receipts'
-import type { RemoteBacklogCard, RemoteBacklogDetail, RemoteChat, RemoteChatSettings, RemoteChatState, RemoteDevice, RemoteHandoffPlan, RemoteHandoffPlanStep, RemoteOverview, RemoteProject, RemoteSkillsList } from '../protocol/types'
+import type { RemoteBacklogCard, RemoteBacklogDetail, RemoteChat, RemoteChatSettings, RemoteChatState, RemoteDevice, RemoteHandoffPlan, RemoteHandoffPlanStep, RemoteMessage, RemoteOverview, RemoteProject, RemoteSkillsList, RemoteTurnDetail, RemoteTurnDetailSection, RemoteTurnSummary } from '../protocol/types'
 import type { EngineState } from '../sync/engine'
 
 export const previewOwner = '00000000-0000-4000-8000-000000000001'
@@ -112,6 +112,51 @@ const project = (id: string, name: string, search: boolean, attachmentVersion?: 
 const sampleImageData = 'iVBORw0KGgoAAAANSUhEUgAAAEAAAAAoCAIAAADBrGu+AAAA20lEQVR4nNXCiUYDAACA4f9xkiTJJEmSmZmZmZmZmZmZmZmZSZIkSZKkB+hetaN73ff1Wj3H//kYCO6qMxjaU2covK/OcORAnZHooTqjsSN1xuLH6gQSLXXGkyfqTKRO1ZlMn6kzlWmrM53tqDOT66ozm++pEyycqxMqXqgTLl2qEylfqROtXKsTq96oE6/dqpOo99VJNu7USTXv1UnPPaiTmX9UJ7vwpE5u8Vmd/NKLOoXlV3WKK2/qlFbf1SmvfahTWf9Up7rxpU5t81ud+taPOo3tX3WaO3/q/++MW9N1mdf2AAAAAElFTkSuQmCC'
 
 const ago = (seconds: number) => new Date(Date.now() - seconds * 1000).toISOString()
+
+/** The chat whose older messages and turn details the preview serves on demand. */
+export const previewHistoryChat = 'web:99999999-9999-4999-8999-999999999999'
+
+/** Messages that the snapshot leaves on the Mac, oldest first. */
+export const previewHistory: RemoteMessage[] = Array.from({ length: 30 }, (_, turn) => {
+  const end = 86_400 * 3 - turn * 7_200
+  return [
+    { id: `h${turn}-u`, role: 'user', text: `Question ${turn + 1}: check part ${turn + 1} of the sync layer.`, at: ago(end + 95) },
+    { id: `h${turn}-a`, role: 'assistant', text: `Part ${turn + 1} is fine.\n\n- The cursor moves forward only.\n- Receipts survive a reload.`, at: ago(end), duration: 95 },
+  ]
+}).flat()
+
+const previewCommand = 'npm test -- --run src/protocol/live.test.ts src/protocol/messages.test.ts src/sync/engine.test.ts --reporter=verbose --coverage.enabled=false'
+const previewOutput = Array.from({ length: 160 }, (_, line) => ` ✓ src/sync/engine.test.ts > Engine > case ${line + 1}: merges the delta and keeps the order of chats after a reconnect (${line % 9 + 1} ms)`).join('\n')
+const previewThinking = Array.from({ length: 12 }, (_, part) => `**Checking step ${part + 1}**\n\nThe delta carries only the changed chats, so the order list decides which ones stay. I compare both with the last revision.`).join('\n\n')
+
+export function previewTurnSummary(id: string): RemoteTurnSummary {
+  return { id, actions: 46, thinking: true, thinkingSeconds: 12, planDone: 2, planTotal: 3 }
+}
+
+/** One page of a sample turn, with pages small enough to need several. */
+export function previewTurnDetail(section: RemoteTurnDetailSection, step = '', offset = 0): RemoteTurnDetail {
+  const page = (text: string, size: number): RemoteTurnDetail => ({
+    text: text.slice(offset, offset + size), offset, totalChars: text.length, ...(offset + size < text.length ? { nextOffset: offset + size } : {}),
+  })
+  if (section === 'thinking') return { ...page(previewThinking, 900), thinkingSeconds: 12 }
+  if (section === 'plan') {
+    return { plan: { explanation: 'Check the sync layer part by part.', steps: [{ title: 'Read the engine', status: 'completed' }, { title: 'Run the tests', status: 'completed' }, { title: 'Report the result', status: 'in_progress' }] } }
+  }
+  if (section === 'step') {
+    if (step === 'step-1') return { ...page('142 lines', 4000), title: 'Read Web/src/sync/engine.ts', inputSummary: 'Lines 1-142', status: 'completed', locations: ['…/sync/engine.ts:1'] }
+    return { ...page(previewOutput, 6000), title: previewCommand, command: previewCommand, status: step === 'step-3' ? 'failed' : 'completed', exitCode: step === 'step-3' ? 1 : 0, seconds: 34, ...(step === 'step-3' ? { failed: true, capped: true } : {}) }
+  }
+  const steps = Array.from({ length: 46 }, (_, index) => {
+    const id = `step-${index + 1}`
+    if (index === 0) return { id, title: 'Read Web/src/sync/engine.ts', status: 'completed', locations: ['…/sync/engine.ts:1'], hasDetail: true }
+    if (index === 3) return { id, title: 'Publish the preview', badge: 'MCP', status: 'rejected' }
+    if (index === 45) return { id, title: 'Wait for the review', status: 'awaitingApproval' }
+    const failed = index === 2
+    return { id, title: previewCommand, command: previewCommand, status: failed ? 'failed' : 'completed', exitCode: failed ? 1 : 0, ...(failed ? { failed } : {}), seconds: 34, hasDetail: true }
+  })
+  const end = offset + 40
+  return { steps: steps.slice(offset, end), offset, totalSteps: steps.length, ...(end < steps.length ? { nextOffset: end } : {}) }
+}
 
 const longAnswer = `## Plan for the sync layer
 
@@ -401,7 +446,7 @@ const chats: RemoteChat[] = [
     }, web: true, webMessages: 2,
   },
   {
-    id: 'web:99999999-9999-4999-8999-999999999999', project: wiki, title: 'Sync layer: deltas, receipts and retention', running: false, supportsPhotos: true, agent: 'antigravity',
+    id: previewHistoryChat, project: wiki, title: 'Sync layer: deltas, receipts and retention', running: false, supportsPhotos: true, agent: 'antigravity',
     state: { section: 'progress', reason: 'background' },
     plan: {
       turnID: 'turn-5',
@@ -414,11 +459,12 @@ const chats: RemoteChat[] = [
       ],
     },
     messages: [
-      { id: 'l1', role: 'user', text: 'Explain how the web client keeps in sync with the Mac, with the code and a table of the cloud tables.' },
-      { id: 'l2', role: 'assistant', text: longAnswer },
-      { id: 'l3', role: 'user', text: 'Thanks. Keep the 15-day retention.' },
-      { id: 'l4', role: 'assistant', text: 'Done: retention stays at **15 days** after the last activity.' },
+      { id: 'l1', role: 'user', text: 'Explain how the web client keeps in sync with the Mac, with the code and a table of the cloud tables.', at: ago(9000) },
+      { id: 'l2', role: 'assistant', text: longAnswer, at: ago(8800), duration: 200 },
+      { id: 'l3', role: 'user', text: 'Thanks. Keep the 15-day retention.', at: ago(8000) },
+      { id: 'l4', role: 'assistant', text: 'Done: retention stays at **15 days** after the last activity.', at: ago(7900), duration: 100 },
     ],
+    totalMessages: previewHistory.length + 4, turnSummaries: [previewTurnSummary('l2'), { id: 'l4', actions: 46, thinking: true, planDone: 2, planTotal: 5 }],
     approvals: [], settings: settings(), web: true, webMessages: 4, context: highContext,
     compactions: [
       { id: 'compact-1', afterMessageID: 'l2', before: 912_000, after: 48_000, trigger: 'auto' },
