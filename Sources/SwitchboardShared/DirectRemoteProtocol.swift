@@ -197,21 +197,13 @@ public enum DirectDangerousAction: String, Codable, CaseIterable, Sendable {
     case grantProjectFolderWrite = "grant_project_folder_write"
     case enableProjectAccessPreset = "enable_project_access_preset"
     case relocateProject = "relocate_project"
+    /// An Overview card action meant for the Mac; the target is a `DirectOverviewCardActionTarget`.
+    case runOverviewCardAction = "run_overview_card_action"
 }
 
-/// What a project settings action changes. It travels as JSON text in `target`.
-public struct DirectProjectActionTarget: Codable, Equatable, Sendable {
-    public var project: String
-    /// The ID of a role, an add-on or an access set.
-    public var value: String?
-    /// A folder on the Mac.
-    public var path: String?
-    /// Whether agents may write to `path`.
-    public var writable: Bool?
-
-    public init(project: String, value: String? = nil, path: String? = nil, writable: Bool? = nil) {
-        self.project = project; self.value = value; self.path = path; self.writable = writable
-    }
+/// A target that travels as JSON text in `target`.
+public protocol DirectActionTarget: Codable {}
+extension DirectActionTarget {
     public init?(_ target: String) {
         guard let decoded = try? DirectRemoteProtocol.decoder().decode(Self.self, from: Data(target.utf8)) else { return nil }
         self = decoded
@@ -223,10 +215,45 @@ public struct DirectProjectActionTarget: Codable, Equatable, Sendable {
     }
 }
 
+/// What a project settings action changes.
+public struct DirectProjectActionTarget: DirectActionTarget, Equatable, Sendable {
+    public var project: String
+    /// The ID of a role, an add-on or an access set.
+    public var value: String?
+    /// A folder on the Mac.
+    public var path: String?
+    /// Whether agents may write to `path`.
+    public var writable: Bool?
+
+    public init(project: String, value: String? = nil, path: String? = nil, writable: Bool? = nil) {
+        self.project = project; self.value = value; self.path = path; self.writable = writable
+    }
+}
+
+/// One action of one Overview card, as the user saw it.
+public struct DirectOverviewCardActionTarget: DirectActionTarget, Equatable, Sendable {
+    public var projectID: String
+    public var cardID: String
+    public var actionID: String
+    /// The digest of the card the user saw.
+    public var digest: String
+    /// The approved text, for an action with a text field.
+    public var inputText: String?
+    /// The chosen option, for an action with a choice.
+    public var choiceID: String?
+    /// The client showed the card's whole body.
+    public var bodyVisible: Bool
+
+    public init(projectID: String, cardID: String, actionID: String, digest: String, inputText: String? = nil, choiceID: String? = nil, bodyVisible: Bool) {
+        self.projectID = projectID; self.cardID = cardID; self.actionID = actionID; self.digest = digest
+        self.inputText = inputText; self.choiceID = choiceID; self.bodyVisible = bodyVisible
+    }
+}
+
 public struct DirectConfirmRequest: Codable, Equatable, Sendable {
     /// A `DirectDangerousAction`; a plain string, so an unknown action gets its own answer.
     public var action: String
-    /// A folder path, a project ID, a plan ID or a `DirectProjectActionTarget`.
+    /// A folder path, a project ID, a plan ID or the JSON of a `DirectActionTarget`.
     public var target: String
 
     public init(action: String, target: String) { self.action = action; self.target = target }

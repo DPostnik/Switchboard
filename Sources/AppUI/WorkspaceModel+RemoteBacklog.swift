@@ -411,7 +411,7 @@ extension WorkspaceModel {
         if let decision = autonomyDecisionItems(projectID: project).first(where: { $0.id == id }) {
             switch (decision, action) {
             case (.backlog(let entry, _), .approve), (.backlog(let entry, _), .coordinator):
-                let note = try Self.remoteDecisionNote(entry.spec?.decisionQuestions ?? [], answers: control.answers, input: control.input)
+                let note = try Self.remoteDecisionNote(entry.spec?.decisionQuestions ?? [], answers: control.answers?.options, input: control.input)
                 if action == .approve { return { try await self.decideBacklogItem(entry, .ready, detailsAppend: note) } }
                 return { _ = try await self.runBacklogItemViaCoordinator(entry, note: note) }
             case (.backlog(let entry, _), .postpone): return { try await self.decideBacklogItem(entry, .deferred) }

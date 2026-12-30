@@ -99,6 +99,12 @@ export function createsChat(command: Pick<RemoteCommand, 'id' | 'chat' | 'kind'>
 export const projectSettingsDecision = 'project-settings'
 export const allowTurnDecision = 'allow-turn'
 export const allowChatDecision = 'allow-chat'
+/** The scopes of an `allow` for a request with cut details; the digest of the whole text follows (`fullApprovalDecision`). */
+const fullApprovalScopes = { once: 'allow-full', turn: allowTurnDecision, chat: allowChatDecision } as const
+/** Allows a request whose details the snapshot cut: `digest` proves that the whole text was loaded. */
+export function fullApprovalDecision(scope: keyof typeof fullApprovalScopes, digest: string): string {
+  return fullApprovalScopes[scope] + ':' + digest
+}
 export const queuePromotePrefix = 'queue-promote:'
 export const queueEditPrefix = 'queue-edit:'
 /** `queue-edit-v2:<id>\n<baseHash>\n<text>`: an edit of the full text, refused when the message changed since. */
@@ -157,6 +163,7 @@ export const retryStuckTurnPrefix = 'retry-stuck-turn:'
 export const limitResumePrefix = 'limit-resume:'
 export const stopBackgroundTaskPrefix = 'stop-task:'
 export const stopCodingWorkerPrefix = 'stop-coding-worker:'
+export const interactionAnswerPrefix = 'interaction-answer:'
 /** Synthetic chat columns before the lowercase project ID. */
 export const turnProgressAutoPrefix = 'turn-progress-auto:'
 export const hostNoticeDismissPrefix = 'host-notice-dismiss:'
@@ -170,6 +177,7 @@ const chatControlPrefixes = new Map([
   ['retry_queue', queueRetryChatPrefix], ['clear_queue', queueClearChatPrefix], ['archive_chat', archiveChatPrefix], ['delete_chat', deleteChatPrefix],
   ['compact_chat', compactChatPrefix], ['stop_cross_review', stopCrossReviewPrefix], ['retry_stuck_turn', retryStuckTurnPrefix],
   ['limit_resume', limitResumePrefix], ['stop_background_task', stopBackgroundTaskPrefix], ['stop_coding_worker', stopCodingWorkerPrefix],
+  ['answer_interaction', interactionAnswerPrefix],
 ])
 const projectControlPrefixes = new Map([
   ['set_turn_progress_auto_summary', turnProgressAutoPrefix], ['dismiss_host_notice', hostNoticeDismissPrefix], ['dismiss_host_health_alert', hostHealthDismissPrefix],
@@ -192,6 +200,7 @@ export const handoffPlanStepConfigPrefix = 'handoff-plan-step-config:'
 export const handoffPlanStepActionPrefix = 'handoff-plan-step-action:'
 export const handoffPlanDequeuePrefix = 'handoff-plan-dequeue:'
 export const handoffPlanClosePrefix = 'handoff-plan-close:'
+export const handoffPlanLaunchQueuedPrefix = 'handoff-plan-launch-queued:'
 
 const handoffIDPattern = /^[A-Za-z0-9_-]{1,80}$/
 const sha256HexPattern = /^[0-9a-f]{64}$/i
@@ -268,6 +277,7 @@ export function isHandoffControlText(text: string | null | undefined): boolean {
       || text.startsWith(handoffPlanStepActionPrefix)
       || text.startsWith(handoffPlanDequeuePrefix)
       || text.startsWith(handoffPlanClosePrefix)
+      || text.startsWith(handoffPlanLaunchQueuedPrefix)
     ))
 }
 
@@ -620,6 +630,10 @@ export const commands = {
   handoffPlanClose(base: Base, chat: string, planID: string): RemoteCommand {
     return make(base, chat, 'queue', { text: handoffPlanClosePrefix + planID.toLowerCase() })
   },
+  /** Starts the first step of a queued plan now. The Mac answers with the ID of the new chat as the command's status. */
+  handoffPlanLaunchQueued(base: Base, chat: string, planID: string): RemoteCommand {
+    return make(base, chat, 'queue', { text: handoffPlanLaunchQueuedPrefix + planID.toLowerCase() })
+  },
   /** Manually marks the current step complete and stages the next step card on the Mac. */
   handoffPlanStageNext(base: Base, chat: string, payload: RemoteHandoffPlanStageNext): RemoteCommand {
     const clean: RemoteHandoffPlanStageNext = {
@@ -632,6 +646,10 @@ export const commands = {
   /** Answers a question or form with the exact request handle it was published with. */
   answer(base: Base, chat: string, interaction: string, answers: Record<string, string>): RemoteCommand {
     return make(base, chat, 'answer', { approval: interaction, answers })
+  },
+  /** Answers a form that is too large for `answer`, after all of it was loaded; `digest` names what the user saw. */
+  answerInteraction(base: Base, chat: string, interaction: string, digest: string, answers: Record<string, string>): RemoteCommand {
+    return make(base, interactionAnswerPrefix + chat, 'control', { text: JSON.stringify({ action: 'answer_interaction', chat, interaction, digest, answers }) })
   },
   /** A new web chat: the chat ID is `web:<command id>`. */
   create(base: Base, text: string, options: RemoteChatOptions): RemoteCommand {
@@ -757,6 +775,10 @@ export function validateCommand(command: RemoteCommand): void {
   if (command.status !== 'pending') fail('status')
   if (messageKinds.has(kind) && text.trim() === '' && !command.photos?.length && !command.attachment_ids?.length) fail('empty message')
   if (['allow', 'deny', 'answer'].includes(kind) && !isUUID(approval)) fail('approval')
+  if (kind === 'allow' && text.includes(':')) {
+    const [scope, digest, ...rest] = text.split(':')
+    if (!(Object.values(fullApprovalScopes) as string[]).includes(scope!) || !isValidSHA256Hex(digest) || rest.length > 0) fail('full approval')
+  }
   if (turn != null && utf8Length(turn) > limits.turnBytes) fail('turn')
   const photos = command.photos ?? []
   if (photos.length > 4 || (photos.length > 0 && !messageKinds.has(kind)) || new Set(photos.map(p => p.id)).size !== photos.length) fail('photos')
@@ -777,9 +799,9 @@ export function validateCommand(command: RemoteCommand): void {
     if (total > limits.answersTotalBytes) fail('answers size')
   } else if (answers != null) fail('answers')
   if (kind === 'control') {
-    let action: unknown, input: unknown, chat: unknown, proposalID: unknown, hidden: unknown, backupConfig: unknown, confirmed: unknown, model: unknown, effort: unknown, projectOnly: unknown, digest: unknown, enabled: unknown, cardAction: unknown
+    let action: unknown, input: unknown, chat: unknown, proposalID: unknown, hidden: unknown, backupConfig: unknown, confirmed: unknown, model: unknown, effort: unknown, projectOnly: unknown, digest: unknown, enabled: unknown, cardAction: unknown, interaction: unknown, formAnswers: unknown
     try {
-      ({ action, input, chat, proposalID, hidden, backupConfig, confirmed, model, effort, projectOnly, digest, enabled, cardAction } = (JSON.parse(text) as Record<string, unknown> | null) ?? {})
+      ({ action, input, chat, proposalID, hidden, backupConfig, confirmed, model, effort, projectOnly, digest, enabled, cardAction, interaction, answers: formAnswers } = (JSON.parse(text) as Record<string, unknown> | null) ?? {})
     } catch {
       fail('control json')
     }
@@ -802,6 +824,10 @@ export function validateCommand(command: RemoteCommand): void {
     if (action === 'retry_stuck_turn' && (typeof digest !== 'string' || digest === '' || utf8Length(digest) > limits.turnBytes)) fail('retry stuck turn')
     if (action === 'limit_resume' && !limitResumeChoices.has(input)) fail('limit resume')
     if (action === 'stop_background_task' && input !== undefined && (typeof input !== 'string' || input === '' || [...input].length > limits.taskIDLength)) fail('stop task')
+    if (action === 'answer_interaction' && (!isUUID(typeof interaction === 'string' ? interaction : null)
+      || !isValidSHA256Hex(typeof digest === 'string' ? digest : null)
+      || typeof formAnswers !== 'object' || formAnswers === null || Array.isArray(formAnswers)
+      || !Object.values(formAnswers).every((value) => typeof value === 'string' && utf8Length(value) <= limits.answerBytes))) fail('answer interaction')
     const projectPrefix = projectControlPrefixes.get(action)
     if (projectPrefix !== undefined && command.chat !== projectPrefix + command.project.toLowerCase()) fail('project control')
     if (action === 'set_turn_progress_auto_summary' && typeof enabled !== 'boolean') fail('auto summary')
@@ -959,7 +985,7 @@ export function validateCommand(command: RemoteCommand): void {
       fail('handoff plan cancel')
     }
   }
-  for (const prefix of [handoffPlanDequeuePrefix, handoffPlanClosePrefix]) {
+  for (const prefix of [handoffPlanDequeuePrefix, handoffPlanClosePrefix, handoffPlanLaunchQueuedPrefix]) {
     if (kind === 'queue' && text.startsWith(prefix) && (!isUUID(text.slice(prefix.length))
       || turn != null || photos.length > 0 || (command.attachment_ids?.length ?? 0) > 0 || settings != null)) fail(prefix)
   }

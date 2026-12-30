@@ -35,13 +35,15 @@ public struct OverviewActionRequest: Equatable, Sendable {
     }
 
     /// The card and the action when this request may be saved now. `bodyVisible` means that the user could read the whole body.
+    /// `allowMacOnly` lets a remote user, after a confirmation on the direct connection, run an action meant for the Mac; a
+    /// `browser_assist` card stays on the Mac, because its page opens in Chrome there.
     public func resolve(cards: [ProjectOverview.Card], records: [OverviewActionRecord], hasScript: Bool,
-                        remote: Bool, bodyVisible: Bool) throws(Refusal) -> (card: ProjectOverview.Card, action: ProjectOverview.Action) {
+                        remote: Bool, allowMacOnly: Bool = false, bodyVisible: Bool) throws(Refusal) -> (card: ProjectOverview.Card, action: ProjectOverview.Action) {
         if records.contains(where: { $0.id == id || ($0.projectID == projectID && $0.cardID == cardID && $0.state.locksCard) }) { throw .busy }
         guard let card = cards.first(where: { $0.id == cardID }), card.digest == digest else { throw .cardChanged }
         guard let action = card.actions.first(where: { $0.id == actionID }), let handler = action.handler else { throw .unknownAction }
         if handler == .script, !hasScript { throw .noScript }
-        if action.requiresMac, remote { throw .needsMac }
+        if action.requiresMac, remote, !allowMacOnly || card.kind == .browserAssist { throw .needsMac }
         if card.usesBody(action), !bodyVisible { throw .bodyHidden }
         switch action.input {
         case nil: guard input == nil else { throw .badInput }

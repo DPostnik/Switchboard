@@ -539,6 +539,31 @@ export interface RemoteApproval {
   canAllowTurn?: boolean | null
   canAllowChat?: boolean | null
   projectSettings?: boolean | null
+  /** Why the agent asks, in its own words: data. */
+  reason?: string | null
+  /** Why the Mac asks although the project allows similar commands, in Russian and in English. */
+  explanation?: string | null
+  explanationEn?: string | null
+  /** `details` is only the start of a request of `detailsLength` characters; the rest comes from `Engine.fetchApprovalDetail`. */
+  detailsTruncated?: boolean | null
+  detailsLength?: number | null
+  /** For cut details: the Mac accepts `fullApprovalDecision`. `canAllowTurn` and `canAllowChat` then name the wider scopes. */
+  canAllowAfterLoad?: boolean | null
+}
+
+/** One page of the whole text of an approval that the snapshot cut (`approval_detail`). Offsets count the Mac's characters, not UTF-16 units. */
+export interface RemoteApprovalDetail {
+  chat: string
+  approval: string
+  offset: number
+  text: string
+  /** `offset` of the next page; absent on the last one. */
+  nextOffset?: number
+  totalChars: number
+  /** Names the whole text; only the last page has it. */
+  digest?: string
+  /** The approval no longer waits. */
+  notFound?: boolean
 }
 
 export interface RemoteQuestionOption {
@@ -569,6 +594,33 @@ export interface RemoteInteraction {
   canAnswer: boolean
   canDecline: boolean
   macOnly?: string | null
+}
+
+/** One page of a form that is too large for the snapshot (`interaction_detail`). The joined `chunk`s are the JSON of a `RemoteInteraction`. */
+export interface RemoteInteractionDetail {
+  chat: string
+  interaction: string
+  offset: number
+  chunk: string
+  nextOffset?: number
+  totalChars: number
+  /** Names the whole form; only the last page has it, and `commands.answerInteraction` sends it back. */
+  digest?: string
+  /** The request no longer waits, or it can be answered only on the Mac. */
+  notFound?: boolean
+}
+
+/** A whole large form, joined from its pages. */
+export type LoadedInteraction = { notFound: true } | { notFound?: undefined; interaction: RemoteInteraction; digest: string }
+
+/** Messages of a chat's queue from `offset`, in delivery order (`queue_list`). */
+export interface RemoteQueueList {
+  chat: string
+  offset: number
+  items: RemoteQueuedMessage[]
+  /** All messages of the queue. */
+  total: number
+  nextOffset?: number
 }
 
 export interface RemoteQueuedMessage {

@@ -718,10 +718,71 @@ import Testing
         let fixture = try await QueueFixture(), (_, b) = try await fixture.queued()
         let progress = try #require(OverviewPlanProgress.make(b, control: fixture.control(b), chatStates: [:], chat: { fixture.model.chat($0) }))
         #expect(progress.mode == .queued(reason: HandoffPlanPauseReason.queuedWaiting.localizedDescription()) && progress.mode.title == QueuedPlanCard.badge)
+        // The place in the queue does not depend on auto-advance, and a change of it redraws the row.
+        var control = fixture.control(b)
+        control.autoAdvanceEnabled = false
+        let manual = try #require(OverviewPlanProgress.make(b, control: control, chatStates: [:], chat: { fixture.model.chat($0) }))
+        control.queuedAfterPlanID = "other"
+        #expect(manual.mode == progress.mode && manual.queueState == .waiting)
+        #expect(OverviewPlanProgress.make(b, control: control, chatStates: [:], chat: { fixture.model.chat($0) }) != manual)
         // A queued plan must not keep a manual "Launch chat / Needs decision" card open in the coordinator or source chat.
         #expect(fixture.model.handoffProposalsByChat["boss"]?.contains(where: { $0.planID == b.id }) != true)
         #expect(fixture.model.dequeueHandoffPlan(b.id))
         #expect(fixture.model.handoffProposalsByChat["boss"]?.contains(where: { $0.planID == b.id }) == true)
+        await fixture.base.remove()
+    }
+
+    @Test(arguments: [true, false]) func aPlanBehindAClosedOneIsReleasedWhileLaunchesAreOff(_ cancels: Bool) async throws {
+        let fixture = try await QueueFixture(), model = fixture.model, (a, b) = try await fixture.queued()
+        try await fixture.start()
+        model.setCoordinatorLaunchMandateEnabled(false)
+        await fixture.reconcile()
+        #expect(fixture.control(b).queueState == .waiting && fixture.control(b).pausedReason == .coordinatorMandatePaused)
+        if cancels { model.cancelHandoffPlan(a.id) } else { model.mutateHandoffPlanControl(for: a.id) { $0.closedAt = Date() }; model.planQueue.reconcile() }
+        await fixture.queue.settled()
+        #expect(fixture.control(b).queueState == .predecessorFailed && fixture.control(b).pausedReason == .queuedPredecessorFailed && fixture.isFree(b))
+        #expect(await fixture.alerts().count == 1)
+        // A closed plan that kept its place leaves the queue too.
+        model.mutateHandoffPlanControl(for: b.id) { $0.closedAt = Date() }
+        await fixture.reconcile()
+        #expect(fixture.control(b).queueState == nil && fixture.plans.launched.isEmpty)
+        await fixture.base.remove()
+    }
+
+    @Test func aPlanFinishedByHandLeavesTheQueue() async throws {
+        let fixture = try await QueueFixture(), model = fixture.model, (a, b) = try await fixture.queued(), c = try fixture.plan("Plan C", steps: 2)
+        #expect(await fixture.enqueue(c, after: a).status == .done)
+        _ = model.stageNextHandoffPlanStep(planID: b.id, currentStepID: b.steps[0].id)
+        #expect(fixture.control(b).finishedAt != nil && fixture.control(b).queueState == nil)
+        _ = model.stageNextHandoffPlanStep(planID: c.id, currentStepID: c.steps[0].id)
+        #expect(fixture.control(c).queueState == .waiting)
+        #expect(model.setHandoffPlanStepSkipped(planID: c.id, stepID: c.steps[1].id, skipped: true) && fixture.control(c).queueState == nil)
+        await fixture.base.remove()
+    }
+
+    @Test func theWebStartsAQueuedPlanOrReturnsItToTheQueue() async throws {
+        let fixture = try await QueueFixture(), model = fixture.model, (_, b) = try await fixture.queued(), project = fixture.base.project.id.uuidString
+        func launch() async throws -> String {
+            try await model.executeRemote(.handoffPlanLaunchQueued(owner: "o", device: "d", project: project, chat: "overview", planID: b.id))
+        }
+        model.setCoordinatorLaunchMandateEnabled(false); model.setCoordinatorLaunchMandateEnabled(true)
+        #expect(fixture.control(b).pausedReason == .coordinatorMandatePaused)
+        let digest = HandoffPlanAutoAdvance.planImmutableDigest(for: try fixture.plans.load(b))
+        func auto(_ action: String, _ digest: String) async throws -> String {
+            try await model.executeRemote(.handoffPlanAuto(owner: "o", device: "d", project: project, chat: "overview", payload: .init(planID: b.id, action: action, planDigest: digest)))
+        }
+        await #expect(throws: (any Error).self) { try await auto("resume", String(repeating: "0", count: 64)) }
+        await #expect(throws: (any Error).self) { try await auto("disable", digest) }
+        #expect(try await auto("resume", digest) == "submitted" && fixture.control(b).pausedReason == .queuedWaiting && fixture.control(b).queueState == .waiting)
+
+        model.mutateHandoffPlanControl(for: b.id) { $0.pausedReason = .narrowAccessBlocked }
+        await #expect(throws: RemoteFailure.self) { try await launch() }
+        model.mutateHandoffPlanControl(for: b.id) { $0.pausedReason = .queuedWaiting; $0.queuedLaunchClaimID = "claim" }
+        #expect(try await launch() == "submitted" && fixture.chat(of: b) == nil)
+        model.mutateHandoffPlanControl(for: b.id) { $0.queuedLaunchClaimID = nil }
+        #expect(try await launch() == "submitted")
+        #expect(model.state.chats.contains { $0.handoffPlanRef?.planID == b.id } && fixture.control(b).queueState == nil)
+        await #expect(throws: RemoteFailure.self) { try await launch() }
         await fixture.base.remove()
     }
 
@@ -780,6 +841,11 @@ import Testing
         let told = await fixture.events()
         #expect(told.count == 1 && told.first?.kind == .queueWaiting && told.first?.occurrences == 1 && told.first?.needsAttention == false && told.first?.chatID == "a")
         #expect(await fixture.alerts().isEmpty && model.queueBlockedHandoffPlans.isEmpty)
+        // The answer ends the notice.
+        try fixture.base.change("a") { $0.turnCheck = nil; $0.updated = Date() }
+        await fixture.reconcile()
+        try await fixture.base.eventually { model.autonomyIntake.overviewEvents.allSatisfy { $0.kind != .queueWaiting || $0.resolvedAt != nil } }
+        #expect(fixture.isFree(b))
         await fixture.base.remove()
     }
 

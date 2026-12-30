@@ -536,7 +536,8 @@ import Testing
         let (model, project) = try workspace(chats: 1, in: folder)
         #expect(DirectDangerousAction.allCases.map(\.rawValue) == [
             RemoteControl.addProject, RemoteControl.deleteProject, RemoteControl.launchPlanStepFullAccess, RemoteControl.widenProjectRole, RemoteControl.enableProjectAddOn,
-            RemoteControl.addProjectFolder, RemoteControl.grantProjectFolderWrite, RemoteControl.enableProjectAccessPreset, RemoteControl.relocateProject])
+            RemoteControl.addProjectFolder, RemoteControl.grantProjectFolderWrite, RemoteControl.enableProjectAccessPreset, RemoteControl.relocateProject,
+            RemoteControl.runOverviewCardAction])
         for action in DirectDangerousAction.allCases {
             var command = RemoteCommand(owner: "o", device: "d", project: project.id.uuidString, chat: "x", kind: RemoteCommand.controlKind)
             command.text = String(decoding: try JSONEncoder().encode(RemoteControl(action: action.rawValue, input: "/tmp", confirmed: true)), as: UTF8.self)
@@ -733,6 +734,74 @@ import Testing
         #expect(code(await execute(token)) != nil)
         await #expect(throws: DirectActionError.self) { try await confirm() }
         await fixture.base.remove()
+    }
+
+    @Test(.tags(.critical)) func aMacOnlyCardActionRunsOnlyAfterItsConfirmation() async throws {
+        let folder = temporaryFolder(), session = UUID(), file = folder.appendingPathComponent("App/runtime/overview.json")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let example = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Fixtures/overview/overview-v1.json")
+        let text = try String(contentsOf: example, encoding: .utf8).replacingOccurrences(of: "2026-12-26T11:20:00+01:00", with: "2099-12-26T11:20:00+01:00")
+            .replacingOccurrences(of: #""handler": "script", "confirm": true"#, with: #""handler": "script", "confirm": true, "requires": "mac""#)
+        try Data(text.utf8).write(to: file)
+        let (model, _) = try workspace(chats: 0, in: folder)
+        var project = Project(path: folder.appendingPathComponent("App").path)
+        project.overview = OverviewModule(enabled: true)
+        model.state.projects = [project]
+        model.overviewActions.runScript = { _, _, _ in .succeeded }
+        model.projectOverviews.start(model: model)
+        await model.projectOverviews.reread()
+        let cards = try #require(model.projectOverviews.snapshots[project.id]?.cards), id = project.id.uuidString
+        func target(_ card: Int, _ action: String, digest: String? = nil, text: String? = nil) -> DirectOverviewCardActionTarget {
+            .init(projectID: id.lowercased(), cardID: cards[card].id, actionID: action, digest: digest ?? cards[card].digest, inputText: text, bodyVisible: true)
+        }
+        func confirm(_ target: DirectOverviewCardActionTarget) async -> Result<DirectConfirmResponse, DirectActionError> {
+            await model.confirmDirectDangerousAction(.init(action: "run_overview_card_action", target: target.target), sessionID: session)
+        }
+        func execute(_ target: String, _ token: String?) async -> Result<DirectExecuteActionResponse, DirectActionError> {
+            await model.executeDirectDangerousAction(.init(action: "run_overview_card_action", target: target, confirmationToken: token), sessionID: session)
+        }
+        func code<T>(_ result: Result<T, DirectActionError>) -> String? { if case .failure(let error) = result { error.errorCode } else { nil } }
+
+        #expect(code(await confirm(target(1, "assist_open"))) == "needs_mac", "Chrome on the Mac belongs to the user there")
+        #expect(code(await confirm(target(0, "dismiss", digest: "old"))) == "card_changed")
+        #expect(code(await confirm(target(0, "dismiss", text: "x"))) == "invalid_input")
+        #expect(code(await confirm(target(0, "send_reply", text: "Hi"))) == "card_action_unavailable", "An ordinary action has its own command")
+        let cloud = try RemoteCommand.cardAction(owner: "o", device: "d", project: id, card: cards[0].id, action: "dismiss", digest: cards[0].digest, input: nil, bodyLoaded: true)
+        for run in [model.executeRemote, model.executeDirectRemote] {
+            await #expect(throws: RemoteFailure.self) { _ = try await run(cloud) }
+        }
+        let confirmed = try await confirm(target(0, "dismiss")).get()
+        #expect(confirmed.title.contains("Do not reply") && confirmed.details?.contains { $0.contains(cards[0].title) } == true)
+        #expect(code(await execute(confirmed.target, nil)) == "confirmation_missing")
+        #expect(code(await execute(target(2, "pick_slot").target, confirmed.token)) == "confirmation_mismatch" && model.overviewActions.records.isEmpty)
+        let token = try await confirm(target(0, "dismiss")).get().token
+        #expect(try await execute(confirmed.target, token).get().ok)
+        #expect(model.overviewActions.records.first?.cardID == cards[0].id && model.overviewActions.records.first?.remote == true)
+        #expect(code(await execute(confirmed.target, token)) != nil && model.overviewActions.records.count == 1)
+    }
+
+    @Test func aTabLoadsPagesOfLongRequestsAndTheQueue() async throws {
+        let folder = temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let (model, project) = try workspace(chats: 1, in: folder), rig = ContentRig(model, folder), phone = UUID().uuidString
+        let session = AgentSessionReference(connection: .originalCodex, nativeID: "n")
+        func ask(_ kind: AgentInteraction.Kind) -> String {
+            let interaction = AgentInteraction(id: UUID(), session: session, turn: "t", kind: kind, reason: nil, details: "ls")
+            model.pending.append(PendingAction(interaction: interaction, threadID: "chat-0"))
+            return interaction.id.uuidString
+        }
+        let approval = ask(.approval(canAllow: true)), form = ask(.questions([.init(id: "q", text: "Which?", options: [], secret: false, required: true)]))
+        model.state.queuedMessages = [QueuedMessage(id: "q", threadID: "chat-0", projectID: project.id, text: "Next", model: "", effort: "")]
+        await rig.content.connected(rig.peer)
+        for fields in [["kind": "approval_detail", "approval": approval], ["kind": "interaction_detail", "interaction": form], ["kind": "queue_list"]] {
+            await rig.receive("live", fields.merging(["chat": "chat-0", "phone": phone, "req": "r"]) { $1 })
+        }
+        await rig.eventually { MobileRemoteHost.chatDetailKinds.allSatisfy { !rig.packets("live", $0).isEmpty } }
+        #expect(rig.packets("live", "approval_detail").first?["data"]?.contains(RemoteQueuedMessage.textHash("ls")) == true)
+        #expect(rig.packets("live", "interaction_detail").first?["data"]?.contains("Which?") == true)
+        #expect(rig.packets("live", "queue_list").first?["data"]?.contains("Next") == true)
+        rig.content.stop()
     }
 
     @Test func attachmentsReachTheCommandFolder() async throws {

@@ -1,10 +1,13 @@
-import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
+import { createContext, useContext, useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import { t } from '../i18n'
 import { s, trainBatchLabel, type StringKey } from '../i18n/strings'
 import { chatReferenceLink } from '../protocol/links'
 import { actionBlocker, safeLink, type OverviewCategory } from '../protocol/overview'
 import type { RemoteAttentionItem, RemoteBacklogActionID, RemoteBacklogCard, RemoteBacklogItem, RemoteBacklogQuestion, RemoteChat, RemoteOverviewAction, RemoteOverviewCard, RemoteOverviewCardBody, RemoteProject, RemoteVerificationTrain, RemoteWaitingItem } from '../protocol/types'
+import { overviewCardActionTarget } from '../protocol/directTransport'
+import { uiActions, UIElementID } from '../telemetry/uiActions'
 import { ActionMenu } from './ComposerMenus'
+import { DirectConfirmDialog, useDirectActions } from './DirectActionsContext'
 import { formatDateTime, formatRelative } from './format'
 import { Icon } from './Icon'
 
@@ -175,6 +178,9 @@ export function ItemChips({ item }: { item: OverviewItem }) {
   return <div className="item-chips">{item.selfHealing && <span className="item-chip warning self-healing">{s('backlogSourceSelfHealing')}</span>}{item.chips?.map((chip) => <span key={chip} className="item-chip plain">{chip}</span>)}</div>
 }
 
+/** The project of the card around a form: the Mac needs it for `run_overview_card_action`. */
+const CardProjectContext = createContext<string | null>(null)
+
 export function ItemCard({ item, projectName, now }: { item: OverviewItem; projectName: string | null; now: number }) {
   const detail = item.brief ?? item.detail
   return (
@@ -185,7 +191,7 @@ export function ItemCard({ item, projectName, now }: { item: OverviewItem; proje
       {item.recommendation && <p className="item-recommendation">{t(`Рекомендация: ${item.recommendation}`, `Recommendation: ${item.recommendation}`)}</p>}
       <ItemChips item={item} />
       {item.meta && <div className="attention-card-meta">{item.meta}</div>}
-      <div className="item-foot">{item.actions(false)}</div>
+      <div className="item-foot"><CardProjectContext.Provider value={item.project?.id ?? null}>{item.actions(false)}</CardProjectContext.Provider></div>
       <CopyChatLink chatID={item.chatID ?? item.chat?.id} />
     </article>
   )
@@ -488,7 +494,7 @@ export function ProjectCardForm(props: CardProps) {
 }
 
 const runTexts: Record<string, StringKey> = { waiting: 'cardWaiting', running: 'cardRunning', failed: 'cardFailed' }
-const actionBlockerTexts = { mac: 'cardOnlyMac', noScript: 'cardNoScript', unknown: 'cardUnknownAction', bodyOnMac: 'cardBodyOnMac', bodyHidden: 'cardBodyHidden' } as const
+const actionBlockerTexts = { noScript: 'cardNoScript', unknown: 'cardUnknownAction', bodyOnMac: 'cardBodyOnMac', bodyHidden: 'cardBodyHidden' } as const
 
 function CardActions({ card, digest, online, blocked, send, submittedID, onAction, onUnlock, children }: CardProps & { digest: string }) {
   // The same card may be open on the page and in the review at once.
@@ -498,6 +504,12 @@ function CardActions({ card, digest, online, blocked, send, submittedID, onActio
   const [open, setOpen] = useState<{ action: RemoteOverviewAction; digest: string; tried: boolean } | null>(null)
   const [confirming, setConfirming] = useState(false)
   const [input, setInput] = useState('')
+  const projectID = useContext(CardProjectContext)
+  const hasDirect = useDirectActions() !== null
+  /** An action meant for the Mac, waiting for the confirmation that the Mac writes. */
+  const [confirmation, setConfirmation] = useState<{ action: RemoteOverviewAction; target: string } | null>(null)
+  const blockerOf = (action: RemoteOverviewAction) => actionBlocker(card, action, true, hasDirect && projectID !== null)
+  const macOnlyText = s(card.kind === 'browser_assist' ? 'cardOnlyMac' : hasDirect ? 'cardRunFromOverview' : 'cardDirectOrMac')
   const run = card.run
   const locked = run != null && run.state !== 'failed'
   const unavailable = !online || blocked || send === 'busy'
@@ -506,11 +518,18 @@ function CardActions({ card, digest, online, blocked, send, submittedID, onActio
   useEffect(() => { if (submittedID || locked) close() }, [submittedID, locked])
   const submit = (action: RemoteOverviewAction, seen: string) => {
     setOpen((current) => current && { ...current, tried: true })
+    if (action.blocker === 'mac') {
+      if (projectID === null) return
+      uiActions.record({ element: UIElementID.overviewCardAction, action: 'submit', category: 'card', project: projectID, target: `${card.id}:${action.id}` })
+      const field = !action.input ? {} : action.input.type === 'choice' ? (input ? { choiceID: input } : {}) : { inputText: input }
+      return setConfirmation({ action, target: overviewCardActionTarget({ projectID, cardID: card.id, actionID: action.id, digest: seen, bodyVisible: card.bodyOnMac !== true, ...field }) })
+    }
     onAction(seen, action.id, action.input ? (action.input.type === 'choice' && !input ? null : input) : null, false)
   }
   const start = (action: RemoteOverviewAction) => {
     setInput(action.input?.prefillsBody === true ? card.body ?? '' : '')
-    if (!action.input && action.confirm !== true) return submit(action, digest)
+    // The Mac's own confirmation replaces the short question here.
+    if (!action.input && (action.confirm !== true || action.blocker === 'mac')) return submit(action, digest)
     setConfirming(!action.input)
     setOpen({ action, digest, tried: false })
   }
@@ -541,14 +560,15 @@ function CardActions({ card, digest, online, blocked, send, submittedID, onActio
         {!locked && open && (
           <>
             <button type="button" className="button small primary" disabled={unavailable || missing}
-              onClick={() => (open.action.confirm === true && !confirming ? setConfirming(true) : submit(open.action, open.tried && send === 'failed' ? digest : open.digest))}>
+              onClick={() => (open.action.confirm === true && open.action.blocker !== 'mac' && !confirming ? setConfirming(true)
+                : submit(open.action, open.tried && (send === 'failed' || open.action.blocker === 'mac') ? digest : open.digest))}>
               <span>{open.action.label}</span>
             </button>
             <button type="button" className="button text small" onClick={close}><span>{s('cancel')}</span></button>
           </>
         )}
         {!locked && !open && (card.actions ?? []).map((action) => {
-          const blocker = !online ? s('macOffline') : ((reason) => reason && s(actionBlockerTexts[reason]))(actionBlocker(card, action, true))
+          const blocker = !online ? s('macOffline') : ((reason) => reason && (reason === 'mac' ? macOnlyText : s(actionBlockerTexts[reason])))(blockerOf(action))
           return (
             <button key={action.id} type="button" className={'button small' + (action.style === 'primary' ? ' primary' : '')} disabled={blocker !== null || unavailable}
               title={blocker ?? undefined} onClick={() => start(action)}>
@@ -565,7 +585,11 @@ function CardActions({ card, digest, online, blocked, send, submittedID, onActio
         {send === 'busy' && !locked && <span className="attention-card-detail">{s('cardSending')}</span>}
         {send === 'failed' && <span className="attention-error">{s('cardRefused')}</span>}
       </div>
-      {!locked && !open && (card.actions ?? []).some((action) => actionBlocker(card, action, true) === 'mac') && <div className="attention-card-detail">{s('cardOnlyMac')}</div>}
+      {!locked && !open && (card.actions ?? []).some((action) => blockerOf(action) === 'mac') && <div className="attention-card-detail">{macOnlyText}</div>}
+      {confirmation && (
+        <DirectConfirmDialog action="run_overview_card_action" target={confirmation.target} title={confirmation.action.label} danger={confirmation.action.style === 'destructive'}
+          onClose={() => setConfirmation(null)} onSuccess={close} />
+      )}
     </>
   )
 }

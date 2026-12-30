@@ -29,13 +29,14 @@ import Foundation
     // MARK: Requests
 
     /// Returns when the request is saved; the card's record shows what happens next.
-    func submit(_ request: OverviewActionRequest, remote: Bool, bodyVisible: Bool) async throws(OverviewActionRequest.Refusal) {
+    /// `allowMacOnly` only after a confirmation on the direct connection.
+    func submit(_ request: OverviewActionRequest, remote: Bool, allowMacOnly: Bool = false, bodyVisible: Bool) async throws(OverviewActionRequest.Refusal) {
         // The decision needs the newest data, not the data the page was drawn from.
         await model.projectOverviews.reread()
         guard !model.shuttingDown, let project = model.overviewModuleProjects.first(where: { $0.id == request.projectID }),
               let snapshot = model.projectOverviews.snapshots[project.id] else { throw .unavailable }
         let (_, action) = try request.resolve(cards: snapshot.cards, records: records, hasScript: project.overview?.actionScript != "",
-                                              remote: remote, bodyVisible: bodyVisible)
+                                              remote: remote, allowMacOnly: allowMacOnly, bodyVisible: bodyVisible)
         let previous = records
         let record = OverviewActionRecord(request, action: action, remote: remote)
         saving.insert(record.id)

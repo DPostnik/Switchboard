@@ -1,15 +1,15 @@
-import { useRef, useState, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { language, t, tx } from '../i18n'
 import { s, type StringKey } from '../i18n/strings'
-import { allowChatDecision, allowTurnDecision, commands, isValidAnswers, limitResumePrefix, projectSettingsDecision, queueClearChatPrefix, queueRetryChatPrefix, validateAnswers } from '../protocol/commands'
+import { allowChatDecision, allowTurnDecision, commands, fullApprovalDecision, interactionAnswerPrefix, isValidAnswers, limitResumePrefix, projectSettingsDecision, queueClearChatPrefix, queueRetryChatPrefix, validateAnswers } from '../protocol/commands'
 import { uiActions, UIElementID } from '../telemetry/uiActions'
 import { isActivePlan } from '../protocol/overview'
 import { chatKey } from '../protocol/receipts'
 import { deliveryPhase, waitsInQueue } from '../protocol/outgoing'
 import { displayPastedTexts } from '../protocol/pastedText'
-import type { LimitResumeChoice, QueueWaitReasonCode, RemoteApproval, RemoteChat, RemoteDevice, RemoteInteraction, RemoteLimitResume, RemoteQuestion, RemoteQueuedMessageDetail } from '../protocol/types'
+import type { LimitResumeChoice, LoadedInteraction, QueueWaitReasonCode, RemoteApproval, RemoteChat, RemoteCommand, RemoteDevice, RemoteInteraction, RemoteLimitResume, RemoteQuestion, RemoteQueuedMessage, RemoteQueuedMessageDetail } from '../protocol/types'
 import { describeError } from '../sync/errors'
-import type { EngineState } from '../sync/engine'
+import type { Engine, EngineState } from '../sync/engine'
 import type { EngineLike } from './engineLike'
 import { commandStatusText, formatClockTime, statusTone } from './format'
 import { HandoffCard, useOpenLaunchedChat } from './HandoffCard'
@@ -20,38 +20,100 @@ import { Icon } from './Icon'
 import { shouldSubmitOnEnter } from './keys'
 import { approvalCommand, chatOutgoing, deliveryText, handoffCommand, latestOwnCommand, unlistedQueueCommands } from './selectors'
 
+/** The real engine loads what the snapshot cut; the preview has no Mac to ask. */
+type DockEngine = EngineLike & Partial<Pick<Engine, 'fetchApprovalDetail' | 'fetchInteractionDetail' | 'fetchQueueList'>>
+
 /** The chat's worktree folder is gone: nothing may be sent to it. */
 export function isWorktreeMissing(chat: RemoteChat): boolean {
   return chat.worktreeMissing === true || chat.queueWaitReasonCode === 'worktreeMissing'
 }
 
-/** Everything under a chat's transcript, in the composer's column: delivery notice, the request waiting for an answer
- *  (approval, then question, then handoff), the active handoff plan, the desktop queue, then the composer. The working row sits at the end of the transcript. */
-export function Dock({ engine, state, device, chat, onOpen, children }: { engine: EngineLike; state: EngineState; device: RemoteDevice; chat: RemoteChat; onOpen?: (chatID: string) => void; children: ReactNode }) {
+interface WaitingCard {
+  id: string
+  label: string
+  /** The user answered it, and the Mac did not refuse the answer. */
+  answered: boolean
+  render: () => ReactNode
+}
+
+/** The latest reply to a question or form: `answer`, `deny`, or the `answer_interaction` of a large form. */
+function interactionReply(state: EngineState, device: string, chat: string, interaction: string): RemoteCommand | undefined {
+  const named = JSON.stringify(interaction).toLowerCase()
+  return state.commands.find((command) => command.device.toLowerCase() === device.toLowerCase()
+    && ((command.chat === chat && command.approval?.toLowerCase() === interaction.toLowerCase())
+      || (command.chat === interactionAnswerPrefix + chat && command.text.toLowerCase().includes(named))))
+}
+
+/** Everything that waits for the user in this chat, one card at a time. The shown card stays until it is answered or gone. */
+function WaitingCards({ cards }: { cards: WaitingCard[] }) {
+  const [shown, setShown] = useState<{ id: string; index: number; answered: boolean } | null>(null)
+  /** Cards the user left keep what was typed into them. */
+  const [visited, setVisited] = useState<ReadonlySet<string>>(new Set())
+  const kept = cards.findIndex((card) => card.id === shown?.id)
+  // An answered card is left at once, but the user may come back to it.
+  const stays = kept >= 0 && (!cards[kept]!.answered || shown!.answered)
+  const from = kept >= 0 ? kept : Math.min(shown?.index ?? 0, Math.max(cards.length - 1, 0))
+  const open = [...cards.slice(from), ...cards.slice(0, from)].find((card) => !card.answered)
+  const index = stays ? kept : open ? cards.indexOf(open) : from
+  const current = cards[index]
+  if (current && (shown?.id !== current.id || shown.index !== index || (shown.answered && !current.answered))) {
+    setShown({ id: current.id, index, answered: current.answered })
+  }
+  if (current && !visited.has(current.id)) setVisited(new Set(visited).add(current.id))
+  if (!current) {
+    if (shown) setShown(null)
+    return null
+  }
+  const show = (next: number) => setShown({ id: cards[next]!.id, index: next, answered: cards[next]!.answered })
+  return (
+    <>
+      {cards.length > 1 && (
+        <div className="card-switcher" role="group" aria-label={s('waitingCards')}>
+          <span className="card-switcher-label ellipsis">{current.label}</span>
+          <button type="button" className="icon-button small" disabled={index === 0} onClick={() => show(index - 1)} aria-label={s('previousCard')} title={s('previousCard')}>
+            <Icon name="chevronRight" size={13} className="chevron-back" />
+          </button>
+          <span className="card-counter" role="status">{index + 1} / {cards.length}</span>
+          <button type="button" className="icon-button small" disabled={index === cards.length - 1} onClick={() => show(index + 1)} aria-label={s('nextCard')} title={s('nextCard')}>
+            <Icon name="chevronRight" size={13} />
+          </button>
+        </div>
+      )}
+      {cards.filter((card) => card === current || visited.has(card.id)).map((card) => (
+        <div key={card.id} className="waiting-card" hidden={card !== current}>{card.render()}</div>
+      ))}
+    </>
+  )
+}
+
+/** Everything under a chat's transcript, in the composer's column: delivery notice, the requests waiting for an answer
+ *  (approvals, then questions, then handoffs), the active handoff plan, the desktop queue, then the composer. The working row sits at the end of the transcript. */
+export function Dock({ engine, state, device, chat, onOpen, children }: { engine: DockEngine; state: EngineState; device: RemoteDevice; chat: RemoteChat; onOpen?: (chatID: string) => void; children: ReactNode }) {
   // The launched card leaves the chat before the new chat is on the list, so the dock waits for it.
   const onLaunch = useOpenLaunchedChat(device, onOpen)
   const key = chatKey(device.id, chat.id)
-  const pending = (id: string) => approvalCommand(state, device.id, chat.id, id)
-  // The first request without an accepted reply; once all have one, the first, so its status stays visible.
-  const approval = chat.approvals.find((value) => (pending(value.id)?.status ?? 'rejected') === 'rejected') ?? chat.approvals[0]
-  const interactions = chat.interactions ?? []
-  const interaction = interactions.find((value) => (pending(value.id)?.status ?? 'rejected') === 'rejected') ?? interactions[0]
-  const handoffs = chat.handoffs ?? []
-  const handoff = handoffs.find((value) => (handoffCommand(state, device.id, chat.id, value.id)?.status ?? 'rejected') === 'rejected') ?? handoffs[0]
+  const answered = (reply: RemoteCommand | undefined) => (reply?.status ?? 'rejected') !== 'rejected'
+  const cards: WaitingCard[] = [
+    ...chat.approvals.map((approval): WaitingCard => ({
+      id: 'approval:' + approval.id, label: s('approvalRequired'), answered: answered(approvalCommand(state, device.id, chat.id, approval.id)),
+      render: () => <ApprovalCard engine={engine} state={state} device={device} chat={chat} approval={approval} />,
+    })),
+    ...(chat.interactions ?? []).map((interaction): WaitingCard => ({
+      id: 'interaction:' + interaction.id, label: s(interaction.kind === 'questions' ? 'question' : 'toolRequest'),
+      answered: answered(interactionReply(state, device.id, chat.id, interaction.id)),
+      render: () => <QuestionCard engine={engine} state={state} device={device} chat={chat} interaction={interaction} />,
+    })),
+    ...(chat.handoffs ?? []).map((handoff): WaitingCard => ({
+      id: 'handoff:' + handoff.id, label: s('handoffCardLabel'), answered: answered(handoffCommand(state, device.id, chat.id, handoff.id)),
+      render: () => <HandoffCard engine={engine} state={state} device={device} chat={chat} proposal={handoff}
+        plan={chat.handoffPlan?.id.toLowerCase() === handoff.planID?.toLowerCase() ? chat.handoffPlan ?? undefined : undefined}
+        onOpen={onOpen} onLaunch={onLaunch} />,
+    })),
+  ]
   return (
     <div className="dock">
       <DeliveryNotice engine={engine} state={state} keyValue={key} onMessage />
-      {approval ? (
-        <ApprovalCard key={approval.id} engine={engine} state={state} device={device} chat={chat} approval={approval}
-          position={chat.approvals.indexOf(approval) + 1} total={chat.approvals.length} />
-      ) : interaction ? (
-        <QuestionCard key={interaction.id} engine={engine} state={state} device={device} chat={chat} interaction={interaction}
-          position={interactions.indexOf(interaction) + 1} total={interactions.length} />
-      ) : handoff ? (
-        <HandoffCard key={handoff.id} engine={engine} state={state} device={device} chat={chat} proposal={handoff}
-          plan={chat.handoffPlan?.id.toLowerCase() === handoff.planID?.toLowerCase() ? chat.handoffPlan ?? undefined : undefined}
-          position={handoffs.indexOf(handoff) + 1} total={handoffs.length} onOpen={onOpen} onLaunch={onLaunch} />
-      ) : null}
+      <WaitingCards key={'cards:' + chat.id} cards={cards} />
       {/* An ended plan waits behind the button of the toolbar instead of taking space here. */}
       {chat.handoffPlan && isActivePlan(chat.handoffPlan) && (
         <HandoffPlanCard engine={engine} device={device} chat={chat} plan={chat.handoffPlan} onOpen={onOpen}
@@ -59,7 +121,7 @@ export function Dock({ engine, state, device, chat, onOpen, children }: { engine
       )}
       <ChatWorkBar engine={engine} state={state} device={device} chat={chat} />
       {chat.limitResume && !chat.running && !chat.readOnly && <LimitResumeBar key={chat.id} engine={engine} device={device} chat={chat} resume={chat.limitResume} />}
-      <QueueList engine={engine} state={state} device={device} chat={chat} />
+      <QueueList key={'queue:' + chat.id} engine={engine} state={state} device={device} chat={chat} />
       {children}
     </div>
   )
@@ -127,11 +189,6 @@ export function DeliveryNotice({ engine, state, keyValue, onMessage = false }: {
   )
 }
 
-function Counter({ position, total }: { position: number; total: number }) {
-  if (total <= 1) return null
-  return <span className="card-counter">{t(`${position} из ${total}`, `${position} of ${total}`)}</span>
-}
-
 function CollapseButton({ onClick }: { onClick: () => void }) {
   return (
     <button type="button" className="button collapse-button" aria-expanded onClick={onClick}>
@@ -142,7 +199,7 @@ function CollapseButton({ onClick }: { onClick: () => void }) {
 }
 
 /** A collapsed request: one row, so the transcript above can be read before answering. */
-function CollapsedCard({ title, detail, position, total, onExpand }: { title: string; detail: string; position: number; total: number; onExpand: () => void }) {
+function CollapsedCard({ title, detail, onExpand }: { title: string; detail: string; onExpand: () => void }) {
   return (
     <div className="dock-pill attention" role="group" aria-label={title}>
       <span className="dock-pill-icon"><Icon name="diamond" size={16} /></span>
@@ -150,7 +207,6 @@ function CollapsedCard({ title, detail, position, total, onExpand }: { title: st
         <strong className="ellipsis">{title}</strong>
         <div className="dock-pill-meta">
           <span className="ellipsis">{detail}</span>
-          <Counter position={position} total={total} />
         </div>
       </div>
       <div className="dock-pill-actions">
@@ -167,11 +223,44 @@ function firstLine(text: string): string {
   return text.trim().split('\n')[0]!
 }
 
-function ApprovalCard({ engine, state, device, chat, approval, position, total }: { engine: EngineLike; state: EngineState; device: RemoteDevice; chat: RemoteChat; approval: RemoteApproval; position: number; total: number }) {
+/** A part of a request that the Mac sends on demand. */
+type OnDemand<Value> = { state: 'idle' | 'loading' | 'failed' | 'gone' } | { state: 'loaded'; value: Value }
+
+/** Loads the rest of a request after a click and says what became of it. */
+function LoadRest<Value>({ rest, label, onLoad }: { rest: OnDemand<Value>; label: StringKey; onLoad: (() => void) | undefined }) {
+  if (rest.state === 'loaded') return null
+  if (rest.state === 'gone') return <div className="status-line bad" role="alert">{s('requestGone')}</div>
+  return (
+    <div className="load-rest">
+      {onLoad && <button type="button" className="button" disabled={rest.state === 'loading'} onClick={onLoad}>{s(rest.state === 'loading' ? 'loading' : label)}</button>}
+      {rest.state === 'failed' && <div className="status-line bad" role="alert">{s('requestLoadFailed')}</div>}
+    </div>
+  )
+}
+
+function ApprovalCard({ engine, state, device, chat, approval }: { engine: DockEngine; state: EngineState; device: RemoteDevice; chat: RemoteChat; approval: RemoteApproval }) {
+  const [rest, setRest] = useState<OnDemand<{ text: string; digest: string }>>({ state: 'idle' })
   const [collapsed, setCollapsed] = useState(false)
   const response = approvalCommand(state, device.id, chat.id, approval.id)
   const locked = engine.isBlocked(chatKey(device.id, chat.id)) || (response !== undefined && response.status !== 'rejected')
   const base = { owner: engine.owner, device: device.id, project: chat.project }
+  const cut = approval.detailsTruncated === true
+  const full = cut && rest.state === 'loaded' ? rest.value : null
+  const allowed = cut ? approval.canAllowAfterLoad === true && rest.state !== 'gone' : approval.canAllow
+  // Nobody can allow a cut request before its whole text is on screen.
+  const allowLocked = locked || (cut && !full)
+  const load = engine.fetchApprovalDetail && (async () => {
+    setRest({ state: 'loading' })
+    try {
+      const { text, digest, notFound } = await engine.fetchApprovalDetail!(device.id, chat.id, approval.id)
+      setRest(notFound ? { state: 'gone' } : digest ? { state: 'loaded', value: { text, digest } } : { state: 'failed' })
+    } catch {
+      setRest({ state: 'failed' })
+    }
+  })
+  const allow = (scope: 'once' | 'turn' | 'chat') => reply('allow', full ? fullApprovalDecision(scope, full.digest)
+    : scope === 'turn' ? allowTurnDecision : scope === 'chat' ? allowChatDecision : approval.projectSettings ? projectSettingsDecision : '')
+  const explanation = language() === 'en' ? approval.explanationEn ?? approval.explanation : approval.explanation ?? approval.explanationEn
   const reply = (kind: 'allow' | 'deny', decision = '') => {
     uiActions.record({
       element: kind === 'allow' ? UIElementID.approvalAllow : UIElementID.approvalDeny,
@@ -187,35 +276,36 @@ function ApprovalCard({ engine, state, device, chat, approval, position, total }
       : commands.deny(base, chat.id, approval.id, chat.turn)))
   }
   if (collapsed) {
-    return <CollapsedCard title={s('approvalRequired')} detail={response ? commandStatusText(response) : firstLine(approval.details)}
-      position={position} total={total} onExpand={() => setCollapsed(false)} />
+    return <CollapsedCard title={s('approvalRequired')} detail={response ? commandStatusText(response) : firstLine(approval.details)} onExpand={() => setCollapsed(false)} />
   }
   return (
     <div className="action-card approval-card" role="group" aria-label={s('approvalRequired')}>
       <div className="action-head">
         <Icon name="diamond" size={17} className="action-icon" />
         <strong className="action-title">{s('approvalRequired')}</strong>
-        <Counter position={position} total={total} />
         <CollapseButton onClick={() => setCollapsed(true)} />
       </div>
-      <pre className="action-details">{approval.details}</pre>
-      {!approval.canAllow && <div className="action-note">{s('cannotAllowHere')}</div>}
+      {approval.reason && <div className="approval-reason"><strong>{s('approvalReason')}:</strong> {approval.reason}</div>}
+      {explanation && <div className="approval-warning"><Icon name="warning" size={14} /><span>{explanation}</span></div>}
+      <pre className="action-details">{full?.text ?? approval.details}</pre>
+      {cut && <LoadRest rest={rest} label="loadFullText" onLoad={load && (() => void load())} />}
+      {!allowed && rest.state !== 'gone' && <div className="action-note">{s('cannotAllowHere')}</div>}
       <div className="approval-buttons">
         <div className="approval-row main">
-          {approval.canAllow && (
-            <button type="button" className="button primary" disabled={locked} onClick={() => reply('allow', approval.projectSettings ? projectSettingsDecision : '')}>
+          {allowed && (
+            <button type="button" className="button primary" disabled={allowLocked} onClick={() => allow('once')}>
               {approval.projectSettings ? s('applySettings') : s('allowOnce')}
             </button>
           )}
           <button type="button" className="button" disabled={locked} onClick={() => reply('deny')}>{s('decline')}</button>
         </div>
-        {approval.canAllow && !approval.projectSettings && (approval.canAllowChat || approval.canAllowTurn) && (
+        {allowed && !approval.projectSettings && (approval.canAllowChat || approval.canAllowTurn) && (
           <div className="approval-row">
             {approval.canAllowChat && (
-              <button type="button" className="button" disabled={locked} onClick={() => reply('allow', allowChatDecision)}>{s('allowChat')}</button>
+              <button type="button" className="button" disabled={allowLocked} onClick={() => allow('chat')}>{s('allowChat')}</button>
             )}
             {approval.canAllowTurn && (
-              <button type="button" className="button" disabled={locked} onClick={() => reply('allow', allowTurnDecision)}>{s('allowTurn')}</button>
+              <button type="button" className="button" disabled={allowLocked} onClick={() => allow('turn')}>{s('allowTurn')}</button>
             )}
           </div>
         )}
@@ -231,14 +321,20 @@ const macOnlyText: Record<string, StringKey> = {
 
 /** A question or tool form: options, free text where the agent accepts it ("Other"), Decline where the desktop has it.
  *  A request that cannot be shown faithfully says "answer on the Mac". */
-function QuestionCard({ engine, state, device, chat, interaction, position, total }: { engine: EngineLike; state: EngineState; device: RemoteDevice; chat: RemoteChat; interaction: RemoteInteraction; position: number; total: number }) {
+function QuestionCard({ engine, state, device, chat, interaction: published }: { engine: DockEngine; state: EngineState; device: RemoteDevice; chat: RemoteChat; interaction: RemoteInteraction }) {
+  const [rest, setRest] = useState<OnDemand<Extract<LoadedInteraction, { digest: string }>>>({ state: 'idle' })
+  // Only a form that is too large: one with a secret stays on the Mac.
+  const cut = published.macOnly === 'tooLarge'
+  const full = cut && rest.state === 'loaded' ? rest.value : null
+  const interaction = full?.interaction ?? published
   const [collapsed, setCollapsed] = useState(false)
   const [chosen, setChosen] = useState<Record<string, string>>({})
   const [other, setOther] = useState<Record<string, string>>({})
   const [typing, setTyping] = useState<Set<string>>(new Set())
   const [localError, setLocalError] = useState<string | null>(null)
-  const response = approvalCommand(state, device.id, chat.id, interaction.id)
-  const locked = engine.isBlocked(chatKey(device.id, chat.id)) || (response !== undefined && response.status !== 'rejected')
+  const response = interactionReply(state, device.id, chat.id, interaction.id)
+  const answerKey = chatKey(device.id, interactionAnswerPrefix + chat.id)
+  const locked = engine.isBlocked(chatKey(device.id, chat.id)) || engine.isBlocked(answerKey) || (response !== undefined && response.status !== 'rejected')
   const isQuestions = interaction.kind === 'questions'
 
   const answers: Record<string, string> = {}
@@ -259,13 +355,27 @@ function QuestionCard({ engine, state, device, chat, interaction, position, tota
     }
     setLocalError(null)
     uiActions.record({ element: UIElementID.questionSubmit, action: 'submit', category: 'approval', project: chat.project, chat: chat.id, target: interaction.id })
-    void engine.perform(() => commands.answer(base, chat.id, interaction.id, answers))
+    void engine.perform(() => (full
+      ? commands.answerInteraction(base, chat.id, interaction.id, full.digest, answers)
+      : commands.answer(base, chat.id, interaction.id, answers)))
   }
   const decline = () => {
     uiActions.record({ element: UIElementID.questionDismiss, action: 'dismiss', category: 'approval', friction: 'card_dismissed', project: chat.project, chat: chat.id, target: interaction.id })
     void engine.perform(() => commands.deny(base, chat.id, interaction.id, chat.turn))
   }
-  const macOnly = interaction.canAnswer ? null : s(macOnlyText[interaction.macOnly ?? ''] ?? 'answerOnMac')
+  const load = cut && engine.fetchInteractionDetail ? async () => {
+    setRest({ state: 'loading' })
+    try {
+      const form = await engine.fetchInteractionDetail!(device.id, chat.id, published.id)
+      if (form.notFound) setRest({ state: 'gone' })
+      else setRest(form.interaction.canAnswer && !form.interaction.questions.some((question) => question.secret) ? { state: 'loaded', value: form } : { state: 'failed' })
+    } catch {
+      setRest({ state: 'failed' })
+    }
+  } : undefined
+  // The status of a `control` command speaks about a started run.
+  const responseText = response && commandStatusText(response.kind === 'control' ? { ...response, kind: 'answer' } : response)
+  const macOnly = interaction.canAnswer || load ? null : s(macOnlyText[interaction.macOnly ?? ''] ?? 'answerOnMac')
 
   const optionRow = (question: RemoteQuestion) => {
     const selected = typing.has(question.id) ? null : chosen[question.id] ?? null
@@ -305,15 +415,13 @@ function QuestionCard({ engine, state, device, chat, interaction, position, tota
 
   if (collapsed) {
     return <CollapsedCard title={isQuestions ? s('question') : s('toolRequest')}
-      detail={response ? commandStatusText(response) : firstLine(interaction.message || interaction.questions[0]?.text || '')}
-      position={position} total={total} onExpand={() => setCollapsed(false)} />
+      detail={responseText ?? firstLine(interaction.message || interaction.questions[0]?.text || '')} onExpand={() => setCollapsed(false)} />
   }
   return (
     <div className="action-card" role="group" aria-label={isQuestions ? s('question') : s('toolRequest')}>
       <div className="action-head">
         <Icon name="diamond" size={17} className="action-icon" />
         <strong className="action-title">{isQuestions ? s('question') : s('toolRequest')}</strong>
-        <Counter position={position} total={total} />
         <CollapseButton onClick={() => setCollapsed(true)} />
       </div>
       <div className="action-scroll">
@@ -331,6 +439,7 @@ function QuestionCard({ engine, state, device, chat, interaction, position, tota
           </div>
         ))}
       </div>
+      {load && <LoadRest rest={rest} label="loadFullForm" onLoad={() => void load()} />}
       {macOnly && <div className="action-note">{macOnly}</div>}
       {(interaction.canAnswer || interaction.canDecline) && (
         <div className="action-buttons">
@@ -339,7 +448,8 @@ function QuestionCard({ engine, state, device, chat, interaction, position, tota
         </div>
       )}
       {localError && <div className="status-line bad" role="alert">{localError}</div>}
-      {response && <div className={'status-line ' + statusTone(response.status)} role="status">{commandStatusText(response)}</div>}
+      {response && <div className={'status-line ' + statusTone(response.status)} role="status">{responseText}</div>}
+      {full && <DeliveryNotice engine={engine} state={state} keyValue={answerKey} />}
     </div>
   )
 }
@@ -396,7 +506,7 @@ function QueueWait({ engine, state, device, chat, reason }: { engine: EngineLike
 }
 
 /** The chat's desktop queue, with messages from the browser or phone still on their way. */
-function QueueList({ engine, state, device, chat }: { engine: EngineLike; state: EngineState; device: RemoteDevice; chat: RemoteChat }) {
+function QueueList({ engine, state, device, chat }: { engine: DockEngine; state: EngineState; device: RemoteDevice; chat: RemoteChat }) {
   /** The open editor: the full text it started from and, for a truncated row, the version the Mac must still have. */
   const [editing, setEditing] = useState<{ id: string; original: string; baseHash: string | null } | null>(null)
   const [draft, setDraft] = useState('')
@@ -404,7 +514,36 @@ function QueueList({ engine, state, device, chat }: { engine: EngineLike; state:
   const [editError, setEditError] = useState<{ id: string; text: StringKey } | null>(null)
   /** Counts Edit clicks, so a late reply never opens an editor the user has left. */
   const editRequest = useRef(0)
-  const queued = chat.queue ?? []
+  /** The messages behind the published ones, once the user asked for all of them. */
+  const [expanded, setExpanded] = useState(false)
+  const [rest, setRest] = useState<{ state: 'loading' | 'loaded' | 'failed'; items: RemoteQueuedMessage[] }>({ state: 'loaded', items: [] })
+  const published = chat.queue ?? []
+  const hasMore = (chat.queueCount ?? 0) > published.length
+  // An edit behind the published messages changes nothing in the snapshot, so the last command counts too.
+  const lastCommand = latestOwnCommand(state, device.id, chat.id, ['queue', 'interrupt'])
+  const version = JSON.stringify([published, chat.queueCount, lastCommand?.id, lastCommand?.status])
+  useEffect(() => {
+    if (!hasMore) {
+      setExpanded(false)
+      setRest((value) => (value.state === 'loaded' && value.items.length === 0 ? value : { state: 'loaded', items: [] }))
+      return
+    }
+    if (!expanded || !engine.fetchQueueList) return
+    let current = true
+    // The rows stay while they are read again, so an open editor keeps its text.
+    setRest((value) => ({ state: 'loading', items: value.items }))
+    engine.fetchQueueList(device.id, chat.id, published.length).then(
+      ({ items }) => { if (current) setRest({ state: 'loaded', items }) },
+      () => {
+        if (!current) return
+        setExpanded(false)
+        setRest({ state: 'failed', items: [] })
+      },
+    )
+    return () => { current = false }
+  }, [engine, device.id, chat.id, expanded, hasMore, version])
+  // The queue may move between two pages, so a message can come twice.
+  const queued = [...new Map([...published, ...rest.items.filter((item) => !published.some(({ id }) => id === item.id))].map((item) => [item.id, item])).values()]
   const sending = [
     ...unlistedQueueCommands(state, device.id, chat).map((command) => ({ command, note: commandStatusText(command) })),
     ...chatOutgoing(state, chatKey(device.id, chat.id))
@@ -496,7 +635,7 @@ function QueueList({ engine, state, device, chat }: { engine: EngineLike; state:
         )}
       </div>
       {waitReason && <QueueWait engine={engine} state={state} device={device} chat={chat} reason={waitReason} />}
-      <ul className={'queue-list' + (rows.some((row) => isOpen(row)) ? ' editing' : '')}>
+      <ul className={'queue-list' + (rows.some((row) => isOpen(row)) ? ' editing' : '') + (rest.items.length > 0 ? ' all' : '')}>
         {rows.map((row) => {
           const isEditing = isOpen(row)
           const loading = loadingID !== null && loadingID === row.queuedID
@@ -605,7 +744,12 @@ function QueueList({ engine, state, device, chat }: { engine: EngineLike; state:
           )
         })}
       </ul>
-      {total > rows.length && <div className="queue-more">{t(`Ещё ${total - rows.length}`, `+${total - rows.length} more`)}</div>}
+      {total > rows.length && (engine.fetchQueueList ? (
+        <button type="button" className="button text small queue-more" disabled={expanded && rest.state === 'loading'} onClick={() => setExpanded(true)}>
+          {expanded && rest.state === 'loading' ? s('loading') : t(`Показать ещё ${total - rows.length}`, `Show all (+${total - rows.length})`)}
+        </button>
+      ) : <div className="queue-more">{t(`Ещё ${total - rows.length}`, `+${total - rows.length} more`)}</div>)}
+      {rest.state === 'failed' && <div className="status-line bad" role="alert">{s('queueLoadFailed')}</div>}
     </section>
   )
 }

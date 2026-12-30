@@ -42,9 +42,10 @@ export function activeCards(overview: RemoteOverview | null | undefined, now: nu
   return (overview?.cards ?? []).filter((card) => !card.expiresAt || !(Date.parse(card.expiresAt) <= now))
 }
 
-/** Why a card's button cannot start now: the Mac's own reason, or a text the user cannot read here. */
-export function actionBlocker(card: RemoteOverviewCard, action: RemoteOverviewAction, bodyVisible: boolean): 'mac' | 'noScript' | 'unknown' | 'bodyOnMac' | 'bodyHidden' | null {
-  if (action.blocker) return action.blocker === 'mac' || action.blocker === 'noScript' ? action.blocker : 'unknown'
+/** Why a card's button cannot start now: the Mac's own reason, or a text the user cannot read here.
+ *  `direct`: an action meant for the Mac can start after a confirmation; a `browser_assist` card still opens its page only there. */
+export function actionBlocker(card: RemoteOverviewCard, action: RemoteOverviewAction, bodyVisible: boolean, direct = false): 'mac' | 'noScript' | 'unknown' | 'bodyOnMac' | 'bodyHidden' | null {
+  if (action.blocker && !(action.blocker === 'mac' && direct && card.kind !== 'browser_assist')) return action.blocker === 'mac' || action.blocker === 'noScript' ? action.blocker : 'unknown'
   if (action.input && action.input.type !== 'text' && action.input.type !== 'choice') return 'unknown'
   if (action.usesBody === true && card.bodyOnMac === true) return 'bodyOnMac'
   // An action whose form starts from the body shows all of it there.
@@ -165,9 +166,8 @@ export function recentDoneItems(device: RemoteDevice, projectID?: string): Array
 
 export const isActivePlan = (plan: RemoteHandoffPlan): boolean => !plan.finished && !plan.cancelled && !plan.closed
 
-/** The plan has a place in the plan queue. */
-export const isQueuedPlan = (plan: RemoteHandoffPlan): boolean =>
-  Boolean(plan.queueState || plan.queuedAfterPlanTitle || plan.pausedReason?.startsWith('queued'))
+/** The plan has a place in the plan queue. A plan that already left it can still pause with a `queued…` reason. */
+export const isQueuedPlan = (plan: RemoteHandoffPlan): boolean => Boolean(plan.queueState || plan.queuedAfterPlanTitle)
 
 /** The plan waits for something the user may want to see or do now. */
 export const planNeedsAttention = (plan: RemoteHandoffPlan): boolean =>

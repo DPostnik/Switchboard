@@ -31,7 +31,7 @@ import { parseInvalidation, type MacRestart } from '../protocol/realtime'
 import { changedChats, mergeFetched, pruneReadCompletions, replaceDevice } from '../protocol/snapshot'
 import { SupabaseTransport } from '../protocol/supabaseTransport'
 import type { LinkFailure, RemoteTransport } from '../protocol/transport'
-import type { RemoteArchiveChatDetail, RemoteArchiveList, RemoteBacklogDetail, RemoteChat, RemoteChatHistoryPage, RemoteCommand, RemoteDevice, RemoteOverviewCardBody, RemoteProjectChatsPage, RemoteQueuedMessageDetail, RemoteSkillsList, RemoteTurnDetail, RemoteTurnDetailSection, RemoteWorkDetail, RemoteWorkDetailTarget, WebMessage } from '../protocol/types'
+import type { LoadedInteraction, RemoteApprovalDetail, RemoteArchiveChatDetail, RemoteArchiveList, RemoteBacklogDetail, RemoteChat, RemoteChatHistoryPage, RemoteCommand, RemoteDevice, RemoteInteraction, RemoteInteractionDetail, RemoteOverviewCardBody, RemoteProjectChatsPage, RemoteQueuedMessageDetail, RemoteQueueList, RemoteSkillsList, RemoteTurnDetail, RemoteTurnDetailSection, RemoteWorkDetail, RemoteWorkDetailTarget, WebMessage } from '../protocol/types'
 import { isDirectMode } from '../direct'
 import { dismissChatTurnNotifications } from '../pwa'
 import { DictationCapture, DictationCaptureError } from './dictationCapture'
@@ -352,6 +352,9 @@ export class Engine {
   private liveGapTimer: ReturnType<typeof setTimeout> | null = null
   private workDetailWaiters = new Map<string, DetailWaiter<RemoteWorkDetail>>()
   private queueDetailWaiters = new Map<string, DetailWaiter<RemoteQueuedMessageDetail>>()
+  private approvalDetailWaiters = new Map<string, DetailWaiter<RemoteApprovalDetail>>()
+  private interactionDetailWaiters = new Map<string, DetailWaiter<RemoteInteractionDetail>>()
+  private queueListWaiters = new Map<string, DetailWaiter<RemoteQueueList>>()
   private skillsWaiters = new Map<string, DetailWaiter<RemoteSkillsList>>()
   private archiveListWaiters = new Map<string, DetailWaiter<RemoteArchiveList>>()
   private archiveChatWaiters = new Map<string, DetailWaiter<RemoteArchiveChatDetail>>()
@@ -1232,7 +1235,7 @@ export class Engine {
 
   private rejectDetailWaiters(reason: string): void {
     this.skillsCache.clear()
-    for (const waiters of [this.workDetailWaiters, this.queueDetailWaiters, this.skillsWaiters, this.archiveListWaiters, this.archiveChatWaiters, this.projectChatsWaiters, this.backlogDetailWaiters, this.cardBodyWaiters, this.chatHistoryWaiters, this.turnDetailWaiters]) {
+    for (const waiters of [this.workDetailWaiters, this.queueDetailWaiters, this.approvalDetailWaiters, this.interactionDetailWaiters, this.queueListWaiters, this.skillsWaiters, this.archiveListWaiters, this.archiveChatWaiters, this.projectChatsWaiters, this.backlogDetailWaiters, this.cardBodyWaiters, this.chatHistoryWaiters, this.turnDetailWaiters]) {
       for (const waiter of waiters.values()) {
         clearTimeout(waiter.timer)
         waiter.reject(new Error(reason))
@@ -1249,6 +1252,52 @@ export class Engine {
   /** Requests the full text of one queued message over the live channel; the snapshot carries only its start. */
   fetchQueueMessageText(device: string, chat: string, id: string): Promise<RemoteQueuedMessageDetail> {
     return this.requestDetail(this.queueDetailWaiters, device, { kind: 'queue_detail', chat, id })
+  }
+
+  /** Loads the whole text of an approval that the snapshot cut. The result has a `digest`, or `notFound` when the approval no longer waits. */
+  async fetchApprovalDetail(device: string, chat: string, approval: string): Promise<RemoteApprovalDetail> {
+    const pages = await this.requestTextPages(this.approvalDetailWaiters, device, { kind: 'approval_detail', chat, approval }, (page) => page.approval === approval)
+    return pages.at(-1)!.notFound ? pages.at(-1)! : { ...pages.at(-1)!, offset: 0, text: pages.map((page) => page.text).join('') }
+  }
+
+  /** Loads a whole form that is too large for the snapshot; the Mac never sends one with a secret field. */
+  async fetchInteractionDetail(device: string, chat: string, interaction: string): Promise<LoadedInteraction> {
+    const pages = await this.requestTextPages(this.interactionDetailWaiters, device, { kind: 'interaction_detail', chat, interaction }, (page) => page.interaction === interaction)
+    const { notFound, digest } = pages.at(-1)!
+    if (notFound) return { notFound }
+    const form = JSON.parse(pages.map((page) => page.chunk).join('')) as RemoteInteraction | null
+    if (form?.id !== interaction || !Array.isArray(form.questions)) throw new Error('invalid_detail')
+    return { interaction: form, digest: digest! }
+  }
+
+  /** Loads the messages of a chat's queue from `offset` to its end; the snapshot carries only the first ones. */
+  async fetchQueueList(device: string, chat: string, offset = 0): Promise<RemoteQueueList> {
+    const items: RemoteQueueList['items'] = []
+    for (let next = offset; ;) {
+      const page = await this.requestDetail(this.queueListWaiters, device, { kind: 'queue_list', chat, offset: String(next) })
+      items.push(...page.items)
+      if (page.nextOffset === undefined) return { chat, offset, items, total: page.total }
+      next = page.nextOffset
+    }
+  }
+
+  /** All pages of one text, in order. Fails unless they continue each other up to a last page with the digest of the whole text. */
+  private async requestTextPages<Page extends { offset: number; nextOffset?: number; totalChars: number; digest?: string; notFound?: boolean }>(
+    waiters: Map<string, DetailWaiter<Page>>, device: string, request: Record<string, string>, matches: (page: Page) => boolean,
+  ): Promise<Page[]> {
+    const pages: Page[] = []
+    for (let offset = 0; ;) {
+      const page = await this.requestDetail(waiters, device, { ...request, offset: String(offset) })
+      if (!matches(page) || page.offset !== offset) throw new Error('invalid_detail')
+      pages.push(page)
+      if (page.notFound) return pages
+      if (page.totalChars !== pages[0]!.totalChars) throw new Error('invalid_detail')
+      if (page.nextOffset === undefined) {
+        if (!page.digest) throw new Error('invalid_detail')
+        return pages
+      }
+      offset = page.nextOffset
+    }
   }
 
   /** Requests the skills of a project and agent; the Mac reads them from disk, so an answer serves for `skillsCacheMs`. */
@@ -1346,6 +1395,9 @@ export class Engine {
     if (packet.kind === 'backlog_detail') return this.settleDetail(this.backlogDetailWaiters, packet)
     if (packet.kind === 'overview_card_body') return this.settleDetail(this.cardBodyWaiters, packet)
     if (packet.kind === 'queue_detail') return this.settleDetail(this.queueDetailWaiters, packet)
+    if (packet.kind === 'approval_detail') return this.settleDetail(this.approvalDetailWaiters, packet)
+    if (packet.kind === 'interaction_detail') return this.settleDetail(this.interactionDetailWaiters, packet)
+    if (packet.kind === 'queue_list') return this.settleDetail(this.queueListWaiters, packet)
     if (packet.kind === 'chat_history') return this.settleDetail(this.chatHistoryWaiters, packet)
     if (packet.kind === 'turn_detail') return this.settleDetail(this.turnDetailWaiters, packet)
     if (!this.isWatched(packet.device, packet.chat)) return

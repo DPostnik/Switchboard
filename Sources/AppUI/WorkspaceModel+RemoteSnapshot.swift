@@ -172,8 +172,12 @@ struct RemoteChatCacheKey: Equatable {
             let chatPending = pendingByChat[chat.id] ?? []
             let approvals = chatPending.compactMap { action -> RemoteApproval? in
                 guard case .approval(let canAllow) = action.interaction.kind else { return nil }
-                return RemoteApproval(id: action.id, fullDetails: action.interaction.details, canAllow: canAllow,
-                                      canAllowTurn: action.interaction.canAllowTurn, canAllowChat: action.interaction.canAllowChat)
+                var approval = RemoteApproval(id: action.id, fullDetails: action.interaction.details, canAllow: canAllow,
+                                              canAllowTurn: action.interaction.canAllowTurn, canAllowChat: action.interaction.canAllowChat)
+                approval.reason = action.interaction.reason.flatMap { $0.isEmpty ? nil : String($0.prefix(RemoteApproval.reasonLimit)) }
+                approval.explanation = permissionExplanation(for: action, language: .russian)
+                approval.explanationEn = permissionExplanation(for: action, language: .english)
+                return approval
             }
             let allApprovals = (projectApprovals[chat.id] ?? []) + approvals
             let visibleMessages = Array(messages.filter(RemoteTurnHistory.isMessage).suffix(shown))
@@ -900,11 +904,7 @@ struct RemoteChatCacheKey: Equatable {
         var queueCount: Int?
         var queuePaused: Bool?
         if !queued.isEmpty {
-            queue = queued.prefix(RemoteQueuedMessage.chatLimit).map { message in
-                RemoteQueuedMessage(id: message.id, text: message.text,
-                                    command: message.id.hasPrefix(Self.phoneQueuePrefix) ? String(message.id.dropFirst(Self.phoneQueuePrefix.count)) : nil,
-                                    claimed: claimed.contains(message.id) ? true : nil, origin: message.origin)
-            }
+            queue = queued.prefix(RemoteQueuedMessage.chatLimit).map { Self.remoteQueuedMessage($0, claimed: claimed) }
             if queued.count > RemoteQueuedMessage.chatLimit { queueCount = queued.count }
             // A priority message pauses the queue only until its interruption completes.
             if run.queuePaused && run.priorityMessageID == nil && !run.sending { queuePaused = true }
@@ -921,6 +921,17 @@ struct RemoteChatCacheKey: Equatable {
             canQueue: open,
             canInterrupt: canInterrupt
         )
+    }
+    private static func remoteQueuedMessage(_ message: QueuedMessage, claimed: Set<String>) -> RemoteQueuedMessage {
+        RemoteQueuedMessage(id: message.id, text: message.text,
+                            command: message.id.hasPrefix(phoneQueuePrefix) ? String(message.id.dropFirst(phoneQueuePrefix.count)) : nil,
+                            claimed: claimed.contains(message.id) ? true : nil, origin: message.origin)
+    }
+    /// A page of the chat's whole queue, in delivery order.
+    func remoteQueueList(chat: String, offset: Int) -> RemoteQueueList {
+        let queued = queue(for: chat), claimed = claimedQueueIDs
+        return RemoteQueueList(chat: chat, offset: offset, items: queued.dropFirst(offset).prefix(RemoteQueueList.pageSize).map { Self.remoteQueuedMessage($0, claimed: claimed) },
+                               total: queued.count)
     }
     private static let macPath = try? NSRegularExpression(pattern: #"/(?:Users|Volumes|private|var|tmp)/(?:[^\s/"'`]+/)*([^\s/"'`]*)"#)
     /// Unsent text for the web: a Mac path, such as one of a received attachment, keeps only its last component.

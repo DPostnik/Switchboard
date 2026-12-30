@@ -81,11 +81,32 @@ export interface DirectBridgeOpenResult {
 /** `DirectDangerousAction`; the Mac refuses an action it does not know. */
 export type DirectDangerousAction = 'add_project' | 'delete_project' | 'launch_plan_step_full_access'
   | 'widen_project_role' | 'enable_project_add_on' | 'add_project_folder' | 'grant_project_folder_write' | 'enable_project_access_preset' | 'relocate_project'
+  | 'run_overview_card_action'
   | (string & {})
 
 /** `DirectProjectActionTarget` as the Mac writes it: sorted keys, absent values left out. */
 export function projectActionTarget({ project, value, path, writable }: { project: string; value?: string; path?: string; writable?: boolean }): string {
   return JSON.stringify({ path, project, value, writable })
+}
+
+/** One action of one Overview card, as the user saw it (`DirectOverviewCardActionTarget`). */
+export interface OverviewCardActionTarget {
+  projectID: string
+  cardID: string
+  actionID: string
+  /** The digest of the card the user saw. */
+  digest: string
+  /** The approved text, for an action with a text field. */
+  inputText?: string
+  /** The chosen option, for an action with a choice. */
+  choiceID?: string
+  /** The page showed the card's whole body. */
+  bodyVisible: boolean
+}
+
+/** The target as the Mac writes it: sorted keys, absent values left out. */
+export function overviewCardActionTarget({ projectID, cardID, actionID, digest, inputText, choiceID, bodyVisible }: OverviewCardActionTarget): string {
+  return JSON.stringify({ actionID, bodyVisible, cardID, choiceID, digest, inputText, projectID })
 }
 
 /** What a folder is picked for. Only `project` leaves out the folders of existing projects. */

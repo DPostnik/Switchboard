@@ -412,6 +412,16 @@ extension RemoteCommand {
             guard control.digest == alert.eventID else { throw RemoteFailure.invalidCommand }
             dismissedHostHealthEventID = alert.eventID
             return "submitted"
+        case RemoteControl.answerInteraction:
+            let id = try remoteControlChat(command, control, prefix: RemoteControl.answerInteractionPrefix)
+            // The digest proves that the client loaded the request that waits now, with every field.
+            guard let handle = control.interaction.flatMap(UUID.init(uuidString:)), let given = control.answers?.values, let digest = control.digest,
+                  let action = pending.first(where: { $0.threadID == id && $0.interaction.id == handle }),
+                  digest == RemoteInteraction.fullDigest(for: action.interaction),
+                  let answers = try? RemoteInteraction.validateFull(answers: given, for: action.interaction),
+                  chatConnected(id), chatAuthenticated(id) else { throw RemoteFailure.invalidCommand }
+            try await answerRemote(action, response: .answers(answers))
+            return "submitted"
         case RemoteControl.narrowProjectAccess:
             try requireRemoteProject(command)
             guard command.chat == RemoteControl.narrowProjectAccessPrefix + command.project.lowercased(), let operation = control.cardAction, let value = control.input,
@@ -421,7 +431,7 @@ extension RemoteCommand {
             return "submitted"
         case RemoteControl.addProject, RemoteControl.deleteProject, RemoteControl.launchPlanStepFullAccess, RemoteControl.widenProjectRole,
              RemoteControl.enableProjectAddOn, RemoteControl.addProjectFolder, RemoteControl.grantProjectFolderWrite,
-             RemoteControl.enableProjectAccessPreset, RemoteControl.relocateProject:
+             RemoteControl.enableProjectAccessPreset, RemoteControl.relocateProject, RemoteControl.runOverviewCardAction:
             // A command carries no confirmation, whichever channel brought it.
             if case .failure(let refusal) = directConfirmationGate.consume(token: nil, origin: .supabase, action: control.action, target: control.input ?? command.project) {
                 AppLog.remote.notice("Remote command \(control.action, privacy: .public) refused: \(refusal.rawValue, privacy: .public)")
@@ -787,9 +797,16 @@ extension RemoteCommand {
             if command.text.hasPrefix(RemoteCommand.handoffPlanAutoPrefix) {
                 let payload = try command.handoffPlanAutoPayload()
                 await refreshHandoffPlansAsync()
-                guard let chat = state.chats.first(where: { $0.id == command.chat && $0.projectID.uuidString == command.project && !$0.isArchived }),
-                      handoffPlans(forChat: chat).contains(where: { $0.id.lowercased() == payload.planID }),
-                      let plan = HandoffPlanStore.load(id: payload.planID, projects: state.projects, directory: handoffPlansDirectory)
+                let chat = state.chats.first {
+                    $0.id == command.chat && $0.projectID.uuidString == command.project && !$0.isArchived
+                        && handoffPlans(forChat: $0).contains { $0.id.lowercased() == payload.planID }
+                }
+                // Overview returns a plan to the queue without a chat of the plan.
+                if chat == nil {
+                    guard payload.action == "resume" else { throw RemoteFailure.invalidCommand }
+                    _ = try await remoteSharedPlan(command, id: payload.planID)
+                }
+                guard let plan = HandoffPlanStore.load(id: payload.planID, projects: state.projects, directory: handoffPlansDirectory)
                         ?? handoffPlan(id: payload.planID) else {
                     throw RemoteFailure.invalidCommand
                 }
@@ -801,7 +818,7 @@ extension RemoteCommand {
                     guard payload.planDigest?.lowercased() == currentDigest,
                           let agentTag = payload.agent,
                           let agentID = agentIDs.first(where: { profile($0)?.remoteAgent == agentTag }),
-                          !operatorBlockerForAutoAdvance(plan: plan, currentChatID: chat.id) else {
+                          !operatorBlockerForAutoAdvance(plan: plan, currentChatID: chat?.id) else {
                         throw RemoteFailure.invalidCommand
                     }
                     if payload.action == "reapprove",
@@ -848,7 +865,7 @@ extension RemoteCommand {
                             roleAddOns: payload.roleAddOns,
                             stepSelections: perStepSelections,
                             openChat: payload.openChat == true,
-                            currentChatID: chat.id,
+                            currentChatID: chat?.id,
                             reportUIError: false
                         )
                         : enableHandoffPlanAutoAdvance(
@@ -859,14 +876,14 @@ extension RemoteCommand {
                             roleAddOns: payload.roleAddOns,
                             stepSelections: perStepSelections,
                             openChat: payload.openChat == true,
-                            currentChatID: chat.id,
+                            currentChatID: chat?.id,
                             reportUIError: false
                         )
                     guard failure == nil else { throw RemoteFailure.invalidCommand }
                 case "resume":
                     let currentDigest = HandoffPlanAutoAdvance.planImmutableDigest(for: plan)
                     guard payload.planDigest?.lowercased() == currentDigest,
-                          !operatorBlockerForAutoAdvance(plan: plan, currentChatID: chat.id),
+                          !operatorBlockerForAutoAdvance(plan: plan, currentChatID: chat?.id),
                           resumeHandoffPlanAutoAdvance(planID: payload.planID) else {
                         throw RemoteFailure.invalidCommand
                     }
@@ -964,6 +981,15 @@ extension RemoteCommand {
                 let plan = try await remoteSharedPlan(command, id: command.handoffPlanDequeueID())
                 // False when the plan already left the queue.
                 if dequeueHandoffPlan(plan.id) { AppLog.lifecycle.notice("Remote client removed handoff plan \(plan.id, privacy: .public) from the queue") }
+                return "submitted"
+            }
+            if command.text.hasPrefix(RemoteCommand.handoffPlanLaunchQueuedPrefix) {
+                let plan = try await remoteSharedPlan(command, id: command.handoffPlanLaunchQueuedID()), control = handoffPlanControl(for: plan.id)
+                // A step that lacked access starts only after a confirmation on the direct connection.
+                guard control.pausedReason != .narrowAccessBlocked, !control.isWithdrawn, control.finishedAt == nil else { throw RemoteFailure.invalidCommand }
+                if control.queuedLaunchClaimID != nil || control.stepLaunchStates.values.contains(where: { $0 == .preparing || $0 == .launching }) { return "submitted" }
+                guard control.queueState != nil, await launchQueuedHandoffPlanManually(planID: plan.id) != nil else { throw RemoteFailure.invalidCommand }
+                AppLog.lifecycle.notice("Remote client launched queued handoff plan \(plan.id, privacy: .public)")
                 return "submitted"
             }
             if command.text.hasPrefix(RemoteCommand.handoffPlanClosePrefix) {
@@ -1228,8 +1254,18 @@ extension RemoteCommand {
             switch (command.kind, command.text) {
             case ("deny", _): response = .deny
             case ("allow", "") where offered.canAllow: response = .allowOnce
-            case ("allow", RemoteCommand.allowTurnDecision) where offered.canAllowTurn == true: response = .allowTurn
-            case ("allow", RemoteCommand.allowChatDecision) where offered.canAllowChat == true: response = .allowChat
+            case ("allow", RemoteCommand.allowTurnDecision) where offered.canAllow && offered.canAllowTurn == true: response = .allowTurn
+            case ("allow", RemoteCommand.allowChatDecision) where offered.canAllow && offered.canAllowChat == true: response = .allowChat
+            case ("allow", _):
+                // Cut details: the digest proves that the client loaded the whole text.
+                guard offered.canAllowAfterLoad == true, let full = command.fullApproval,
+                      full.digest == RemoteQueuedMessage.textHash(action.interaction.details) else { throw RemoteFailure.invalidCommand }
+                switch full.scope {
+                case RemoteCommand.allowFullDecision: response = .allowOnce
+                case RemoteCommand.allowTurnDecision where offered.canAllowTurn == true: response = .allowTurn
+                case RemoteCommand.allowChatDecision where offered.canAllowChat == true: response = .allowChat
+                default: throw RemoteFailure.invalidCommand
+                }
             default: throw RemoteFailure.invalidCommand
             }
             let recommendation = userAnswersAccess(action)
@@ -1352,6 +1388,7 @@ extension RemoteCommand {
             case .widenProjectRole, .enableProjectAddOn, .addProjectFolder, .grantProjectFolderWrite, .enableProjectAccessPreset:
                 try projectAccessChange(action, request.target).summary
             case .relocateProject: try relocateProjectSummary(request.target)
+            case .runOverviewCardAction: try await cardActionSummary(request.target)
             }
         } catch { return .failure(error) }
         let issued = directConfirmationGate.issue(sessionID: sessionID, action: action.rawValue, target: confirmedSubject(action, summary.target))
@@ -1375,6 +1412,7 @@ extension RemoteCommand {
             case .widenProjectRole, .enableProjectAddOn, .addProjectFolder, .grantProjectFolderWrite, .enableProjectAccessPreset:
                 try widenDirectProject(action, request.target)
             case .relocateProject: try await relocateDirectProject(request.target)
+            case .runOverviewCardAction: try await runDirectCardAction(request.target)
             }
             AppLog.remote.notice("Direct action \(action.rawValue, privacy: .public) done")
             return .success(response)
@@ -1404,6 +1442,10 @@ extension RemoteCommand {
             request.path = request.path.map { ProtectedFolderPolicy.canonicalPath($0) ?? $0 }
             guard action == .relocateProject, let id, let path = request.path else { return request.target }
             return request.target + "\n" + (projectToMergeInto(id, path: path)?.id.uuidString ?? "")
+        case .runOverviewCardAction:
+            guard var request = DirectOverviewCardActionTarget(target) else { return target }
+            request.projectID = UUID(uuidString: request.projectID)?.uuidString ?? request.projectID
+            return request.target
         }
     }
 
@@ -1497,6 +1539,58 @@ extension RemoteCommand {
         return DirectExecuteActionResponse(ok: true, projectId: step.targetProjectID.uuidString, chatId: chat.id)
     }
 
+    // MARK: run_overview_card_action
+
+    /// The card and the action as the project's data has them now, both before the confirmation and before the start.
+    private func macCardAction(_ target: String) async throws(DirectActionError)
+        -> (target: DirectOverviewCardActionTarget, project: Project, card: ProjectOverview.Card, action: ProjectOverview.Action, request: OverviewActionRequest) {
+        guard var target = DirectOverviewCardActionTarget(target), target.inputText == nil || target.choiceID == nil else { throw Self.invalidProjectTarget }
+        await projectOverviews.reread()
+        guard !shuttingDown, let id = UUID(uuidString: target.projectID), state.remoteProjectIDs.contains(id.uuidString),
+              let project = overviewModuleProjects.first(where: { $0.id == id }), let snapshot = projectOverviews.snapshots[id] else {
+            throw Self.cardRefusal(.unavailable)
+        }
+        target.projectID = id.uuidString
+        let request = OverviewActionRequest(projectID: id, cardID: target.cardID, actionID: target.actionID, digest: target.digest, input: target.inputText ?? target.choiceID)
+        do throws(OverviewActionRequest.Refusal) {
+            let (card, action) = try request.resolve(cards: snapshot.cards, records: overviewActions.records, hasScript: project.overview?.actionScript != "",
+                                                     remote: true, allowMacOnly: true, bodyVisible: target.bodyVisible)
+            // Every other action has its own command, and an ID in the wrong field is not what the user approved.
+            guard action.requiresMac else { throw OverviewActionRequest.Refusal.unknownAction }
+            if case .choice = action.input { guard target.inputText == nil else { throw OverviewActionRequest.Refusal.badInput } }
+            if case .text = action.input { guard target.choiceID == nil else { throw OverviewActionRequest.Refusal.badInput } }
+            return (target, project, card, action, request)
+        } catch { throw Self.cardRefusal(error) }
+    }
+    private static func cardRefusal(_ refusal: OverviewActionRequest.Refusal) -> DirectActionError {
+        let code = switch refusal {
+        case .cardChanged: "card_changed"
+        case .busy: "card_busy"
+        case .needsMac: "needs_mac"
+        case .bodyHidden: "body_hidden"
+        case .badInput: "invalid_input"
+        case .unavailable, .unknownAction, .noScript, .notSaved: "card_action_unavailable"
+        }
+        return directError(409, code, refusal.message)
+    }
+    private func cardActionSummary(_ target: String) async throws(DirectActionError) -> ActionSummary {
+        let (target, project, card, action, _) = try await macCardAction(target)
+        var details = [L10n.text("Проект: \(project.name)", "Project: \(project.name)"), L10n.text("Карточка: \(card.title)", "Card: \(card.title)")]
+        if let text = target.inputText, !text.isEmpty { details.append(L10n.text("Твой текст: \(text)", "Your text: \(text)")) }
+        if case .choice(let options, _) = action.input, let choice = options.first(where: { $0.id == target.choiceID }) {
+            details.append(L10n.text("Твой выбор: \(choice.label)", "Your choice: \(choice.label)"))
+        }
+        return (target.target, L10n.text("Выполнить «\(action.label)» на Mac?", "Run “\(action.label)” on the Mac?"),
+                L10n.text("Проект отметил это действие «только на Mac». Оно выполнится на Mac без тебя рядом и может открыть там окно или ждать ответа.",
+                          "The project marked this action as Mac only. It runs on the Mac while you are away and may open a window or wait for an answer there."),
+                details)
+    }
+    private func runDirectCardAction(_ target: String) async throws(DirectActionError) -> DirectExecuteActionResponse {
+        let (target, project, _, _, request) = try await macCardAction(target)
+        do { try await overviewActions.submit(request, remote: true, allowMacOnly: true, bodyVisible: target.bodyVisible) } catch { throw Self.cardRefusal(error) }
+        return DirectExecuteActionResponse(ok: true, projectId: project.id.uuidString)
+    }
+
     // MARK: project settings
 
     private typealias ActionSummary = (target: String, title: String, effect: String, details: [String])
@@ -1579,7 +1673,7 @@ extension RemoteCommand {
                      L10n.text("Разрешить запись в «\(URL(fileURLWithPath: path).lastPathComponent)»?", "Allow writing to “\(URL(fileURLWithPath: path).lastPathComponent)”?"),
                      Self.folderWriteEffect, [projectLine, L10n.text("Папка на Mac: \(path)", "Folder on the Mac: \(path)")]),
                     project, { self.changeProjectAccess(project, extraRoots: changed) })
-        case .addProject, .deleteProject, .launchPlanStepFullAccess, .relocateProject: throw Self.unknownDirectAction
+        case .addProject, .deleteProject, .launchPlanStepFullAccess, .relocateProject, .runOverviewCardAction: throw Self.unknownDirectAction
         }
     }
     private static var folderWriteEffect: String {

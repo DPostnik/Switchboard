@@ -152,6 +152,9 @@ struct OverviewPlanProgress: Identifiable, Equatable {
     let closedAt: Date?
     /// Closed because an agent prepared a newer version.
     var isReplaced = false
+    /// The place in the plan queue; the row of the plan draws its queue card from it.
+    var queueState: HandoffPlanQueueState?
+    var queuedAfterPlanID: String?
 
     var isOld: Bool { closedAt != nil || staleReason != nil }
     var canClose: Bool { closedAt == nil && !Self.isBusy(steps) }
@@ -218,7 +221,8 @@ struct OverviewPlanProgress: Identifiable, Equatable {
         let open: OverviewPlanHealth? = if case .open(let health) = steps[index].status { health } else { nil }
         var health = open ?? .stopped
         var detail = details[index], mode = control.autoAdvanceEnabled ? Mode.auto : .manual
-        if control.autoAdvanceEnabled, let reason = control.pausedReason {
+        let queued: HandoffPlanPauseReason? = control.queueState == nil ? nil : .queuedWaiting
+        if control.autoAdvanceEnabled || queued != nil, let reason = control.pausedReason ?? queued {
             let text = control.pausedDetail ?? reason.localizedDescription()
             mode = reason == .queuedWaiting ? .queued(reason: text) : .paused(reason: text)
             // A chat that works again outlives the pause of the automatic start.
@@ -237,7 +241,8 @@ struct OverviewPlanProgress: Identifiable, Equatable {
                                     currentStepNumber: index + 1, totalSteps: steps.count, completedSteps: steps.count { $0.status == .completed },
                                     currentStepTitle: steps[index].title, nextStep: next, mode: mode, health: health, detail: detail, steps: steps, lastActivity: lastActivity,
                                     staleReason: staleReason(plan, control: control, closedAt: closedAt, steps: steps, lastActivity: lastActivity, chat: chat, now: now),
-                                    closedAt: closedAt, isReplaced: plan.isReplaced(control: control))
+                                    closedAt: closedAt, isReplaced: plan.isReplaced(control: control),
+                                    queueState: control.queueState, queuedAfterPlanID: control.queuedAfterPlanID)
     }
 
     /// `HandoffPlan.effectiveStatus` calls a step running while its chat is active, so the chat's state decides.

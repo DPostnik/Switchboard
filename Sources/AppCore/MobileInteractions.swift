@@ -23,6 +23,8 @@ extension RemoteInteraction {
             }
         }
         var reason: MacOnly?
+        // Asked of the whole list: a secret field past `questionLimit` is not among the published questions.
+        let hasSecret = interaction.fields.contains(where: \.secret)
         let id = interaction.id.uuidString
         switch interaction.kind {
         case .approval: return nil
@@ -52,8 +54,49 @@ extension RemoteInteraction {
                 questions[index].options = questions[index].options.map { RemoteQuestionOption(label: String($0.label.prefix(100))) }
             }
         }
-        if reason == nil, questions.contains(where: { $0.secret == true }) { reason = .secret }
+        if reason == nil, hasSecret { reason = .secret }
         if reason == nil, lossy { reason = .tooLarge }
         if let reason { canAnswer = false; macOnly = reason.rawValue }
+    }
+
+    /// The whole request without the phone limits; nil when it has a secret field or is not a form.
+    public static func full(for interaction: AgentInteraction) -> Self? {
+        let kind: Kind, message: String?
+        switch interaction.kind {
+        case .questions: (kind, message) = (.questions, nil)
+        case .form(let text, _): (kind, message) = (.form, text)
+        case .approval, .link, .unsupported: return nil
+        }
+        guard !interaction.fields.contains(where: \.secret) else { return nil }
+        return Self(id: interaction.id.uuidString, kind: kind, message: message, questions: interaction.fields.map { field in
+            RemoteQuestion(id: field.id, header: field.header, text: field.text,
+                           options: field.options.map { RemoteQuestionOption(label: $0.label, description: $0.description, preview: $0.preview) },
+                           allowsOther: field.allowsCustomAnswer, required: field.required)
+        }, canAnswer: true, canDecline: kind == .form)
+    }
+    /// The text that `RemoteInteractionDetail` sends in pages: one JSON for one request.
+    public static func fullJSON(for interaction: AgentInteraction) -> String? {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        return full(for: interaction).flatMap { try? encoder.encode($0) }.map { String(decoding: $0, as: UTF8.self) }
+    }
+    public static func fullDigest(for interaction: AgentInteraction) -> String? { fullJSON(for: interaction).map(RemoteQueuedMessage.textHash) }
+    /// Checks answers against every field, like `validate(answers:)`, and returns what the agent gets: the value of a chosen option
+    /// instead of its label.
+    @discardableResult public static func validateFull(answers: [String: String], for interaction: AgentInteraction) throws -> [String: String] {
+        guard let full = full(for: interaction) else { throw RemoteFailure.invalidCommand }
+        try full.validate(answers: answers)
+        return interaction.fields.reduce(into: answers) { result, field in
+            if let option = field.options.first(where: { $0.label == answers[field.id] }) { result[field.id] = option.value }
+        }
+    }
+}
+
+private extension AgentInteraction {
+    var fields: [Field] {
+        switch kind {
+        case .questions(let list), .form(_, let list): list
+        case .approval, .link, .unsupported: []
+        }
     }
 }

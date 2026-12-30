@@ -152,6 +152,19 @@ another worktree. Nothing answers a request from this verdict yet.
   scheduled jobs exist), and `launch_plan_step_full_access` (18/10; `narrowAccessBlocked` plans,
   target bound to step title/prompt/project), and the project settings below; later steps reuse the
   same gate for autonomy/Watchdog changes.
+- **Long approvals, large forms and Mac-only cards on the web (2026-12-30):**
+  - *Cut approval text is never approved blind:* above 32,000 characters `canAllow` stays false. The
+    web loads the text in pages (`approval_detail`); only the last page has the SHA-256 of the whole
+    text, and the host accepts `allow-full|allow-turn|allow-chat:<sha256>` only when it matches the
+    request that waits now and the provider offered the scope.
+  - *Large forms:* `interaction_detail` pages and `RemoteControl.answerInteraction` follow the same
+    digest rule. The secret check reads the whole field list before any cut, so a form with a secret
+    field is never sent and never answered remotely.
+  - *Mac-only Overview actions (`requires: "mac"`):* refused as commands on both transports. Only
+    `run_overview_card_action` behind the Direct confirmation runs them; the token fits one card
+    digest, action and input. `browser_assist` cards stay on the Mac, also over Direct.
+  - *Queued plans:* `handoff-plan-launch-queued:` starts a plan in the project's own role, like the
+    Mac's button; a `narrowAccessBlocked` plan still needs the Direct confirmation.
 - **Web project settings: widening vs narrowing (2026-12-30):** the host, not the browser, decides
   which changes take rights away.
   - *Widening is Direct-only with a confirmation:* `widen_project_role`, `enable_project_add_on`,

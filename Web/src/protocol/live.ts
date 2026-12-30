@@ -3,7 +3,7 @@
 // the text (`at`, in UTF-16 units) and its `run`; a newer run repeats a message from the start or begins the next one.
 import { isUUID } from './commands'
 import type { TranscriptMessage } from './messages'
-import type { RemoteArchiveChat, RemoteArchiveChatDetail, RemoteArchiveList, RemoteBackgroundTask, RemoteBacklogDetail, RemoteChat, RemoteChatHistoryPage, RemoteCodingWorker, RemoteCompactionMarker, RemoteMessage, RemoteOverviewCardBody, RemoteProjectChatsPage, RemoteQueuedMessageDetail, RemoteSidebarChat, RemoteSkillItem, RemoteSkillsList, RemoteSubagent, RemoteTurnActionStep, RemoteTurnDetail, RemoteTurnDetailSection, RemoteTurnSummary, RemoteWorkDetail, RemoteWorkDetailTarget, WebMessage } from './types'
+import type { RemoteApprovalDetail, RemoteArchiveChat, RemoteArchiveChatDetail, RemoteArchiveList, RemoteBackgroundTask, RemoteBacklogDetail, RemoteChat, RemoteChatHistoryPage, RemoteCodingWorker, RemoteCompactionMarker, RemoteInteractionDetail, RemoteMessage, RemoteOverviewCardBody, RemoteProjectChatsPage, RemoteQueuedMessage, RemoteQueuedMessageDetail, RemoteQueueList, RemoteSidebarChat, RemoteSkillItem, RemoteSkillsList, RemoteSubagent, RemoteTurnActionStep, RemoteTurnDetail, RemoteTurnDetailSection, RemoteTurnSummary, RemoteWorkDetail, RemoteWorkDetailTarget, WebMessage } from './types'
 
 interface LivePart {
   at: number
@@ -66,6 +66,18 @@ export interface LiveQueueDetailPacket {
   id: string
   detail: RemoteQueuedMessageDetail
 }
+
+interface LiveChatDetail<Kind extends string, Detail> {
+  kind: Kind
+  device: string
+  chat: string
+  phone: string
+  req: string
+  detail: Detail
+}
+export type LiveApprovalDetailPacket = LiveChatDetail<'approval_detail', RemoteApprovalDetail>
+export type LiveInteractionDetailPacket = LiveChatDetail<'interaction_detail', RemoteInteractionDetail>
+export type LiveQueueListPacket = LiveChatDetail<'queue_list', RemoteQueueList>
 
 export interface LiveSkillsPacket {
   kind: 'skills_list'
@@ -159,6 +171,9 @@ export type LivePacket =
   | LiveWorkPacket
   | LiveWorkDetailPacket
   | LiveQueueDetailPacket
+  | LiveApprovalDetailPacket
+  | LiveInteractionDetailPacket
+  | LiveQueueListPacket
   | LiveSkillsPacket
   | LiveArchiveListPacket
   | LiveArchiveChatPacket
@@ -388,6 +403,39 @@ function parseHistory(kind: 'chat_history' | 'turn_detail', payload: Fields): Li
   }
 }
 
+function parseChatDetail(kind: 'approval_detail' | 'interaction_detail' | 'queue_list', payload: Fields): LiveApprovalDetailPacket | LiveInteractionDetailPacket | LiveQueueListPacket | null {
+  const { device, chat, phone, req, data } = payload
+  if (typeof device !== 'string' || !isUUID(device) || typeof phone !== 'string' || !isUUID(phone)) return null
+  if (!isText(chat) || !isText(req) || req.length > 64) return null
+  if (typeof data !== 'string' || data.length > maxLiveJSONBytes) return null
+  const target = { device: device.toLowerCase(), chat, phone: phone.toLowerCase(), req }
+  try {
+    const value = JSON.parse(data) as Fields | null
+    if (!value || typeof value !== 'object' || value.chat !== chat || !isCount(value.offset)) return null
+    const { offset } = value
+    // A next page at or before this one would load the same part for ever.
+    const next = pick(value, { nextOffset: (next): next is number => isCount(next) && next > offset })
+    // Without the bad offset the page would pass for the last one.
+    if (value.nextOffset != null && next.nextOffset === undefined) return null
+    if (kind === 'queue_list') {
+      if (!Array.isArray(value.items) || !isCount(value.total)) return null
+      const items = rows(value.items).flatMap((row): RemoteQueuedMessage[] => (isText(row.id) && typeof row.text === 'string'
+        ? [{ id: row.id, text: row.text, ...pick(row, { truncated: isTrue, command: isText, claimed: isTrue }), ...(isText(row.origin) ? { origin: row.origin as RemoteQueuedMessage['origin'] } : {}) }] : []))
+      return { kind, ...target, detail: { chat, offset, items, total: value.total, ...next } }
+    }
+    if (!isCount(value.totalChars)) return null
+    const page = { chat, offset, totalChars: value.totalChars, ...next, ...pick(value, { digest: isText, notFound: isTrue }) }
+    if (kind === 'approval_detail') {
+      if (!isText(value.approval) || typeof value.text !== 'string') return null
+      return { kind, ...target, detail: { ...page, approval: value.approval, text: value.text } }
+    }
+    if (!isText(value.interaction) || typeof value.chunk !== 'string') return null
+    return { kind, ...target, detail: { ...page, interaction: value.interaction, chunk: value.chunk } }
+  } catch {
+    return null
+  }
+}
+
 const hostStopReasons = new Set<unknown>(['sleep', 'shutdown', 'disabled', 'restarting'] satisfies HostStopReason[])
 
 function parseHostStatus({ device, reason, at }: Fields): LiveHostStatusPacket | null {
@@ -406,6 +454,7 @@ export function parseLivePacket(payload: unknown): LivePacket | null {
   if (fields.kind === 'archive_list' || fields.kind === 'archive_chat') return parseArchive(fields.kind, fields)
   if (fields.kind === 'backlog_detail' || fields.kind === 'overview_card_body') return parseOverviewDetail(fields.kind, fields)
   if (fields.kind === 'chat_history' || fields.kind === 'turn_detail') return parseHistory(fields.kind, fields)
+  if (fields.kind === 'approval_detail' || fields.kind === 'interaction_detail' || fields.kind === 'queue_list') return parseChatDetail(fields.kind, fields)
   const { device, chat, kind, text, message, run, at, done, turn, tool, data, phone, req, target, id } = payload as Record<string, unknown>
   if (typeof device !== 'string' || !isUUID(device) || typeof chat !== 'string' || !chat) return null
   const targetChat = { device: device.toLowerCase(), chat }

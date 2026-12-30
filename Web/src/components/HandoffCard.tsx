@@ -903,6 +903,20 @@ function PlanCard({ engine, device, chat, plan, compact = false, onOpen }: Props
 
   const countdown = plan.countdown ?? null
 
+  // The first step of a queued plan was started here: its chat opens once the Mac lists it.
+  const [queuedLaunch, setQueuedLaunch] = useState<{ commandID: string; stepID: string | undefined; earlierChat: string | null } | null>(null)
+  const queuedLaunchStatus = queuedLaunch ? engine.getState().commands.find((item) => item.id === queuedLaunch.commandID)?.status ?? 'pending' : null
+  const queuedLaunchFailed = queuedLaunchStatus === 'rejected' || queuedLaunchStatus === 'uncertain'
+  const stepChat = queuedLaunch && launchedChatID(device, queuedLaunch.commandID, queuedLaunch.stepID)
+  // The Mac names the new chat in place of a status. The plan's step names it too, also when that answer does not arrive.
+  const queuedLaunchChat = !queuedLaunch || queuedLaunchFailed ? null
+    : device.snapshot.chats.find((item) => item.id === queuedLaunchStatus)?.id ?? (stepChat === queuedLaunch.earlierChat ? null : stepChat)
+  useEffect(() => {
+    if (!queuedLaunchChat) return
+    setQueuedLaunch(null)
+    onOpen?.(queuedLaunchChat)
+  }, [queuedLaunchChat, onOpen])
+
   const cancelled = plan.cancelled === true
   const closed = plan.closed === true
   const withdrawn = cancelled || closed
@@ -1009,6 +1023,15 @@ function PlanCard({ engine, device, chat, plan, compact = false, onOpen }: Props
     uiActions.record({ element: UIElementID.planQueueCancel, action: 'cancel', category: 'plan', project: chat.project, chat: chat.id, target: plan.id })
     runAction(() => commands.handoffPlanDequeue(base, chat.id, plan.id))
   }
+  const launchQueued = () => {
+    if (blocked) return
+    uiActions.record({ element: UIElementID.planStepLaunch, action: 'click', category: 'plan', project: chat.project, chat: chat.id, target: plan.id, outcome: 'queued' })
+    setActing(true)
+    const stepID = remainingSteps[0]?.id, earlierChat = stepID ? launchedChatID(device, plan.id, stepID) : null
+    void engine.perform(() => commands.handoffPlanLaunchQueued(base, chat.id, plan.id))
+      .then((command) => { if (command) setQueuedLaunch({ commandID: command.id, stepID, earlierChat }) })
+      .finally(() => setActing(false))
+  }
   const closePlan = () => {
     uiActions.record({ element: UIElementID.planClose, action: 'close', category: 'plan', project: chat.project, chat: chat.id, target: plan.id })
     runAction(() => commands.handoffPlanClose(base, chat.id, plan.id))
@@ -1057,12 +1080,23 @@ function PlanCard({ engine, device, chat, plan, compact = false, onOpen }: Props
   const closable = plan.canClose === true && !withdrawn
   // A project's copy of a plan has no step prompts, and nobody can approve steps without reading them.
   const lacksPrompts = compact && remainingSteps.some((step) => !step.prompt.trim())
+  const queueBusy = blocked || (queuedLaunch !== null && !queuedLaunchFailed)
+  const queueRefusal = queuedLaunchFailed ? queuedLaunchStatus : lastAutoCommand?.status === 'rejected' ? lastAutoCommand.status : null
   const queueRow = queued && (
     <div className="handoff-queue-row">
       <span>
         {[plan.queuedAfterPlanTitle && t(`В очереди после «${plan.queuedAfterPlanTitle}».`, `Queued after “${plan.queuedAfterPlanTitle}”.`), queueStateText(plan)].filter(Boolean).join(' ')}
       </span>
-      <button type="button" className="button small" disabled={blocked} onClick={dequeue}>{s('handoffPlanDequeue')}</button>
+      <div className="handoff-queue-actions">
+        {plan.queueState != null && plan.pausedReason !== 'narrowAccessBlocked' && (
+          <button type="button" className="button small primary" disabled={queueBusy} onClick={launchQueued}>{s('handoffPlanLaunchNow')}</button>
+        )}
+        {plan.pausedReason !== 'queuedWaiting' && plan.pausedIsTransient && (
+          <button type="button" className="button small" disabled={queueBusy} onClick={resumeAuto}>{s('handoffPlanReturnToQueue')}</button>
+        )}
+        <button type="button" className="button small" disabled={queueBusy} onClick={dequeue}>{s('handoffPlanDequeue')}</button>
+      </div>
+      {queueRefusal && <div className="status-line bad" role="alert">{commandStatusText({ kind: 'queue', status: queueRefusal })}</div>}
     </div>
   )
   const closeButton = closable && (

@@ -295,7 +295,8 @@ import TestSupport
     let whole = RemoteApproval(id: "a", fullDetails: String(repeating: "x", count: RemoteApproval.detailsLimit), canAllow: true, canAllowTurn: true, canAllowChat: false)
     #expect(whole.canAllow && whole.canAllowTurn == true && whole.canAllowChat == nil)
     let cut = RemoteApproval(id: "a", fullDetails: String(repeating: "x", count: RemoteApproval.detailsLimit + 1), canAllow: true, canAllowTurn: true, canAllowChat: true)
-    #expect(!cut.canAllow && cut.canAllowTurn == nil && cut.canAllowChat == nil && cut.details.count == RemoteApproval.detailsLimit)
+    #expect(!cut.canAllow && cut.canAllowAfterLoad == true && cut.detailsTruncated == true && cut.details.count == RemoteApproval.detailsLimit)
+    #expect(cut.canAllowTurn == true && cut.canAllowChat == true && whole.canAllowAfterLoad == nil && whole.detailsTruncated == nil)
     let denyOnly = RemoteApproval(id: "a", fullDetails: "rm", canAllow: false, canAllowTurn: true, canAllowChat: true)
     #expect(!denyOnly.canAllow && denyOnly.canAllowTurn == nil && denyOnly.canAllowChat == nil)
     // Older Macs publish no scopes.

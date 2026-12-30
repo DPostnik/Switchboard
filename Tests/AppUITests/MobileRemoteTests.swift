@@ -821,6 +821,7 @@ private actor CompactionStubAgent: AgentIntegration {
     private(set) var submittedPrompts: [String] = []
     private(set) var archiveCalls: [Bool] = []
     private(set) var deleteCalls: [AgentSessionReference] = []
+    private(set) var answers: [AgentInteractionResponse] = []
     /// The answer to archiving and deleting is lost.
     private var losesAnswers = false
     func loseAnswers(_ lost: Bool) { losesAnswers = lost }
@@ -869,7 +870,7 @@ private actor CompactionStubAgent: AgentIntegration {
         cancelledTurns.append(execution.turnID)
         return losesAnswers ? .unavailable : .success(.confirmed)
     }
-    func answer(_ id: UUID, session: AgentSessionReference, context: AgentContext, response: AgentInteractionResponse) async -> AgentResult<Void> { .success(()) }
+    func answer(_ id: UUID, session: AgentSessionReference, context: AgentContext, response: AgentInteractionResponse) async -> AgentResult<Void> { answers.append(response); return .success(()) }
     func rejectInteraction(_ id: UUID) async {}
     func history(_ session: AgentSessionReference, context: AgentContext) async -> AgentResult<[AgentHistoryTurn]> { .success([]) }
     func summarySource(_ session: AgentSessionReference, context: AgentContext) async -> AgentResult<AgentSummarySource> { .rejected(.unsupported(.history)) }
@@ -2997,4 +2998,149 @@ extension RemoteChatMenuFixture {
     let summaries = await projects().map(\.turnProgressAutoSummary)
     #expect(summaries == [TurnProgress.isAutoSummaryEnabled, nil])
     await fixture.close()
+}
+
+// MARK: pages of the live channel
+
+/// One connected Codex chat with pending requests.
+@MainActor private func pendingFixture(_ folder: URL) async throws
+    -> (model: WorkspaceModel, project: Project, codex: CompactionStubAgent, chat: Chat, ask: (AgentInteraction.Kind, String) -> AgentInteraction) {
+    let (model, project, codex, _) = try await remoteContextFixture(folder)
+    let session = AgentSessionReference(connection: .originalCodex, nativeID: "native-1")
+    let chat = Chat(session: session, projectID: project.id, title: "Asks", model: "gpt-6.2-sol")
+    model.state.chats = [chat]
+    return (model, project, codex, chat, { kind, details in
+        let interaction = AgentInteraction(id: UUID(), session: session, turn: "t", kind: kind, reason: "Needs the network", details: details, canAllowTurn: true, origin: .tool)
+        model.pending.append(PendingAction(interaction: interaction, threadID: chat.id))
+        return interaction
+    })
+}
+/// Loads every page as the web does; each one but the last names the next and has no digest.
+@MainActor private func loadPages<Page: Decodable>(_ kind: String, _ fields: [String: String], model: WorkspaceModel, project: Project,
+                                                   next: (Page) -> Int?, digest: (Page) -> String?) throws -> [Page] {
+    var pages: [Page] = [], offset: Int? = 0
+    while let current = offset {
+        let answer = try #require(MobileRemoteHost.chatDetailAnswer(fields.merging(["kind": kind, "offset": String(current)]) { $1 }, model: model, projects: [project.id.uuidString]))
+        let data = Data(try #require(answer["data"]).utf8)
+        #expect(data.count <= 32_768 && answer["offset"] == String(current))
+        let page = try JSONDecoder().decode(Page.self, from: data)
+        pages.append(page); offset = next(page)
+        #expect((digest(page) == nil) == (offset != nil))
+    }
+    return pages
+}
+
+@Test(.tags(.critical)) @MainActor func aLongApprovalNeedsTheDigestOfItsWholeText() async throws {
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent("remote-long-approval-" + UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let (model, project, codex, chat, ask) = try await pendingFixture(folder)
+    let details = String(repeating: "echo \"привет 👩‍💻\"\r\n\u{1}", count: 2_500), action = ask(.approval(canAllow: true), details)
+    let approval = try #require(await model.remoteSnapshot(projects: [project.id.uuidString]).chats.first?.approvals.first)
+    #expect(details.count > RemoteApproval.detailsLimit && !approval.canAllow && approval.detailsTruncated == true && approval.canAllowAfterLoad == true)
+    #expect(approval.detailsLength == details.count && approval.canAllowTurn == true && approval.canAllowChat == nil && approval.reason == "Needs the network")
+    #expect(approval.explanation?.contains("Запрос получен") == true && approval.explanationEn?.contains("came from a tool") == true)
+
+    let request = ["chat": chat.id, "approval": action.id.uuidString.lowercased()]
+    let pages: [RemoteApprovalDetail] = try loadPages("approval_detail", request, model: model, project: project, next: \.nextOffset, digest: \.digest)
+    let digest = try #require(pages.last?.digest)
+    #expect(pages.count > 1 && pages.map(\.text).joined().utf8.elementsEqual(details.utf8) && pages.allSatisfy { $0.totalChars == details.count })
+    #expect(digest == RemoteQueuedMessage.textHash(details))
+    for bad in [["offset": "-1"], ["offset": String(details.count)], ["approval": "x"], ["chat": "missing"]] {
+        #expect(MobileRemoteHost.chatDetailAnswer(request.merging(["kind": "approval_detail"]) { $1 }.merging(bad) { $1 }, model: model, projects: [project.id.uuidString]) == nil)
+    }
+    #expect(MobileRemoteHost.chatDetailAnswer(request.merging(["kind": "approval_detail"]) { $1 }, model: model, projects: []) == nil)
+
+    func allow(_ text: String) async throws -> String {
+        try await model.executeRemote(RemoteCommand(owner: "o", device: "d", project: project.id.uuidString, chat: chat.id, kind: "allow", text: text, approval: action.id.uuidString))
+    }
+    let wrong = RemoteQueuedMessage.textHash("other")
+    for text in ["", "allow-full", "allow-turn", "allow-chat", "allow-full:", "allow-full:" + wrong, "allow-turn:" + wrong, "allow-chat:" + digest, "allow-all:" + digest, digest] {
+        await #expect(throws: RemoteFailure.self, "\(text)") { try await allow(text) }
+    }
+    #expect(await codex.answers.isEmpty && model.pending.count == 1)
+    #expect(try await allow("allow-turn:" + digest) == "submitted")
+    guard case .allowTurn = await codex.answers.first else { Issue.record("Not allowed for the turn"); return }
+    // Answered: neither the decision nor the text is available again.
+    await #expect(throws: RemoteFailure.self) { try await allow("allow-full:" + digest) }
+    let gone: [RemoteApprovalDetail] = try [JSONDecoder().decode(RemoteApprovalDetail.self, from: Data(try #require(
+        MobileRemoteHost.chatDetailAnswer(request.merging(["kind": "approval_detail"]) { $1 }, model: model, projects: [project.id.uuidString])?["data"]).utf8))]
+    #expect(gone[0].notFound == true && gone[0].digest == nil && gone[0].text.isEmpty)
+    #expect(await codex.answers.count == 1)
+
+    let short = ask(.approval(canAllow: true), "ls")
+    await #expect(throws: RemoteFailure.self, "A short request keeps its own command") {
+        try await model.executeRemote(RemoteCommand(owner: "o", device: "d", project: project.id.uuidString, chat: chat.id, kind: "allow",
+                                                    text: "allow-full:" + RemoteQueuedMessage.textHash("ls"), approval: short.id.uuidString))
+    }
+    await model.shutdown()
+}
+
+@Test(.tags(.critical)) @MainActor func aLargeFormIsAnsweredOnlyWholeAndNeverWithASecret() async throws {
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent("remote-large-form-" + UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let (model, project, codex, chat, ask) = try await pendingFixture(folder)
+    func field(_ index: Int, secret: Bool = false, required: Bool = true) -> AgentInteraction.Field {
+        .init(id: "f\(index)", text: String(repeating: "Вопрос \(index) ", count: 250), options: index == 0 ? (0..<20).map { .init(label: "Option \($0)", value: "v\($0)") } : [],
+              secret: secret, required: required, allowsCustomAnswer: index != 0)
+    }
+    let secret = ask(.form(message: "Sign in", fields: (0..<9).map { field($0, secret: $0 == 8) }), "")
+    let form = ask(.form(message: "Set up", fields: (0..<12).map { field($0, required: $0 != 11) }), "")
+    for _ in 0..<4 { _ = ask(.questions([.init(id: "q", text: "Which?", options: [], secret: false, required: true)]), "") }
+    let published = try #require(await model.remoteSnapshot(projects: [project.id.uuidString]).chats.first?.interactions)
+    #expect(published.count == 6 && published[0].macOnly == "secret" && !published[0].canAnswer && published[1].macOnly == "tooLarge" && published[2].canAnswer)
+
+    #expect(RemoteInteraction.full(for: secret) == nil && RemoteInteraction.fullDigest(for: secret) == nil)
+    let refused = try #require(MobileRemoteHost.chatDetailAnswer(["kind": "interaction_detail", "chat": chat.id, "interaction": secret.id.uuidString], model: model,
+                                                                 projects: [project.id.uuidString])?["data"])
+    let empty = try JSONDecoder().decode(RemoteInteractionDetail.self, from: Data(refused.utf8))
+    #expect(empty.notFound == true && empty.chunk.isEmpty && empty.digest == nil)
+
+    let pages: [RemoteInteractionDetail] = try loadPages("interaction_detail", ["chat": chat.id, "interaction": form.id.uuidString], model: model, project: project,
+                                                         next: \.nextOffset, digest: \.digest)
+    let text = pages.map(\.chunk).joined(), digest = try #require(pages.last?.digest), whole = try JSONDecoder().decode(RemoteInteraction.self, from: Data(text.utf8))
+    #expect(pages.count > 1 && digest == RemoteQueuedMessage.textHash(text) && whole == RemoteInteraction.full(for: form))
+    #expect(whole.questions.count == 12 && whole.questions[0].options.count == 20 && !whole.questions[0].allowsOther && whole.canAnswer)
+
+    func answer(_ interaction: AgentInteraction, _ digest: String, _ answers: [String: String]) async throws -> String {
+        try await model.executeRemote(.answerInteraction(owner: "o", device: "d", project: project.id.uuidString, chat: chat.id, interaction: interaction.id.uuidString,
+                                                         digest: digest, answers: answers))
+    }
+    var answers = Dictionary(uniqueKeysWithValues: (0..<11).map { ("f\($0)", $0 == 0 ? "Option 15" : "Answer \($0)") })
+    await #expect(throws: RemoteFailure.self) { try await answer(form, RemoteQueuedMessage.textHash("other"), answers) }
+    await #expect(throws: RemoteFailure.self) { try await answer(secret, digest, answers) }
+    for (key, value) in [("f0", "Option 99"), ("f3", " "), ("f10", String(repeating: "x", count: RemoteInteraction.answerBytes + 1)), ("unknown", "x")] {
+        await #expect(throws: RemoteFailure.self, "\(key)") { try await answer(form, digest, answers.merging([key: value]) { $1 }) }
+    }
+    #expect(await codex.answers.isEmpty && model.pending.count == 6)
+    #expect(try await answer(form, digest, answers) == "submitted")
+    answers["f0"] = "v15"
+    guard case .answers(let sent) = await codex.answers.first else { Issue.record("Not answered"); return }
+    #expect(sent == answers, "The agent gets the value of the option")
+    await #expect(throws: RemoteFailure.self) { try await answer(form, digest, answers) }
+    #expect(await codex.answers.count == 1 && model.pending.count == 5)
+    // The same key carries the options of a backlog decision.
+    let decision = try JSONDecoder().decode(RemoteControl.self, from: Data(#"{"action":"backlog_action","answers":[1,-1]}"#.utf8))
+    #expect(decision.answers?.options == [1, -1] && decision.answers?.values == nil)
+    await model.shutdown()
+}
+
+@Test @MainActor func theWebLoadsTheWholeMessageQueue() async throws {
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent("remote-queue-list-" + UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let (model, project, _, chat, _) = try await pendingFixture(folder)
+    model.state.queuedMessages = (0..<70).map {
+        QueuedMessage(id: "q\($0)", threadID: chat.id, projectID: project.id, text: String(repeating: "\u{1}", count: 600), model: "gpt-6.2-sol", effort: "medium")
+    }
+    let published = try #require(await model.remoteSnapshot(projects: [project.id.uuidString]).chats.first)
+    #expect(published.queue?.count == 10 && published.queueCount == 70)
+    var items = published.queue ?? [], offset: Int? = items.count
+    while let current = offset {
+        let data = try #require(MobileRemoteHost.chatDetailAnswer(["kind": "queue_list", "chat": chat.id, "offset": String(current)], model: model,
+                                                                  projects: [project.id.uuidString])?["data"])
+        let page = try JSONDecoder().decode(RemoteQueueList.self, from: Data(data.utf8))
+        #expect(data.utf8.count <= RemoteQueueList.maxEncodedBytes && page.total == 70 && page.offset == current)
+        items += page.items; offset = page.nextOffset
+    }
+    #expect(items.map(\.id) == (0..<70).map { "q\($0)" } && items.allSatisfy { $0.truncated == true })
+    await model.shutdown()
 }

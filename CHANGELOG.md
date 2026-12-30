@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Switchboard Web: switch between multiple waiting cards (approvals, forms, handoffs) in one chat, show approval reasons and Mac permission warnings in RU/EN, load truncated approval details (>32,000 chars) and large forms (>8 questions/12 options/16,000 chars, up to 32 requests per chat, secret fields still Mac-only) on demand with host-verified digests, expand and act on message queues beyond 10 items, return queued plans to the queue or launch them manually (fixing stuck waiting-plan states), and run non-browser-assist Mac-only Overview card actions over Direct Tailscale behind the one-time confirmation gate.
+
 - Semantic memory: Settings → Advanced lists every project with its memory group, agents can propose groups and the global switch in one settings request (applied only on your click), and chats are no longer skipped for good when indexing was deferred, failed, interrupted, or ran before the install.
 
 - Fix `AgentServers` and `ProcessSweeper` missing Next.js and other `process.title` / `setproctitle` child servers whose `KERN_PROCARGS2` `argv` buffer is zero-padded before `envp`, so agent-started dev servers appear automatically in the Direct Tailscale dev-server strip and open in 1 click without manual Bridge port confirmation; clarify the Bridge menu-bar location in the non-agent port confirmation banner.

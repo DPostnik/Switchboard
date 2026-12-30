@@ -996,6 +996,7 @@ enum DirectRemoteSystemEvent: Equatable, Sendable {
         let fields: [String: String]? = switch kind {
         case "work_detail": await workDetail(packet, model)
         case "queue_detail": queueDetail(packet, model)
+        case let kind where MobileRemoteHost.chatDetailKinds.contains(kind): MobileRemoteHost.chatDetailAnswer(packet, model: model, projects: projects)
         case "skills_list": await skills(packet, model)
         case "archive_list", "archive_chat": await MobileRemoteHost.archiveAnswer(packet, phone: phone, model: model, projects: projects)
         case "chat_history": await MobileRemoteHost.chatHistoryAnswer(packet, model: model, projects: projects)

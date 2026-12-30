@@ -1363,6 +1363,7 @@ enum HandoffModelValidationOutcome: Equatable {
         persist()
         refreshHandoffProposals()
         mobileRemote.requestPublication(immediate: true)
+        planQueue.reconcile()
     }
 
     /// Returns a closed plan and its staged card. Auto-advance stays off until the user approves the steps again.
@@ -1376,6 +1377,7 @@ enum HandoffModelValidationOutcome: Equatable {
         reconcileHandoffPlanProposals(plans: handoffPlans)
         logHandoffPlanStates()
         mobileRemote.requestPublication(immediate: true)
+        planQueue.reconcile()
         return true
     }
 
@@ -1406,7 +1408,10 @@ enum HandoffModelValidationOutcome: Equatable {
         let updatedControl = handoffPlanControl(for: planKey)
         guard let nextStep = plan.nextPendingStep(after: stepKey, control: updatedControl),
               let nextIndex = plan.stepIndex(id: nextStep.id) else {
-            mutateHandoffPlanControl(for: planKey) { $0.finishedAt = $0.finishedAt ?? Date() }
+            mutateHandoffPlanControl(for: planKey) {
+                $0.finishedAt = $0.finishedAt ?? Date()
+                $0.leaveQueue()
+            }
             persist()
             refreshHandoffProposals()
             reconcileCoordinatorDigests()
@@ -1547,9 +1552,11 @@ enum HandoffModelValidationOutcome: Equatable {
         if control.autoAdvanceEnabled {
             cancelHandoffPlanCountdown(planID: planKey)
         }
+        let isFinished = skipped && plan.isFinished(control: handoffPlanControl(for: planKey))
+        if isFinished { mutateHandoffPlanControl(for: planKey) { $0.leaveQueue() } }
         persist()
         refreshHandoffPlans()
-        if skipped, plan.isFinished(control: handoffPlanControl(for: planKey)) {
+        if isFinished {
             Task { [weak self] in _ = await self?.autoArchiveCompletedPlanChats(planID: planKey) }
         }
         return true

@@ -964,6 +964,10 @@ import UniformTypeIdentifiers
             receiveQueueDetailRequest(packet)
             return
         }
+        if packet["kind"].map(Self.chatDetailKinds.contains) == true {
+            receiveChatDetailRequest(packet)
+            return
+        }
         if packet["kind"] == "skills_list" {
             receiveSkillsListRequest(packet)
             return
@@ -1067,6 +1071,38 @@ import UniformTypeIdentifiers
             "data": detail.encodedJSON(),
         ]
         Task { try? await realtime.sendLive(reply) }
+    }
+    /// Sends a page of a long approval, a large form or the chat's queue to the web client that shows it. None is stored in the cloud.
+    private func receiveChatDetailRequest(_ packet: [String: String]) {
+        guard let realtime, realtime.canSendPackets, packet["device"]?.lowercased() == device.lowercased(),
+              let phone = packet["phone"], UUID(uuidString: phone) != nil,
+              let req = packet["req"], !req.isEmpty, req.count <= 64, let kind = packet["kind"],
+              let model, let answer = Self.chatDetailAnswer(packet, model: model, projects: projects) else { return }
+        let reply = ["kind": kind, "device": device, "phone": phone, "req": req].merging(answer) { own, _ in own }
+        Task { try? await realtime.sendLive(reply) }
+    }
+    static let chatDetailKinds: Set<String> = ["approval_detail", "interaction_detail", "queue_list"]
+    /// The request's own fields and `data`; nil for an invalid request and for a chat that is not shared.
+    static func chatDetailAnswer(_ packet: [String: String], model: WorkspaceModel, projects: Set<String>) -> [String: String]? {
+        guard let chat = packet["chat"], let record = model.chat(chat), record.takesMessages, projects.contains(record.projectID.uuidString),
+              let offset = Int(packet["offset"] ?? "0"), offset >= 0 else { return nil }
+        func pending(_ id: String) -> AgentInteraction? { model.pending.first { $0.threadID == chat && $0.interaction.id == UUID(uuidString: id) }?.interaction }
+        var answer = ["chat": chat, "offset": String(offset)]
+        switch packet["kind"] {
+        case "approval_detail":
+            guard let id = packet["approval"], UUID(uuidString: id) != nil else { return nil }
+            var details: String?
+            if let interaction = pending(id), case .approval = interaction.kind { details = interaction.details }
+            answer["approval"] = id
+            answer["data"] = RemoteApprovalDetail.encodedJSON(chat: chat, approval: id, details: details, offset: offset)
+        case "interaction_detail":
+            guard let id = packet["interaction"], UUID(uuidString: id) != nil else { return nil }
+            answer["interaction"] = id
+            answer["data"] = RemoteInteractionDetail.encodedJSON(chat: chat, interaction: id, form: pending(id).flatMap(RemoteInteraction.fullJSON), offset: offset)
+        case "queue_list": answer["data"] = model.remoteQueueList(chat: chat, offset: offset).encodedJSON()
+        default: return nil
+        }
+        return answer["data"] == nil ? nil : answer
     }
     /// Sends the skills a chat of this project can use; the web composer asks when the user types `/`.
     private func receiveSkillsListRequest(_ packet: [String: String]) {

@@ -402,6 +402,12 @@ Transport and formatting flags (excluded from functional gate checks): `--chat`,
     fills in a recommendation silently), `set_project_hidden` (2026-12-30: hides a shared project in the Mac's sidebar or
     shows it again; it changes neither the project's files nor its web access); all others rejected. Discard, revert, full-access launch, push of a local
     merge and delivery of an unverified branch stay on the Mac.
+  - Mac-only card actions (`requires: "mac"`, 2026-12-30): `card_action` refuses them on both transports. The Direct
+    dangerous action `run_overview_card_action` runs them after a confirmation that the Mac writes (`DirectConfirmationGate`).
+    Its target is `DirectOverviewCardActionTarget`: project, card, action, card digest, the user's text or choice, and whether
+    the whole body was shown. The Mac checks the card again before the confirmation and before the start. Supabase has no
+    confirmation, so it always refuses the action. A `browser_assist` card stays on the Mac also over Direct, because its page
+    opens in Chrome there.
   - Web chat lists (2026-12-30): the live request `project_chats` returns one page of sidebar rows (no messages) of a
     shared project and is never stored in the cloud. `restore` lists a chat of any shared project for the web, also when
     the link to it is in a chat of another shared project; chats of projects that are not shared are refused.

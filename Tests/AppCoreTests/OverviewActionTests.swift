@@ -56,6 +56,19 @@ private let project = UUID()
             .resolve(cards: [future], records: [], hasScript: true, remote: false, bodyVisible: true)
     }
 }
+
+@Test func aRemoteUserRunsAMacActionOnlyWithAConfirmation() throws {
+    let cards = try cards { $0.replacingOccurrences(of: #""handler": "script", "confirm": true"#, with: #""handler": "script", "confirm": true, "requires": "mac""#) }
+    func refusal(_ card: ProjectOverview.Card, _ action: String, allowMacOnly: Bool) -> OverviewActionRequest.Refusal? {
+        let request = OverviewActionRequest(projectID: project, cardID: card.id, actionID: action, digest: card.digest, input: nil)
+        do throws(OverviewActionRequest.Refusal) {
+            _ = try request.resolve(cards: cards, records: [], hasScript: true, remote: true, allowMacOnly: allowMacOnly, bodyVisible: true)
+            return nil
+        } catch { return error }
+    }
+    #expect(cards[0].actions[1].requiresMac && refusal(cards[0], "dismiss", allowMacOnly: false) == .needsMac && refusal(cards[0], "dismiss", allowMacOnly: true) == nil)
+    #expect(cards[1].kind == .browserAssist && refusal(cards[1], "assist_open", allowMacOnly: false) == .needsMac && refusal(cards[1], "assist_open", allowMacOnly: true) == .needsMac)
+}
 private func cardsWithUnknownHandler() throws -> ProjectOverview.Card {
     try cards { $0.replacingOccurrences(of: #""label": "Do not reply", "handler": "script""#, with: #""label": "Do not reply", "handler": "shell""#) }[0]
 }

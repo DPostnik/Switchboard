@@ -1197,6 +1197,18 @@ button.turn-action-row:hover { color: var(--ink); }
 .action-icon { color: var(--attention); }
 .action-title { font-size: var(--fs-headline); font-weight: 600; flex: 1; min-width: 0; }
 .card-counter { font-size: var(--fs-caption); color: var(--attention-ink); font-variant-numeric: tabular-nums; }
+/* What waits for the user, one card at a time. */
+.waiting-card { min-width: 0; }
+.waiting-card[hidden] { display: none; }
+.card-switcher { display: flex; align-items: center; gap: 4px; min-width: 0; padding: 0 2px; }
+.card-switcher-label { flex: 1; min-width: 0; font-size: var(--fs-caption); font-weight: 500; color: var(--attention-ink); }
+.card-switcher .card-counter { flex: none; min-width: 44px; text-align: center; }
+.chevron-back { transform: rotate(180deg); }
+.approval-reason, .approval-warning { max-height: min(120px, 12dvh); overflow-y: auto; font-size: var(--fs-ui); white-space: pre-wrap; overflow-wrap: anywhere; }
+.approval-warning { display: flex; gap: 6px; color: var(--attention-ink); }
+.approval-warning > svg { flex: none; margin-top: 3px; }
+.approval-warning > span { min-width: 0; }
+.load-rest { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
 .action-details {
   margin: 0; padding: 8px 10px; max-height: 160px; overflow: auto; border-radius: 8px; border: 1px solid var(--border);
   background: color-mix(in srgb, var(--surface) 75%, transparent); font: 12.5px/1.5 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere;
@@ -1348,6 +1360,7 @@ button.turn-action-row:hover { color: var(--ink); }
 .queue-title { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
 .queue-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; max-height: 180px; overflow-y: auto; }
 .queue-list.editing { max-height: 280px; }
+.queue-list.all { max-height: min(360px, 40dvh); }
 .queue-row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 9px 12px; border-radius: 12px; background: var(--subtle); border: 1px solid var(--border); animation: slide-up-in 0.16s cubic-bezier(0.2, 0.8, 0.2, 1); }
 /* Below the message or its editor, on its own line. */
 .queue-row > .status-line { flex-basis: 100%; min-width: 0; }
@@ -1372,6 +1385,7 @@ button.turn-action-row:hover { color: var(--ink); }
 .queue-wait-actions { display: flex; flex-wrap: wrap; gap: 6px; min-width: 0; }
 .queue-wait > .status-line, .queue-wait > .banner { flex-basis: 100%; min-width: 0; }
 .queue-more { font-size: var(--fs-caption); color: var(--muted); padding: 0 2px; }
+.button.queue-more { align-self: flex-start; padding: 4px 8px; }
 
 /* Composer: T3 Code geometry (16 px radius, surface card, crisp 1 px border, focus ring) */
 .composer-area { display: flex; flex-direction: column; gap: 6px; }
@@ -1781,6 +1795,8 @@ button.turn-action-row:hover { color: var(--ink); }
 
   .action-card { padding: 12px 13px; }
   .action-buttons { flex-direction: column-reverse; }
+  .card-switcher .icon-button.small { width: 40px; height: 36px; }
+  .load-rest .button, .button.queue-more { min-height: 40px; }
   .action-buttons .button { width: 100%; min-height: 38px; }
   .queue-head .queue-action, .queue-wait-actions .button, .worktree-missing .action-buttons .button { min-height: 44px; }
   .handoff-controls .chip,
@@ -2303,6 +2319,8 @@ button.turn-action-row:hover { color: var(--ink); }
 .handoff-step-report p { margin: 0; white-space: pre-line; overflow-wrap: anywhere; }
 .dock-pill > .handoff-step-report p { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
 .handoff-queue-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 10px; color: var(--ink-soft); font-size: 12.5px; line-height: 1.4; }
+.handoff-queue-actions { display: flex; flex-wrap: wrap; gap: 6px; min-width: 0; }
+.handoff-queue-row > .status-line { flex-basis: 100%; min-width: 0; }
 .handoff-queue-row > span { flex: 1 1 200px; min-width: 0; overflow-wrap: anywhere; }
 .handoff-links { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 6px; min-width: 0; }
 .handoff-links .button.text { display: inline-flex; align-items: center; gap: 5px; min-width: 0; max-width: 100%; }

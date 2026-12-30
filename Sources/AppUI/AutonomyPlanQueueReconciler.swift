@@ -88,7 +88,7 @@ import Foundation
         guard isReady else { return }
         model.wakeups.reconcileIdleTakeovers()
         if mayWork { wakeFailedSteps() }
-        guard (mayWork && hasWork) || hasRestartedWork || hasStalledAutoAdvanceWork else { return settleEvents() }
+        guard (mayWork && hasWork) || hasUpkeep || hasRestartedWork || hasStalledAutoAdvanceWork else { return settleEvents() }
         needsAnotherPass = true
         guard !isReconciling else { return }
         isReconciling = true
@@ -129,6 +129,8 @@ import Foundation
     private var canResumeRestarted: Bool {
         !model.shuttingDown && !model.isRestartPending && !model.autonomyDeployment.isDrainingForAutonomousRestart
     }
+    /// A closed plan leaves the queue, and a plan behind a closed or failed one is told to the user, also while nothing may be launched.
+    private var hasUpkeep: Bool { canResumeRestarted && (!checkedPlans().isEmpty || !endedQueuedPlans().isEmpty) }
     private var hasRestartedWork: Bool {
         canResumeRestarted && restarted.contains { planKey in
             mayWork || model.handoffPlanControl(for: planKey).coordinatorManagedAutoAdvance != true
@@ -158,10 +160,11 @@ import Foundation
     // MARK: - Pass
 
     private func pass() async {
-        guard isReady, mayWork || hasRestartedWork || hasStalledAutoAdvanceWork else { return }
+        guard isReady, mayWork || hasUpkeep || hasRestartedWork || hasStalledAutoAdvanceWork else { return }
         await model.refreshHandoffProposalsAsync()
         await model.refreshHandoffPlansAsync()
-        for planKey in queuedPlans() where mayWork { await checkPredecessor(planKey) }
+        if canResumeRestarted { releaseEndedPlans() }
+        for planKey in checkedPlans() where canResumeRestarted { await checkPredecessor(planKey) }
         for planKey in waitingActivePlans() where mayWork { await resumeActive(planKey) }
         for planKey in restarted.sorted() where mayWork || (canResumeRestarted && model.handoffPlanControl(for: planKey).coordinatorManagedAutoAdvance != true) {
             await goOnAfterRestart(planKey)
@@ -184,6 +187,26 @@ import Foundation
                 && (control.pausedReason == .queuedWaiting || control.pausedReason?.isAutoResumableByQueue == true)
         }
         .sorted { ($0.value.isUserPriority ? 0 : 1, $0.value.queuedAt ?? .distantPast, $0.key) < ($1.value.isUserPriority ? 0 : 1, $1.value.queuedAt ?? .distantPast, $1.key) }.map(\.key)
+    }
+    /// Queued plans whose predecessor is followed: also those that wait until the user turns launches on again.
+    private func checkedPlans() -> [String] {
+        queuedPlans() + controls.filter { _, control in
+            control.queueState == .waiting && control.queuedLaunchClaimID == nil && !control.isWithdrawn && control.finishedAt == nil && control.pausedReason == .coordinatorMandatePaused
+        }.map(\.key).sorted()
+    }
+    /// Plans that were closed, cancelled or finished without leaving the queue.
+    private func endedQueuedPlans() -> [String] {
+        controls.filter { planKey, control in
+            control.queueState != nil && (control.isWithdrawn || control.finishedAt != nil || model.handoffPlan(id: planKey)?.isFinished(control: control) == true)
+        }.map(\.key)
+    }
+    private func releaseEndedPlans() {
+        let ended = endedQueuedPlans()
+        guard !ended.isEmpty else { return }
+        for planKey in ended { model.mutateHandoffPlanControl(for: planKey) { $0.leaveQueue() } }
+        model.persist()
+        model.refreshDockBadge()
+        model.mobileRemote.requestPublication(immediate: true)
     }
     /// Started plans whose next step waits for quota, a slot or the user's own work.
     private func waitingActivePlans() -> [String] {
@@ -313,20 +336,22 @@ import Foundation
                 model.mutateHandoffPlanControl(for: planKey) { $0.queuedEligibleSince = nil }
                 model.persist()
             }
-            if case .asking(let since) = state, let chatID = control.queuedAfterChatID, model.coordinatorAutomation.clock().timeIntervalSince(since) > Self.questionNoticeDelay {
+            if mayWork, case .asking(let since) = state, let chatID = control.queuedAfterChatID, model.coordinatorAutomation.clock().timeIntervalSince(since) > Self.questionNoticeDelay {
                 await tellLongQuestion(planKey, chatID: chatID, since: since)
             }
         case .failed(let detail):
             // One look at the failed chat may set its work going again; until it ends, the plan keeps its place.
-            if let chat = failedPredecessorChat(control) {
+            if mayWork, let chat = failedPredecessorChat(control) {
                 if await model.wakeups.wake(.predecessorFailed, chatID: chat.id) { return }
-                guard mayWork, queuedPlans().contains(planKey), case .failed = predecessor(of: planKey) else { return }
+                guard canResumeRestarted, checkedPlans().contains(planKey), case .failed = predecessor(of: planKey) else { return }
             }
             await block(planKey, .queuedPredecessorFailed, queueState: .predecessorFailed, detail: detail)
         case .ambiguous(let plans):
             await block(planKey, .ambiguousPromotedPlans, queueState: .predecessorFailed,
                         detail: HandoffPlanPauseReason.ambiguousPromotedPlans.localizedDescription() + " " + plans)
         case .ended, .idle:
+            // The time limit counts only while the queue may start the plan.
+            guard mayWork, queuedPlans().contains(planKey) else { return }
             // Work left in the chat's worktree does not merge by itself, so waiting for days would not help.
             if state == .ended, let chat = control.queuedAfterChatID.flatMap({ model.chat($0) }), chat.worktree != nil {
                 let merged = await isPredecessorMerged(planKey)
@@ -789,6 +814,14 @@ import Foundation
             let holds = isUncertain && control.stepLaunchStates.values.contains(.uncertain)
                 || control.pausedReason?.rawValue == String(reason) && (control.pausedReason?.isAutoResumableByQueue != true || control.isLongQueueWait(now: now))
             guard isOver || !holds else { continue }
+            alerted[event.episodeKey] = nil
+            model.autonomyIntake.resolveOverviewEvent(id: event.id)
+        }
+        for event in model.autonomyIntake.overviewEvents where event.kind == .queueWaiting && event.resolvedAt == nil {
+            guard let planID = event.planID else { continue }
+            let control = model.handoffPlanControl(for: planID)
+            if control.queueState == .waiting, !control.isWithdrawn, let chatID = control.queuedAfterChatID, chatID == event.chatID,
+               case .asking = predecessor(of: planID.lowercased()) { continue }
             alerted[event.episodeKey] = nil
             model.autonomyIntake.resolveOverviewEvent(id: event.id)
         }
