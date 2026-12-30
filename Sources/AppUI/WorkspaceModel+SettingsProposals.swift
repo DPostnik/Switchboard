@@ -269,8 +269,10 @@ import AgentContract
     func updateProjectChatModels(_ id: UUID, _ choices: [String: ModelChoice]) {
         guard let index = state.projects.firstIndex(where: { $0.id == id }) else { return }
         let kept = choices.filter { !$0.value.isEmpty }
-        guard state.projects[index].chatModels ?? [:] != kept else { return }
+        let clearedDefaultAgent = state.projects[index].defaultChatAgent.map { kept[$0] == nil } ?? false
+        guard state.projects[index].chatModels ?? [:] != kept || clearedDefaultAgent else { return }
         state.projects[index].chatModels = kept.isEmpty ? nil : kept
+        if clearedDefaultAgent { state.projects[index].defaultChatAgent = nil }
         persist()
     }
 

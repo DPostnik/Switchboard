@@ -46,6 +46,8 @@ public struct Project: Identifiable, Codable, Hashable, Sendable {
     public var isRemoved: Bool { removed == true }
     /// Agent ID -> model and effort new chats of the project start with; a missing field follows the app default.
     public var chatModels: [String: ModelChoice]?
+    /// Agent ID whose model starts new chats in this project; nil follows `SavedState.defaultConnection`.
+    public var defaultChatAgent: String?
     /// Optional per-project override for delegating Antigravity (Gemini) coding tasks to a Claude CLI worker.
     public var codingWorker: CodingWorkerOverride?
     /// The Overview module; nil means off. Set only by the user in the project settings.
@@ -580,6 +582,8 @@ public struct SavedState: Codable, Sendable {
     /// Default model of new chats for agents whose models come from their sessions (Gemini CLI), by agent ID; absent or
     /// empty keeps the agent's own default. `model` stays the setting of the first agent with listed models.
     public var agentModels: [String: String]?
+    /// Default reasoning effort of new chats for non-catalog agents, by agent ID; absent or empty keeps the agent's own default.
+    public var agentEfforts: [String: String]?
     /// Empty or absent keeps the CLI default reasoning effort.
     public var claudeEffort: String?
     /// Advisor for Claude chats on a weaker main model ("opus", "fable"); absent or empty runs without one.

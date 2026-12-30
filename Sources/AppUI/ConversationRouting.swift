@@ -56,9 +56,17 @@ extension WorkspaceModel {
         models[agent.agent.rawValue] = model.isEmpty ? nil : model
         state.agentModels = models.isEmpty ? nil : models
     }
-    /// The app default effort setting of `agent` as stored: the catalog agent's own, else the composer's session value.
+    /// A non-catalog agent's own default effort (empty keeps the agent's built-in default).
+    func setDefaultEffortSetting(_ effort: String, agent: AgentConnectionID) {
+        var efforts = state.agentEfforts ?? [:]
+        efforts[agent.agent.rawValue] = effort.isEmpty ? nil : effort
+        state.agentEfforts = efforts.isEmpty ? nil : efforts
+    }
+    /// The app default effort setting of `agent` as stored: the catalog agent's own, else the saved per-agent effort,
+    /// else the built-in level or composer session value.
     func defaultEffortSetting(_ agent: AgentConnectionID) -> String? {
         if modelCatalog(agent) != nil { return state.claudeEffort }
+        if let saved = state.agentEfforts?[agent.agent.rawValue], !saved.isEmpty { return saved }
         // A session-models agent with a built-in level starts from it, not from another agent's composer level.
         if traits(agent).contains(.sessionModels), let preferred = profile(agent)?.sessionDefault?.effort { return preferred }
         return draftEffort
@@ -94,11 +102,19 @@ extension WorkspaceModel {
         let choice = ModelChoice(model: model, effort: effort)
         if projectOnly {
             state.projects[index].setChatModel(choice, agent: agent.agent.rawValue)
+            state.projects[index].defaultChatAgent = agent.agent.rawValue
         } else {
             if modelCatalog(agent) != nil { state.claudeModel = choice.model; state.claudeEffort = choice.effort }
-            else if traits(agent).contains(.sessionModels) { setDefaultModelSetting(choice.model ?? "", agent: agent) }
-            else { state.model = choice.model ?? ""; draftEffort = choice.effort ?? "medium" }
-            state.projects[index].setChatModel(ModelChoice(), agent: agent.agent.rawValue)
+            else if traits(agent).contains(.sessionModels) {
+                setDefaultModelSetting(choice.model ?? "", agent: agent)
+                setDefaultEffortSetting(choice.effort ?? "", agent: agent)
+            } else {
+                state.model = choice.model ?? ""
+                draftEffort = choice.effort ?? "medium"
+                setDefaultEffortSetting(choice.effort ?? "", agent: agent)
+            }
+            state.projects[index].chatModels = nil
+            state.projects[index].defaultChatAgent = nil
             if state.defaultConnection != agent, isRegistered(agent), agentState(agent).installed {
                 // Browser profiles belong to one agent, as in `selectAgent`.
                 newChatBrowserProfiles.removeAll()

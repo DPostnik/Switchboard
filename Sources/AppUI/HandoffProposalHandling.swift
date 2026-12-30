@@ -135,10 +135,15 @@ import AppCore
         return agentIDs.first ?? .unregistered
     }
 
-    /// Provider of the project's saved `chatModels`; nil without one. Several saved providers: those with a model win over
-    /// effort-only ones, then the app default if it is among them, then the first in registration order.
+    /// Provider of the project's saved default: an explicit `defaultChatAgent` wins while registered; otherwise saved
+    /// `chatModels` prefer those with a model over effort-only ones, then the app default, then registration order.
     func projectDefaultHandoffAgent(for project: UUID?) -> AgentConnectionID? {
-        guard let choices = project.flatMap({ self.project($0) })?.chatModels else { return nil }
+        guard let projectRecord = project.flatMap({ self.project($0) }) else { return nil }
+        if let explicit = projectRecord.defaultChatAgent,
+           let matched = agentIDs.first(where: { $0.agent.rawValue == explicit }) {
+            return matched
+        }
+        guard let choices = projectRecord.chatModels else { return nil }
         func saved(_ field: KeyPath<ModelChoice, String?>) -> [AgentConnectionID] {
             agentIDs.filter { HandoffPlanAutoAdvance.normalizedSelection(choices[$0.agent.rawValue]?[keyPath: field]) != nil }
         }

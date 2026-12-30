@@ -288,8 +288,12 @@ export function NewChatForm({ engine, state, device, projects, project, onSelect
                 disabled={blocked || models.length === 0}
                 defaultScope={project && {
                   projectName: project.name,
-                  onMakeDefault: (projectOnly, id, _agent, nextEffort) => void engine.perform((owner) =>
-                    commands.setDefaultModel({ owner, device: device.id, project: project.id }, id, nextEffort, projectOnly)),
+                  onMakeDefault: (projectOnly, id, nextAgent, nextEffort) => {
+                    setModelChoice({ id, agent: nextAgent })
+                    setEffortChoice(nextEffort)
+                    void engine.perform((owner) =>
+                      commands.setDefaultModel({ owner, device: device.id, project: project.id }, id, nextEffort, projectOnly))
+                  },
                   disabled: engine.isBlocked(chatKey(device.id, defaultModelPrefix + project.id.toLowerCase())),
                 }}
               />

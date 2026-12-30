@@ -1289,15 +1289,38 @@ private actor CompactionStubAgent: AgentIntegration {
     #expect(model.state.projects[0].chatModels == nil && model.state.model == "old")
 
     let codexKey = AgentConnectionID.originalCodex.agent.rawValue
+    let agyKey = agy.agent.rawValue
+    let second = Project(path: folder.appendingPathComponent("second").path)
+    model.state.projects.append(second)
+    let allProjectIDs: Set<String> = [project.id.uuidString, second.id.uuidString]
+
+    // Project-only default on a non-default agent must be published for that project while other projects keep the app default.
     #expect(try await set("gpt-6.2-sol", effort: "high", projectOnly: true) == "submitted")
     #expect(model.state.projects[0].chatModels?[codexKey] == ModelChoice(model: "gpt-6.2-sol", effort: "high"))
+    #expect(model.state.projects[0].defaultChatAgent == codexKey)
     #expect(model.state.model == "old" && model.state.defaultConnection == agy)
+    let afterProjectDefault = await model.remoteSnapshot(projects: allProjectIDs)
+    #expect(afterProjectDefault.projects.first { $0.id == project.id.uuidString }?.settings?.options.model == "gpt-6.2-sol")
+    #expect(afterProjectDefault.projects.first { $0.id == project.id.uuidString }?.settings?.options.effort == "high")
+    #expect(afterProjectDefault.projects.first { $0.id == second.id.uuidString }?.settings?.options.model == "gemini-4-neon")
 
+    // Global default switches defaultConnection, persists effort for non-catalog agents, and clears the project's override.
     #expect(try await set("gpt-6.2-sol", effort: "low", projectOnly: false) == "submitted")
-    #expect(model.state.projects[0].chatModels == nil)
-    #expect(model.state.model == "gpt-6.2-sol" && model.draftEffort == "low" && model.state.defaultConnection == .originalCodex)
-    let published = try #require(await model.remoteSnapshot(projects: [project.id.uuidString]).projects.first?.newChatModels?.first)
-    #expect(published.id == "gpt-6.2-sol")
+    #expect(model.state.projects[0].chatModels == nil && model.state.projects[0].defaultChatAgent == nil)
+    #expect(model.state.model == "gpt-6.2-sol" && model.draftEffort == "low" && model.state.agentEfforts?[codexKey] == "low" && model.state.defaultConnection == .originalCodex)
+    let afterCodexGlobal = await model.remoteSnapshot(projects: allProjectIDs)
+    #expect(afterCodexGlobal.projects.first { $0.id == project.id.uuidString }?.newChatModels?.first?.id == "gpt-6.2-sol")
+    #expect(afterCodexGlobal.projects.first { $0.id == project.id.uuidString }?.settings?.options.model == "gpt-6.2-sol")
+    #expect(afterCodexGlobal.projects.first { $0.id == project.id.uuidString }?.settings?.options.effort == "low")
+
+    // Global default for a session-models agent (Antigravity) persists both model and effort across projects.
+    #expect(try await set("gemini-4-neon", effort: "high", projectOnly: false) == "submitted")
+    #expect(model.state.defaultConnection == agy && model.state.agentModels?[agyKey] == "gemini-4-neon" && model.state.agentEfforts?[agyKey] == "high")
+    let afterAgyGlobal = await model.remoteSnapshot(projects: allProjectIDs)
+    #expect(afterAgyGlobal.projects.first { $0.id == project.id.uuidString }?.settings?.options.model == "gemini-4-neon")
+    #expect(afterAgyGlobal.projects.first { $0.id == project.id.uuidString }?.settings?.options.effort == "high")
+    #expect(afterAgyGlobal.projects.first { $0.id == second.id.uuidString }?.settings?.options.model == "gemini-4-neon")
+    #expect(afterAgyGlobal.projects.first { $0.id == second.id.uuidString }?.settings?.options.effort == "high")
     await model.shutdown()
 }
 

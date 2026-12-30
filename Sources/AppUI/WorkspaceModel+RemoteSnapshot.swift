@@ -434,17 +434,21 @@ struct RemoteChatCacheKey: Equatable {
         let newChatModels = ordered.flatMap(\.1)
         let readyAgents = lists.map(\.0), sharedRoots = sharedRoots
         // The phone's preselected model and effort for a project's new chat: the project default, else the app's.
-        func defaultModel(_ project: UUID) -> String {
-            guard let (lead, options) = ordered.first else { return state.model }
+        func defaultSelection(_ project: UUID) -> (model: String, effort: String?) {
+            let leadEntry: (AgentConnectionID, [RemoteModelOption])? = {
+                if let projectAgent = projectDefaultHandoffAgent(for: project),
+                   let match = ordered.first(where: { $0.0 == projectAgent }) {
+                    return match
+                }
+                return ordered.first
+            }()
+            guard let (lead, options) = leadEntry else { return (state.model, nil) }
             let configured = resolvedDefaultModel(lead, project: project)
-            return options.contains(where: { $0.id == configured }) ? configured : options.first?.id ?? state.model
-        }
-        func defaultEffort(_ project: UUID, model: String) -> String? {
-            guard let (lead, options) = ordered.first,
-                  let option = options.first(where: { $0.id == model }),
-                  let efforts = option.efforts, !efforts.isEmpty else { return nil }
-            let configured = resolvedDefaultEffort(lead, project: project)
-            return efforts.contains(configured) ? configured : option.defaultEffort
+            let model = options.contains(where: { $0.id == configured }) ? configured : options.first?.id ?? state.model
+            guard let option = options.first(where: { $0.id == model }),
+                  let efforts = option.efforts, !efforts.isEmpty else { return (model, nil) }
+            let configuredEffort = resolvedDefaultEffort(lead, project: project)
+            return (model, efforts.contains(configuredEffort) ? configuredEffort : option.defaultEffort)
         }
         var attentionByProject: [UUID: [RemoteAttentionItem]] = [:]
         for item in overviewAttention {
@@ -475,7 +479,7 @@ struct RemoteChatCacheKey: Equatable {
         let coordinatorHome = coordinator.agent != nil && !shuttingDown && coordinator.chat.map { projects.contains($0.projectID.uuidString) } != false
             ? coordinator.home?.id : nil
         return RemoteSnapshot(projects: selected.enumerated().map { index, selectedProject in
-            let defaultModel = defaultModel(selectedProject.id)
+            let selection = defaultSelection(selectedProject.id)
             var project = RemoteProject(id: selectedProject.id.uuidString, name: selectedProject.name, canCreateChat: canCreateRemoteChat)
             project.canSearchChats = canStartChatSearch ? true : nil
             project.appVersion = appVersion
@@ -495,7 +499,7 @@ struct RemoteChatCacheKey: Equatable {
             let projectRole = selectedProject.chatRole(roleCatalog)
             project.accessPresets = selectedProject.resolvedAccessPresets.map(\.id)
             project.narrowerProjectRoles = roleCatalog.interactive.filter { ProjectAccessChangePolicy.isStrictlyNarrowerRole(from: projectRole, to: $0) }.map(\.id)
-            project.settings = RemoteChatSettings(options: RemoteChatOptions(model: defaultModel, effort: defaultEffort(selectedProject.id, model: defaultModel)),
+            project.settings = RemoteChatSettings(options: RemoteChatOptions(model: selection.model, effort: selection.effort),
                 projectAccess: RemoteAccessMode(rawValue: projectRole.legacyAccessMode.rawValue)!, canEdit: !newChatModels.isEmpty,
                 projectRole: projectRole.id, roles: roles,
                 addOns: Self.remoteAddOnOptions(allowedAddOnsByProject[selectedProject.id] ?? []), projectAddOns: Self.remoteAddOnIDs(Self.projectAddOns(selectedProject)))

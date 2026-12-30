@@ -410,4 +410,18 @@ describe('a role the agent refuses', () => {
     expect(alert()).toBeUndefined()
     expect(submit().disabled).toBe(false)
   })
+
+  it('applies the chosen model immediately when saving it as default', async () => {
+    const engine = await render('opus', 'en')
+    const perform = vi.spyOn(engine, 'perform')
+    const trigger = () => container.querySelector<HTMLButtonElement>('.composer-model-trigger')!
+    expect(trigger().textContent).toContain('Opus')
+    await act(async () => { trigger().click() })
+    const tabs = [...document.querySelectorAll<HTMLButtonElement>('.provider-segment')]
+    await act(async () => { tabs.find((tab) => tab.textContent?.includes('Antigravity'))!.click() })
+    const rows = [...document.querySelectorAll<HTMLButtonElement>('.default-model-row')]
+    await act(async () => { rows[1]!.click() })
+    expect(perform).toHaveBeenCalledTimes(1)
+    expect(trigger().textContent).toContain('Gemini')
+  })
 })
