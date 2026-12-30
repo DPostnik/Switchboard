@@ -1099,7 +1099,7 @@ export const strings = {
   bridgeServerTooOld: [`Bridge новее, чем ${APP_NAME} на Mac. Обнови ${APP_NAME} на Mac.`, `Bridge is newer than ${APP_NAME} on the Mac. Update ${APP_NAME} on the Mac.`],
   bridgeTimeout: ['Bridge не ответил вовремя.', 'Bridge did not answer in time.'],
   bridgeFallbackPageHint: ['Если порт на MacBook занят другой программой, откроется она.', 'If another program on the MacBook uses the port, that program opens.'],
-  bridgeApprovalRequired: ['Подтверди этот порт в меню Bridge.', 'Confirm this port in the Bridge menu.'],
+  bridgeApprovalRequired: ['Подтверди этот порт в меню Switchboard Bridge (значок вверху справа в менюбаре MacBook).', 'Confirm this port in the Switchboard Bridge menu (top-right MacBook menu bar icon).'],
   bridgeDenied: ['Этот порт Mac не открывает.', 'The Mac does not open this port.'],
   bridgeRateLimited: ['Слишком много запросов подряд. Подожди 10 секунд.', 'Too many requests in a row. Wait 10 seconds.'],
   bridgeTunnelLimit: ['Открыто слишком много соединений с Mac. Закрой лишние страницы.', 'Too many connections to the Mac are open. Close some pages.'],

@@ -219,6 +219,10 @@ public enum ProcessTable {
             guard let (value, next) = string(from: offset) else { break }
             argv.append(value); offset = next
         }
+        // Processes that rewrite `argv` via `setproctitle` / `process.title` (e.g. Next.js `next-server`) zero-fill
+        // the rest of the original `argv` area before `envp`. Skip that padding so environment labels stay readable.
+        while offset < endIndex, bytes[offset] == 0 { offset += 1 }
+        while argv.last?.isEmpty == true { argv.removeLast() }
         var environment: [String: String] = [:]
         while let (entry, next) = string(from: offset), !entry.isEmpty {
             offset = next

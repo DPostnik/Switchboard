@@ -74,6 +74,21 @@ private func record(_ pid: Int32, parent: Int32 = 1, chat: String? = nil, instan
     #expect(parsed.environment == ["SWITCHBOARD_CHAT_ID": "chat-1", "SWITCHBOARD_INSTANCE": "inst", "SWITCHBOARD_OWNER_PID": "42"])
 }
 
+@Test func procargsParserReadsLabelsAfterZeroPaddedProcessTitle() throws {
+    // Next.js / libuv `process.title = "next-server (v15.3.0)"` overwrites `argv` and zero-fills the rest before `envp`.
+    var bytes: [UInt8] = [5, 0, 0, 0]
+    bytes += Array("/opt/homebrew/bin/node".utf8) + [0, 0]
+    bytes += Array("next-server (v15.3.0)".utf8) + [UInt8](repeating: 0, count: 40)
+    for entry in ["HOME=/Users/x", "SWITCHBOARD_CHAT_ID=chat-next", "SWITCHBOARD_INSTANCE=inst-next", "SWITCHBOARD_OWNER_PID=99"] {
+        bytes += Array(entry.utf8) + [0]
+    }
+    bytes += [0, 0]
+    let parsed = try #require(ProcessTable.parse(bytes[...]))
+    #expect(parsed.path == "/opt/homebrew/bin/node")
+    #expect(parsed.command == "next-server (v15.3.0)")
+    #expect(parsed.environment == ["SWITCHBOARD_CHAT_ID": "chat-next", "SWITCHBOARD_INSTANCE": "inst-next", "SWITCHBOARD_OWNER_PID": "99"])
+}
+
 @Test func liveTableSeesThisProcessAndItsLabelledChild() throws {
     let instance = "test-" + UUID().uuidString.lowercased()
     let child = try detachedSleeper(chat: "chat-live", instance: instance, owner: 1)
