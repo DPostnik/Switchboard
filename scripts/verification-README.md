@@ -119,13 +119,22 @@ live check is a separate question:
 - `--needs-live` requests a live check for files outside app code.
 - `--no-live` opts out of the live check. Use it only when the running app cannot show the change (for
   example a refactoring that tests cover) or when the user asked to skip the check. Then run `install`
-  and request the restart anyway, before `publish`.
+  and request the restart anyway, before `publish`. The only exception is identical app code, below.
 - A manifest passed to `submit` states `needs_live` itself; there is no default.
 
 After publishing app code, `publish` and `reconcile` add `installed_app` to the result. `state` is
 `installed`, `restart_pending` (the bundle waits in `build/.pending`) or `stale`. `stale` means that the
 installed and running app do not contain the change; `next` and `note` name the exact next step. That step
 is `install BATCH_ID`, or `zsh scripts/build-app.sh` from `main` when the batch cannot be installed any more.
+
+**Identical app code: no second install or restart.** A verified and live-checked batch can fail to publish
+because the remote base moved. If the new base changes no app code, the batch that verifies the same change
+again builds the same app. Submit it with `--no-live` and a scope reason, then `publish` without `install`.
+`publish` compares the app code of the installed build with the published commit:
+
+- `installed`: the installed build has the same app code. Check with `project_diagnostics` `app` that this
+  build is the running one, and finish. Its commit differs from the published commit; that is expected.
+- `restart_pending` or `stale`: the normal rule applies.
 
 `install` accepts a `published` batch only while its commit is the tip of `main`, both locally and on
 the remote. Otherwise its bundle is older than `main` and the install is refused.

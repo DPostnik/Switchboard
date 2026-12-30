@@ -813,7 +813,8 @@ def app_code_fields(args, app_code):
     fields = {'app_code': bool(app_code)}
     if app_code and not args.needs_live:
         fields['app_code_note'] = (
-            '--no-live: no live check, but still install this batch and call request_app_restart once.' if args.no_live else
+            '--no-live: no live check, but still install this batch and call request_app_restart once '
+            '(exception: app code identical to the running, live-checked build, see scripts/verification-README.md).' if args.no_live else
             'needs_live defaulted to true because the files include app code (for example ' + app_code[0] + ').')
     return fields
 
