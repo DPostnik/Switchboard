@@ -4,10 +4,10 @@ import { s, type StringKey } from '../i18n/strings'
 import { APP_NAME } from '../identity'
 import { allDeliverables, attentionChatPrefix, autonomyEventChatPrefix, autoReadyChatPrefix, backlogChatPrefix, cardChatPrefix, chatAnswerPrefix, chatWaitingPrefix, commands, jobChatPrefix } from '../protocol/commands'
 import { uiActions, UIElementID } from '../telemetry/uiActions'
-import { autonomyEvents, autoReadyItems, backlogCards, doneChats, entryCategory, isOpenEvent, isRunBannerCard, isStale, needsUser, overviewCategories, progressChats, waitingEntries, type OverviewCategory, type WaitingEntry } from '../protocol/overview'
+import { activePlans, autonomyEvents, autoReadyItems, backlogCards, doneChats, entryCategory, isOpenEvent, isRunBannerCard, isStale, needsUser, overviewCategories, planNeedsAttention, progressChats, recentDoneItems, waitingEntries, type ActivePlanEntry, type OverviewCategory, type WaitingEntry } from '../protocol/overview'
 import { chatKey } from '../protocol/receipts'
 import { isChatUnread } from '../protocol/snapshot'
-import type { RemoteAttentionItem, RemoteAutonomyEvent, RemoteAutoReadyItem, RemoteBacklogCard, RemoteChat, RemoteChatState, RemoteCommand, RemoteDevice, RemoteOverview, RemoteOverviewCard, RemoteOverviewEvent, RemoteOverviewRoutine, RemoteProject } from '../protocol/types'
+import type { RemoteAttentionItem, RemoteAutonomyEvent, RemoteAutoReadyItem, RemoteBacklogCard, RemoteChat, RemoteChatState, RemoteCommand, RemoteDevice, RemoteOverview, RemoteOverviewCard, RemoteOverviewEvent, RemoteOverviewRoutine, RemoteProject, RemoteRecentDoneItem } from '../protocol/types'
 import type { EngineState } from '../sync/engine'
 import { ChatView } from './ChatView'
 import { ChoiceMenu } from './ComposerMenus'
@@ -15,6 +15,8 @@ import { DecisionsModal } from './DecisionsModal'
 import { DeliveryNotice, Dock } from './Dock'
 import { EmptyState } from './EmptyState'
 import type { EngineLike } from './engineLike'
+import { HandoffCard, useOpenLaunchedChat } from './HandoffCard'
+import { HandoffPlanCard } from './HandoffPlanCard'
 import { Icon } from './Icon'
 import { AutonomyBanners, autoReadyStateTexts, BacklogActions, backlogMeta, categoryTitles, CategoryTile, dateText, formatMeta, ItemCard, kindTitle, ProjectCardForm, reasonText, recommendationText, recommendedAnswers, SiteLink, toneText, VerificationTrainStrip, waitingItemText, type AutonomyBannerEntry, type CardProps, type OverviewItem, type Progress } from './OverviewCards'
 import { findCoordinatorHome, NewConversationButton, NewCoordinatorView, useCoordinatorStart } from './NewCoordinatorView'
@@ -31,6 +33,8 @@ interface Props {
   /** The drawer covers the page, so nobody reads the coordinator's chat. */
   covered?: boolean
   onOpen: (chatID: string) => void
+  /** Opens the new chat of a project; its draft may already have a text. */
+  onNewChat?: (projectID: string) => void
 }
 
 const projectKey = 'switchboard.overviewProject'
@@ -45,7 +49,7 @@ type ChatEntry = { chat: RemoteChat; state: RemoteChatState; project: RemoteProj
 
 /** The landing page: tiles, then the cards of one tile, then a review one card at a time. Beside it is the Overview coordinator's
  *  chat, or the chat of the card the user is at; in a narrow window the coordinator is behind a switch and chats open in full. */
-export function OverviewPage({ engine, state, device, covered = false, onOpen }: Props) {
+export function OverviewPage({ engine, state, device, covered = false, onOpen, onNewChat }: Props) {
   const [selectedID, setSelectedID] = useState(() => stored(projectKey))
   const [page, setPage] = useState<{ category: OverviewCategory; project?: string } | null>(null)
   const [listPage, setListPage] = useState(0)
@@ -103,6 +107,9 @@ export function OverviewPage({ engine, state, device, covered = false, onOpen }:
     setOpening(null)
     show(opening)
   }, [device.snapshot.chats, opening, onOpen])
+
+  // The launched card leaves the page before the new chat is on the list.
+  const onLaunch = useOpenLaunchedChat(device, show)
 
   const openPage = (category: OverviewCategory, owner?: string) => {
     uiActions.record({ element: UIElementID.overviewCategoryOpen, action: 'open', category: 'navigation', project: owner ?? projectID, target: category })
@@ -162,6 +169,20 @@ export function OverviewPage({ engine, state, device, covered = false, onOpen }:
     )
   }
 
+  const resolveEventButton = (eventID: string, projectID: string) => {
+    const value = progressOf(autonomyEventChatPrefix + eventID)
+    return (
+      <>
+        <button type="button" className="button small" disabled={!online || value === 'busy'} onClick={() => {
+          uiActions.record({ element: UIElementID.autonomyEventResolve, action: 'dismiss', category: 'autonomy', project: projectID, target: eventID })
+          void perform((base) => commands.resolveAutonomyEvent(base, eventID), projectID)
+        }}>
+          {value === 'busy' ? s('resolving') : s('markResolved')}
+        </button>
+        {value === 'failed' && <span className="attention-error">{s('autonomyEventResolveFailed')}</span>}
+      </>
+    )
+  }
   const dismissEvent = (eventID: string, projectID: string) => {
     uiActions.record({ element: UIElementID.autonomyEventDismiss, action: 'dismiss', category: 'autonomy', project: projectID, target: eventID })
     void perform((base) => commands.dismissAutonomyEvent(base, eventID), projectID)
@@ -192,9 +213,10 @@ export function OverviewPage({ engine, state, device, covered = false, onOpen }:
         // The Mac took it: from here the card's own state tells the rest.
         send: submitted ? 'idle' : progressOf(chat, last?.commandID),
         submittedID: submitted ? last.commandID : null,
-        onAction: (digest, action, input) => {
+        loadBody: engine.fetchOverviewCardBody && ((digest) => engine.fetchOverviewCardBody!(device.id, owner.id, card.id, digest)),
+        onAction: (digest, action, input, bodyLoaded) => {
           uiActions.record({ element: UIElementID.overviewCardAction, action: 'submit', category: 'card', project: owner.id, target: `${card.id}:${action}` })
-          return performCard(card.id, owner.id, (base) => commands.cardAction(base, card.id, digest, action, input))
+          return performCard(card.id, owner.id, (base) => commands.cardAction(base, card.id, digest, action, input, bodyLoaded))
         },
         onUnlock: (digest, request) => {
           uiActions.record({ element: UIElementID.overviewCardUnlock, action: 'click', category: 'card', project: owner.id, target: card.id })
@@ -304,26 +326,31 @@ export function OverviewPage({ engine, state, device, covered = false, onOpen }:
       const { key, props } = cardControls(card, owner)
       const expires = dateText(card.expiresAt)
       return {
-        key: `card:${owner.id}:${card.id}`, category, kind: s('projectCard'), title: card.title, detail: card.summary, project: owner, at: card.createdAt, chat: listedChat(card.run?.chat),
-        meta: (card.bodyOnMac === true || expires || card.url) && (
-          <>{card.bodyOnMac === true && <span>{s('openOnMac')}</span>}{expires && <span>{t(`до ${expires}`, `until ${expires}`)}</span>}<SiteLink url={card.url} /></>
+        key: `card:${owner.id}:${card.id}`, category, kind: s('projectCard'), title: card.title, detail: card.summary, project: owner, at: card.createdAt, chat: listedChat(card.run?.chat), chatID: card.run?.chat,
+        meta: (expires || card.url) && (
+          <>{expires && <span>{t(`до ${expires}`, `until ${expires}`)}</span>}<SiteLink url={card.url} /></>
         ),
-        actions: (inReview) => <><ProjectCardForm {...props} review={inReview} /><DeliveryNotice engine={engine} state={state} keyValue={key} /></>,
+        actions: () => <><ProjectCardForm {...props} /><DeliveryNotice engine={engine} state={state} keyValue={key} /></>,
       }
     }
     if (entry.kind === 'important') {
       const { item } = entry
       return {
         key: `important:${item.id}`, category, kind: kindTitle(item.kind), title: item.text, detail: item.detail, project: owner, meta: formatMeta(item),
-        chat: listedChat(item.threadID), actions: () => importantActions(item, owner),
+        chat: listedChat(item.threadID), chatID: item.threadID, actions: () => importantActions(item, owner),
       }
     }
     const { item } = entry
     const text = waitingItemText(item)
     return {
       key: `item:${owner.id}:${item.id}`, category, kind: text.kind ?? s('actionRequired'), title: text.title ?? item.title, detail: text.detail, project: owner,
-      meta: item.url && <SiteLink url={item.url} />, chat: listedChat(item.chat),
-      actions: () => <div className="attention-card-actions">{openButton(item.chat, item.canRestoreChat === true, owner.id, 'openChat', true)}</div>,
+      meta: item.url && <SiteLink url={item.url} />, chat: listedChat(item.chat), chatID: item.chat,
+      actions: () => (
+        <div className="attention-card-actions">
+          {openButton(item.chat, item.canRestoreChat === true, owner.id, 'openChat', true)}
+          {item.kind === 'autonomyEvent' && resolveEventButton(item.id, owner.id)}
+        </div>
+      ),
     }
   }
   const backlogItem = ({ card: published, category, project: owner }: ReturnType<typeof backlogCards>[number]): OverviewItem => {
@@ -332,8 +359,10 @@ export function OverviewPage({ engine, state, device, covered = false, onOpen }:
     const onReview = () => openReview({ category, project: page?.project, key })
     return {
       key, category, kind: card.tag, warns: card.warns === true, selfHealing: card.sourceCode === 'self_healing', banner: isRunBannerCard(card), title: card.title, detail: card.detail, brief: card.questions.map((question) => question.question).join('\n') || null,
-      recommendation: recommendationText(card), chips: card.chips, project: owner, chat: listedChat(card.chatID), busy: card.busy === true || category === 'working',
+      recommendation: recommendationText(card), chips: card.chips, project: owner, chat: listedChat(card.chatID), chatID: card.chatID, busy: card.busy === true || category === 'working',
       meta: backlogMeta(card, onReview), reviewMeta: backlogMeta(card),
+      // Only a task of the backlog has a source; runs name none.
+      source: category === 'decisions' && !card.id.startsWith('run-') ? { item: card.id, version: card.digest } : undefined,
       actions: (inReview) => (
         <>
           {/* A new version starts with its own recommendations and without the answers to the old one. */}
@@ -349,7 +378,7 @@ export function OverviewPage({ engine, state, device, covered = false, onOpen }:
   const autoReadyItem = ({ item, project: owner }: { item: RemoteAutoReadyItem; project: RemoteProject }): OverviewItem => {
     const cancelState = progressOf(autoReadyChatPrefix + item.id)
     return {
-      key: `auto-ready:${item.id}`, category: 'working', kind: s('autoReadySection'), title: item.title, detail: item.summary, project: owner, at: item.at, chat: listedChat(item.chatID),
+      key: `auto-ready:${item.id}`, category: 'working', kind: s('autoReadySection'), title: item.title, detail: item.summary, project: owner, at: item.at, chat: listedChat(item.chatID), chatID: item.chatID,
       chips: [s(autoReadyStateTexts[item.state] ?? 'autoReadyQueued'), item.branch ?? ''].filter(Boolean), busy: item.state === 'running',
       actions: () => (
         <div className="attention-card-actions">
@@ -370,12 +399,17 @@ export function OverviewPage({ engine, state, device, covered = false, onOpen }:
   }
   const eventItem = ({ event, project: owner }: { event: RemoteAutonomyEvent; project: RemoteProject }): OverviewItem => ({
     key: `event:${event.id}`, category: 'done', kind: event.resolved === true ? s('autonomyResolved') : toneText(event.tone), title: event.title, detail: event.detail, project: owner, at: event.at,
-    chat: listedChat(event.chatID), meta: event.occurrences > 1 && t(`повторялось: ${event.occurrences}`, `seen ${event.occurrences} times`),
+    chat: listedChat(event.chatID), chatID: event.chatID, meta: event.occurrences > 1 && t(`повторялось: ${event.occurrences}`, `seen ${event.occurrences} times`),
     actions: () => (
       <div className="attention-card-actions">
         {event.kind === 'deliverables' ? dismissButton(event.id, owner.id, 'dismiss') : openButton(event.chatID, event.canRestoreChat === true, owner.id, 'openChat')}
       </div>
     ),
+  })
+
+  const recentItem = ({ item, project: owner }: { item: RemoteRecentDoneItem; project: RemoteProject }): OverviewItem => ({
+    key: `recent:${item.id}`, category: 'done', kind: s('recentlyResolved'), title: item.title, project: owner, at: item.at, chat: listedChat(item.chatID), chatID: item.chatID,
+    actions: () => <div className="attention-card-actions">{openButton(item.chatID, true, owner.id, 'openChat')}</div>,
   })
 
   const inScope = (entry: { project: RemoteProject | undefined }) => projectID === undefined || entry.project?.id === projectID
@@ -388,7 +422,7 @@ export function OverviewPage({ engine, state, device, covered = false, onOpen }:
     ...backlog.map(backlogItem),
     ...autoReadyItems(device, projectID).map(autoReadyItem),
     ...progressChats(device).filter(inScope).map((entry) => chatItem(entry, 'working')),
-    ...[...doneChats(device).filter(inScope).map((entry) => chatItem(entry, 'done')), ...events.map(eventItem)]
+    ...[...doneChats(device).filter(inScope).map((entry) => chatItem(entry, 'done')), ...events.map(eventItem), ...recentDoneItems(device, projectID).map(recentItem)]
       .sort((a, b) => (Date.parse(b.at ?? '') || 0) - (Date.parse(a.at ?? '') || 0)),
   ]
   const itemsOf = (category: OverviewCategory, owner?: string) => items.filter((item) => item.category === category && (owner === undefined || item.project?.id === owner))
@@ -402,7 +436,26 @@ export function OverviewPage({ engine, state, device, covered = false, onOpen }:
       ))}
     </div>
   )
-  const card = (item: OverviewItem) => <ItemCard key={item.key} item={item} projectName={project ? null : item.project?.name ?? null} now={now} />
+  const card = (item: OverviewItem, inGroup = false) => <ItemCard key={item.key} item={item} projectName={project || inGroup ? null : item.project?.name ?? null} now={now} />
+
+  const plans = activePlans(device, projectID)
+  const planCard = ({ plan, chat, project: owner }: ActivePlanEntry) => {
+    // A chat of another step can be off the list; the Mac restores it.
+    const open = (id: string) => void openOrRestore(id, id === chat.id ? chat.project : plan.steps.find((step) => step.chatID === id)?.targetProjectID ?? owner.id)
+    const proposals = (chat.handoffs ?? []).filter((value) => value.planID?.toLowerCase() === plan.id.toLowerCase())
+    return (
+      <div key={plan.id} className="overview-plan">
+        {!project && <span className="overview-plan-project">{owner.name}</span>}
+        {proposals.map((proposal, index) => (
+          <HandoffCard key={proposal.id} engine={engine} state={state} device={device} chat={chat} proposal={proposal} plan={plan} position={index + 1} total={proposals.length} compact
+            onOpen={open} onLaunch={onLaunch} />
+        ))}
+        <HandoffPlanCard engine={engine} device={device} chat={chat} plan={plan} compact onOpen={open} locked={engine.isBlocked(chatKey(device.id, chat.id))} sentCommands={state.commands} lang={lang} />
+        <DeliveryNotice engine={engine} state={state} keyValue={chatKey(device.id, chat.id)} />
+      </div>
+    )
+  }
+  const shownPlans = project ? plans : plans.filter(({ plan }) => planNeedsAttention(plan))
 
   const pageProject = page?.project === undefined ? undefined : projects.find((value) => value.id === page.project)
   const pageItems = page ? itemsOf(page.category, page.project) : []
@@ -434,7 +487,10 @@ export function OverviewPage({ engine, state, device, covered = false, onOpen }:
     const listed = category === 'attention' ? pageItems.filter((item) => !item.banner) : pageItems
     if (listed.length === 0) return banners.length > 0 ? <AutonomyBanners banners={banners} /> : <Calm title={s('categoryEmpty')} />
     if (!needsUser(category)) {
+      const groups = category === 'working' ? shares(listed) : []
+      const ordered = groups.length > 0 ? groups.flatMap((group) => group.items) : listed
       const pages = Math.ceil(listed.length / listLimit), at = Math.min(listPage, pages - 1)
+      const shown = ordered.slice(at * listLimit, (at + 1) * listLimit)
       return (
         <>
           <AutonomyBanners banners={banners} />
@@ -445,7 +501,18 @@ export function OverviewPage({ engine, state, device, covered = false, onOpen }:
                 : () => deliverables.forEach(({ event, project: owner }) => dismissEvent(event.id, owner.id)))}
             </div>
           )}
-          <div className="item-grid">{listed.slice(at * listLimit, (at + 1) * listLimit).map(card)}</div>
+          {groups.length > 0 ? shares(shown).map((group) => (
+            <section key={group.project?.id ?? ''} className="attention-section overview-group">
+              <div className="attention-section-head">
+                <h2>{group.project?.name ?? s('noProject')}</h2>
+                <span className="attention-count">{groups.find((value) => value.project?.id === group.project?.id)!.items.length}</span>
+                {plans.filter((entry) => entry.project.id === group.project?.id).map(({ plan }) => (
+                  <span key={plan.id} className="handoff-plan-pill plan-chip" title={plan.title}>{t(`План ${plan.completedCount}/${plan.totalSteps}`, `Plan ${plan.completedCount}/${plan.totalSteps}`)}</span>
+                ))}
+              </div>
+              <div className="item-grid">{group.items.map((item) => card(item, true))}</div>
+            </section>
+          )) : <div className="item-grid">{shown.map((item) => card(item))}</div>}
           {pages > 1 && (
             <nav className="overview-pager" aria-label={s('pages')}>
               <button type="button" className="button small" disabled={at === 0} onClick={() => setListPage(at - 1)}>{s('previousPage')}</button>
@@ -456,7 +523,7 @@ export function OverviewPage({ engine, state, device, covered = false, onOpen }:
         </>
       )
     }
-    if (listed.length <= pageLimit) return <><AutonomyBanners banners={banners} /><div className="item-grid">{listed.map(card)}</div></>
+    if (listed.length <= pageLimit) return <><AutonomyBanners banners={banners} /><div className="item-grid">{listed.map((item) => card(item))}</div></>
     const byProject = shares(listed)
     const batch = backlog.filter((entry) => entry.category === category && entry.card.batch === true && (page?.project === undefined || entry.project.id === page.project) && backlogSend(entry.card) === 'idle' && entry.card.busy !== true)
     return (
@@ -571,6 +638,9 @@ export function OverviewPage({ engine, state, device, covered = false, onOpen }:
                   <AutonomyBanners banners={homeBanners} />
                   <VerificationTrainStrip entries={trainEntries} />
                   {needed > 0 ? <Section title={s('neededFromYou')} count={needed}>{tileGrid(true)}</Section> : <Calm title={s('nothingNeedsYou')} text={s('nothingNeedsYouHint')} />}
+                  {shownPlans.length > 0 && (
+                    <Section title={s(project ? 'activePlans' : 'plansToCheck')} count={shownPlans.length}><div className="overview-plans">{shownPlans.map(planCard)}</div></Section>
+                  )}
                   {needed < items.length && <Section title={s('rightNow')}>{tileGrid(false)}</Section>}
                   {project?.overview && (
                     <>
@@ -624,8 +694,8 @@ export function OverviewPage({ engine, state, device, covered = false, onOpen }:
           )}
         </div>
         {review && (
-          <DecisionsModal engine={engine} state={state} device={device} title={s(categoryTitles[review.category])} items={itemsOf(review.category, review.project).filter((item) => !item.banner)} first={review.key}
-            coordinator={coordinator} inline={!narrow} now={now} onChat={setReviewChat} onOpen={onOpen} onClose={() => { setReview(null); setReviewChat(null) }} />
+          <DecisionsModal engine={engine} device={device} online={online} title={s(categoryTitles[review.category])} items={itemsOf(review.category, review.project).filter((item) => !item.banner)} first={review.key}
+            inline={!narrow} now={now} onChat={setReviewChat} onDiscuss={onNewChat} onClose={() => { setReview(null); setReviewChat(null) }} />
         )}
       </div>
       {showsPanel && (

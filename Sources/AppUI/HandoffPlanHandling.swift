@@ -2376,21 +2376,56 @@ enum HandoffModelValidationOutcome: Equatable {
         }
     }
 
-    /// Builds the optional `RemoteHandoffPlan` snapshot payload for Switchboard Web / Mobile.
-    func remoteHandoffPlan(for chat: Chat) -> RemoteHandoffPlan? {
+    /// Builds the optional `RemoteHandoffPlan` snapshot payload for Switchboard Web / Mobile. `projects` are the shared ones.
+    func remoteHandoffPlan(for chat: Chat, projects: Set<String>? = nil) -> RemoteHandoffPlan? {
         let plans = handoffPlans(forChat: chat)
         // A closed plan must not hide another plan of the chat.
         guard let plan = plans.first(where: { handoffPlanControl(for: $0.id).closedAt == nil }) ?? plans.first else { return nil }
+        return remoteHandoffPlan(plan, chatID: chat.id, projects: projects ?? state.remoteProjectIDs, compact: false)
+    }
+
+    /// Whether a step works in one of `projects`, or a chat of the plan belongs to one of them.
+    func isHandoffPlanShared(_ plan: HandoffPlan, projects: Set<String>) -> Bool {
+        plan.steps.contains { projects.contains($0.targetProjectID.uuidString) }
+            || ([plan.sourceChatID] + handoffPlanControl(for: plan.id).stepChatIDs.values).contains { remoteChatID($0, shared: projects) != nil }
+    }
+
+    /// Unfinished plans of the shared projects for `RemoteProject.activePlans`, the newest first. A plan whose current step works in
+    /// a project that is not shared goes to `fallback`.
+    func remoteActivePlans(projects: Set<String>, fallback: UUID?) -> [UUID: [RemoteHandoffPlan]] {
+        var listed = Set<String>(), result: [UUID: [RemoteHandoffPlan]] = [:]
+        for progress in overviewUnfinishedPlans() where progress.closedAt == nil {
+            guard listed.count < RemoteHandoffPlan.snapshotLimit else { break }
+            guard let plan = handoffPlan(id: progress.id), isHandoffPlanShared(plan, projects: projects),
+                  let owner = projects.contains(progress.targetProjectID.uuidString) ? progress.targetProjectID : fallback,
+                  listed.insert(plan.id.lowercased()).inserted else { continue }
+            result[owner, default: []].append(remoteHandoffPlan(plan, chatID: nil, projects: projects, compact: true))
+        }
+        return result
+    }
+
+    /// Report of the step before the one in `proposal`: that of its countdown, else of the last completed step.
+    func previousHandoffStepReport(for proposal: HandoffProposal) -> (summary: String?, notes: String?) {
+        guard let planID = proposal.planID, let stepID = proposal.stepID, let plan = handoffPlan(id: planID), let index = plan.stepIndex(id: stepID) else { return (nil, nil) }
+        if let countdown = handoffPlanCountdown(forProposalID: proposal.id) { return (countdown.summary, countdown.nextStepNotes) }
+        let control = handoffPlanControl(for: planID)
+        guard let step = plan.steps[..<index].last(where: { plan.effectiveStatus(for: $0, control: control, activeChatIDs: []) == .completed }) else { return (nil, nil) }
+        return (step.summary ?? control.manualStepCompletions[step.id.lowercased()]?.summary, step.nextStepNotes)
+    }
+
+    /// `compact` is the copy for the project list: without prompts and countdown, and with short texts.
+    private func remoteHandoffPlan(_ plan: HandoffPlan, chatID: String?, projects: Set<String>, compact: Bool) -> RemoteHandoffPlan {
+        func text(_ value: String?) -> String? { compact ? value.map { String($0.prefix(RemoteHandoffPlan.compactTextLimit)) } : value }
         let planKey = plan.id.lowercased()
         let control = handoffPlanControl(for: planKey)
         let activeChatIDs = Set(activeChats.filter { !$0.isScheduledRecord }.map(\.id))
         let cancelled = control.cancelledAt != nil
         let closed = control.closedAt != nil
         let finished = closed || plan.isFinished(control: control)
-        let operatorBlocked = operatorBlockerForAutoAdvance(plan: plan, currentChatID: chat.id)
+        let operatorBlocked = operatorBlockerForAutoAdvance(plan: plan, currentChatID: chatID)
         let planDigest = HandoffPlanAutoAdvance.planImmutableDigest(for: plan)
 
-        let remoteCountdown: RemoteHandoffPlanCountdown? = handoffPlanCountdowns[planKey].map { countdown in
+        let remoteCountdown: RemoteHandoffPlanCountdown? = compact ? nil : handoffPlanCountdowns[planKey].map { countdown in
             RemoteHandoffPlanCountdown(
                 planID: countdown.planID,
                 nextStepID: countdown.nextStepID,
@@ -2425,13 +2460,13 @@ enum HandoffModelValidationOutcome: Equatable {
                 title: step.title,
                 targetProjectID: step.targetProjectID.uuidString,
                 targetProjectName: step.targetProjectName,
-                prompt: step.prompt,
-                acceptanceCriteria: step.acceptanceCriteria,
+                prompt: compact ? "" : step.prompt,
+                acceptanceCriteria: text(step.acceptanceCriteria),
                 useWorktree: step.useWorktree ? true : nil,
                 status: status.rawValue,
                 result: status == .completed ? step.result?.rawValue : nil,
                 chatID: stepChatID,
-                summary: summary,
+                summary: text(summary),
                 commitSHA: step.commitSHA,
                 effectiveRoleID: role?.id,
                 effectiveRoleName: role?.title,
@@ -2449,7 +2484,8 @@ enum HandoffModelValidationOutcome: Equatable {
                 effectiveRoleAddOns: Self.remoteAddOnIDs(resolvedConfig.effectiveRoleAddOns),
                 skipVerifyBuild: resolvedConfig.skipVerifyBuild ? true : nil,
                 supportsVerifyBuild: stepSupportsVerify ? true : nil,
-                selectionIssue: resolvedConfig.issue?.code
+                selectionIssue: resolvedConfig.issue?.code,
+                nextStepNotes: text(step.nextStepNotes)
             )
         }
 
@@ -2459,6 +2495,10 @@ enum HandoffModelValidationOutcome: Equatable {
         }
         let autoAgentTag = firstRemainingApproved.flatMap { profile($0.agent)?.remoteAgent }
             ?? profile(defaultHandoffAgent(for: firstRemaining?.targetProjectID))?.remoteAgent
+        let progress = overviewUnfinishedPlans().first { $0.id.lowercased() == planKey }
+        let targetProject = progress?.targetProjectID ?? (firstRemaining ?? plan.steps.last)?.targetProjectID
+        let predecessor = control.queuedAfterPlanID.flatMap(handoffPlan(id:)).flatMap { isHandoffPlanShared($0, projects: projects) ? $0.title : nil }
+            ?? remoteChatID(control.queuedAfterChatID, shared: projects).flatMap(self.chat)?.title
         return RemoteHandoffPlan(
             id: planKey,
             title: plan.title,
@@ -2481,7 +2521,12 @@ enum HandoffModelValidationOutcome: Equatable {
             operatorBlocked: operatorBlocked ? true : nil,
             planImmutableDigest: planDigest,
             countdown: remoteCountdown,
-            steps: steps
+            steps: steps,
+            projectID: targetProject?.uuidString,
+            queueState: control.queueState?.rawValue,
+            queuedAfterPlanID: control.queuedAfterPlanID?.lowercased(),
+            queuedAfterPlanTitle: predecessor,
+            canClose: progress?.canClose == true ? true : nil
         )
     }
 

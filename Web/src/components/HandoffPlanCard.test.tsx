@@ -4,9 +4,11 @@ import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { setLanguage } from '../i18n'
-import type { RemoteChat, RemoteDevice, RemoteHandoffPlan } from '../protocol/types'
+import { s } from '../i18n/strings'
+import type { RemoteChat, RemoteCommand, RemoteDevice, RemoteHandoffPlan, RemoteHandoffProposal } from '../protocol/types'
 import { Engine } from '../sync/engine'
 import type { EngineLike } from './engineLike'
+import { HandoffCard, HandoffLinks } from './HandoffCard'
 import { HandoffPlanCard } from './HandoffPlanCard'
 
 const owner = '11111111-1111-4111-8111-111111111111'
@@ -216,5 +218,118 @@ describe('HandoffPlanCard expandable step details', () => {
     expect(document.body.textContent).toContain('Сделай проверку')
     expect(document.body.textContent).toContain('Критерии приёмки')
     expect(document.body.textContent).toContain('Все тесты зелёные')
+  })
+})
+
+describe('the shared handoff card', () => {
+  const [planID, uncertainID, dismissedID, pendingID, skippedID] = [1, 2, 3, 4, 5].map((n) => `aaaaaaaa-0000-4000-8000-00000000000${n}`) as [string, string, string, string, string]
+  let container: HTMLElement, root: Root, sent: RemoteCommand[], engine: Engine, opened: string[]
+  const onOpen = (id: string) => { opened.push(id) }
+  const step = (id: string, position: number, fields: Partial<RemoteHandoffPlan['steps'][number]> = {}) =>
+    ({ id, position, title: `Step ${position}`, targetProjectID: projectID, targetProjectName: 'switchboard', prompt: 'Do it', status: 'pending', ...fields })
+  const plan = (fields: Partial<RemoteHandoffPlan> = {}): RemoteHandoffPlan => ({
+    id: planID, title: 'Plan', sourceChatID: 'chat-plan-1', completedCount: 0, totalSteps: 4, planImmutableDigest: 'd',
+    steps: [step(uncertainID, 1, { status: 'uncertain', chatID: 'step-chat' }), step(dismissedID, 2, { status: 'staged', isDismissed: true }), step(pendingID, 3), step(skippedID, 4, { status: 'skipped' })], ...fields,
+  })
+  const proposal = (fields: Partial<RemoteHandoffProposal> = {}): RemoteHandoffProposal =>
+    ({ id: 'h-1', targetProjectID: projectID, targetProjectName: 'switchboard', title: 'Next', prompt: 'Go on', createdAt: '2026-12-30T10:00:00Z', ...fields })
+  const button = (label: string) => [...document.querySelectorAll('button')].find((item) => item.textContent === label)
+  const click = (label: string) => act(async () => button(label)!.click())
+  const renderPlan = (value: RemoteHandoffPlan, compact = false) => act(async () => {
+    const chat = makeChat(value)
+    root.render(<HandoffPlanCard engine={engine} device={makeDevice(chat)} chat={chat} plan={value} compact={compact} onOpen={onOpen} />)
+  })
+  const renderProposal = (value: RemoteHandoffProposal, others: RemoteChat[] = [], compact = false) => act(async () => {
+    const chat: RemoteChat = { ...makeChat(plan()), handoffPlan: null, handoffs: [value] }
+    const device = makeDevice(chat)
+    root.render(<HandoffCard engine={engine} device={{ ...device, snapshot: { ...device.snapshot, chats: [chat, ...others] } }} chat={chat} proposal={value} compact={compact} onOpen={onOpen} />)
+  })
+
+  beforeEach(() => {
+    ;(globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+    localStorage.clear()
+    setLanguage('en')
+    sent = []
+    opened = []
+    engine = new Engine({} as SupabaseClient, owner)
+    // Commands are recorded and settle at once, so the next click is not blocked.
+    Object.assign(engine, { perform: async (make: () => RemoteCommand) => { const command = make(); sent.push(command); return command } })
+    container = document.body.appendChild(document.createElement('div'))
+    root = createRoot(container)
+  })
+  afterEach(() => { act(() => root.unmount()); document.body.innerHTML = '' })
+
+  it('launches from the collapsed row and opens the created chat once', async () => {
+    const hidden = proposal({ hidden: true })
+    await renderProposal(hidden)
+    await act(async () => container.querySelector<HTMLButtonElement>('.handoff-chip .handoff-chip-launch')!.click())
+    expect(sent.map(({ text }) => text.startsWith('handoff-launch:'))).toEqual([true])
+    expect(opened).toEqual([])
+    const created: RemoteChat = { ...makeChat(plan()), id: 'created', handoffPlan: null, handoffProposalID: 'h-1' }
+    await renderProposal(hidden, [created])
+    await renderProposal(hidden, [{ ...created, title: 'Renamed' }])
+    expect(opened).toEqual(['created'])
+  })
+
+  it('does not open a chat that another device launched', async () => {
+    await renderProposal(proposal(), [{ ...makeChat(plan()), id: 'created', handoffProposalID: 'h-1' }])
+    expect(opened).toEqual([])
+  })
+
+  it('shows what the previous step left beside the countdown of a proposal and of a plan', async () => {
+    const fireAt = new Date(Date.now() + 60_000).toISOString()
+    await renderProposal(proposal({ planID, stepID: pendingID, countdownSeconds: 60, countdownFireAt: fireAt, previousStepSummary: 'Parser is ready', previousStepNotes: 'Use the new API' }))
+    const report = () => container.querySelector('.dock-pill > .handoff-step-report')?.textContent
+    expect(container.querySelector('.handoff-countdown-badge')).not.toBeNull()
+    expect(report()).toContain('Parser is ready')
+    expect(report()).toContain('Use the new API')
+
+    await renderPlan(plan({ countdown: { planID, nextStepID: pendingID, nextStepPosition: 3, totalSteps: 4, nextStepTitle: 'Step 3', targetProjectName: 'switchboard', remainingSeconds: 60, fireAt, summary: 'Tests pass', nextStepNotes: 'Mind the cache' } as RemoteHandoffPlan['countdown'] }))
+    expect(report()).toContain('Tests pass')
+    await click(s('progressSteps'))
+    expect(document.querySelector('.handoff-countdown-banner')?.textContent).toContain('Mind the cache')
+  })
+
+  it('opens, repairs, restores, skips and returns steps', async () => {
+    await renderPlan(plan())
+    expect(container.querySelector('.handoff-plan-pill.warn')?.textContent).toContain('Step 1')
+    await click(s('progressSteps'))
+    for (const label of ['handoffPlanStepReset', 'handoffPlanStepRestore', 'handoffPlanStepSkip', 'handoffPlanStepUnskip'] as const) await click(s(label))
+    expect(sent.map(({ text }) => JSON.parse(text.slice('handoff-plan-step-action:'.length)) as unknown)).toEqual([
+      { planID, stepID: uncertainID, action: 'reset_uncertain' }, { planID, stepID: dismissedID, action: 'restore_dismissed' },
+      { planID, stepID: pendingID, action: 'skip' }, { planID, stepID: skippedID, action: 'unskip' },
+    ])
+    await click(s('openChat'))
+    expect(opened).toEqual(['step-chat'])
+  })
+
+  it('names the plan a queued plan waits for and takes it out of the queue', async () => {
+    await renderPlan(plan({ queueState: 'waiting', pausedReason: 'queuedWaiting', queuedAfterPlanTitle: 'First plan' }))
+    const row = container.querySelector('.handoff-queue-row')!
+    expect(row.textContent).toContain('First plan')
+    expect(row.textContent).toContain(s('handoffPlanPauseQueuedWaiting'))
+    await click(s('handoffPlanDequeue'))
+    expect(sent.map(({ text }) => text)).toEqual(['handoff-plan-dequeue:' + planID])
+  })
+
+  it('closes a plan only when the Mac allows it', async () => {
+    await renderPlan(plan(), true)
+    expect(button(s('handoffPlanClose'))).toBeUndefined()
+    await renderPlan(plan({ canClose: true, closed: true }), true)
+    expect(button(s('handoffPlanClose'))).toBeUndefined()
+    await renderPlan(plan({ canClose: true }), true)
+    await click(s('handoffPlanClose'))
+    expect(sent.map(({ text }) => text)).toEqual(['handoff-plan-close:' + planID])
+  })
+
+  it('links to the source chat and lists the chats started from this one', async () => {
+    await renderProposal(proposal({ sourceChatID: 'source', sourceChatTitle: 'Where it began' }), [], true)
+    await act(async () => container.querySelector<HTMLButtonElement>('.handoff-link')!.click())
+    await act(async () => root.render(<HandoffLinks parentID="parent" parentTitle="Parent" items={[{ id: 'k1', title: 'First' }, { id: 'k2', title: 'Second' }]} onOpen={onOpen} />))
+    expect(container.querySelector('.handoff-children')).toBeNull()
+    await click('Handoffs (2)')
+    await click('Second')
+    expect(opened).toEqual(['source', 'k2'])
+    expect(container.querySelector('.handoff-children')).toBeNull()
   })
 })

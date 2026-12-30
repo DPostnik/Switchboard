@@ -214,3 +214,55 @@ private func archivedChat(_ index: Int = 0, snippet: String? = nil) -> RemoteArc
     let detached = RemoteGitStatus(GitStatus(commit: "0123456789", ahead: 1, behind: 2, changedFiles: 3))
     #expect(detached.branch == "0123456" && detached.detached == true && detached.ahead == 1 && detached.behind == 2 && detached.changed == 3)
 }
+
+@Test func remotePlanCommandsValidateAndNeverLookLikeMessages() throws {
+    let plan = UUID().uuidString, step = UUID().uuidString
+    for action in ["reset_uncertain", "restore_dismissed", "skip", "unskip"] {
+        let command = try RemoteCommand.handoffPlanStepAction(owner: "o", device: "d", project: UUID().uuidString, chat: "c",
+                                                              payload: .init(planID: plan, stepID: step, action: action))
+        try command.validate()
+        #expect(command.kind == "queue" && RemoteCommand.isQueueControlText(command.text))
+        #expect(try command.handoffPlanStepActionPayload() == .init(planID: plan.lowercased(), stepID: step.lowercased(), action: action))
+    }
+    #expect(throws: RemoteFailure.self) { try RemoteHandoffPlanStepAction(planID: plan, stepID: step, action: "launch").validate() }
+    #expect(throws: RemoteFailure.self) { try RemoteHandoffPlanStepAction(planID: "../x", stepID: step, action: "skip").validate() }
+    for command in [RemoteCommand.handoffPlanDequeue(owner: "o", device: "d", project: UUID().uuidString, chat: "c", planID: plan),
+                    RemoteCommand.handoffPlanClose(owner: "o", device: "d", project: UUID().uuidString, chat: "c", planID: plan)] {
+        try command.validate()
+        #expect(RemoteCommand.isQueueControlText(command.text))
+        var broken = command
+        broken.text += "x"
+        #expect(throws: RemoteFailure.self) { try broken.validate() }
+        broken = command
+        broken.turn = "t"
+        #expect(throws: RemoteFailure.self) { try broken.validate() }
+    }
+}
+
+@Test func remotePlanFieldsAreOptionalForOlderPayloads() throws {
+    func decode<T: Decodable>(_ type: T.Type, _ json: String) throws -> T { try JSONDecoder().decode(type, from: Data(json.utf8)) }
+    let project = try decode(RemoteProject.self, #"{"id":"p","name":"P"}"#)
+    #expect(project.activePlans == nil && project.recentDone == nil)
+    let chat = try decode(RemoteChat.self, #"{"id":"c","project":"p","title":"C","running":false,"messages":[],"approvals":[]}"#)
+    #expect(chat.handoffParentChatID == nil && chat.handoffChildren == nil && chat.handoffProposalID == nil)
+    let plan = try decode(RemoteHandoffPlan.self, #"{"id":"p","title":"P","sourceChatID":"c","completedCount":0,"totalSteps":0,"planImmutableDigest":"d","steps":[]}"#)
+    #expect(plan.projectID == nil && plan.queueState == nil && plan.canClose == nil)
+    let control = try decode(RemoteControl.self, #"{"action":"card_action"}"#)
+    #expect(control.bodyLoaded == nil)
+}
+
+@Test func remoteDetailPayloadsFitOneLivePacket() throws {
+    // Quotes and line breaks grow in JSON.
+    let long = String(repeating: "\"Строка\"\n", count: 20_000), files = (0..<3_000).map { "Sources/File\($0).swift" }
+    let small = RemoteBacklogDetail(project: "p", item: "i", sourceText: "Text", file: "BACKLOG.md")
+    #expect(try JSONDecoder().decode(RemoteBacklogDetail.self, from: Data(small.encodedJSON().utf8)) == small)
+    let encoded = RemoteBacklogDetail(project: "p", item: "i", summary: long, sourceText: long, predictedFiles: files, protectedFiles: files).encodedJSON()
+    #expect(encoded.utf8.count <= RemoteBacklogDetail.maxEncodedBytes)
+    let cut = try JSONDecoder().decode(RemoteBacklogDetail.self, from: Data(encoded.utf8))
+    #expect(cut.project == "p" && cut.item == "i" && cut.truncated == true && cut.sourceText?.isEmpty == false && cut.predictedFiles?.isEmpty == false)
+
+    let body = RemoteOverviewCardBody(project: "p", card: "c", digest: "d", body: long).encodedJSON()
+    #expect(body.utf8.count <= RemoteOverviewCardBody.maxEncodedBytes)
+    let cutBody = try JSONDecoder().decode(RemoteOverviewCardBody.self, from: Data(body.utf8))
+    #expect(cutBody.digest == "d" && cutBody.truncated == true && cutBody.body?.isEmpty == false)
+}

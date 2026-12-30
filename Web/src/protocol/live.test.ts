@@ -177,3 +177,28 @@ describe('live text', () => {
     }
   })
 })
+
+describe('details of the Overview', () => {
+  const target = { device, project: '44444444-4444-4444-8444-444444444444', phone: '33333333-3333-4333-8333-333333333333', req: 'r1' }
+  const backlog = { project: target.project, item: 'b-1' }
+  const body = { project: target.project, card: 'M-1', digest: 'd' }
+
+  it('parses the source of a backlog task and drops what is empty', () => {
+    const detail = { ...backlog, sourceText: 'Text', section: 'Later', file: 'docs/backlog.md', predictedFiles: ['a.swift'], protectedFiles: ['a.swift'], truncated: true }
+    expect(parseLivePacket({ ...target, kind: 'backlog_detail', data: JSON.stringify(detail) })).toEqual({ kind: 'backlog_detail', ...target, detail })
+    expect(parseLivePacket({ ...target, kind: 'backlog_detail', data: JSON.stringify({ ...backlog, sourceText: '', predictedFiles: [] }) })).toEqual({ kind: 'backlog_detail', ...target, detail: backlog })
+  })
+
+  it('parses the text of a card; without a text it has no body', () => {
+    const packet = (value: object) => parseLivePacket({ ...target, kind: 'overview_card_body', data: JSON.stringify(value) })
+    expect(packet({ ...body, body: 'Hello', truncated: false })).toEqual({ kind: 'overview_card_body', ...target, detail: { ...body, body: 'Hello' } })
+    expect(packet({ ...body, body: '' })).toEqual({ kind: 'overview_card_body', ...target, detail: body })
+  })
+
+  it('refuses malformed details', () => {
+    for (const bad of [{ data: '{bad' }, { data: 'null' }, { data: '{}' }, { project: 'p' }, { phone: 'p' }, { req: '' }, { device: 'd' }]) {
+      expect(parseLivePacket({ ...target, kind: 'backlog_detail', data: JSON.stringify(backlog), ...bad })).toBeNull()
+      expect(parseLivePacket({ ...target, kind: 'overview_card_body', data: JSON.stringify(body), ...bad })).toBeNull()
+    }
+  })
+})

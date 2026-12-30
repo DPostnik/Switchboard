@@ -1,6 +1,6 @@
 // Dev-only sample data for `?preview=1`: never imported by the production entry.
 import { Receipts } from '../protocol/receipts'
-import type { RemoteBacklogCard, RemoteChat, RemoteChatSettings, RemoteChatState, RemoteDevice, RemoteOverview, RemoteProject, RemoteSkillsList } from '../protocol/types'
+import type { RemoteBacklogCard, RemoteBacklogDetail, RemoteChat, RemoteChatSettings, RemoteChatState, RemoteDevice, RemoteHandoffPlan, RemoteHandoffPlanStep, RemoteOverview, RemoteProject, RemoteSkillsList } from '../protocol/types'
 import type { EngineState } from '../sync/engine'
 
 export const previewOwner = '00000000-0000-4000-8000-000000000001'
@@ -174,6 +174,8 @@ const backlog: RemoteBacklogCard[] = [
   { id: 'run-ready:m-1', category: 'merge', tag: 'Проверено', title: 'Tidy the button padding', detail: 'Код написан и проверен. Ветка сольётся и опубликуется автоматически.\nНезависимая проверка: the change is small and matches the task.', chips: ['Опубликуется сама', 'autonomy/tidy-button-padding', 'Основная ветка ушла вперёд'], digest: '4', actions: ['deliver'], secondaryActions: ['discard'], questions: [],
     confirmation: { title: 'Собрать и опубликовать?', message: 'Соберёт и проверит ветку в очереди, затем опубликует её в main и закроет задачу.', button: 'Собрать и опубликовать' } },
   { id: 'run-stopped:s-1', category: 'attention', tag: 'Остановлено', title: 'Rename the log categories', detail: 'Проверки не прошли.\nОшибка: test suite failed.', chips: ['Код в рабочей копии', 'autonomy/rename-logs'], digest: '5', actions: ['fixMerge'], secondaryActions: ['discard'], questions: [], error: 'Свободного места для автономной задачи нет.' },
+  { id: 'incident:i-1', category: 'attention', tag: 'Сбой', warns: true, title: 'Рутина «Morning search» трижды не запустилась', detail: 'Последняя ошибка: нет сети.', chips: [], digest: '9', actions: ['dismiss'], questions: [],
+    texts: { en: { tag: 'Failure', title: 'The routine "Morning search" did not start three times', detail: 'Last error: no network.' } } },
   { id: 'run-active:a-1', category: 'working', tag: 'Проверяется', title: 'Refine mobile drawer animation', detail: 'Код написан. Идут сборка и тесты.', chips: ['autonomy/mobile-drawer', 'Опубликуется сама'], digest: 'verifying', actions: [], secondaryActions: ['stop'], questions: [] },
   { id: 'run-ready:y-1', category: 'merge', tag: 'Ждёт твоего решения', title: 'Уточнить правила ролей', detail: 'Код написан и проверен. Ветка меняет файлы, которые публикуются только после твоего решения.',
     chips: ['autonomy/role-rules'], digest: '6', actions: ['deliver'], secondaryActions: ['discard'], questions: [], reasonCode: 'yellowProtectedPaths',
@@ -191,6 +193,57 @@ const backlog: RemoteBacklogCard[] = [
   { id: 'run-stopped:v-1', category: 'attention', tag: 'Остановлено', title: 'Упростить проверку доступа', detail: 'Агент вышел за рамки задачи. Ничего не опубликовано.', chips: ['autonomy/access-check'], digest: '8',
     actions: ['coordinator'], secondaryActions: ['discard'], questions: [], reasonCode: 'protectedPathViolation', matchedFiles: ['AGENTS.md', 'Sources/AppCore/AccessPresets.swift'],
     texts: { en: { tag: 'Stopped', title: 'Simplify the access check', detail: 'The agent went beyond the task. Nothing was published.' } } },
+]
+
+/** Sources of the backlog decisions, by card ID. The first is longer than its card and names files. */
+export const previewBacklogDetails: Record<string, Omit<RemoteBacklogDetail, 'project' | 'item'>> = {
+  'b-1': {
+    section: 'Уведомления', file: 'docs/backlog.md', predictedFiles: ['Sources/AppUI/NotificationSounds.swift', 'Assets/Sounds/README.md'],
+    sourceText: 'Сделать разные звуки для типов уведомлений.\n\nСейчас все 9 типов звучат одинаково, поэтому на слух не понять, нужен ли ответ.\n\n- звук вопроса отличается от звука готового ответа;\n- ошибка и запрос доступа звучат заметнее;\n- в настройках можно прослушать каждый звук.',
+  },
+  'b-2': {
+    section: 'Permissions', file: 'docs/backlog.md', predictedFiles: ['Sources/AppCore/AccessPresets.swift', 'Sources/AppCore/ScheduledRuns/VeryLongFileNameThatMustWrapInsideAPhoneWideCard.swift'],
+    protectedFiles: ['Sources/AppCore/AccessPresets.swift'], sourceText: 'Scheduled runs get the same sandbox profile as chats. Give them a narrower one.',
+  },
+}
+
+export const previewCardBody = 'Hello,\n\nWe would like to invite you to an interview with the design team. It takes 45 minutes.\n\nPlease choose one of the two slots below. If neither fits, reply with a time that does.\n\nBest regards,\nExample Studio'
+
+const planChatID = 'web:dddddddd-dddd-4ddd-8ddd-dddddddddddd'
+const planStep = (plan: number, position: number, title: string, fields: Partial<RemoteHandoffPlanStep> = {}): RemoteHandoffPlanStep => ({
+  id: `eeeeeee${plan}-0000-4000-8000-00000000000${position}`, position, title, targetProjectID: plan === 1 ? switchboard : wiki, targetProjectName: plan === 1 ? 'switchboard' : 'super-wiki',
+  prompt: '', status: 'pending', effectiveRoleName: 'Developer', ...fields,
+})
+const countdownEnd = ago(-120)
+const webPlan: RemoteHandoffPlan = {
+  id: 'eeeeeee1-0000-4000-8000-000000000000', title: 'Веб-клиент: паритет с macOS', sourceChatID: planChatID, documentPath: 'docs/web-parity.md', completedCount: 1, totalSteps: 4,
+  planImmutableDigest: 'd'.repeat(64), projectID: switchboard, autoAdvanceEnabled: true,
+  countdown: {
+    planID: 'eeeeeee1-0000-4000-8000-000000000000', nextStepID: 'eeeeeee1-0000-4000-8000-000000000003', nextStepPosition: 3, totalSteps: 4, nextStepTitle: 'Экран Обзора', targetProjectName: 'switchboard',
+    proposalID: 'preview-handoff-3', remainingSeconds: 120, fireAt: countdownEnd,
+    summary: 'Боковая панель сделана: порядок проектов, скрытие и история. Тесты и сборка проходят.', nextStepNotes: 'Бери данные только из снимка. Карточку хендоффа сделай одну на все экраны.',
+  },
+  steps: [
+    planStep(1, 1, 'Боковая панель', { status: 'completed', result: 'done', chatID: 'web:44444444-4444-4444-8444-444444444444', summary: 'Порядок проектов, скрытие и история.', commitSHA: 'c4ed7766', prompt: 'Сделай боковую панель как на Mac.' }),
+    planStep(1, 2, 'Горячие клавиши', { status: 'skipped', prompt: 'Добавь горячие клавиши.' }),
+    planStep(1, 3, 'Экран Обзора', { status: 'staged', prompt: 'Сделай экраны Обзора и проекта.', acceptanceCriteria: 'Всё помещается в 390 px.' }),
+    planStep(1, 4, 'Проверка и публикация', { prompt: 'Проверь оба языка и опубликуй.' }),
+  ],
+}
+const wikiPlans: RemoteHandoffPlan[] = [
+  {
+    id: 'eeeeeee2-0000-4000-8000-000000000000', title: 'Move the archive to the new format', sourceChatID: 'web:77777777-7777-4777-8777-777777777777', completedCount: 0, totalSteps: 2, planImmutableDigest: 'e'.repeat(64),
+    projectID: wiki, autoAdvanceEnabled: true, pausedReason: 'queuedWaiting', queueState: 'waiting', queuedAfterPlanID: webPlan.id, queuedAfterPlanTitle: webPlan.title, canClose: true,
+    steps: [planStep(2, 1, 'Convert the pages'), planStep(2, 2, 'Check the links')],
+  },
+  {
+    id: 'eeeeeee3-0000-4000-8000-000000000000', title: 'Clean up the tags', sourceChatID: 'web:99999999-9999-4999-8999-999999999999', completedCount: 1, totalSteps: 3, planImmutableDigest: 'f'.repeat(64),
+    projectID: wiki, canClose: true,
+    steps: [
+      planStep(3, 1, 'List the tags', { status: 'completed', result: 'done', chatID: 'web:99999999-9999-4999-8999-999999999999', summary: '214 tags, 37 of them unused.' }),
+      planStep(3, 2, 'Merge the duplicates', { status: 'uncertain' }), planStep(3, 3, 'Delete the unused ones', { isDismissed: true }),
+    ],
+  },
 ]
 
 const overview: RemoteOverview = {
@@ -236,7 +289,25 @@ function withState(value: RemoteChat): RemoteChat {
 
 const chats: RemoteChat[] = [
   {
+    id: planChatID, project: switchboard, title: 'Веб-клиент: план паритета', running: false,
+    messages: [
+      { id: 'p1', role: 'user', text: 'Раздели паритет веб-клиента на шаги.' },
+      { id: 'p2', role: 'assistant', text: 'Готово: четыре шага. Первый сделан, третий ждёт запуска.' },
+    ],
+    approvals: [], settings: settings(), web: true, webMessages: 2, canQueue: true, handoffPlan: webPlan,
+    handoffs: [{
+      id: 'preview-handoff-3', targetProjectID: switchboard, targetProjectName: 'switchboard', title: 'Экран Обзора', prompt: 'Сделай экраны Обзора и проекта.', createdAt: ago(60),
+      planID: webPlan.id, stepID: webPlan.steps[2]!.id, stepPosition: 3, totalSteps: 4, countdownSeconds: 120, countdownFireAt: countdownEnd, sourceChatID: planChatID, sourceChatTitle: 'Веб-клиент: план паритета',
+      previousStepSummary: webPlan.countdown!.summary, previousStepNotes: webPlan.countdown!.nextStepNotes,
+    }],
+    handoffChildren: [
+      { id: 'web:44444444-4444-4444-8444-444444444444', title: 'Редизайн веб-клиента под нативное приложение', projectID: switchboard },
+      { id: 'web:88888888-8888-4888-8888-888888888888', title: 'Archive search: Vercel deploy', projectID: switchboard },
+    ],
+  },
+  {
     id: 'web:44444444-4444-4444-8444-444444444444', project: switchboard, title: 'Редизайн веб-клиента под нативное приложение', running: true, turn: 'turn-1',
+    handoffParentChatID: planChatID, handoffParentChatTitle: 'Веб-клиент: план паритета',
     runningSince: ago(95), activity: 'Reading Sources/AppTranscript/AppPalette.swift', supportsPhotos: true,
     messages: [
       { id: 'm1', role: 'user', text: 'Приведи веб-отображение в порядок в соответствии с нативным macOS-приложением. Сайт открывают в основном с Windows.' },
@@ -442,8 +513,13 @@ const activeAt = (index: number) => ago(60 * (index * 37 + 2))
 
 export const previewDevice: RemoteDevice = {
   id: deviceID, owner: previewOwner, name: 'MacBook Pro', seen: ago(20), projects: [switchboard, wiki, archiveSite], revision: 1,
-  snapshot: { version: 1, projects: [{ ...project(switchboard, 'switchboard', true, 2), git: { branch: 'feature/web-sidebar-parity-step-5', ahead: 2, behind: 1, changed: 14 }, backlogCards: backlog, appVersion: { label: '1.2.0 (845)', commit: 'f739bcf9+', builtAt: ago(600) } }, {
-      ...project(wiki, 'super-wiki', false), git: { branch: 'main' },
+  snapshot: { version: 1, projects: [{ ...project(switchboard, 'switchboard', true, 2), git: { branch: 'feature/web-sidebar-parity-step-5', ahead: 2, behind: 1, changed: 14 }, activePlans: [{ ...webPlan, countdown: null, steps: webPlan.steps.map((step) => ({ ...step, prompt: '' })) }],
+      recentDone: [
+        { id: 'done-1', projectID: switchboard, chatID: 'web:88888888-8888-4888-8888-888888888888', title: 'Решено: архивный поиск нашёл чат про деплой', at: ago(400) },
+        { id: 'done-2', projectID: switchboard, title: 'Закрыто автоматически: лимит восстановился', at: ago(1_900) },
+      ],
+      backlogCards: backlog, appVersion: { label: '1.2.0 (845)', commit: 'f739bcf9+', builtAt: ago(600) } }, {
+      ...project(wiki, 'super-wiki', false), git: { branch: 'main' }, activePlans: wikiPlans,
       overview,
       waiting: [
         { id: 'tab-1', kind: 'browser', title: 'Morning search', detail: 'Solve the CAPTCHA on example.com' },

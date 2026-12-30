@@ -1,14 +1,14 @@
 // Dev-only stand-in for the sync engine: commands change the sample data in memory and never leave the page.
 import type { EngineLike } from '../components/engineLike'
 import type { AttachmentUpload } from '../protocol/attachment'
-import { commands, isQueueControlText, queueEditFullPrefix, queuePromoteAllPrefix, queuePromotePrefix, queueSendAllNowPrefix, queueSendNowPrefix, validateCommand } from '../protocol/commands'
+import { commands, handoffCommandProposalID, handoffLaunchPrefix, handoffPlanClosePrefix, handoffPlanDequeuePrefix, handoffPlanPausePrefix, handoffPlanStepActionPrefix, isHandoffControlText, isQueueControlText, queueEditFullPrefix, queuePromoteAllPrefix, queuePromotePrefix, queueSendAllNowPrefix, queueSendNowPrefix, validateCommand } from '../protocol/commands'
 import { chatKey, receiptKey } from '../protocol/receipts'
-import type { RemoteArchiveChat, RemoteArchiveChatDetail, RemoteArchiveList, RemoteBacklogCard, RemoteBackupConfig, RemoteBackupStatus, RemoteChat, RemoteCommand, RemoteDevice, RemoteOverviewCard, RemoteProject, RemoteProjectChatsPage, RemoteQueuedMessageDetail, RemoteSkillsList, RemoteWorkDetail } from '../protocol/types'
+import type { RemoteArchiveChat, RemoteArchiveChatDetail, RemoteArchiveList, RemoteBacklogCard, RemoteBacklogDetail, RemoteBackupConfig, RemoteBackupStatus, RemoteChat, RemoteCommand, RemoteDevice, RemoteHandoffLaunch, RemoteHandoffPlan, RemoteHandoffPlanStepAction, RemoteOverviewCard, RemoteOverviewCardBody, RemoteProject, RemoteProjectChatsPage, RemoteQueuedMessageDetail, RemoteSkillsList, RemoteWorkDetail } from '../protocol/types'
 import { mergeTranscript } from '../protocol/messages'
 import { isMessageCommand, retryCommand, trackOutgoing } from '../protocol/outgoing'
 import { idleVoice, settledOutgoing, type EngineState } from '../sync/engine'
 import { compareSidebarChats } from '../protocol/snapshot'
-import { previewArchive, previewOwner, previewQueueTexts, previewSkills, previewState, previewUnlistedChats } from './fixtures'
+import { previewArchive, previewBacklogDetails, previewCardBody, previewOwner, previewQueueTexts, previewSkills, previewState, previewUnlistedChats } from './fixtures'
 
 /** Backlog actions that start work on the Mac; the others settle the card. */
 const startingActions = new Set(['deliver', 'retry', 'fixMerge', 'resume', 'retryPublish'])
@@ -248,6 +248,65 @@ export class PreviewEngine implements EngineLike {
     return previewSkills(agent)
   }
 
+  async fetchBacklogDetail(_device: string, project: string, item: string): Promise<RemoteBacklogDetail> {
+    if (!this.state.macs.size) throw new Error('mac_offline')
+    await new Promise((resolve) => setTimeout(resolve, 300))
+    return { project, item, ...previewBacklogDetails[item] }
+  }
+
+  async fetchOverviewCardBody(_device: string, project: string, card: string, digest: string): Promise<RemoteOverviewCardBody> {
+    if (!this.state.macs.size) throw new Error('mac_offline')
+    await new Promise((resolve) => setTimeout(resolve, 500))
+    return { project, card, digest, body: previewCardBody }
+  }
+
+  /** Changes every published copy of a plan. */
+  private updatePlan(id: string, change: (plan: RemoteHandoffPlan) => RemoteHandoffPlan): void {
+    const apply = (plan: RemoteHandoffPlan) => (plan.id === id ? change(plan) : plan)
+    this.set({
+      devices: this.state.devices.map((device) => ({
+        ...device,
+        snapshot: {
+          ...device.snapshot,
+          projects: device.snapshot.projects.map((project) => (project.activePlans ? { ...project, activePlans: project.activePlans.map(apply) } : project)),
+          chats: device.snapshot.chats.map((chat) => (chat.handoffPlan ? { ...chat, handoffPlan: apply(chat.handoffPlan) } : chat)),
+        },
+      })),
+    })
+  }
+
+  private applyHandoff(command: RemoteCommand): void {
+    const { text } = command
+    const dropProposal = (id: string | null) => this.updateChat(command.chat, (chat) => ({ ...chat, handoffs: chat.handoffs?.filter((value) => value.id !== id), state: { section: 'done' } }))
+    if (text.startsWith(handoffPlanStepActionPrefix)) {
+      const { planID, stepID, action } = JSON.parse(text.slice(handoffPlanStepActionPrefix.length)) as RemoteHandoffPlanStepAction
+      const status = { reset_uncertain: 'staged', restore_dismissed: 'staged', skip: 'skipped', unskip: 'pending' }[action]
+      this.updatePlan(planID, (plan) => ({ ...plan, steps: plan.steps.map((step) => (step.id === stepID ? { ...step, status, isDismissed: null } : step)) }))
+    } else if (text.startsWith(handoffPlanDequeuePrefix)) {
+      this.updatePlan(text.slice(handoffPlanDequeuePrefix.length), (plan) => ({
+        ...plan, queueState: null, queuedAfterPlanID: null, queuedAfterPlanTitle: null, pausedReason: 'userPaused', pausedIsTransient: true,
+      }))
+    } else if (text.startsWith(handoffPlanClosePrefix)) {
+      this.updatePlan(text.slice(handoffPlanClosePrefix.length), (plan) => ({ ...plan, closed: true, canClose: null }))
+    } else if (text.startsWith(handoffPlanPausePrefix)) {
+      this.updatePlan(text.slice(handoffPlanPausePrefix.length), (plan) => ({ ...plan, countdown: null, pausedReason: 'userPaused', pausedIsTransient: true }))
+      this.updateChat(command.chat, (chat) => ({ ...chat, handoffs: chat.handoffs?.map((value) => ({ ...value, countdownSeconds: null, countdownFireAt: null })) }))
+    } else if (text.startsWith(handoffLaunchPrefix)) {
+      const launch = JSON.parse(text.slice(handoffLaunchPrefix.length)) as RemoteHandoffLaunch
+      const proposal = this.chat(command.chat)?.handoffs?.find((value) => value.id === launch.id)
+      const chatID = 'web:' + command.id
+      dropProposal(launch.id)
+      if (proposal?.planID) {
+        this.updatePlan(proposal.planID, (plan) => ({ ...plan, countdown: null, steps: plan.steps.map((step) => (step.id === proposal.stepID ? { ...step, status: 'running', chatID } : step)) }))
+      }
+      // As on the Mac, the new chat comes after the card has left.
+      setTimeout(() => this.addChat({
+        id: chatID, project: launch.project, title: launch.title, running: true, runningSince: new Date().toISOString(), turn: 'turn-' + command.id, web: true, canQueue: true, approvals: [],
+        messages: [{ id: 'preview-' + command.id, role: 'user', text: launch.prompt }], handoffProposalID: launch.id, handoffParentChatID: command.chat, handoffParentChatTitle: this.chat(command.chat)?.title,
+      }), 800)
+    } else if (handoffCommandProposalID(command)) dropProposal(handoffCommandProposalID(command))
+  }
+
   private archive = previewArchive
 
   private archiveRow(chat: RemoteChat, query = ''): RemoteArchiveChat {
@@ -335,6 +394,10 @@ export class PreviewEngine implements EngineLike {
           const id = command.text === queueSendAllNowPrefix ? null : command.text.slice(queueSendNowPrefix.length)
           return this.apply({ ...command, kind: 'send', text: this.takeQueued(command.chat, id) })
         }
+        if (isHandoffControlText(command.text)) {
+          this.applyHandoff(command)
+          break
+        }
         if (isQueueControlText(command.text)) break
         // The Mac sends a queued message at once when the chat is idle.
         if (!this.chat(command.chat)?.running) return this.apply({ ...command, kind: 'send' })
@@ -385,7 +448,7 @@ export class PreviewEngine implements EngineLike {
         }
         break
       case 'control': {
-        const { action, job, card, cardAction, chat: target, digest: seen, backupConfig, hidden } = JSON.parse(command.text) as { hidden?: boolean; backupConfig?: RemoteBackupConfig; action: string; job?: string; card?: string; cardAction?: string; chat?: string; digest?: string }
+        const { action, job, card, cardAction, chat: target, digest: seen, backupConfig, hidden, eventID, proposalID } = JSON.parse(command.text) as { eventID?: string; proposalID?: string; hidden?: boolean; backupConfig?: RemoteBackupConfig; action: string; job?: string; card?: string; cardAction?: string; chat?: string; digest?: string }
         if (action === 'run_backup_now') {
           this.updateBackup((status) => ({ ...status, running: true, lastError: null }))
           setTimeout(() => this.updateBackup((status) => {
@@ -402,6 +465,17 @@ export class PreviewEngine implements EngineLike {
           this.updateBackup((status) => ({
             ...status, ...backupConfig, remoteStatus: !backupConfig.remoteEnabled ? 'disabled' : status.credentialsConfigured ? 'ok' : 'not_configured',
           }))
+          break
+        }
+        if (action === 'resolve_autonomy_event') {
+          this.updateProject(command.project, (project) => ({
+            ...project, waiting: project.waiting?.filter((item) => item.id !== eventID),
+            autonomyEvents: project.autonomyEvents?.map((event) => (event.id === eventID ? { ...event, resolved: true, needsAttention: false } : event)),
+          }))
+          break
+        }
+        if (action === 'set_handoff_hidden' && target) {
+          this.updateChat(target, (chat) => ({ ...chat, handoffs: chat.handoffs?.map((value) => (value.id === proposalID ? { ...value, hidden: hidden === true } : value)) }))
           break
         }
         if (action === 'set_project_hidden') {

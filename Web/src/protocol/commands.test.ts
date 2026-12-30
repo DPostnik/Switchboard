@@ -618,3 +618,37 @@ describe('backup commands', () => {
     invalid(commands.configureBackup(base, { ...config, nightlyHour: 24 }))
   })
 })
+
+describe('plan steps, plan queue, events and loaded cards', () => {
+  const [planID, stepID] = ['AAAAAAAA-0000-4000-8000-000000000001', 'BBBBBBBB-0000-4000-8000-000000000002']
+
+  it('sends each action of a plan as a control command with lower-case IDs', () => {
+    for (const action of ['reset_uncertain', 'restore_dismissed', 'skip', 'unskip'] as const) {
+      const command = commands.handoffPlanStepAction(base, 'chat', { planID, stepID, action })
+      expect(command.kind).toBe('queue')
+      expect(JSON.parse(command.text.slice('handoff-plan-step-action:'.length))).toEqual({ planID: planID.toLowerCase(), stepID: stepID.toLowerCase(), action })
+      expect(isHandoffControlText(command.text)).toBe(true)
+    }
+    expect(commands.handoffPlanDequeue(base, 'chat', planID).text).toBe('handoff-plan-dequeue:' + planID.toLowerCase())
+    expect(commands.handoffPlanClose(base, 'chat', planID).text).toBe('handoff-plan-close:' + planID.toLowerCase())
+    expect(isHandoffControlText('handoff-plan-dequeue:x') && isHandoffControlText('handoff-plan-close:x')).toBe(true)
+  })
+
+  it('refuses a malformed plan action', () => {
+    const command = commands.handoffPlanClose(base, 'chat', planID)
+    const action = (value: unknown) => ({ ...command, text: 'handoff-plan-step-action:' + JSON.stringify(value) })
+    for (const text of ['handoff-plan-close:plan', 'handoff-plan-dequeue:', 'handoff-plan-step-action:{']) invalid({ ...command, text })
+    invalid(action(null))
+    invalid(action({ planID, stepID: 'step', action: 'skip' }))
+    invalid(action({ planID, stepID, action: 'launch' }))
+    invalid({ ...command, turn: 'turn' })
+  })
+
+  it('resolves an autonomy event and tells the Mac when the whole card text was loaded', () => {
+    const resolved = commands.resolveAutonomyEvent(base, 'event-1')
+    expect([resolved.chat, resolved.kind, JSON.parse(resolved.text)]).toEqual(['autonomy-event:event-1', 'control', { action: 'resolve_autonomy_event', eventID: 'event-1' }])
+    const digest = 'a'.repeat(64), sent = (...loaded: boolean[]) => JSON.parse(commands.cardAction(base, 'M-1', digest, 'send', null, ...loaded).text) as unknown
+    expect(sent(true)).toEqual({ action: 'card_action', card: 'M-1', digest, cardAction: 'send', bodyLoaded: true })
+    expect(sent()).toEqual({ action: 'card_action', card: 'M-1', digest, cardAction: 'send' })
+  })
+})

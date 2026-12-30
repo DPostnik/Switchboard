@@ -2133,3 +2133,339 @@ private func isUncertain(_ error: any Error) -> Bool { if case RemoteFailure.unc
     await #expect(throws: (any Error).self) { _ = try await set(true, on: broken) }
     #expect(broken.state.hiddenProjects.isEmpty && broken.projectID == project.id)
 }
+
+/// Two shared projects and a removed one, which is not shared, with handoff plans in files.
+@MainActor private struct RemotePlanBench {
+    let root = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent("remote-plan-\(UUID().uuidString)")
+    let model: WorkspaceModel
+    let main: Project, second: Project, hidden: Project
+    let creator: Chat
+    var shared: Set<String> { [main.id.uuidString, second.id.uuidString] }
+
+    init(agents: [AgentRegistration]? = nil) throws {
+        for folder in ["plans", "inbox", "Main", "Second", "Private"] {
+            try FileManager.default.createDirectory(at: root.appendingPathComponent(folder), withIntermediateDirectories: true)
+        }
+        let root = root
+        func project(_ name: String) -> Project {
+            var project = Project(path: root.appendingPathComponent(name).path)
+            project.chatRoleID = AgentRoleID.developer
+            return project
+        }
+        main = project("Main"); second = project("Second"); hidden = project("Private")
+        creator = Chat(session: .init(connection: .appClaude, nativeID: UUID().uuidString), projectID: main.id, title: "Creator", model: "m")
+        let store = AppStore(file: root.appendingPathComponent("meta.sqlite")), jobs = JobStore(file: root.appendingPathComponent("jobs.json"))
+        if let agents {
+            model = WorkspaceModel(agents: agents, store: store, capabilityLedger: CapabilityLedger(file: root.appendingPathComponent("ledger.sqlite")),
+                                   summaryResources: nil, summaryHome: root.appendingPathComponent("claude"), jobStore: jobs)
+        } else {
+            model = WorkspaceModel(store: store, summaryResources: nil, jobStore: jobs)
+        }
+        model.handoffPlansDirectory = root.appendingPathComponent("plans")
+        model.handoffProposalDirectory = root.appendingPathComponent("inbox")
+        model.settingsProposalDirectory = root.appendingPathComponent("requests")
+        model.state.projects = [main, second, hidden]
+        model.state.chats = [creator]
+        model.state.removeProject(hidden.id)
+    }
+    func step(_ title: String, in project: Project? = nil, _ status: HandoffPlanStepStatus = .pending, summary: String? = nil, notes: String? = nil) -> HandoffPlanStep {
+        let project = project ?? main
+        return HandoffPlanStep(title: title, targetProjectID: project.id, targetProjectName: project.name, prompt: "Do \(title)", status: status,
+                               summary: summary, nextStepNotes: notes)
+    }
+    func add(_ title: String, source: String? = nil, _ steps: [HandoffPlanStep]) throws -> HandoffPlan {
+        let plan = HandoffPlan(sourceChatID: source ?? creator.id, title: title, steps: steps), encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        try encoder.encode(plan).write(to: HandoffPlanStore.planURL(id: plan.id, directory: model.handoffPlansDirectory))
+        model.refreshHandoffPlans()
+        return plan
+    }
+    func act(_ action: String, _ step: HandoffPlanStep, of plan: HandoffPlan, project: String? = nil) async throws -> String {
+        try await model.executeRemote(.handoffPlanStepAction(owner: "o", device: "d", project: project ?? main.id.uuidString, chat: creator.id,
+                                                             payload: .init(planID: plan.id, stepID: step.id, action: action)))
+    }
+    func close(_ plan: HandoffPlan) async throws -> String {
+        try await model.executeRemote(.handoffPlanClose(owner: "o", device: "d", project: main.id.uuidString, chat: creator.id, planID: plan.id))
+    }
+    func hasCard(_ step: HandoffPlanStep, of plan: HandoffPlan) -> Bool {
+        model.handoffProposals.contains { $0.id == HandoffPlan.deterministicProposalID(planID: plan.id, stepID: step.id) }
+    }
+    func remove() { try? FileManager.default.removeItem(at: root) }
+}
+
+@Test @MainActor func theWebRecoversAndRestoresAPlanStepWithoutLaunchingIt() async throws {
+    let bench = try RemotePlanBench(), model = bench.model
+    defer { bench.remove() }
+    let step = bench.step("One", .staged), plan = try bench.add("Plan", [step, bench.step("Two")])
+    model.mutateHandoffPlanControl(for: plan.id) {
+        $0.stepLaunchStates[step.id] = .uncertain; $0.autoAdvanceEnabled = true; $0.pausedReason = .uncertainLaunch
+    }
+    await #expect(throws: RemoteFailure.self) { try await bench.act("reset_uncertain", step, of: plan, project: bench.hidden.id.uuidString) }
+    #expect(model.handoffPlanControl(for: plan.id).stepLaunchStates[step.id] == .uncertain)
+    for _ in 0..<2 {
+        #expect(try await bench.act("reset_uncertain", step, of: plan) == "submitted")
+        #expect(model.handoffPlanControl(for: plan.id).stepLaunchStates[step.id] == nil && bench.hasCard(step, of: plan))
+        #expect(model.state.chats.map(\.id) == [bench.creator.id] && model.launchingHandoffProposalIDs.isEmpty && model.handoffPlanCountdowns.isEmpty)
+    }
+
+    model.dismissHandoffPlanStep(planID: plan.id, stepID: step.id)
+    #expect(!bench.hasCard(step, of: plan))
+    for _ in 0..<2 {
+        #expect(try await bench.act("restore_dismissed", step, of: plan) == "submitted")
+        #expect(!model.handoffPlanControl(for: plan.id).dismissedStepIDs.contains(step.id) && bench.hasCard(step, of: plan))
+        #expect(model.state.chats.count == 1)
+    }
+    // A step that already started has no card to bring back.
+    model.mutateHandoffPlanControl(for: plan.id) { $0.stepLaunchStates[step.id] = .launching }
+    for action in ["restore_dismissed", "reset_uncertain", "skip", "unskip"] {
+        await #expect(throws: RemoteFailure.self) { try await bench.act(action, step, of: plan) }
+    }
+}
+
+@Test @MainActor func theWebSkipsAndReturnsOnlyAWaitingStep() async throws {
+    let bench = try RemotePlanBench(), model = bench.model
+    defer { bench.remove() }
+    let done = bench.step("Done", .completed), staged = bench.step("Staged", .staged), last = bench.step("Last")
+    let plan = try bench.add("Plan", [done, staged, last])
+    for _ in 0..<2 {
+        #expect(try await bench.act("skip", last, of: plan) == "submitted")
+        #expect(model.handoffPlanControl(for: plan.id).skippedStepIDs == [last.id])
+    }
+    for _ in 0..<2 {
+        #expect(try await bench.act("unskip", last, of: plan) == "submitted")
+        #expect(model.handoffPlanControl(for: plan.id).skippedStepIDs.isEmpty)
+    }
+    await #expect(throws: RemoteFailure.self) { try await bench.act("skip", done, of: plan) }
+    await #expect(throws: RemoteFailure.self) { try await bench.act("unskip", done, of: plan) }
+    await #expect(throws: RemoteFailure.self) { try await bench.act("skip", staged, of: plan) }
+    await #expect(throws: RemoteFailure.self) { try await bench.act("skip", bench.step("Unknown"), of: plan) }
+
+    // A plan that has nothing to do with a shared project is out of reach.
+    let secret = try bench.add("Secret", source: "gone", [bench.step("Only", in: bench.hidden)])
+    await #expect(throws: RemoteFailure.self) { try await bench.act("skip", secret.steps[0], of: secret) }
+    #expect(model.handoffPlanControl(for: secret.id).skippedStepIDs.isEmpty)
+}
+
+@Test @MainActor func theWebTakesAPlanOutOfTheQueueAndClosesIt() async throws {
+    let bench = try RemotePlanBench(), model = bench.model
+    defer { bench.remove() }
+    let first = try bench.add("First", [bench.step("A", .staged)]), queued = try bench.add("Queued", [bench.step("B")])
+    model.mutateHandoffPlanControl(for: queued.id) {
+        $0.queueState = .waiting; $0.queuedAfterPlanID = first.id; $0.queuedForProjectID = bench.main.id; $0.queuedAt = Date()
+        $0.autoAdvanceEnabled = true; $0.pausedReason = .queuedWaiting
+    }
+    func published(_ plan: HandoffPlan) async throws -> RemoteHandoffPlan {
+        let snapshot = await model.remoteSnapshot(projects: bench.shared)
+        return try #require(snapshot.projects.flatMap { $0.activePlans ?? [] }.first { $0.id == plan.id })
+    }
+    let waiting = try await published(queued)
+    #expect(waiting.queueState == "waiting" && waiting.queuedAfterPlanID == first.id && waiting.queuedAfterPlanTitle == "First" && waiting.canClose == true)
+    for _ in 0..<2 {
+        #expect(try await model.executeRemote(.handoffPlanDequeue(owner: "o", device: "d", project: bench.main.id.uuidString, chat: bench.creator.id, planID: queued.id)) == "submitted")
+        #expect(model.handoffPlanControl(for: queued.id).queueState == nil)
+    }
+    let free = try await published(queued)
+    #expect(free.queueState == nil && free.queuedAfterPlanID == nil && free.queuedAfterPlanTitle == nil)
+
+    for _ in 0..<2 {
+        #expect(try await bench.close(queued) == "submitted")
+        #expect(model.handoffPlanControl(for: queued.id).closedAt != nil)
+    }
+    let remaining = await model.remoteSnapshot(projects: bench.shared).projects.flatMap { $0.activePlans ?? [] }
+    #expect(remaining.map(\.id) == [first.id])
+
+    // A plan whose step works stays open.
+    model.state.chats.append(Chat(id: "worker", projectID: bench.main.id, title: "Worker", model: "m"))
+    model.mutateHandoffPlanControl(for: first.id) { $0.stepChatIDs[first.steps[0].id] = "worker"; $0.stepLaunchStates[first.steps[0].id] = .launched }
+    model.runs["worker", default: ChatRunState()].running = true
+    await #expect(throws: RemoteFailure.self) { try await bench.close(first) }
+    #expect(model.handoffPlanControl(for: first.id).closedAt == nil)
+    #expect(try await published(first).canClose == nil)
+}
+
+@Test @MainActor func theWebSeesActivePlansOfSharedProjectsAndHandoffLinks() async throws {
+    let bench = try RemotePlanBench(), model = bench.model
+    defer { bench.remove() }
+    let one = bench.step("One", .completed, summary: "Built it", notes: "Mind the gap"), two = bench.step("Two", in: bench.second, .staged)
+    let plan = try bench.add("Plan", [one, two])
+    // Its current step works in a project that is not shared, but its chat is shared.
+    let outside = try bench.add("Outside", [bench.step("Elsewhere", in: bench.hidden)])
+    _ = try bench.add("Secret", source: "gone", [bench.step("Only", in: bench.hidden)])
+    let finished = try bench.add("Finished", [bench.step("Old", .completed)])
+    func child(_ id: String, _ project: Project, parent: String) -> Chat {
+        var chat = Chat(id: id, projectID: project.id, title: id.capitalized, model: "m")
+        chat.handoffParentChatID = parent
+        return chat
+    }
+    model.state.chats += [child("child", bench.second, parent: bench.creator.id), child("secret", bench.hidden, parent: bench.creator.id),
+                          child("orphan", bench.main, parent: "secret")]
+    model.noteHandoffLaunched(chat: "child", proposal: "card-1")
+    model.refreshHandoffProposals()
+
+    let snapshot = await model.remoteSnapshot(projects: bench.shared)
+    let main = try #require(snapshot.projects.first { $0.id == bench.main.id.uuidString }), second = try #require(snapshot.projects.first { $0.id == bench.second.id.uuidString })
+    #expect(main.activePlans?.map(\.id) == [outside.id] && second.activePlans?.map(\.id) == [plan.id])
+    let active = try #require(second.activePlans?.first)
+    #expect(active.projectID == bench.second.id.uuidString && active.countdown == nil && active.steps.allSatisfy { $0.prompt.isEmpty })
+    #expect(active.steps[0].summary == "Built it" && active.steps[0].nextStepNotes == "Mind the gap")
+    #expect(!snapshot.projects.flatMap { $0.activePlans ?? [] }.contains { $0.id == finished.id })
+
+    let creator = try #require(snapshot.chats.first { $0.id == bench.creator.id })
+    #expect(creator.handoffPlan?.steps.allSatisfy { !$0.prompt.isEmpty } == true)
+    #expect(creator.handoffChildren == [RemoteHandoffLink(id: "child", title: "Child", projectID: bench.second.id.uuidString)])
+    let started = try #require(snapshot.chats.first { $0.id == "child" })
+    #expect(started.handoffParentChatID == bench.creator.id && started.handoffParentChatTitle == "Creator" && started.handoffProposalID == "card-1")
+    // A chat of a project that is not shared is not named.
+    #expect(try #require(snapshot.chats.first { $0.id == "orphan" }).handoffParentChatID == nil)
+
+    #expect(model.handoffProposals.contains { $0.stepID == two.id })
+    let card = try #require(creator.handoffs?.first { $0.stepID == two.id })
+    #expect(card.sourceChatID == bench.creator.id && card.sourceChatTitle == "Creator")
+    #expect(card.previousStepSummary == "Built it" && card.previousStepNotes == "Mind the gap")
+
+    for index in 0..<WorkspaceModel.handoffLaunchLimit { model.noteHandoffLaunched(chat: "c\(index)", proposal: "p\(index)") }
+    #expect(model.handoffProposalIDByChat.count == WorkspaceModel.handoffLaunchLimit && model.handoffProposalIDByChat["child"] == nil)
+}
+
+@Test @MainActor func aChatLaunchedFromACardNamesTheCard() async throws {
+    let connection = AgentIntegrationFactory.antigravityProfile.connection
+    let agent = PlanModelTestAgent(connection: connection, models: [
+        AgentModelInfo(id: "gemini-4-neon", displayName: "Gemini 4 Neon", defaultEffort: "medium", efforts: ["medium", "high"])])
+    var profile = AgentIntegrationFactory.antigravityProfile
+    profile.installation = nil
+    let home = FileManager.default.temporaryDirectory.appendingPathComponent("remote-launch-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: home) }
+    let bench = try RemotePlanBench(agents: [AgentRegistration(profile: profile, integration: agent, home: home, generationHome: home, generationExecutable: nil)])
+    defer { bench.remove() }
+    let model = bench.model
+    await model.connect(connection)
+    let card = HandoffProposal(id: "card-launch", sourceChatID: bench.creator.id, targetProjectID: bench.second.id, targetProjectName: bench.second.name,
+                               title: "Launched", prompt: "Do it", useWorktree: false)
+    try HandoffProposalInbox.write(card, directory: model.handoffProposalDirectory)
+    let outcome = await model.launchHandoffProposalOutcome(card.id, projectID: bench.second.id, agent: connection, model: "gemini-4-neon", effort: "high",
+                                                           title: card.title, prompt: card.prompt, useWorktree: false, openAfterLaunch: false, markWebVisible: true)
+    guard case .launched(let chat) = outcome else { Issue.record("Expected .launched"); return }
+    let published = await model.remoteSnapshot(projects: bench.shared).chats.first { $0.id == chat.id }
+    #expect(published?.handoffProposalID == card.id && published?.handoffParentChatID == bench.creator.id)
+}
+
+@Test @MainActor func theWebResolvesAnAutonomyEventAndSeesWhatWasSettled() async throws {
+    let bench = try RemotePlanBench(), model = bench.model
+    defer { bench.remove() }
+    let event = OverviewAutonomyEvent(episodeKey: "a", kind: .queueBlocked, tone: .warning, title: "Blocked", projectID: bench.main.id, needsAttention: true)
+    let secret = OverviewAutonomyEvent(episodeKey: "b", kind: .userDecision, tone: .warning, title: "Secret", projectID: bench.hidden.id, needsAttention: true)
+    let stored = try #require(await model.autonomyIntake.recordOverviewEvent(event)), hidden = try #require(await model.autonomyIntake.recordOverviewEvent(secret))
+    func resolve(_ id: UUID, project: Project) async throws -> String {
+        try await model.executeRemote(.resolveAutonomyEvent(owner: "o", device: "d", project: project.id.uuidString, eventID: id.uuidString.lowercased()))
+    }
+    await #expect(throws: RemoteFailure.self) { try await resolve(stored.id, project: bench.second) }
+    await #expect(throws: RemoteFailure.self) { try await resolve(hidden.id, project: bench.main) }
+    await #expect(throws: RemoteFailure.self) { try await resolve(hidden.id, project: bench.hidden) }
+    await #expect(throws: RemoteFailure.self) { try await resolve(UUID(), project: bench.main) }
+    for _ in 0..<2 {
+        #expect(try await resolve(stored.id, project: bench.main) == "submitted")
+        #expect(model.autonomyIntake.overviewEvents.first { $0.id == stored.id }?.resolvedAt != nil)
+    }
+    #expect(model.autonomyIntake.openOverviewEvents.map(\.id) == [hidden.id])
+
+    let now = Date()
+    for (index, project) in [bench.second.id, nil, bench.hidden.id].enumerated() {
+        model.attentionState.recordDone(OverviewDoneEntry(id: "done-\(index)", projectID: project, chatID: index == 0 ? bench.creator.id : nil, title: "Done \(index)", at: now))
+    }
+    let snapshot = await model.remoteSnapshot(projects: bench.shared)
+    let done = Dictionary(uniqueKeysWithValues: snapshot.projects.map { ($0.id, $0.recentDone ?? []) })
+    #expect(done[bench.main.id.uuidString]?.map(\.id) == ["done-1"] && done[bench.main.id.uuidString]?.first?.projectID == nil)
+    let item = try #require(done[bench.second.id.uuidString]?.first)
+    #expect(item == RemoteRecentDoneItem(id: "done-0", projectID: bench.second.id.uuidString, chatID: bench.creator.id, title: "Done 0",
+                                         at: WorkspaceModel.remoteTimestampFormatter.string(from: now)))
+    for index in 0..<30 { model.attentionState.recordDone(OverviewDoneEntry(id: "more-\(index)", projectID: bench.main.id, chatID: nil, title: "More", at: now)) }
+    let capped = await model.remoteSnapshot(projects: bench.shared).projects.reduce(0) { $0 + ($1.recentDone?.count ?? 0) }
+    #expect(capped == RemoteRecentDoneItem.snapshotLimit)
+}
+
+@Test @MainActor func theWebDismissesAnIncidentOnceAndForAll() async throws {
+    let bench = try RemotePlanBench(), model = bench.model, intake = bench.model.autonomyIntake
+    defer { bench.remove() }
+    model.state.projects[0].autonomyMode = .groomingOnly
+    #expect(intake.collect(.unexpectedRestart, .p1, code: "crash", projectID: bench.main.id))
+    await intake.settle()
+    let card = try #require(model.remoteBacklogCards(projectID: bench.main.id).first)
+    #expect(card.actions == ["dismiss"] && card.id.hasPrefix("incident:"))
+    func dismiss(_ id: String, project: Project) async throws -> String {
+        try await model.executeRemote(.backlogAction(owner: "o", device: "d", project: project.id.uuidString, card: id, action: .dismiss, digest: card.digest))
+    }
+    await #expect(throws: RemoteFailure.self) { try await dismiss(card.id, project: bench.second) }
+    #expect(try await dismiss(card.id, project: bench.main) == "submitted")
+    let id = try #require(UUID(uuidString: String(card.id.dropFirst("incident:".count))))
+    #expect(intake.incidents.isEmpty)
+    #expect(try await intake.ledger.incident(id)?.state == .ignored)
+    #expect(try await dismiss(card.id, project: bench.main) == "submitted")
+    await #expect(throws: RemoteFailure.self) { try await dismiss(card.id, project: bench.second) }
+    await #expect(throws: RemoteFailure.self) { try await dismiss("incident:" + UUID().uuidString, project: bench.main) }
+}
+
+@Test @MainActor func theWebLoadsABacklogSourceOnDemand() async throws {
+    let bench = try RemotePlanBench(), model = bench.model
+    defer { bench.remove() }
+    let repository = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+    let details = String(repeating: "Long text. ", count: 100).trimmingCharacters(in: .whitespaces)
+    try Data("## Later\n\n- [ ] **Decide** [needs_decision] — \(details)\n".utf8).write(to: bench.root.appendingPathComponent("Main/BACKLOG.md"))
+    model.state.projects[0].autonomyMode = .groomingOnly
+    model.autonomyBacklogGrooming.script = repository.appendingPathComponent("ChatDirectoryRuntime/backlog.py")
+    model.reconcileAutonomyBacklogGrooming()
+    let deadline = ContinuousClock.now + .seconds(20)
+    while !model.autonomyBacklogGrooming.isSettled || model.autonomyBacklogGrooming.decisions.isEmpty, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(20)) }
+    let entry = try #require(model.autonomyBacklogGrooming.decisions.first), project = bench.main.id.uuidString
+    func load(_ item: String, project: String) async throws -> RemoteBacklogDetail? {
+        guard let answer = await MobileRemoteHost.overviewDetailAnswer(["kind": "backlog_detail", "project": project, "item": item], model: model, projects: bench.shared) else { return nil }
+        return try JSONDecoder().decode(RemoteBacklogDetail.self, from: Data(try #require(answer["data"]).utf8))
+    }
+    let detail = try #require(try await load(entry.id, project: project))
+    #expect(detail.project == project && detail.item == entry.id && detail.sourceText == entry.item.details && detail.truncated == nil)
+    #expect((detail.sourceText?.count ?? 0) > RemoteBacklogCard.textLimit && detail.section == entry.item.section && detail.file == entry.item.file)
+    #expect(try await load("backlog:" + entry.id, project: project)?.sourceText == entry.item.details)
+    #expect(try await load("unknown", project: project) == RemoteBacklogDetail(project: project, item: "unknown"))
+    #expect(try await load(entry.id, project: bench.second.id.uuidString)?.sourceText == nil)
+    #expect(try await load(entry.id, project: bench.hidden.id.uuidString) == nil)
+}
+
+@Test @MainActor func aCardWhoseBodyStayedOnTheMacActsOnceTheWebLoadedIt() async throws {
+    let bench = try RemotePlanBench(), model = bench.model
+    defer { bench.remove() }
+    let file = bench.root.appendingPathComponent("Main/runtime/overview.json")
+    try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+    let example = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Fixtures/overview/overview-v1.json")
+    let text = try String(contentsOf: example, encoding: .utf8).replacingOccurrences(of: "2026-12-26T11:20:00+01:00", with: "2099-12-26T11:20:00+01:00")
+    var object = try #require(try JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any])
+    let source = try #require((object["action_cards"] as? [[String: Any]])?.first { $0["id"] as? String == "R-0172" })
+    // Too much text for the published copy, so the last cards lose their bodies.
+    let long = String(repeating: "😀", count: 1_990)
+    object["action_cards"] = (0..<8).map { index in source.merging(["id": "R-\(index)", "body": long]) { $1 } }
+    try JSONSerialization.data(withJSONObject: object).write(to: file)
+    model.state.projects[0].overview = OverviewModule(enabled: true)
+    model.projectOverviews.start(model: model)
+    await model.projectOverviews.reread()
+    let project = bench.main.id.uuidString
+    let published = try #require(await model.remoteSnapshot(projects: bench.shared).projects.first { $0.id == project }?.overview?.cards?.first { $0.id == "R-7" })
+    #expect(published.bodyOnMac == true && published.body == nil)
+    let digest = try #require(published.digest)
+
+    func load(_ digest: String, project: String) async throws -> RemoteOverviewCardBody? {
+        guard let answer = await MobileRemoteHost.overviewDetailAnswer(["kind": "overview_card_body", "project": project, "card": "R-7", "digest": digest],
+                                                                       model: model, projects: bench.shared) else { return nil }
+        return try JSONDecoder().decode(RemoteOverviewCardBody.self, from: Data(try #require(answer["data"]).utf8))
+    }
+    #expect(try await load(digest, project: project) == RemoteOverviewCardBody(project: project, card: "R-7", digest: digest, body: long))
+    let stale = try #require(try await load("old", project: project))
+    #expect(stale.body == nil)
+    #expect(try await load(digest, project: bench.hidden.id.uuidString) == nil)
+
+    func click(_ digest: String, bodyLoaded: Bool?) async throws -> String {
+        try await model.executeRemote(.cardAction(owner: "o", device: "d", project: project, card: "R-7", action: "send_reply", digest: digest, input: "Hello", bodyLoaded: bodyLoaded))
+    }
+    await #expect(throws: RemoteFailure.self) { try await click(digest, bodyLoaded: nil) }
+    await #expect(throws: RemoteFailure.self) { try await click("old", bodyLoaded: true) }
+    #expect(model.overviewActions.records.isEmpty)
+    #expect(try await click(digest, bodyLoaded: true) == "submitted")
+    #expect(model.overviewActions.records.first?.cardID == "R-7")
+}

@@ -110,6 +110,20 @@ export interface RemoteProject {
   folderMissing?: boolean | null
   /** Chats that `project_chats` lists for the project; the snapshot can carry fewer. Absent on older hosts. */
   chatCount?: number | null
+  /** Unfinished handoff plans whose current step works in the project, without step prompts and countdown; absent when none or on older hosts. */
+  activePlans?: RemoteHandoffPlan[] | null
+  /** What the user settled within the last hour, the newest first; absent when none or on older hosts. */
+  recentDone?: RemoteRecentDoneItem[] | null
+}
+
+/** One settled entry of the Mac's "Done" page. */
+export interface RemoteRecentDoneItem {
+  id: string
+  projectID?: string | null
+  chatID?: string | null
+  title: string
+  /** ISO 8601. */
+  at: string
 }
 
 export interface RemoteGitStatus {
@@ -211,6 +225,8 @@ export interface RemoteBackupStatus extends RemoteBackupConfig {
 export type RemoteBacklogActionID =
   | 'approve' | 'coordinator' | 'postpone' | 'confirm' | 'deliver'
   | 'retry' | 'fixMerge' | 'resume' | 'stop' | 'closePending' | 'retryPublish' | 'discard'
+  /** Hides an incident. */
+  | 'dismiss'
 
 export interface RemoteBacklogQuestion {
   question: string
@@ -519,6 +535,31 @@ export interface RemoteQueuedMessageDetail {
   notFound?: boolean | null
 }
 
+/** Source of one backlog decision, loaded from the Mac on demand (`backlog_detail`). Only `project` and `item` are set when it no longer waits. */
+export interface RemoteBacklogDetail {
+  project: string
+  item: string
+  summary?: string | null
+  /** The item's full text in the backlog file. */
+  sourceText?: string | null
+  section?: string | null
+  file?: string | null
+  predictedFiles?: string[] | null
+  protectedFiles?: string[] | null
+  /** The texts or the file lists are cut. */
+  truncated?: boolean | null
+}
+
+/** Body of a project card that the snapshot left on the Mac, loaded on demand (`overview_card_body`). `body` is absent when the card changed. */
+export interface RemoteOverviewCardBody {
+  project: string
+  card: string
+  digest: string
+  body?: string | null
+  /** `body` is cut, so it does not count as read. */
+  truncated?: boolean | null
+}
+
 /** One skill of the composer's `/` list. */
 export interface RemoteSkillItem {
   name: string
@@ -716,6 +757,19 @@ export interface RemoteHandoffProposal {
   selectionIssue?: string | null
   hasSuggestedSelection?: boolean | null
   hidden?: boolean | null
+  /** The chat that holds the card. */
+  sourceChatID?: string | null
+  sourceChatTitle?: string | null
+  /** Report of the plan step before this one; absent for a standalone card and on older hosts. */
+  previousStepSummary?: string | null
+  previousStepNotes?: string | null
+}
+
+/** A chat linked to another one by a handoff. */
+export interface RemoteHandoffLink {
+  id: string
+  title: string
+  projectID?: string | null
 }
 
 export interface RemoteHandoffPlanStep {
@@ -750,6 +804,8 @@ export interface RemoteHandoffPlanStep {
   disableIdleTakeover?: boolean | null
   supportsVerifyBuild?: boolean | null
   selectionIssue?: string | null
+  /** What the step's agent left for the next step. */
+  nextStepNotes?: string | null
 }
 
 export interface RemoteHandoffPlanCountdown {
@@ -789,6 +845,23 @@ export interface RemoteHandoffPlan {
   planImmutableDigest: string
   countdown?: RemoteHandoffPlanCountdown | null
   steps: RemoteHandoffPlanStep[]
+  /** The project the current step works in. */
+  projectID?: string | null
+  /** Place in the plan queue; absent when the plan is not queued. */
+  queueState?: 'waiting' | 'predecessorFailed' | 'expired' | (string & {}) | null
+  queuedAfterPlanID?: string | null
+  /** Title of the plan or chat that must end first; absent when it is not shared. */
+  queuedAfterPlanTitle?: string | null
+  /** The Mac accepts `commands.handoffPlanClose` now. */
+  canClose?: boolean | null
+}
+
+export type RemoteHandoffPlanStepActionID = 'reset_uncertain' | 'restore_dismissed' | 'skip' | 'unskip'
+
+export interface RemoteHandoffPlanStepAction {
+  planID: string
+  stepID: string
+  action: RemoteHandoffPlanStepActionID
 }
 
 export type RemoteHandoffPlanAutoAction = 'enable' | 'disable' | 'resume' | 'reapprove'
@@ -973,6 +1046,13 @@ export interface RemoteChat {
   crossReview?: RemoteCrossReview | null
   handoffs?: RemoteHandoffProposal[] | null
   handoffPlan?: RemoteHandoffPlan | null
+  /** The chat whose handoff card started this one; absent when there is none, it is not shared, and on older hosts. */
+  handoffParentChatID?: string | null
+  handoffParentChatTitle?: string | null
+  /** The latest active chats started from this chat's handoff cards. */
+  handoffChildren?: RemoteHandoffLink[] | null
+  /** The card that started this chat, so the page that launched it can open the chat. */
+  handoffProposalID?: string | null
   /** Compact current state of sub-agents in this chat; absent when empty or on older hosts. */
   subagents?: RemoteSubagent[] | null
   /** Compact current state of background tasks in this chat; absent when empty or on older hosts. */

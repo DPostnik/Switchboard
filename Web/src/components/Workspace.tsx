@@ -6,6 +6,7 @@ import { useWebPush, type WebPushController } from '../protocol/webPush'
 import { outgoingStorageKey } from '../protocol/outgoing'
 import { attentionBadgeCount, syncAppBadge, usePwaUpdate } from '../pwa'
 import { Engine, type EngineState } from '../sync/engine'
+import { newChatProjects } from '../protocol/snapshot'
 import { purgeTranscriptCache } from '../sync/transcriptCache'
 import { ArchivePage } from './ArchivePage'
 import { ChatView } from './ChatView'
@@ -265,14 +266,19 @@ export function WorkspaceShell({ engine, lang, theme, onToggleLanguage, onSignOu
   }, [])
   // The selected project preselects the project of a new chat or search.
   const selectedProject = device?.snapshot.projects.some((project) => project.id === projectChoice) ? projectChoice : ''
-  const newChatProjects = device?.snapshot.projects.filter(project => project.canUseWeb && project.canCreateChat !== false) ?? []
-  const draftProject = newChatProjects.find(project => project.id === selectedProject) ?? newChatProjects[0]
+  const creatable = newChatProjects(device)
+  const draftProject = creatable.find(project => project.id === selectedProject) ?? creatable[0]
   const [draftStart, setDraftStart] = useState(0)
   const selectSidebarProject = useCallback((id: string) => {
     if (view.kind === 'new' && id !== draftProject?.id) setDraftStart(value => value + 1)
     chooseProject(id)
   }, [chooseProject, draftProject?.id, view.kind])
   const openChat = useCallback((id: string) => setView({ kind: 'chat', id }), [setView])
+  const openNewChat = useCallback((project: string) => {
+    chooseProject(project)
+    setDraftStart((value) => value + 1)
+    setView({ kind: 'new' })
+  }, [chooseProject, setView])
   const closeDrawer = useCallback(() => setDrawerOpen(false), [])
   const reach = useReachability(state, device)
   const restart = useRestart(state, device)
@@ -286,12 +292,12 @@ export function WorkspaceShell({ engine, lang, theme, onToggleLanguage, onSignOu
     online={device !== undefined && state.macs.has(device.id.toLowerCase())} onChooseDevice={chooseDevice} onToggleLanguage={onToggleLanguage} onSignOut={onSignOut} />
   else if (!state.synced) main = <Page title={s('appName')}><EmptyState icon="desktop" title={state.error ? tx(state.error) : s('waitingForData')} busy={!state.error} /></Page>
   else if (!device) main = <Page title={s('appName')}><EmptyState icon="desktop" title={s('noMacs')} /></Page>
-  else if (view.kind === 'new') main = <WithEngineState key="new" engine={engine} isEqual={sameFormState}>{(full) => <NewChatForm key={device.id + '|' + draftStart} engine={engine} state={full} device={device} projects={newChatProjects} project={draftProject} onSelectProject={chooseProject} onOpen={openChat} onCancel={() => setView({ kind: 'none' })} />}</WithEngineState>
+  else if (view.kind === 'new') main = <WithEngineState key="new" engine={engine} isEqual={sameFormState}>{(full) => <NewChatForm key={device.id + '|' + draftStart} engine={engine} state={full} device={device} projects={creatable} project={draftProject} onSelectProject={chooseProject} onOpen={openChat} onCancel={() => setView({ kind: 'none' })} />}</WithEngineState>
   else if (view.kind === 'search') main = <WithEngineState key="search" engine={engine} isEqual={sameFormState}>{(full) => <SearchForm engine={engine} state={full} device={device} initialProject={selectedProject} onOpen={openChat} onCancel={() => setView({ kind: 'none' })} />}</WithEngineState>
   else if (view.kind === 'limits') main = <LimitsPage engine={engine} device={device} online={state.macs.has(device.id.toLowerCase())} />
   else if (view.kind === 'archive') main = <WithEngineState key="archive" engine={engine} isEqual={samePageState}>{(full) => <ArchivePage key={device.id} engine={engine} state={full} device={device} chatID={view.id} onOpen={openChat} onShow={(id) => setView({ kind: 'archive', id })} />}</WithEngineState>
   else if (view.kind === 'chat') main = <ChatView key={device.id + '|' + view.id} engine={engine} device={device} chatID={view.id} covered={narrow && drawerOpen} onOpen={openChat} />
-  else main = <WithEngineState key="overview" engine={engine} isEqual={sameOverviewState}>{(full) => <OverviewPage key={device.id} engine={engine} state={full} device={device} covered={narrow && drawerOpen} onOpen={openChat} />}</WithEngineState>
+  else main = <WithEngineState key="overview" engine={engine} isEqual={sameOverviewState}>{(full) => <OverviewPage key={device.id} engine={engine} state={full} device={device} covered={narrow && drawerOpen} onOpen={openChat} onNewChat={openNewChat} />}</WithEngineState>
 
   const canBack = stack !== null && stack.current > stack.first
   const canForward = stack !== null && stack.current < stack.top

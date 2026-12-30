@@ -12,19 +12,17 @@ import { shouldSubmitOnEnter } from './keys'
 import { chatOutgoing } from './selectors'
 
 /** Whether a plain message can go to the chat now: a running chat takes it only through its queue. */
-export function acceptsMessage(chat: RemoteChat): boolean {
+function acceptsMessage(chat: RemoteChat): boolean {
   return chat.readOnly !== true && (!chat.running || chat.canQueue === true)
 }
 
 /** One text field that sends a message to `chat` without opening it. */
-export function QuickMessage({ engine, state, device, chat, placeholder, compose = (text) => text, onSent, onOpen }: {
+export function QuickMessage({ engine, state, device, chat, placeholder, onSent, onOpen }: {
   engine: EngineLike
   state: EngineState
   device: RemoteDevice
   chat: RemoteChat
   placeholder: string
-  /** Adds the context the chat needs to understand the text. */
-  compose?: (text: string) => string
   onSent?: () => void
   onOpen: (chatID: string) => void
 }) {
@@ -35,8 +33,7 @@ export function QuickMessage({ engine, state, device, chat, placeholder, compose
   const key = chatKey(device.id, chat.id)
   const accepts = acceptsMessage(chat)
   const blocked = engine.isBlocked(key)
-  const body = compose(text)
-  const ready = accepts && !blocked && text.trim() !== '' && utf8Length(body) <= limits.textBytes
+  const ready = accepts && !blocked && text.trim() !== '' && utf8Length(text) <= limits.textBytes
 
   const send = async () => {
     if (!ready) return
@@ -47,7 +44,7 @@ export function QuickMessage({ engine, state, device, chat, placeholder, compose
     let built: RemoteCommand | undefined
     const command = await engine.perform((owner) => {
       const base = { owner, device: device.id, project: chat.project }
-      built = queues ? commands.queue(base, chat.id, body) : commands.send(base, chat.id, body, chat.turn)
+      built = queues ? commands.queue(base, chat.id, text) : commands.send(base, chat.id, text, chat.turn)
       return built
     })
     // A tracked message is retried from its chat; keeping the text here would invite a duplicate.

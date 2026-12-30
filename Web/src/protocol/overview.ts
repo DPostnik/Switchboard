@@ -1,7 +1,7 @@
 // The Overview page's data. The Mac decides where a chat stands (`RemoteChat.state`) and publishes everything else that
 // waits for the user; this file only groups it, so both pages show the same list.
 import { findProject, openAttentionItems } from './snapshot'
-import type { RemoteAttentionItem, RemoteAutonomyEvent, RemoteAutoReadyItem, RemoteBacklogCard, RemoteChat, RemoteChatState, RemoteDevice, RemoteOverview, RemoteOverviewAction, RemoteOverviewCard, RemoteProject, RemoteWaitingItem } from './types'
+import type { RemoteAttentionItem, RemoteAutonomyEvent, RemoteAutoReadyItem, RemoteBacklogCard, RemoteChat, RemoteChatState, RemoteDevice, RemoteHandoffPlan, RemoteOverview, RemoteOverviewAction, RemoteOverviewCard, RemoteProject, RemoteRecentDoneItem, RemoteWaitingItem } from './types'
 
 /** Older than this, a project's data is out of date (`ProjectOverview.staleAfter`). */
 export const staleAfter = 24 * 3_600_000
@@ -144,6 +144,63 @@ export function progressChats(device: RemoteDevice): Array<{ chat: RemoteChat; s
 /** Finished routine chats stay in their project's routines block. */
 export function doneChats(device: RemoteDevice): Array<{ chat: RemoteChat; state: RemoteChatState; project: RemoteProject | undefined }> {
   return chatsIn(device, 'done').filter((entry) => entry.state.routine !== true)
+}
+
+/** What the user settled lately outside hidden projects, each entry once, the newest first. */
+export function recentDoneItems(device: RemoteDevice, projectID?: string): Array<{ item: RemoteRecentDoneItem; project: RemoteProject }> {
+  const seen = new Set<string>()
+  return device.snapshot.projects
+    .filter((project) => project.hidden !== true && (projectID === undefined || project.id === projectID))
+    .flatMap((project) => (project.recentDone ?? []).map((item) => ({ item, project })))
+    .filter(({ item }) => !seen.has(item.id) && seen.add(item.id))
+    .sort((a, b) => time(b.item.at) - time(a.item.at))
+}
+
+export const isActivePlan = (plan: RemoteHandoffPlan): boolean => !plan.finished && !plan.cancelled && !plan.closed
+
+/** The plan has a place in the plan queue. */
+export const isQueuedPlan = (plan: RemoteHandoffPlan): boolean =>
+  Boolean(plan.queueState || plan.queuedAfterPlanTitle || plan.pausedReason?.startsWith('queued'))
+
+/** The plan waits for something the user may want to see or do now. */
+export const planNeedsAttention = (plan: RemoteHandoffPlan): boolean =>
+  Boolean(plan.countdown || plan.pausedReason) || isQueuedPlan(plan)
+  || plan.steps.some((step) => step.status === 'staged' || step.status === 'uncertain' || (step.isDismissed === true && step.status === 'pending'))
+
+export interface ActivePlanEntry {
+  plan: RemoteHandoffPlan
+  project: RemoteProject
+  /** The chat whose commands reach the plan: a listed one where possible. */
+  chat: RemoteChat
+}
+
+/** Unfinished plans outside hidden projects, each once. A project's copy has no prompts and countdown, so the copy of a listed chat completes it. */
+export function activePlans(device: RemoteDevice, projectID?: string): ActivePlanEntry[] {
+  const { chats, projects } = device.snapshot
+  const holders = new Map<string, RemoteChat>()
+  for (const chat of chats) {
+    const plan = chat.handoffPlan
+    if (!plan) continue
+    const key = plan.id.toLowerCase(), staged = (chat.handoffs ?? []).some((proposal) => proposal.planID?.toLowerCase() === key)
+    // The chat with the staged card shows it too; otherwise the plan belongs to its source chat.
+    if (!holders.has(key) || staged || (chat.id === plan.sourceChatID && !(holders.get(key)!.handoffs ?? []).length)) holders.set(key, chat)
+  }
+  const entries = new Map<string, ActivePlanEntry>()
+  const add = (published: RemoteHandoffPlan, project: RemoteProject | undefined) => {
+    const key = published.id.toLowerCase(), holder = holders.get(key)
+    const plan = holder?.handoffPlan ? { ...published, ...holder.handoffPlan } : published
+    if (!project || entries.has(key) || !isActivePlan(plan)) return
+    const chat = holder ?? chats.find((value) => value.id === plan.sourceChatID)
+      ?? { id: plan.sourceChatID, project: project.id, title: '', running: false, messages: [], approvals: [] }
+    entries.set(key, { plan, project, chat })
+  }
+  for (const project of projects) for (const plan of project.activePlans ?? []) add(plan, project)
+  for (const chat of holders.values()) {
+    const plan = chat.handoffPlan!
+    const step = plan.steps.find((value) => !['completed', 'skipped', 'cancelled'].includes(value.status))
+    add(plan, findProject(device, plan.projectID) ?? findProject(device, step?.targetProjectID) ?? findProject(device, chat.project))
+  }
+  return [...entries.values()].filter(({ project }) => project.hidden !== true && (projectID === undefined || project.id === projectID))
 }
 
 /** Only `https` links open from the page. */

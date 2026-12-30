@@ -16,7 +16,9 @@ import { creationListingMs, type EngineState } from '../sync/engine'
 import { uiActions, UIElementID } from '../telemetry/uiActions'
 import { Composer, returnToDraft } from './Composer'
 import { AgentPlanCard } from './AgentPlanCard'
-import { DeliveryNotice, Dock, isActivePlan, isWorktreeMissing } from './Dock'
+import { isActivePlan } from '../protocol/overview'
+import { DeliveryNotice, Dock, isWorktreeMissing } from './Dock'
+import { HandoffLinks } from './HandoffCard'
 import type { EngineLike } from './engineLike'
 import { commandStatusText, formatClockTime, formatDate, formatElapsed, formatFullDateTime, formatRelative, formatWorked, statusTone } from './format'
 import { HandoffPlanCard } from './HandoffPlanCard'
@@ -716,10 +718,11 @@ function OpenChat({ engine, state, device, chat, covered, onOpen, onNewCoordinat
       </Toolbar>
       {endedPlan && planOpen && (
         <SheetModal title={s('endedPlan')} onClose={() => setPlanOpen(false)}>
-          <HandoffPlanCard engine={engine} device={device} chat={chat} plan={endedPlan} locked={engine.isBlocked(key)} sentCommands={state.commands} lang={currentLang} />
+          <HandoffPlanCard engine={engine} device={device} chat={chat} plan={endedPlan} onOpen={onOpen} locked={engine.isBlocked(key)} sentCommands={state.commands} lang={currentLang} />
         </SheetModal>
       )}
       {menuPoint && <ChatContextMenu engine={engine} device={device} chat={chat} point={menuPoint} onClose={closeMenu} />}
+      <HandoffLinks key={chat.id} parentID={chat.handoffParentChatID} parentTitle={chat.handoffParentChatTitle} items={chat.handoffChildren} onOpen={onOpen} />
       <div className="transcript-wrap">
         <div className="transcript" ref={scroller} onScroll={onScroll} onClick={onTranscriptClick}>
           <div className="column" ref={column}>
@@ -879,7 +882,7 @@ function sameDockProps(
 
 const ChatDock = memo(function ChatDock({ engine, state, device, chat, onOpen }: DockProps) {
   return (
-    <Dock engine={engine} state={state} device={device} chat={chat}>
+    <Dock engine={engine} state={state} device={device} chat={chat} onOpen={onOpen}>
       <Composer engine={engine} state={state} device={device} chat={chat} onOpen={onOpen} />
     </Dock>
   )

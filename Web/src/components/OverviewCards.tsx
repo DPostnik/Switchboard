@@ -1,8 +1,9 @@
-import { useEffect, useId, useState, type ReactNode } from 'react'
+import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import { t } from '../i18n'
 import { s, trainBatchLabel, type StringKey } from '../i18n/strings'
+import { chatReferenceLink } from '../protocol/links'
 import { actionBlocker, safeLink, type OverviewCategory } from '../protocol/overview'
-import type { RemoteAttentionItem, RemoteBacklogActionID, RemoteBacklogCard, RemoteBacklogQuestion, RemoteChat, RemoteOverviewAction, RemoteOverviewCard, RemoteProject, RemoteVerificationTrain, RemoteWaitingItem } from '../protocol/types'
+import type { RemoteAttentionItem, RemoteBacklogActionID, RemoteBacklogCard, RemoteBacklogQuestion, RemoteChat, RemoteOverviewAction, RemoteOverviewCard, RemoteOverviewCardBody, RemoteProject, RemoteVerificationTrain, RemoteWaitingItem } from '../protocol/types'
 import { ActionMenu } from './ComposerMenus'
 import { formatDateTime, formatRelative } from './format'
 import { Icon } from './Icon'
@@ -29,6 +30,10 @@ export interface OverviewItem {
   reviewMeta?: ReactNode
   /** The chat it belongs to, if it is on the list. */
   chat?: RemoteChat
+  /** The chat it belongs to, listed or not: its link can be copied. */
+  chatID?: string | null
+  /** A backlog decision whose source the Mac sends on demand; `version` changes with the card. */
+  source?: { item: string; version: string }
   busy?: boolean
   /** True for project-wide autonomy blocker/notice banners rendered above cards. */
   banner?: boolean
@@ -147,6 +152,24 @@ export function ItemHead({ item, projectName, now, children }: { item: OverviewI
   )
 }
 
+/** Copies the chat's link for pasting to an agent; it stands in the corner of a card. */
+export function CopyChatLink({ chatID }: { chatID: string | null | undefined }) {
+  const [copied, setCopied] = useState(false)
+  useEffect(() => {
+    if (!copied) return
+    const timer = window.setTimeout(() => setCopied(false), 1500)
+    return () => window.clearTimeout(timer)
+  }, [copied])
+  if (!chatID) return null
+  const label = s(copied ? 'copied' : 'copyChatLink')
+  return (
+    <button type="button" className="icon-button small copy-chat-link" aria-label={label} title={label}
+      onClick={() => void navigator.clipboard?.writeText(chatReferenceLink(chatID)).then(() => setCopied(true)).catch(() => {})}>
+      <Icon name={copied ? 'check' : 'link'} size={14} />
+    </button>
+  )
+}
+
 export function ItemChips({ item }: { item: OverviewItem }) {
   if (!item.chips?.length && !item.selfHealing) return null
   return <div className="item-chips">{item.selfHealing && <span className="item-chip warning self-healing">{s('backlogSourceSelfHealing')}</span>}{item.chips?.map((chip) => <span key={chip} className="item-chip plain">{chip}</span>)}</div>
@@ -163,6 +186,7 @@ export function ItemCard({ item, projectName, now }: { item: OverviewItem; proje
       <ItemChips item={item} />
       {item.meta && <div className="attention-card-meta">{item.meta}</div>}
       <div className="item-foot">{item.actions(false)}</div>
+      <CopyChatLink chatID={item.chatID ?? item.chat?.id} />
     </article>
   )
 }
@@ -218,6 +242,7 @@ const backlogActionTexts: Record<RemoteBacklogActionID, StringKey> = {
   closePending: 'backlogClosePending',
   retryPublish: 'backlogRetryPublish',
   discard: 'backlogDiscard',
+  dismiss: 'backlogDismiss',
 }
 
 function backlogActionLabel(card: RemoteBacklogCard, action: RemoteBacklogActionID): string {
@@ -344,26 +369,54 @@ export interface CardProps {
   send: Progress
   /** The card's last command, once the Mac has taken it. */
   submittedID: string | null
-  onAction: (digest: string, action: string, input: string | null) => void
+  /** `bodyLoaded`: the user saw the whole body that the snapshot left on the Mac. */
+  onAction: (digest: string, action: string, input: string | null, bodyLoaded: boolean) => void
+  /** Asks the Mac for the body of this version of the card. */
+  loadBody?: (digest: string) => Promise<RemoteOverviewCardBody>
   onUnlock: (digest: string, request: string) => void
   children: ReactNode
 }
 
-/** The text and the buttons of a project's card. Its text is the project's own data, shown plain. */
-export function ProjectCardForm({ review, ...props }: CardProps & { review: boolean }) {
-  const { card } = props
-  const [bodyChoice, setBodyChoice] = useState<boolean | null>(null)
-  // A button that uses the text without showing it in its own form needs the text on screen.
-  const showingBody = bodyChoice ?? (review || (card.actions ?? []).some((action) => action.usesBody === true && action.input?.prefillsBody !== true))
+type LoadedBody = { digest: string; state: 'loading' | 'failed' } | { digest: string; state: 'loaded'; body: string; whole: boolean }
+
+/** The body that the snapshot left on the Mac, asked for once per version of the card and again when the Mac comes back. */
+function useCardBody({ card, online, loadBody }: CardProps): LoadedBody | null {
+  const digest = card.bodyOnMac === true ? card.digest ?? null : null
+  const [loaded, setLoaded] = useState<LoadedBody | null>(null)
+  const load = useRef(loadBody)
+  load.current = loadBody
+  const settled = loaded?.state === 'loaded' && loaded.digest === digest
+  useEffect(() => {
+    if (!digest || settled) return
+    if (!online || !load.current) return setLoaded({ digest, state: 'failed' })
+    let current = true
+    setLoaded({ digest, state: 'loading' })
+    load.current(digest).then(
+      ({ digest: seen, body, truncated }) => {
+        if (current) setLoaded(body && seen === digest ? { digest, state: 'loaded', body, whole: truncated !== true } : { digest, state: 'failed' })
+      },
+      () => { if (current) setLoaded({ digest, state: 'failed' }) },
+    )
+    return () => { current = false }
+    // `settled` only stops a second request, so a loaded body needs no new run.
+  }, [digest, online])
+  if (!digest) return null
+  return loaded?.digest === digest ? loaded : { digest, state: 'loading' }
+}
+
+/** The text and the buttons of a project's card. Its text is the project's own data, shown plain and whole. */
+export function ProjectCardForm(props: CardProps) {
+  const loaded = useCardBody(props)
+  const body = loaded?.state === 'loaded' ? loaded : null
+  const card = body ? { ...props.card, body: body.body, bodyOnMac: !body.whole } : props.card
+  const onAction: CardProps['onAction'] = (digest, action, input) => props.onAction(digest, action, input, body?.whole === true && body.digest === digest)
   return (
     <>
-      {card.body && showingBody && <div className="overview-card-body">{card.body}</div>}
-      {card.body && (
-        <button type="button" className="button text overview-more" aria-expanded={showingBody} onClick={() => setBodyChoice(!showingBody)}>
-          {showingBody ? s('hideText') : s('showText')}
-        </button>
-      )}
-      {card.digest ? <CardActions {...props} digest={card.digest} bodyVisible={showingBody} /> : props.children}
+      {card.body && <div className="overview-card-body">{card.body}</div>}
+      {loaded?.state === 'loading' && <div className="attention-card-detail" role="status"><span className="spinner small" aria-hidden="true" /> {s('cardBodyLoading')}</div>}
+      {loaded?.state === 'failed' && <div className="attention-card-detail">{s('openOnMac')}</div>}
+      {body && !body.whole && <div className="attention-card-detail">{s('cardBodyCut')}</div>}
+      {card.digest ? <CardActions {...props} card={card} onAction={onAction} digest={card.digest} /> : props.children}
     </>
   )
 }
@@ -371,7 +424,7 @@ export function ProjectCardForm({ review, ...props }: CardProps & { review: bool
 const runTexts: Record<string, StringKey> = { waiting: 'cardWaiting', running: 'cardRunning', failed: 'cardFailed' }
 const actionBlockerTexts = { mac: 'cardOnlyMac', noScript: 'cardNoScript', unknown: 'cardUnknownAction', bodyOnMac: 'cardBodyOnMac', bodyHidden: 'cardBodyHidden' } as const
 
-function CardActions({ card, digest, bodyVisible, online, blocked, send, submittedID, onAction, onUnlock, children }: CardProps & { digest: string; bodyVisible: boolean }) {
+function CardActions({ card, digest, online, blocked, send, submittedID, onAction, onUnlock, children }: CardProps & { digest: string }) {
   // The same card may be open on the page and in the review at once.
   const choiceName = useId()
   // The card as it was when the user opened the form or the question: the Mac refuses the action if the card changed since.
@@ -387,7 +440,7 @@ function CardActions({ card, digest, bodyVisible, online, blocked, send, submitt
   useEffect(() => { if (submittedID || locked) close() }, [submittedID, locked])
   const submit = (action: RemoteOverviewAction, seen: string) => {
     setOpen((current) => current && { ...current, tried: true })
-    onAction(seen, action.id, action.input ? (action.input.type === 'choice' && !input ? null : input) : null)
+    onAction(seen, action.id, action.input ? (action.input.type === 'choice' && !input ? null : input) : null, false)
   }
   const start = (action: RemoteOverviewAction) => {
     setInput(action.input?.prefillsBody === true ? card.body ?? '' : '')
@@ -429,7 +482,7 @@ function CardActions({ card, digest, bodyVisible, online, blocked, send, submitt
           </>
         )}
         {!locked && !open && (card.actions ?? []).map((action) => {
-          const blocker = !online ? s('macOffline') : ((reason) => reason && s(actionBlockerTexts[reason]))(actionBlocker(card, action, bodyVisible))
+          const blocker = !online ? s('macOffline') : ((reason) => reason && s(actionBlockerTexts[reason]))(actionBlocker(card, action, true))
           return (
             <button key={action.id} type="button" className={'button small' + (action.style === 'primary' ? ' primary' : '')} disabled={blocker !== null || unavailable}
               title={blocker ?? undefined} onClick={() => start(action)}>
@@ -446,7 +499,7 @@ function CardActions({ card, digest, bodyVisible, online, blocked, send, submitt
         {send === 'busy' && !locked && <span className="attention-card-detail">{s('cardSending')}</span>}
         {send === 'failed' && <span className="attention-error">{s('cardRefused')}</span>}
       </div>
-      {!locked && !open && (card.actions ?? []).some((action) => actionBlocker(card, action, bodyVisible) === 'mac') && <div className="attention-card-detail">{s('cardOnlyMac')}</div>}
+      {!locked && !open && (card.actions ?? []).some((action) => actionBlocker(card, action, true) === 'mac') && <div className="attention-card-detail">{s('cardOnlyMac')}</div>}
     </>
   )
 }

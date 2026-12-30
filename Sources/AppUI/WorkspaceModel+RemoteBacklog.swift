@@ -32,7 +32,7 @@ extension WorkspaceModel {
         case .incident(let incident):
             let canResume = AutonomyIncidentsView.resumablePlanID(incident, in: self) != nil
             return RemoteBacklogCard(id: item.id, category: category, tag: AutonomyIncidentsView.tag(incident, language: language).title, title: AutonomyIncidentsView.title(incident.kind, language: language),
-                                     detail: incident.detail ?? incident.code, digest: incident.state.rawValue, actions: canResume ? [.resume] : [], chatID: incident.chatID)
+                                     detail: incident.detail ?? incident.code, digest: incident.state.rawValue, actions: canResume ? [.resume, .dismiss] : [.dismiss], chatID: incident.chatID)
         case .backlog(let entry, let isReady):
             let isProtected = entry.protection == .confirmedProtected
             let questions = (entry.spec?.decisionQuestions ?? []).map {
@@ -267,6 +267,7 @@ extension WorkspaceModel {
     /// A click counts only for a card that the Mac would show now, in the version that the user saw, with an action that it offers.
     func runRemoteBacklogAction(_ command: RemoteCommand, _ control: RemoteControl) async throws -> String {
         let runtime = autonomyBacklogGrooming
+        if await isIncidentAlreadyDismissed(command, control) { return "submitted" }
         guard let id = control.card, !id.isEmpty, command.chat == RemoteControl.backlogChatPrefix + id, let action = control.cardAction.flatMap(RemoteBacklogCard.Action.init),
               let project = state.projects.first(where: { $0.id.uuidString == command.project && !$0.isRemoved }), state.remoteProjectIDs.contains(command.project),
               let card = remoteBacklogCards(projectID: project.id).first(where: { $0.id == id }), card.digest == control.digest,
@@ -293,6 +294,24 @@ extension WorkspaceModel {
         return "submitted"
     }
 
+    /// A repeated dismissal: the card is gone because the user already hid this incident.
+    private func isIncidentAlreadyDismissed(_ command: RemoteCommand, _ control: RemoteControl) async -> Bool {
+        guard control.cardAction == RemoteBacklogCard.Action.dismiss.rawValue, let card = control.card, command.chat == RemoteControl.backlogChatPrefix + card,
+              card.hasPrefix("incident:"), let id = UUID(uuidString: String(card.dropFirst("incident:".count))),
+              state.remoteProjectIDs.contains(command.project), state.projects.contains(where: { $0.id.uuidString == command.project && !$0.isRemoved }) else { return false }
+        await autonomyIntake.settle()
+        guard !autonomyIntake.incidents.contains(where: { $0.id == id }), let incident = try? await autonomyIntake.ledger.incident(id) else { return false }
+        return incident.projectID?.uuidString == command.project && incident.state == .ignored
+    }
+
+    /// The source of a decision that waits in `project`, for the web client that opens it. `item` is the item's key or its card's ID.
+    func remoteBacklogDetail(project: UUID, item: String) -> RemoteBacklogDetail {
+        let entries = autonomyBacklogGrooming.decisions + autonomyBacklogGrooming.groomerReady
+        guard let entry = entries.first(where: { $0.projectID == project && [$0.id, AutonomyDecisionItem.backlog($0, isReady: false).id].contains(item) }) else { return RemoteBacklogDetail(project: project.uuidString, item: item) }
+        return RemoteBacklogDetail(project: project.uuidString, item: item, summary: entry.spec?.summary, sourceText: entry.item.details, section: entry.item.section,
+                                   file: entry.item.file.map(Self.remoteUnsentText), predictedFiles: entry.spec?.predictedFiles ?? [], protectedFiles: entry.protectedFiles)
+    }
+
     private func remoteBacklogWork(_ id: String, _ action: RemoteBacklogCard.Action, _ control: RemoteControl, project: UUID) throws -> @MainActor () async throws -> Void {
         let executor = autonomyBacklogExecutor
         if let decision = AutonomyDecisionItem.decisionItems(grooming: autonomyBacklogGrooming, intake: autonomyIntake, projectID: project).first(where: { $0.id == id }) {
@@ -305,6 +324,14 @@ extension WorkspaceModel {
             case (.incident(let incident), .resume):
                 guard let plan = AutonomyIncidentsView.resumablePlanID(incident, in: self) else { throw RemoteFailure.invalidCommand }
                 return { try AutonomyIncidentsView.resumePlan(plan, in: self) }
+            case (.incident(let incident), .dismiss):
+                return {
+                    self.autonomyIntake.dismiss(incident.id)
+                    await self.autonomyIntake.settle()
+                    guard !self.autonomyIntake.incidents.contains(where: { $0.id == incident.id }) else {
+                        throw ClientFailure(L10n.text("Не удалось скрыть сбой. Попробуй ещё раз.", "Could not dismiss the incident. Try again."))
+                    }
+                }
             default: throw RemoteFailure.invalidCommand
             }
         }

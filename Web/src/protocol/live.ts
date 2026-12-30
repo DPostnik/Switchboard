@@ -3,7 +3,7 @@
 // the text (`at`, in UTF-16 units) and its `run`; a newer run repeats a message from the start or begins the next one.
 import { isUUID } from './commands'
 import type { TranscriptMessage } from './messages'
-import type { RemoteArchiveChat, RemoteArchiveChatDetail, RemoteArchiveList, RemoteBackgroundTask, RemoteChat, RemoteMessage, RemoteProjectChatsPage, RemoteQueuedMessageDetail, RemoteSidebarChat, RemoteSkillItem, RemoteSkillsList, RemoteSubagent, RemoteWorkDetail, WebMessage } from './types'
+import type { RemoteArchiveChat, RemoteArchiveChatDetail, RemoteArchiveList, RemoteBackgroundTask, RemoteBacklogDetail, RemoteChat, RemoteMessage, RemoteOverviewCardBody, RemoteProjectChatsPage, RemoteQueuedMessageDetail, RemoteSidebarChat, RemoteSkillItem, RemoteSkillsList, RemoteSubagent, RemoteWorkDetail, WebMessage } from './types'
 
 interface LivePart {
   at: number
@@ -100,6 +100,24 @@ export interface LiveProjectChatsPacket {
   detail: RemoteProjectChatsPage
 }
 
+export interface LiveBacklogDetailPacket {
+  kind: 'backlog_detail'
+  device: string
+  project: string
+  phone: string
+  req: string
+  detail: RemoteBacklogDetail
+}
+
+export interface LiveOverviewCardBodyPacket {
+  kind: 'overview_card_body'
+  device: string
+  project: string
+  phone: string
+  req: string
+  detail: RemoteOverviewCardBody
+}
+
 export type LivePacket =
   | LiveTextPacket
   | (LiveActivity & { kind: 'activity'; device: string; chat: string })
@@ -110,6 +128,8 @@ export type LivePacket =
   | LiveArchiveListPacket
   | LiveArchiveChatPacket
   | LiveProjectChatsPacket
+  | LiveBacklogDetailPacket
+  | LiveOverviewCardBodyPacket
 
 export interface LiveText {
   message: string
@@ -231,6 +251,35 @@ function parseProjectChats(payload: Record<string, unknown>): LiveProjectChatsPa
   }
 }
 
+function parseOverviewDetail(kind: 'backlog_detail' | 'overview_card_body', payload: Record<string, unknown>): LiveBacklogDetailPacket | LiveOverviewCardBodyPacket | null {
+  const { device, project, phone, req, data } = payload
+  if (typeof device !== 'string' || !isUUID(device) || typeof project !== 'string' || !isUUID(project)) return null
+  if (typeof phone !== 'string' || !isUUID(phone) || typeof req !== 'string' || !req || req.length > 64) return null
+  if (typeof data !== 'string' || data.length > maxLiveJSONBytes) return null
+  const target = { device: device.toLowerCase(), project, phone: phone.toLowerCase(), req }
+  try {
+    const value = JSON.parse(data) as Record<string, unknown> | null
+    if (!value || typeof value !== 'object' || typeof value.project !== 'string') return null
+    const text = (key: string) => (typeof value[key] === 'string' && value[key] ? { [key]: value[key] } : {})
+    const files = (key: string) => {
+      const list = Array.isArray(value[key]) ? value[key].filter((file): file is string => typeof file === 'string' && file !== '') : []
+      return list.length ? { [key]: list } : {}
+    }
+    const truncated = value.truncated === true ? { truncated: true } : {}
+    if (kind === 'backlog_detail') {
+      if (typeof value.item !== 'string') return null
+      return {
+        kind, ...target,
+        detail: { project: value.project, item: value.item, ...text('summary'), ...text('sourceText'), ...text('section'), ...text('file'), ...files('predictedFiles'), ...files('protectedFiles'), ...truncated },
+      }
+    }
+    if (typeof value.card !== 'string' || typeof value.digest !== 'string') return null
+    return { kind, ...target, detail: { project: value.project, card: value.card, digest: value.digest, ...text('body'), ...truncated } }
+  } catch {
+    return null
+  }
+}
+
 /** Parses a `live` broadcast of the Mac; malformed or unknown payloads return null. */
 export function parseLivePacket(payload: unknown): LivePacket | null {
   if (!payload || typeof payload !== 'object') return null
@@ -239,6 +288,7 @@ export function parseLivePacket(payload: unknown): LivePacket | null {
   if (fields.kind === 'skills_list') return parseSkills(fields)
   if (fields.kind === 'project_chats') return parseProjectChats(fields)
   if (fields.kind === 'archive_list' || fields.kind === 'archive_chat') return parseArchive(fields.kind, fields)
+  if (fields.kind === 'backlog_detail' || fields.kind === 'overview_card_body') return parseOverviewDetail(fields.kind, fields)
   const { device, chat, kind, text, message, run, at, done, turn, tool, data, phone, req, target, id } = payload as Record<string, unknown>
   if (typeof device !== 'string' || !isUUID(device) || typeof chat !== 'string' || !chat) return null
   const targetChat = { device: device.toLowerCase(), chat }

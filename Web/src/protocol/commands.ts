@@ -8,6 +8,7 @@ import type { RemoteBacklogActionID,
   RemoteHandoffLaunch,
   RemoteHandoffPlanAuto,
   RemoteHandoffPlanStageNext,
+  RemoteHandoffPlanStepAction,
   RemoteHandoffPlanStepConfig,
   RemoteInteraction,
 } from './types'
@@ -162,9 +163,13 @@ export const handoffPlanPausePrefix = 'handoff-plan-pause:'
 export const handoffPlanCancelPrefix = 'handoff-plan-cancel:'
 export const handoffPlanStageNextPrefix = 'handoff-plan-stage-next:'
 export const handoffPlanStepConfigPrefix = 'handoff-plan-step-config:'
+export const handoffPlanStepActionPrefix = 'handoff-plan-step-action:'
+export const handoffPlanDequeuePrefix = 'handoff-plan-dequeue:'
+export const handoffPlanClosePrefix = 'handoff-plan-close:'
 
 const handoffIDPattern = /^[A-Za-z0-9_-]{1,80}$/
 const sha256HexPattern = /^[0-9a-f]{64}$/i
+const handoffPlanStepActions = new Set(['reset_uncertain', 'restore_dismissed', 'skip', 'unskip'])
 const handoffPlanAutoActions = new Set(['enable', 'disable', 'resume', 'reapprove'])
 const validHandoffRoleAddOns = new Set(['mail', 'userChrome'])
 const asciiControlPattern = /[\u0000-\u001f\u007f]/
@@ -234,6 +239,9 @@ export function isHandoffControlText(text: string | null | undefined): boolean {
       || text.startsWith(handoffPlanCancelPrefix)
       || text.startsWith(handoffPlanStageNextPrefix)
       || text.startsWith(handoffPlanStepConfigPrefix)
+      || text.startsWith(handoffPlanStepActionPrefix)
+      || text.startsWith(handoffPlanDequeuePrefix)
+      || text.startsWith(handoffPlanClosePrefix)
     ))
 }
 
@@ -356,9 +364,12 @@ export const commands = {
     const id = job.toLowerCase()
     return make(base, jobChatPrefix + id, 'control', { text: JSON.stringify({ action: 'run_job', job: id }) })
   },
-  /** One click on a project card. The Mac refuses it when the card no longer has this digest. */
-  cardAction(base: Base, card: string, digest: string, cardAction: string, input: string | null): RemoteCommand {
-    return make(base, cardChatPrefix + digest, 'control', { text: JSON.stringify({ action: 'card_action', card, digest, cardAction, ...(input === null ? {} : { input }) }) })
+  /** One click on a project card. The Mac refuses it when the card no longer has this digest.
+   *  `bodyLoaded`: the page showed the whole body of this digest from `fetchOverviewCardBody`. */
+  cardAction(base: Base, card: string, digest: string, cardAction: string, input: string | null, bodyLoaded = false): RemoteCommand {
+    return make(base, cardChatPrefix + digest, 'control', {
+      text: JSON.stringify({ action: 'card_action', card, digest, cardAction, ...(input === null ? {} : { input }), ...(bodyLoaded ? { bodyLoaded: true } : {}) }),
+    })
   },
   /** The user checked an unconfirmed card action, or takes back one that has not started. */
   unlockCard(base: Base, digest: string, request: string): RemoteCommand {
@@ -377,6 +388,10 @@ export const commands = {
   /** Removes one deliverables event from Overview, or all of them with `allDeliverables`. */
   dismissAutonomyEvent(base: Base, eventID: string): RemoteCommand {
     return make(base, autonomyEventChatPrefix + eventID, 'control', { text: JSON.stringify({ action: 'dismiss_autonomy_event', eventID }) })
+  },
+  /** Marks one open autonomy event as resolved; it stays in the list. */
+  resolveAutonomyEvent(base: Base, eventID: string): RemoteCommand {
+    return make(base, autonomyEventChatPrefix + eventID, 'control', { text: JSON.stringify({ action: 'resolve_autonomy_event', eventID }) })
   },
   /** Reports Web/mobile focus or typing presence so 5-minute idle chat takeover stays paused. */
   presenceHeartbeat(base: Base, chat?: string | null, typing = false): RemoteCommand {
@@ -515,6 +530,19 @@ export const commands = {
   /** Cancels a `/handoff-plan` on the Mac. */
   handoffPlanCancel(base: Base, chat: string, planID: string): RemoteCommand {
     return make(base, chat, 'queue', { text: handoffPlanCancelPrefix + planID.toLowerCase() })
+  },
+  /** Recovers, restores, skips or returns a plan step. No action launches a step. `chat` may be any chat of the plan. */
+  handoffPlanStepAction(base: Base, chat: string, { planID, stepID, action }: RemoteHandoffPlanStepAction): RemoteCommand {
+    const clean: RemoteHandoffPlanStepAction = { planID: planID.toLowerCase(), stepID: stepID.toLowerCase(), action }
+    return make(base, chat, 'queue', { text: handoffPlanStepActionPrefix + JSON.stringify(clean) })
+  },
+  /** Takes a plan out of the plan queue. */
+  handoffPlanDequeue(base: Base, chat: string, planID: string): RemoteCommand {
+    return make(base, chat, 'queue', { text: handoffPlanDequeuePrefix + planID.toLowerCase() })
+  },
+  /** Closes an unfinished plan; the Mac can restore it. */
+  handoffPlanClose(base: Base, chat: string, planID: string): RemoteCommand {
+    return make(base, chat, 'queue', { text: handoffPlanClosePrefix + planID.toLowerCase() })
   },
   /** Manually marks the current step complete and stages the next step card on the Mac. */
   handoffPlanStageNext(base: Base, chat: string, payload: RemoteHandoffPlanStageNext): RemoteCommand {
@@ -839,6 +867,22 @@ export function validateCommand(command: RemoteCommand): void {
     const planID = text.slice(handoffPlanCancelPrefix.length)
     if (!isUUID(planID) || turn != null || photos.length > 0 || (command.attachment_ids?.length ?? 0) > 0 || settings != null) {
       fail('handoff plan cancel')
+    }
+  }
+  for (const prefix of [handoffPlanDequeuePrefix, handoffPlanClosePrefix]) {
+    if (kind === 'queue' && text.startsWith(prefix) && (!isUUID(text.slice(prefix.length))
+      || turn != null || photos.length > 0 || (command.attachment_ids?.length ?? 0) > 0 || settings != null)) fail(prefix)
+  }
+  if (kind === 'queue' && text.startsWith(handoffPlanStepActionPrefix)) {
+    let parsed: Partial<RemoteHandoffPlanStepAction> | null
+    try {
+      parsed = JSON.parse(text.slice(handoffPlanStepActionPrefix.length)) as Partial<RemoteHandoffPlanStepAction> | null
+    } catch {
+      fail('handoff plan step action json')
+    }
+    if (!isUUID(parsed?.planID) || !isUUID(parsed?.stepID) || !handoffPlanStepActions.has(parsed?.action ?? '')
+      || turn != null || photos.length > 0 || (command.attachment_ids?.length ?? 0) > 0 || settings != null) {
+      fail('handoff plan step action')
     }
   }
   if (kind === 'queue' && text.startsWith(handoffPlanStageNextPrefix)) {

@@ -717,6 +717,7 @@ import AppCore
                 }
                 return .uncertain
             }
+            noteHandoffLaunched(chat: chat.id, proposal: id)
             return .launched(chat)
         } catch {
             if let snap = planSnapshot {

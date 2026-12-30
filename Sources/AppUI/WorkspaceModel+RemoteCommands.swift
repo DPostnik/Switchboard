@@ -95,10 +95,10 @@ import AgentContract
             // The digest is compared with the newest data, so the body's visibility must come from the same data.
             await projectOverviews.reread()
             guard !shuttingDown, let project = overviewModuleProjects.first(where: { $0.id.uuidString == command.project }) else { throw RemoteFailure.invalidCommand }
-            // What the web could show: a body that did not fit into the published copy was never read there.
+            // What the web could show: a body that did not fit into the published copy was read there only after `overview_card_body`.
             let published = remoteOverview(project, RoutineRunIndex(runs: jobLedger.runs, selectedJobID: nil)).cards?.first { $0.id == card }
             let request = OverviewActionRequest(id: command.id.lowercased(), projectID: project.id, cardID: card, actionID: action, digest: digest, input: control.input)
-            do { try await overviewActions.submit(request, remote: true, bodyVisible: published != nil && published?.bodyOnMac != true) } catch {
+            do { try await overviewActions.submit(request, remote: true, bodyVisible: published != nil && (published?.bodyOnMac != true || control.bodyLoaded == true)) } catch {
                 AppLog.remote.notice("Card action from the web refused: \(String(describing: error), privacy: .public)")
                 throw RemoteFailure.invalidCommand
             }
@@ -128,6 +128,22 @@ import AgentContract
             let dismissed = eventID == RemoteControl.allDeliverables ? shared : shared.filter { $0.id == UUID(uuidString: eventID) }
             guard !dismissed.isEmpty else { throw RemoteFailure.invalidCommand }
             dismissDeliverablesEvents(dismissed)
+            return "submitted"
+        case RemoteControl.resolveAutonomyEvent:
+            guard let rawID = control.eventID, let eventID = UUID(uuidString: rawID), command.chat == RemoteControl.autonomyEventChatPrefix + rawID,
+                  state.remoteProjectIDs.contains(command.project),
+                  state.projects.contains(where: { $0.id.uuidString == command.project && !$0.isRemoved }),
+                  // An event of the whole app is shown in any shared project.
+                  let event = (autonomyIntake.openOverviewEvents + autonomyIntake.overviewEvents).first(where: {
+                      $0.id == eventID && ($0.projectID == nil || $0.projectID?.uuidString == command.project)
+                  }) else { throw RemoteFailure.invalidCommand }
+            guard event.resolvedAt == nil else { return "submitted" }
+            autonomyIntake.resolveOverviewEvent(id: event.id)
+            await autonomyIntake.settle()
+            // The ledger only logs a failed write.
+            guard !(autonomyIntake.openOverviewEvents + autonomyIntake.overviewEvents).contains(where: { $0.id == eventID && $0.resolvedAt == nil }) else {
+                throw RemoteFailure.uncertain
+            }
             return "submitted"
         case RemoteControl.presenceHeartbeat:
             guard command.chat.hasPrefix(RemoteControl.presenceChatPrefix),
@@ -782,6 +798,22 @@ import AgentContract
                 return "submitted"
             }
         }
+        if command.kind == "queue" {
+            if command.text.hasPrefix(RemoteCommand.handoffPlanStepActionPrefix) { return try await runRemotePlanStepAction(command) }
+            if command.text.hasPrefix(RemoteCommand.handoffPlanDequeuePrefix) {
+                let plan = try await remoteSharedPlan(command, id: command.handoffPlanDequeueID())
+                // False when the plan already left the queue.
+                if dequeueHandoffPlan(plan.id) { AppLog.lifecycle.notice("Remote client removed handoff plan \(plan.id, privacy: .public) from the queue") }
+                return "submitted"
+            }
+            if command.text.hasPrefix(RemoteCommand.handoffPlanClosePrefix) {
+                let plan = try await remoteSharedPlan(command, id: command.handoffPlanCloseID())
+                if handoffPlanControl(for: plan.id).closedAt != nil { return "submitted" }
+                guard canCloseHandoffPlan(plan.id), closeHandoffPlan(plan.id) else { throw RemoteFailure.invalidCommand }
+                AppLog.lifecycle.notice("Remote client closed handoff plan \(plan.id, privacy: .public)")
+                return "submitted"
+            }
+        }
         if command.kind == "send", chat(command.chat)?.takesMessages == false { try await restoreForRemoteSend(command) }
         // Before the connection check: the refusal and the kept text must reach the client also while the agent is offline.
         if ["send", "queue", "interrupt"].contains(command.kind),
@@ -1048,6 +1080,47 @@ import AgentContract
             return "submitted"
         default: throw RemoteFailure.invalidCommand
         }
+    }
+    /// The plan a command names, when the web can see it through a shared project.
+    private func remoteSharedPlan(_ command: RemoteCommand, id: String) async throws -> HandoffPlan {
+        await refreshHandoffPlansAsync()
+        guard state.remoteProjectIDs.contains(command.project), state.projects.contains(where: { $0.id.uuidString == command.project && !$0.isRemoved }),
+              let plan = handoffPlan(id: id), isHandoffPlanShared(plan, projects: state.remoteProjectIDs) else { throw RemoteFailure.invalidCommand }
+        return plan
+    }
+    /// Recovers, restores, skips or returns one step. It never launches it: an uncertain launch only gets its card back.
+    private func runRemotePlanStepAction(_ command: RemoteCommand) async throws -> String {
+        let payload = try command.handoffPlanStepActionPayload()
+        let plan = try await remoteSharedPlan(command, id: payload.planID)
+        func control() -> HandoffPlanControl { handoffPlanControl(for: plan.id) }
+        guard let step = plan.step(id: payload.stepID), !control().isWithdrawn else { throw RemoteFailure.invalidCommand }
+        let active = Set(activeChats.filter { !$0.isScheduledRecord }.map(\.id))
+        let status = plan.effectiveStatus(for: step, control: control(), activeChatIDs: active), notStarted = status == .pending || status == .staged
+        // The card goes to the chat the user acts from, when that is a chat of the plan.
+        let source = chat(command.chat).flatMap { chat in
+            chat.projectID.uuidString == command.project && handoffPlans(forChat: chat).contains { $0.id == plan.id } ? chat.id : nil
+        }
+        let done: Bool
+        switch payload.action {
+        case RemoteHandoffPlanStepAction.resetUncertain:
+            if status == .uncertain {
+                _ = resetAndRestageUncertainHandoffPlanStep(planID: plan.id, stepID: step.id, sourceChatID: source)
+                // Without an active chat for the card the step is still reset and can be staged later.
+                done = control().stepLaunchStates[step.id.lowercased()] != .uncertain
+            } else { done = notStarted }
+        case RemoteHandoffPlanStepAction.restoreDismissed:
+            done = notStarted && (!control().dismissedStepIDs.contains(step.id.lowercased())
+                || restoreHandoffPlanStep(planID: plan.id, stepID: step.id, sourceChatID: source))
+        case RemoteHandoffPlanStepAction.skip:
+            done = status == .skipped || (status == .pending && setHandoffPlanStepSkipped(planID: plan.id, stepID: step.id, skipped: true))
+        case RemoteHandoffPlanStepAction.unskip:
+            // A returned step can already have its card.
+            done = notStarted || (status == .skipped && setHandoffPlanStepSkipped(planID: plan.id, stepID: step.id, skipped: false))
+        default: throw RemoteFailure.invalidCommand
+        }
+        guard done else { throw RemoteFailure.invalidCommand }
+        AppLog.lifecycle.notice("Remote client: \(payload.action, privacy: .public) of step \(step.id, privacy: .public) in handoff plan \(plan.id, privacy: .public)")
+        return "submitted"
     }
     private func applyRemoteQueueEdit(_ message: QueuedMessage, text: String) async throws -> String {
         guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,

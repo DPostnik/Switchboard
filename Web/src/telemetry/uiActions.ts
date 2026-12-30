@@ -111,8 +111,10 @@ export const UIElementID = {
   overviewBacklogAction: 'overview.backlog.action',
   overviewBacklogBatchAccept: 'overview.backlog.batch_accept',
   autonomyEventDismiss: 'autonomy.event.dismiss',
+  autonomyEventResolve: 'autonomy.event.resolve',
   autonomyDecisionsOpen: 'autonomy.decisions.open',
   autonomyDecisionsStep: 'autonomy.decisions.step',
+  autonomyDecisionsDiscuss: 'autonomy.decisions.discuss',
   autonomyDecisionsClose: 'autonomy.decisions.close',
   jobRunNow: 'job.run_now',
 
@@ -127,6 +129,8 @@ export const UIElementID = {
   planPause: 'plan.pause',
   planCancel: 'plan.cancel',
   planQueueCancel: 'plan.queue.cancel',
+  planStepAction: 'plan.step.action',
+  planClose: 'plan.close',
 
   // Approvals & questions
   approvalAllow: 'approval.allow',

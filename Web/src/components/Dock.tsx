@@ -3,25 +3,21 @@ import { language, t, tx } from '../i18n'
 import { s, type StringKey } from '../i18n/strings'
 import { allowChatDecision, allowTurnDecision, commands, isValidAnswers, projectSettingsDecision, queueClearChatPrefix, queueRetryChatPrefix, validateAnswers } from '../protocol/commands'
 import { uiActions, UIElementID } from '../telemetry/uiActions'
+import { isActivePlan } from '../protocol/overview'
 import { chatKey } from '../protocol/receipts'
 import { deliveryPhase, waitsInQueue } from '../protocol/outgoing'
 import { displayPastedTexts } from '../protocol/pastedText'
-import type { QueueWaitReasonCode, RemoteApproval, RemoteChat, RemoteDevice, RemoteHandoffPlan, RemoteInteraction, RemoteQuestion, RemoteQueuedMessageDetail } from '../protocol/types'
+import type { QueueWaitReasonCode, RemoteApproval, RemoteChat, RemoteDevice, RemoteInteraction, RemoteQuestion, RemoteQueuedMessageDetail } from '../protocol/types'
 import { describeError } from '../sync/errors'
 import type { EngineState } from '../sync/engine'
 import type { EngineLike } from './engineLike'
 import { commandStatusText, statusTone } from './format'
-import { HandoffCard } from './HandoffCard'
+import { HandoffCard, useOpenLaunchedChat } from './HandoffCard'
 import { HandoffPlanCard } from './HandoffPlanCard'
 import { ChatWorkBar } from './ChatWorkBar'
 import { Icon } from './Icon'
 import { shouldSubmitOnEnter } from './keys'
 import { approvalCommand, chatOutgoing, deliveryText, handoffCommand, latestOwnCommand, unlistedQueueCommands } from './selectors'
-
-/** An ended plan scrolls away with the transcript instead of taking space above the composer. */
-export function isActivePlan(plan: RemoteHandoffPlan): boolean {
-  return !plan.finished && !plan.cancelled && !plan.closed
-}
 
 /** The chat's worktree folder is gone: nothing may be sent to it. */
 export function isWorktreeMissing(chat: RemoteChat): boolean {
@@ -30,7 +26,9 @@ export function isWorktreeMissing(chat: RemoteChat): boolean {
 
 /** Everything under a chat's transcript, in the composer's column: delivery notice, the request waiting for an answer
  *  (approval, then question, then handoff), the active handoff plan, the desktop queue, then the composer. The working row sits at the end of the transcript. */
-export function Dock({ engine, state, device, chat, children }: { engine: EngineLike; state: EngineState; device: RemoteDevice; chat: RemoteChat; children: ReactNode }) {
+export function Dock({ engine, state, device, chat, onOpen, children }: { engine: EngineLike; state: EngineState; device: RemoteDevice; chat: RemoteChat; onOpen?: (chatID: string) => void; children: ReactNode }) {
+  // The launched card leaves the chat before the new chat is on the list, so the dock waits for it.
+  const onLaunch = useOpenLaunchedChat(device, onOpen)
   const key = chatKey(device.id, chat.id)
   const pending = (id: string) => approvalCommand(state, device.id, chat.id, id)
   // The first request without an accepted reply; once all have one, the first, so its status stays visible.
@@ -50,10 +48,12 @@ export function Dock({ engine, state, device, chat, children }: { engine: Engine
           position={interactions.indexOf(interaction) + 1} total={interactions.length} />
       ) : handoff ? (
         <HandoffCard key={handoff.id} engine={engine} state={state} device={device} chat={chat} proposal={handoff}
-          position={handoffs.indexOf(handoff) + 1} total={handoffs.length} />
+          plan={chat.handoffPlan?.id.toLowerCase() === handoff.planID?.toLowerCase() ? chat.handoffPlan ?? undefined : undefined}
+          position={handoffs.indexOf(handoff) + 1} total={handoffs.length} onOpen={onOpen} onLaunch={onLaunch} />
       ) : null}
+      {/* An ended plan waits behind the button of the toolbar instead of taking space here. */}
       {chat.handoffPlan && isActivePlan(chat.handoffPlan) && (
-        <HandoffPlanCard engine={engine} device={device} chat={chat} plan={chat.handoffPlan}
+        <HandoffPlanCard engine={engine} device={device} chat={chat} plan={chat.handoffPlan} onOpen={onOpen}
           locked={engine.isBlocked(key)} sentCommands={state.commands} lang={language()} />
       )}
       <ChatWorkBar engine={engine} state={state} device={device} chat={chat} />

@@ -1231,15 +1231,17 @@ button:disabled { cursor: default; }
 
 /* Handoff settings */
 .handoff-chip {
-  display: flex; align-items: center; gap: 8px; min-height: 36px; padding: 4px 6px 4px 10px;
-  border: 1px solid var(--border-strong); border-radius: 999px; background: var(--surface);
+  display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; min-height: 36px; padding: 4px 6px 4px 10px;
+  border: 1px solid var(--border-strong); border-radius: 18px; background: var(--surface);
   animation: slide-up-in 0.16s cubic-bezier(0.32, 0.72, 0, 1);
 }
 .handoff-chip-icon {
   display: inline-flex; align-items: center; justify-content: center; width: 22px; height: 22px; flex: none;
   border-radius: 999px; background: var(--accent-wash); color: var(--accent-deep);
 }
-.handoff-chip-title { flex: 1 1 0; min-width: 0; font-size: 13px; font-weight: 500; color: var(--ink); }
+.handoff-chip > .status-line { flex-basis: 100%; }
+.handoff-chip-launch { flex: none; padding: 4px 12px; border-radius: 999px; font-size: 12.5px; white-space: nowrap; }
+.handoff-chip-title { flex: 1 1 60px; min-width: 0; font-size: 13px; font-weight: 500; color: var(--ink); }
 .handoff-chip-expand {
   flex: none; display: inline-flex; align-items: center; gap: 4px;
   padding: 4px 10px; border-radius: 999px; font-size: 12.5px; white-space: nowrap;
@@ -1885,7 +1887,6 @@ button:disabled { cursor: default; }
 .overview-summary { font-size: 13px; line-height: 1.4; color: var(--ink-soft); overflow-wrap: anywhere; }
 .overview-card-body { padding: 10px 12px; border-radius: 10px; background: var(--surface); font-size: 13.5px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
 .overview-link { display: inline-flex; align-items: center; gap: 4px; color: var(--accent-deep); }
-.overview-more { align-self: flex-start; margin: -4px 0 -4px -11px; }
 .overview-card-run { display: flex; align-items: flex-start; gap: 8px; font-size: 13.5px; overflow-wrap: anywhere; }
 .overview-card-run .icon { flex: none; margin-top: 3px; color: var(--attention); }
 .overview-card-run.failed .icon { color: var(--problem); }
@@ -1902,7 +1903,7 @@ button:disabled { cursor: default; }
   .attention-card-actions .button { min-height: 36px; }
   .overview-routine { flex-wrap: wrap; }
   .overview-routine-actions { width: 100%; justify-content: flex-start; padding-left: 17px; }
-  .overview-routine-actions .button, .overview-more { min-height: 40px; }
+  .overview-routine-actions .button { min-height: 40px; }
 }
 
 /* Handoff plan tracker & auto-advance countdown */
@@ -2157,8 +2158,31 @@ button:disabled { cursor: default; }
 }
 
 .handoff-plan-step-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
   margin-top: 4px;
 }
+
+.handoff-plan-step-actions:empty {
+  display: none;
+}
+
+/* Full-width rows under the first row of a handoff card. */
+.dock-pill > .handoff-step-report,
+.dock-pill > .handoff-queue-row,
+.dock-pill > .handoff-links { flex-basis: 100%; min-width: 0; }
+.handoff-step-report { display: flex; flex-direction: column; gap: 2px; color: var(--ink-soft); font-size: 12.5px; line-height: 1.4; }
+.handoff-step-report p { margin: 0; white-space: pre-line; overflow-wrap: anywhere; }
+.dock-pill > .handoff-step-report p { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+.handoff-queue-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 10px; color: var(--ink-soft); font-size: 12.5px; line-height: 1.4; }
+.handoff-queue-row > span { flex: 1 1 200px; min-width: 0; overflow-wrap: anywhere; }
+.handoff-links { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 6px; min-width: 0; }
+.handoff-links .button.text { display: inline-flex; align-items: center; gap: 5px; min-width: 0; max-width: 100%; }
+.handoff-link > .ellipsis { min-width: 0; }
+.handoff-children { flex-basis: 100%; display: flex; flex-direction: column; min-width: 0; max-height: 180px; margin: 0; padding: 0; overflow-y: auto; list-style: none; }
+.handoff-children > li { display: flex; min-width: 0; }
+.chat > .handoff-links { flex: none; padding: 2px 12px; border-bottom: 1px solid var(--border); }
 
 /* Overview: summary with the coordinator beside it, or one at a time in a narrow window */
 .overview-page { flex-direction: row; }
@@ -2219,6 +2243,20 @@ button:disabled { cursor: default; }
 
 .item-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(300px, 100%), 1fr)); gap: var(--card-gap); }
 .item-card { display: flex; flex-direction: column; gap: 8px; min-width: 0; padding: var(--card-pad); border: 1px solid var(--border); border-radius: 14px; background: var(--surface); }
+/* The copy button stands in the corner, after the actions in the tab order. */
+.item-card, .decision { position: relative; }
+.copy-chat-link { position: absolute; top: calc(var(--card-pad) - 1px); right: calc(var(--card-pad) - 6px); }
+.decision > .copy-chat-link { top: -1px; right: -4px; }
+.item-card:has(> .copy-chat-link) > .item-head, .decision:has(> .copy-chat-link) > .item-head { padding-right: 26px; }
+.overview-group .attention-section-head { flex-wrap: wrap; }
+.overview-plans, .overview-plan { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.overview-plans { gap: 14px; }
+.overview-plan-project { color: var(--ink-soft); font-size: 13px; overflow-wrap: anywhere; }
+.backlog-source { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.backlog-source h3 { margin: 4px 0 0; font-size: 14px; font-weight: 600; }
+.backlog-source-place { color: var(--ink-soft); font-size: 12.5px; overflow-wrap: anywhere; }
+.backlog-source .overview-card-body { max-height: 320px; overflow-y: auto; }
+.backlog-source .backlog-files .item-chip { margin-left: 6px; }
 .item-head { display: flex; align-items: center; gap: 8px; min-width: 0; min-height: 22px; font-size: 13px; line-height: 22px; color: var(--ink-soft); }
 .item-source { flex: 1; min-width: 0; }
 .item-time { flex: none; font-variant-numeric: tabular-nums; }

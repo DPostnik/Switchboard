@@ -150,6 +150,22 @@ export function findProject(device: RemoteDevice | undefined, id: string | null 
   return device?.snapshot.projects.find((project) => project.id.toLowerCase() === id.toLowerCase())
 }
 
+/** Projects that a new chat can start in from the browser. */
+export function newChatProjects(device: RemoteDevice | undefined): RemoteProject[] {
+  return device?.snapshot.projects.filter((project) => project.canUseWeb && project.canCreateChat !== false) ?? []
+}
+
+/** The listed chat that a handoff card started: by the card, or by the plan step the card was for. */
+export function launchedChatID(device: RemoteDevice, proposalID: string, stepID?: string | null): string | null {
+  const same = (a: string | null | undefined, b: string) => a?.toLowerCase() === b.toLowerCase()
+  const { chats, projects } = device.snapshot
+  const started = chats.find((chat) => same(chat.handoffProposalID, proposalID))
+  if (started || !stepID) return started?.id ?? null
+  const plans = [...chats.flatMap((chat) => chat.handoffPlan ?? []), ...projects.flatMap((project) => project.activePlans ?? [])]
+  const ids = plans.flatMap((plan) => plan.steps).filter((step) => same(step.id, stepID)).map((step) => step.chatID)
+  return chats.find((chat) => ids.includes(chat.id))?.id ?? null
+}
+
 /** Models a new chat can start with; older hosts publish only `models`. */
 export function newChatModels(project: RemoteProject | undefined): RemoteModelOption[] {
   const models = project?.newChatModels ?? project?.models ?? []

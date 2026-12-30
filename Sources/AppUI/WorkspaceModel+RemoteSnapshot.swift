@@ -48,6 +48,9 @@ struct RemoteChatCacheKey: Equatable {
     var canDelete: Bool?
     var limitContinueAt: String?
     var restartWaiting: Bool?
+    var handoffParent: RemoteHandoffLink?
+    var handoffChildren: [RemoteHandoffLink]?
+    var handoffProposalID: String?
 }
 
 @MainActor extension WorkspaceModel {
@@ -94,6 +97,8 @@ struct RemoteChatCacheKey: Equatable {
         let audits = remoteWakeupAudits(projects)
         let listedChats = Array(phoneChats) + additionalChats.prefix(WebChats.snapshotLimit - audits.count) + audits
         let snapshotNow = Date()
+        let handoffChildren = Dictionary(grouping: activeChats.filter { !$0.isScheduledRecord && $0.handoffParentChatID != nil && projects.contains($0.projectID.uuidString) },
+                                         by: { $0.handoffParentChatID ?? "" })
         chats.reserveCapacity(listedChats.count)
         var activeSnapshotIDs = Set<String>(minimumCapacity: listedChats.count)
         for chat in listedChats {
@@ -180,7 +185,7 @@ struct RemoteChatCacheKey: Equatable {
                 settings = nil
             }
             let chatHandoffs: [RemoteHandoffProposal] = (handoffsByChat[chat.id] ?? []).prefix(RemoteHandoffProposal.chatLimit).map { proposal in
-                let countdown = handoffPlanCountdown(forProposalID: proposal.id)
+                let countdown = handoffPlanCountdown(forProposalID: proposal.id), previousStep = previousHandoffStepReport(for: proposal)
                 let resolvedStep: ResolvedHandoffStepConfig? = {
                     guard let planID = proposal.planID, let stepID = proposal.stepID,
                           let plan = handoffPlan(id: planID),
@@ -214,10 +219,14 @@ struct RemoteChatCacheKey: Equatable {
                     countdownFireAt: countdown.map { Self.remoteTimestampFormatter.string(from: $0.fireAt) },
                     selectionIssue: selection.issue?.code,
                     hasSuggestedSelection: suggested == nil ? nil : true,
-                    hidden: isHandoffProposalHidden(proposal.id) ? true : nil
+                    hidden: isHandoffProposalHidden(proposal.id) ? true : nil,
+                    sourceChatID: chat.id,
+                    sourceChatTitle: chat.title,
+                    previousStepSummary: previousStep.summary,
+                    previousStepNotes: previousStep.notes
                 )
             }
-            let handoffPlan = remoteHandoffPlan(for: chat)
+            let handoffPlan = remoteHandoffPlan(for: chat, projects: projects)
             let compactSubagents = RemoteSubagent.compact(
                 activity.subagents[chat.id] ?? [],
                 stalled: activity.stalledSubagents[chat.id] ?? [],
@@ -272,7 +281,10 @@ struct RemoteChatCacheKey: Equatable {
                 archiveBlockReason: canArchive == false ? archiveBlockReason(chat.id) : nil,
                 canDelete: chat.isCoordinator || chat.isWakeupAudit ? nil : canRemoteDeleteChat(chat),
                 limitContinueAt: chat.limitResume?.continueAt.map { Self.remoteTimestampFormatter.string(from: $0) },
-                restartWaiting: stateContext.signals.restart.contains(chat.id) ? true : nil
+                restartWaiting: stateContext.signals.restart.contains(chat.id) ? true : nil,
+                handoffParent: remoteChatID(chat.handoffParentChatID, shared: projects).flatMap(self.chat).map(Self.remoteHandoffLink),
+                handoffChildren: handoffChildren[chat.id].map { $0.suffix(RemoteHandoffLink.chatLimit).map(Self.remoteHandoffLink) },
+                handoffProposalID: handoffProposalIDByChat[chat.id]
             )
             if useCache, let cached = remoteChatCache[chat.id], cached.key == cacheKey {
                 chats.append(cached.value)
@@ -340,6 +352,10 @@ struct RemoteChatCacheKey: Equatable {
             remote.canDelete = cacheKey.canDelete
             remote.limitContinueAt = cacheKey.limitContinueAt
             remote.restartWaiting = cacheKey.restartWaiting
+            remote.handoffParentChatID = cacheKey.handoffParent?.id
+            remote.handoffParentChatTitle = cacheKey.handoffParent?.title
+            remote.handoffChildren = cacheKey.handoffChildren
+            remote.handoffProposalID = cacheKey.handoffProposalID
             if useCache {
                 remoteChatCache[chat.id] = (cacheKey, remote)
             }
@@ -393,6 +409,8 @@ struct RemoteChatCacheKey: Equatable {
         let appVersion = AppVersion.current.remote
         let accountLimits = remoteAccountLimits()
         let waitingByProject = remoteWaiting(projects), eventsByProject = remoteAutonomyEvents(projects), autoReadyByProject = remoteAutoReadyItems(projects), runIndex = RoutineRunIndex(runs: jobLedger.runs, selectedJobID: nil)
+        let activePlans = remoteActivePlans(projects: Set(selected.map(\.id.uuidString)), fallback: selected.first?.id)
+        let recentDone = remoteRecentDone(projects: Set(selected.map(\.id.uuidString)), fallback: selected.first?.id, now: snapshotNow)
         // The web replaces only a coordinator chat it can see, so one in a project that is not shared holds the offer back.
         let coordinatorHome = coordinator.agent != nil && !shuttingDown && coordinator.chat.map { projects.contains($0.projectID.uuidString) } != false
             ? coordinator.home?.id : nil
@@ -413,6 +431,8 @@ struct RemoteChatCacheKey: Equatable {
             project.waiting = waitingByProject[selectedProject.id]
             project.autonomyEvents = eventsByProject[selectedProject.id]
             project.autoReadyItems = autoReadyByProject[selectedProject.id]
+            project.activePlans = activePlans[selectedProject.id]
+            project.recentDone = recentDone[selectedProject.id]
             let backlog = remoteBacklogCards(projectID: selectedProject.id)
             if !backlog.isEmpty { project.backlogCards = Array(backlog.prefix(RemoteBacklogCard.projectLimit)) }
             if backlog.count > RemoteBacklogCard.projectLimit { project.backlogCardsOmitted = backlog.count - RemoteBacklogCard.projectLimit }
@@ -578,8 +598,23 @@ struct RemoteChatCacheKey: Equatable {
         }
     }
     /// A chat of a project that is not shared stays on the Mac.
-    private func remoteChatID(_ id: String?, shared projects: Set<String>) -> String? {
+    func remoteChatID(_ id: String?, shared projects: Set<String>) -> String? {
         id.flatMap(chat).flatMap { projects.contains($0.projectID.uuidString) ? $0.id : nil }
+    }
+    private static func remoteHandoffLink(_ chat: Chat) -> RemoteHandoffLink {
+        RemoteHandoffLink(id: chat.id, title: chat.title, projectID: chat.projectID.uuidString)
+    }
+    /// Entries settled lately by project; one of no known project goes to `fallback`.
+    private func remoteRecentDone(projects: Set<String>, fallback: UUID?, now: Date) -> [UUID: [RemoteRecentDoneItem]] {
+        let entries = overviewRecentDone(now: now).lazy.compactMap { entry -> (project: UUID, entry: OverviewDoneEntry)? in
+            guard let owner = entry.projectID ?? entry.chatID.flatMap(self.chat)?.projectID else { return fallback.map { ($0, entry) } }
+            return projects.contains(owner.uuidString) ? (owner, entry) : nil
+        }
+        return entries.prefix(RemoteRecentDoneItem.snapshotLimit).reduce(into: [:]) { result, item in
+            result[item.project, default: []].append(RemoteRecentDoneItem(
+                id: item.entry.id, projectID: item.entry.projectID?.uuidString, chatID: remoteChatID(item.entry.chatID, shared: projects),
+                title: item.entry.title, at: Self.remoteTimestampFormatter.string(from: item.entry.at)))
+        }
     }
     private func remoteAutonomyEvents(_ projects: Set<String>) -> [UUID: [RemoteAutonomyEvent]] {
         let shared = autonomyIntake.overviewEvents.lazy.compactMap { event in self.remoteEventProject(event.projectID, shared: projects).map { (project: $0, event: event) } }

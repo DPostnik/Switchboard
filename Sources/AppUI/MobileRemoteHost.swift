@@ -949,6 +949,10 @@ import UniformTypeIdentifiers
             receiveProjectChatsRequest(packet)
             return
         }
+        if packet["kind"] == "backlog_detail" || packet["kind"] == "overview_card_body" {
+            receiveOverviewDetailRequest(packet)
+            return
+        }
         guard packet["kind"] == "watch", let phone = packet["phone"], UUID(uuidString: phone) != nil else { return }
         guard packet["device"]?.lowercased() == device.lowercased(), let chat = packet["chat"],
               let record = model?.chat(chat), record.takesMessages, projects.contains(record.projectID.uuidString) else { phoneChats[phone] = nil; return }
@@ -1097,6 +1101,34 @@ import UniformTypeIdentifiers
         guard let requested = packet["project"], let project = UUID(uuidString: requested), projects.contains(project.uuidString),
               let offset = Int(packet["offset"] ?? "0"), offset >= 0 else { return nil }
         return ["project": requested, "data": model.remoteProjectChats(projectID: project, offset: offset, projects: projects).encodedJSON()]
+    }
+    /// Sends the source of a backlog decision, or the body of a project card that did not fit into the snapshot. Neither is stored in the cloud.
+    private func receiveOverviewDetailRequest(_ packet: [String: String]) {
+        guard realtime?.canSendPackets == true, packet["device"]?.lowercased() == device.lowercased(),
+              let phone = packet["phone"], UUID(uuidString: phone) != nil,
+              let req = packet["req"], !req.isEmpty, req.count <= 64, let kind = packet["kind"] else { return }
+        let reply = ["kind": kind, "device": device, "phone": phone, "req": req]
+        Task { [weak self] in
+            guard let self, let model = self.model,
+                  let answer = await Self.overviewDetailAnswer(packet, model: model, projects: self.projects),
+                  self.enabled, !self.sleeping, let realtime = self.realtime, realtime.canSendPackets else { return }
+            try? await realtime.sendLive(reply.merging(answer) { own, _ in own })
+        }
+    }
+    /// The request's own fields and `data`; nil for an invalid request and for a project that is not shared.
+    static func overviewDetailAnswer(_ packet: [String: String], model: WorkspaceModel, projects: Set<String>) async -> [String: String]? {
+        guard let requested = packet["project"], let id = UUID(uuidString: requested), projects.contains(id.uuidString),
+              model.project(id)?.isRemoved == false else { return nil }
+        if packet["kind"] == "backlog_detail" {
+            guard let item = packet["item"], !item.isEmpty, item.count <= 500 else { return nil }
+            return ["project": requested, "item": item, "data": model.remoteBacklogDetail(project: id, item: item).encodedJSON()]
+        }
+        guard let card = packet["card"], !card.isEmpty, card.count <= 500, let digest = packet["digest"], !digest.isEmpty, digest.count <= 200 else { return nil }
+        await model.projectOverviews.reread()
+        guard model.overviewModuleProjects.contains(where: { $0.id == id }) else { return nil }
+        let body = model.projectOverviews.snapshots[id]?.cards.first { $0.id == card && $0.digest == digest }?.body
+        return ["project": requested, "card": card, "digest": digest,
+                "data": RemoteOverviewCardBody(project: id.uuidString, card: card, digest: digest, body: body).encodedJSON()]
     }
     private func restartLive(_ chat: String) {
         // The packets also answer the phone's request, so it knows that the channel works.

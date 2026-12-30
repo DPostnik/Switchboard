@@ -848,6 +848,16 @@ struct ChatRunState: Equatable {
     }
     var handoffProposalDirectory = HandoffProposalInbox.directory
     var handoffProposalsLoaded = false
+    /// Chat ID -> the handoff card that started it since launch, for the web client that launched the card.
+    private(set) var handoffProposalIDByChat: [String: String] = [:]
+    private var handoffLaunchOrder: [String] = []
+    static let handoffLaunchLimit = 50
+    func noteHandoffLaunched(chat: String, proposal: String) {
+        handoffProposalIDByChat[chat] = proposal
+        handoffLaunchOrder = handoffLaunchOrder.filter { $0 != chat } + [chat]
+        while handoffLaunchOrder.count > Self.handoffLaunchLimit { handoffProposalIDByChat[handoffLaunchOrder.removeFirst()] = nil }
+        mobileRemote.requestPublication(immediate: true)
+    }
     /// Cards and plans (by lowercase plan ID) that the coordinator staged in a turn of the user, or that the user restored.
     var acceptedCoordinatorProposals: Set<String> = []
     /// Cards and plans older than this launch were already shown to the user.

@@ -258,8 +258,28 @@ public struct RemoteProject: Codable, Identifiable, Sendable, Equatable {
     public var folderMissing: Bool?
     /// Chats that `RemoteProjectChatsPage` lists for the project; the snapshot can carry fewer. Nil on older hosts.
     public var chatCount: Int?
+    /// Unfinished handoff plans, each on the project its current step works in, without step prompts and countdown; at most
+    /// `RemoteHandoffPlan.snapshotLimit` in all projects together. Nil when none or on older hosts.
+    public var activePlans: [RemoteHandoffPlan]?
+    /// What the user settled within the last hour, the newest first; at most `RemoteRecentDoneItem.snapshotLimit` in all
+    /// projects together. Entries of no known project are on the first one. Nil when none or on older hosts.
+    public var recentDone: [RemoteRecentDoneItem]?
     public init(id: String, name: String, canCreateChat: Bool? = nil) {
         self.id = id; self.name = name; self.canCreateChat = canCreateChat
+    }
+}
+/// One settled entry of the Mac's "Done" page.
+public struct RemoteRecentDoneItem: Codable, Identifiable, Sendable, Equatable {
+    public static let snapshotLimit = 20
+    public static let titleLimit = 300
+    public var id: String
+    public var projectID: String?
+    public var chatID: String?
+    public var title: String
+    /// ISO 8601 timestamp.
+    public var at: String
+    public init(id: String, projectID: String? = nil, chatID: String? = nil, title: String, at: String) {
+        self.id = id; self.projectID = projectID; self.chatID = chatID; self.title = String(title.prefix(Self.titleLimit)); self.at = at
     }
 }
 /// `GitStatus` of a project folder for clients.
@@ -506,6 +526,8 @@ public struct RemoteBacklogCard: Codable, Identifiable, Sendable, Equatable {
     /// What a click on the web may do. `WorkspaceModel` checks it again when the click arrives.
     public enum Action: String, Codable, Sendable {
         case approve, coordinator, postpone, confirm, deliver, retry, fixMerge, resume, stop, closePending, retryPublish, discard
+        /// Hides an incident.
+        case dismiss
     }
 
     public var id: String
@@ -840,6 +862,13 @@ public struct RemoteChat: Codable, Identifiable, Sendable, Equatable {
     public var limitContinueAt: String?
     /// True when the chat waits for the app restart; nil otherwise.
     public var restartWaiting: Bool?
+    /// The chat whose handoff card started this one; nil when there is none, it is not shared, and on older hosts.
+    public var handoffParentChatID: String?
+    public var handoffParentChatTitle: String?
+    /// The latest active chats started from this chat's handoff cards, at most `RemoteHandoffLink.chatLimit`; nil when none or on older hosts.
+    public var handoffChildren: [RemoteHandoffLink]?
+    /// The card that started this chat since the Mac app's launch, so the client that launched it can open the chat.
+    public var handoffProposalID: String?
     public static let activityLimit = 160
     public init(id: String, project: String, title: String, running: Bool, messages: [RemoteMessage], approvals: [RemoteApproval], turn: String? = nil) { self.id = id; self.project = project; self.title = title; self.running = running; self.messages = messages; self.approvals = approvals; self.turn = turn; supportsPhotos = true }
     public static var readOnlyNotice: String {
@@ -1332,6 +1361,14 @@ public struct RemoteQuestionOption: Codable, Sendable, Equatable {
     public var preview: String?
     public init(label: String, description: String? = nil, preview: String? = nil) { self.label = label; self.description = description; self.preview = preview }
 }
+/// A chat linked to another one by a handoff.
+public struct RemoteHandoffLink: Codable, Identifiable, Sendable, Equatable {
+    public static let chatLimit = 20
+    public var id: String
+    public var title: String
+    public var projectID: String?
+    public init(id: String, title: String, projectID: String? = nil) { self.id = id; self.title = title; self.projectID = projectID }
+}
 /// One pending handoff confirmation card staged by `prepare_handoff` on the Mac.
 /// Self-contained in `MobileRemote.swift` so the frozen iOS target compiles without `HandoffProposals.swift`.
 public struct RemoteHandoffProposal: Codable, Identifiable, Sendable, Equatable {
@@ -1375,6 +1412,12 @@ public struct RemoteHandoffProposal: Codable, Identifiable, Sendable, Equatable 
     public var hasSuggestedSelection: Bool?
     /// True when the user collapsed ("Hide") the full card while keeping the proposal open.
     public var hidden: Bool?
+    /// The chat that holds the card.
+    public var sourceChatID: String?
+    public var sourceChatTitle: String?
+    /// Report of the plan step before this one; nil for a standalone card and on older hosts.
+    public var previousStepSummary: String?
+    public var previousStepNotes: String?
     public init(id: String, targetProjectID: String, targetProjectName: String, title: String, prompt: String,
                 useWorktree: Bool? = nil, createdAt: String, defaultAgent: String? = nil,
                 defaultModel: String? = nil, defaultEffort: String? = nil, defaultRoleAddOns: [String]? = nil,
@@ -1382,7 +1425,9 @@ public struct RemoteHandoffProposal: Codable, Identifiable, Sendable, Equatable 
                 launching: Bool? = nil,
                 planID: String? = nil, stepID: String? = nil, stepPosition: Int? = nil, totalSteps: Int? = nil,
                 countdownSeconds: Int? = nil, countdownFireAt: String? = nil,
-                selectionIssue: String? = nil, hasSuggestedSelection: Bool? = nil, hidden: Bool? = nil) {
+                selectionIssue: String? = nil, hasSuggestedSelection: Bool? = nil, hidden: Bool? = nil,
+                sourceChatID: String? = nil, sourceChatTitle: String? = nil,
+                previousStepSummary: String? = nil, previousStepNotes: String? = nil) {
         self.id = id
         self.targetProjectID = targetProjectID
         self.targetProjectName = targetProjectName
@@ -1406,6 +1451,10 @@ public struct RemoteHandoffProposal: Codable, Identifiable, Sendable, Equatable 
         self.selectionIssue = selectionIssue
         self.hasSuggestedSelection = hasSuggestedSelection
         self.hidden = hidden
+        self.sourceChatID = sourceChatID
+        self.sourceChatTitle = sourceChatTitle
+        self.previousStepSummary = previousStepSummary
+        self.previousStepNotes = previousStepNotes
     }
     public static func isValidID(_ id: String) -> Bool {
         !id.isEmpty && id.count <= maximumIDLength && !id.hasPrefix(".") && !id.contains("/") && !id.contains("\\") && !id.contains("..")
@@ -1539,6 +1588,8 @@ public struct RemoteHandoffPlanStep: Codable, Identifiable, Sendable, Equatable 
     public var supportsVerifyBuild: Bool?
     /// Code of the problem with the step's default provider or suggested model (`HandoffSuggestedSelectionIssue.code`).
     public var selectionIssue: String?
+    /// What the step's agent left for the next step; nil when nothing or on older hosts.
+    public var nextStepNotes: String?
     public init(
         id: String,
         position: Int,
@@ -1569,9 +1620,11 @@ public struct RemoteHandoffPlanStep: Codable, Identifiable, Sendable, Equatable 
         effectiveRoleAddOns: [String]? = nil,
         skipVerifyBuild: Bool? = nil,
         supportsVerifyBuild: Bool? = nil,
-        selectionIssue: String? = nil
+        selectionIssue: String? = nil,
+        nextStepNotes: String? = nil
     ) {
         self.selectionIssue = selectionIssue
+        self.nextStepNotes = nextStepNotes
         self.id = id
         self.position = position
         self.title = title
@@ -1646,6 +1699,10 @@ public struct RemoteHandoffPlanCountdown: Codable, Sendable, Equatable {
 /// Multi-step `/handoff-plan` state published in `RemoteChat.handoffPlan`.
 public struct RemoteHandoffPlan: Codable, Identifiable, Sendable, Equatable {
     public static let maximumSteps = 15
+    /// Plans in `RemoteProject.activePlans` of all projects together.
+    public static let snapshotLimit = 30
+    /// Longest step text in `RemoteProject.activePlans`, so that the project list stays small.
+    public static let compactTextLimit = 500
     public var id: String
     public var title: String
     public var sourceChatID: String
@@ -1670,6 +1727,15 @@ public struct RemoteHandoffPlan: Codable, Identifiable, Sendable, Equatable {
     public var planImmutableDigest: String
     public var countdown: RemoteHandoffPlanCountdown?
     public var steps: [RemoteHandoffPlanStep]
+    /// The project the current step works in; nil on older hosts.
+    public var projectID: String?
+    /// Place in the plan queue (`waiting | predecessorFailed | expired`); nil when the plan is not queued.
+    public var queueState: String?
+    public var queuedAfterPlanID: String?
+    /// Title of the plan or chat that must end first; nil when it is not shared.
+    public var queuedAfterPlanTitle: String?
+    /// The Mac accepts `RemoteCommand.handoffPlanClose` now.
+    public var canClose: Bool?
     public init(
         id: String,
         title: String,
@@ -1692,7 +1758,12 @@ public struct RemoteHandoffPlan: Codable, Identifiable, Sendable, Equatable {
         operatorBlocked: Bool? = nil,
         planImmutableDigest: String,
         countdown: RemoteHandoffPlanCountdown? = nil,
-        steps: [RemoteHandoffPlanStep]
+        steps: [RemoteHandoffPlanStep],
+        projectID: String? = nil,
+        queueState: String? = nil,
+        queuedAfterPlanID: String? = nil,
+        queuedAfterPlanTitle: String? = nil,
+        canClose: Bool? = nil
     ) {
         self.id = id
         self.title = title
@@ -1716,6 +1787,11 @@ public struct RemoteHandoffPlan: Codable, Identifiable, Sendable, Equatable {
         self.planImmutableDigest = planImmutableDigest
         self.countdown = countdown
         self.steps = steps
+        self.projectID = projectID
+        self.queueState = queueState
+        self.queuedAfterPlanID = queuedAfterPlanID
+        self.queuedAfterPlanTitle = queuedAfterPlanTitle
+        self.canClose = canClose
     }
 }
 /// Per-step selection inside `RemoteHandoffPlanAuto` (`enable` / `reapprove`).
@@ -1961,6 +2037,25 @@ public struct RemoteHandoffPlanStageNext: Codable, Sendable, Equatable {
         }
     }
 }
+/// Payload of a `handoff-plan-step-action:` queue command. The Mac accepts a repeated action and does nothing; no action launches a step.
+public struct RemoteHandoffPlanStepAction: Codable, Sendable, Equatable {
+    /// Clears an unconfirmed launch and stages the step's card again.
+    public static let resetUncertain = "reset_uncertain"
+    /// Brings back the dismissed card of a step.
+    public static let restoreDismissed = "restore_dismissed"
+    public static let skip = "skip"
+    public static let unskip = "unskip"
+    public var planID: String
+    public var stepID: String
+    public var action: String
+    public init(planID: String, stepID: String, action: String) {
+        self.planID = planID.lowercased(); self.stepID = stepID.lowercased(); self.action = action
+    }
+    public func validate() throws {
+        guard UUID(uuidString: planID) != nil, UUID(uuidString: stepID) != nil,
+              [Self.resetUncertain, Self.restoreDismissed, Self.skip, Self.unskip].contains(action) else { throw RemoteFailure.invalidCommand }
+    }
+}
 /// One message waiting in a chat's desktop queue.
 public struct RemoteQueuedMessage: Codable, Identifiable, Sendable, Equatable {
     public static let chatLimit = 10
@@ -2010,6 +2105,78 @@ public struct RemoteQueuedMessageDetail: Codable, Sendable, Equatable {
         encoder.outputFormatting = .withoutEscapingSlashes
         if let data = try? encoder.encode(self), data.count <= Self.maxEncodedBytes { return String(decoding: data, as: UTF8.self) }
         return #"{"truncated":true}"#
+    }
+}
+/// On-demand source of one backlog decision (`kind: "backlog_detail"`). It never goes to the cloud database.
+/// Only `project` and `item` are set when the decision no longer waits.
+public struct RemoteBacklogDetail: Codable, Sendable, Equatable {
+    public static let maxEncodedBytes = 32 * 1024
+    public var project: String
+    /// The backlog item's key.
+    public var item: String
+    public var summary: String?
+    /// The item's full text in the backlog file.
+    public var sourceText: String?
+    public var section: String?
+    public var file: String?
+    public var predictedFiles: [String]?
+    public var protectedFiles: [String]?
+    /// The texts or the file lists are cut.
+    public var truncated: Bool?
+    public init(project: String, item: String, summary: String? = nil, sourceText: String? = nil, section: String? = nil, file: String? = nil,
+                predictedFiles: [String] = [], protectedFiles: [String] = []) {
+        self.project = project; self.item = item; self.summary = summary; self.sourceText = sourceText; self.section = section; self.file = file
+        self.predictedFiles = predictedFiles.isEmpty ? nil : predictedFiles; self.protectedFiles = protectedFiles.isEmpty ? nil : protectedFiles
+    }
+    /// Cuts the longest part first until the rest fits one live packet.
+    public func encodedJSON() -> String {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .withoutEscapingSlashes
+        func half(_ text: String?) -> String? { text.flatMap { $0.count > 1 ? String($0.prefix($0.count / 2)) : nil } }
+        func half(_ files: [String]?) -> [String]? { files.flatMap { $0.count > 1 ? Array($0.prefix($0.count / 2)) : nil } }
+        func bytes(_ files: [String]?) -> Int { (files ?? []).reduce(0) { $0 + $1.utf8.count } }
+        var detail = self
+        while let data = try? encoder.encode(detail) {
+            if data.count <= Self.maxEncodedBytes { return String(decoding: data, as: UTF8.self) }
+            let sizes = [detail.sourceText?.utf8.count ?? 0, detail.summary?.utf8.count ?? 0, bytes(detail.predictedFiles), bytes(detail.protectedFiles)]
+            guard let longest = sizes.max(), longest > 0 else { break }
+            switch sizes.firstIndex(of: longest) {
+            case 0:
+                // Three quarters keep more of a text that is only a little too long.
+                detail.sourceText = detail.sourceText.flatMap { $0.count > 3 ? RemoteMessage.clip($0, limit: $0.count * 3 / 4) : nil }
+            case 1: detail.summary = half(detail.summary)
+            case 2: detail.predictedFiles = half(detail.predictedFiles)
+            default: detail.protectedFiles = half(detail.protectedFiles)
+            }
+            detail.truncated = true
+        }
+        return #"{"project":"","item":"","truncated":true}"#
+    }
+}
+/// On-demand body of one project card (`kind: "overview_card_body"`) that `RemoteOverview.Card.bodyOnMac` left out of the
+/// snapshot. It never goes to the cloud database. `body` is nil when the card is gone or no longer has this `digest`.
+public struct RemoteOverviewCardBody: Codable, Sendable, Equatable {
+    public static let maxEncodedBytes = 32 * 1024
+    public var project: String
+    public var card: String
+    public var digest: String
+    public var body: String?
+    /// `body` is cut, so it does not count as read (`RemoteControl.bodyLoaded`).
+    public var truncated: Bool?
+    public init(project: String, card: String, digest: String, body: String?) {
+        self.project = project; self.card = card; self.digest = digest; self.body = body
+    }
+    public func encodedJSON() -> String {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .withoutEscapingSlashes
+        var detail = self
+        while let data = try? encoder.encode(detail) {
+            if data.count <= Self.maxEncodedBytes { return String(decoding: data, as: UTF8.self) }
+            guard let body = detail.body else { break }
+            detail.body = body.count > 3 ? RemoteMessage.clip(body, limit: body.count * 3 / 4) : nil
+            detail.truncated = true
+        }
+        return #"{"project":"","card":"","digest":"","truncated":true}"#
     }
 }
 /// One skill of the web composer's list. `invocation` is what the composer inserts.
@@ -2408,6 +2575,12 @@ public struct RemoteCommand: Codable, Identifiable, Sendable {
     public static let handoffPlanStageNextPrefix = "handoff-plan-stage-next:"
     /// Prefix of a `queue` command's `text` that updates a pending step's model/effort/add-ons (`handoff-plan-step-config:<json>`).
     public static let handoffPlanStepConfigPrefix = "handoff-plan-step-config:"
+    /// Prefix of a `queue` command's `text` that recovers, restores, skips or returns a plan step (`handoff-plan-step-action:<json>`).
+    public static let handoffPlanStepActionPrefix = "handoff-plan-step-action:"
+    /// Prefix of a `queue` command's `text` that takes a plan out of the plan queue (`handoff-plan-dequeue:<planID>`).
+    public static let handoffPlanDequeuePrefix = "handoff-plan-dequeue:"
+    /// Prefix of a `queue` command's `text` that closes an unfinished plan (`handoff-plan-close:<planID>`).
+    public static let handoffPlanClosePrefix = "handoff-plan-close:"
     /// True when `text` acts on messages that already wait in the chat's desktop queue.
     public static func isQueuedMessageActionText(_ text: String) -> Bool {
         [queuePromotePrefix, queueEditPrefix, queueEditFullPrefix, queueRemovePrefix, queueSendNowPrefix].contains { text.hasPrefix($0) }
@@ -2422,7 +2595,8 @@ public struct RemoteCommand: Codable, Identifiable, Sendable {
             || text.hasPrefix(handoffDismissPrefix) || text.hasPrefix(handoffLaunchPrefix)
             || text.hasPrefix(handoffPlanAutoPrefix) || text.hasPrefix(handoffPlanPausePrefix)
             || text.hasPrefix(handoffPlanCancelPrefix) || text.hasPrefix(handoffPlanStageNextPrefix)
-            || text.hasPrefix(handoffPlanStepConfigPrefix)
+            || text.hasPrefix(handoffPlanStepConfigPrefix) || text.hasPrefix(handoffPlanStepActionPrefix)
+            || text.hasPrefix(handoffPlanDequeuePrefix) || text.hasPrefix(handoffPlanClosePrefix)
     }
     /// An app action whose name and parameters are in `text` (`RemoteControl`). New app actions belong here, not in a new
     /// `queue` prefix: a Mac that does not know the action rejects it instead of queueing its text as a message.
@@ -2609,6 +2783,32 @@ public struct RemoteCommand: Codable, Identifiable, Sendable {
         guard let encoded = String(data: data, encoding: .utf8) else { throw RemoteFailure.invalidCommand }
         return Self(owner: owner, device: device, project: project, chat: chat, kind: "queue", text: handoffPlanStepConfigPrefix + encoded)
     }
+    /// `chat` may be any chat of the plan; a card the action brings back is staged there while that chat is active.
+    public static func handoffPlanStepAction(owner: String, device: String, project: String, chat: String, payload: RemoteHandoffPlanStepAction) throws -> Self {
+        try payload.validate()
+        let encoded = String(decoding: try JSONEncoder().encode(payload), as: UTF8.self)
+        return Self(owner: owner, device: device, project: project, chat: chat, kind: "queue", text: handoffPlanStepActionPrefix + encoded)
+    }
+    public static func handoffPlanDequeue(owner: String, device: String, project: String, chat: String, planID: String) -> Self {
+        Self(owner: owner, device: device, project: project, chat: chat, kind: "queue", text: handoffPlanDequeuePrefix + planID.lowercased())
+    }
+    public static func handoffPlanClose(owner: String, device: String, project: String, chat: String, planID: String) -> Self {
+        Self(owner: owner, device: device, project: project, chat: chat, kind: "queue", text: handoffPlanClosePrefix + planID.lowercased())
+    }
+    public func handoffPlanStepActionPayload() throws -> RemoteHandoffPlanStepAction {
+        guard kind == "queue", text.hasPrefix(Self.handoffPlanStepActionPrefix),
+              let payload = try? JSONDecoder().decode(RemoteHandoffPlanStepAction.self, from: Data(text.dropFirst(Self.handoffPlanStepActionPrefix.count).utf8)) else {
+            throw RemoteFailure.invalidCommand
+        }
+        try payload.validate()
+        return payload
+    }
+    public func handoffPlanDequeueID() throws -> String { try planID(after: Self.handoffPlanDequeuePrefix) }
+    public func handoffPlanCloseID() throws -> String { try planID(after: Self.handoffPlanClosePrefix) }
+    private func planID(after prefix: String) throws -> String {
+        guard kind == "queue", text.hasPrefix(prefix), let id = UUID(uuidString: String(text.dropFirst(prefix.count))) else { throw RemoteFailure.invalidCommand }
+        return id.uuidString.lowercased()
+    }
     public func handoffPlanAutoPayload() throws -> RemoteHandoffPlanAuto {
         guard kind == "queue", text.hasPrefix(Self.handoffPlanAutoPrefix) else { throw RemoteFailure.invalidCommand }
         let raw = String(text.dropFirst(Self.handoffPlanAutoPrefix.count))
@@ -2671,8 +2871,10 @@ public struct RemoteCommand: Codable, Identifiable, Sendable {
         return Self(owner: owner, device: device, project: project, chat: RemoteControl.jobChatPrefix + job.lowercased(), kind: controlKind, text: text)
     }
     /// A click on a project card. The command's own ID is the request ID, so the Mac runs it at most once.
-    public static func cardAction(owner: String, device: String, project: String, card: String, action: String, digest: String, input: String?) throws -> Self {
-        let control = RemoteControl(action: RemoteControl.cardAction, card: card, cardAction: action, digest: digest, input: input)
+    /// `bodyLoaded` says that the client showed the whole body from `RemoteOverviewCardBody`.
+    public static func cardAction(owner: String, device: String, project: String, card: String, action: String, digest: String, input: String?,
+                                  bodyLoaded: Bool? = nil) throws -> Self {
+        let control = RemoteControl(action: RemoteControl.cardAction, card: card, cardAction: action, digest: digest, input: input, bodyLoaded: bodyLoaded)
         return Self(owner: owner, device: device, project: project, chat: RemoteControl.cardChatPrefix + digest, kind: controlKind,
                     text: String(decoding: try JSONEncoder().encode(control), as: UTF8.self))
     }
@@ -2692,6 +2894,12 @@ public struct RemoteCommand: Codable, Identifiable, Sendable {
     /// Dismisses one deliverables event of the page, or all of them with `RemoteControl.allDeliverables`.
     public static func dismissAutonomyEvent(owner: String, device: String, project: String, eventID: String) throws -> Self {
         let control = RemoteControl(action: RemoteControl.dismissAutonomyEvent, eventID: eventID)
+        return Self(owner: owner, device: device, project: project, chat: RemoteControl.autonomyEventChatPrefix + eventID, kind: controlKind,
+                    text: String(decoding: try JSONEncoder().encode(control), as: UTF8.self))
+    }
+    /// Marks one open autonomy event as resolved; unlike a dismissed one it stays in the list.
+    public static func resolveAutonomyEvent(owner: String, device: String, project: String, eventID: String) throws -> Self {
+        let control = RemoteControl(action: RemoteControl.resolveAutonomyEvent, eventID: eventID)
         return Self(owner: owner, device: device, project: project, chat: RemoteControl.autonomyEventChatPrefix + eventID, kind: controlKind,
                     text: String(decoding: try JSONEncoder().encode(control), as: UTF8.self))
     }
@@ -2863,6 +3071,12 @@ public struct RemoteCommand: Codable, Identifiable, Sendable {
                 throw RemoteFailure.invalidCommand
             }
         }
+        if kind == "queue", [Self.handoffPlanStepActionPrefix, Self.handoffPlanDequeuePrefix, Self.handoffPlanClosePrefix].contains(where: text.hasPrefix) {
+            if text.hasPrefix(Self.handoffPlanStepActionPrefix) { _ = try handoffPlanStepActionPayload() }
+            else if text.hasPrefix(Self.handoffPlanDequeuePrefix) { _ = try handoffPlanDequeueID() }
+            else { _ = try handoffPlanCloseID() }
+            guard turn == nil, (photos ?? []).isEmpty, (attachment_ids ?? []).isEmpty, settings == nil else { throw RemoteFailure.invalidCommand }
+        }
         if Self.webKinds.contains(kind) {
             guard approval == nil, turn == nil, (photos ?? []).isEmpty, settings == nil,
                   kind == "restore" ? text.isEmpty : (createsWebChat && text.count <= WebChats.searchLimit
@@ -3022,6 +3236,8 @@ public struct RemoteControl: Codable, Sendable, Equatable {
     public static let backlogChatPrefix = "backlog-card:"
     /// Removes a deliverables event from Overview.
     public static let dismissAutonomyEvent = "dismiss_autonomy_event"
+    /// Resolves an open autonomy event of any kind, as the Mac's "Resolved".
+    public static let resolveAutonomyEvent = "resolve_autonomy_event"
     /// Followed by `eventID`.
     public static let autonomyEventChatPrefix = "autonomy-event:"
     /// `eventID` that stands for every deliverables event of the shared projects.
@@ -3121,8 +3337,10 @@ public struct RemoteControl: Codable, Sendable, Equatable {
     public var backupConfig: RemoteBackupConfig?
     /// The user confirmed `delete_chat`.
     public var confirmed: Bool?
-    public init(action: String, job: String? = nil, card: String? = nil, cardAction: String? = nil, digest: String? = nil, input: String? = nil, request: String? = nil, itemKey: String? = nil, chat: String? = nil, typing: Bool? = nil, disabled: Bool? = nil, resolved: Bool? = nil, events: [RemoteUIActionEvent]? = nil, eventID: String? = nil, answers: [Int]? = nil, proposalID: String? = nil, hidden: Bool? = nil, backupConfig: RemoteBackupConfig? = nil, confirmed: Bool? = nil) {
-        self.action = action; self.job = job; self.card = card; self.cardAction = cardAction; self.digest = digest; self.input = input; self.request = request; self.itemKey = itemKey; self.chat = chat; self.typing = typing; self.disabled = disabled; self.resolved = resolved; self.events = events; self.eventID = eventID; self.answers = answers; self.proposalID = proposalID; self.hidden = hidden; self.backupConfig = backupConfig; self.confirmed = confirmed
+    /// For `card_action`: the client showed the card's whole body from `RemoteOverviewCardBody` for this `digest`.
+    public var bodyLoaded: Bool?
+    public init(action: String, job: String? = nil, card: String? = nil, cardAction: String? = nil, digest: String? = nil, input: String? = nil, request: String? = nil, itemKey: String? = nil, chat: String? = nil, typing: Bool? = nil, disabled: Bool? = nil, resolved: Bool? = nil, events: [RemoteUIActionEvent]? = nil, eventID: String? = nil, answers: [Int]? = nil, proposalID: String? = nil, hidden: Bool? = nil, backupConfig: RemoteBackupConfig? = nil, confirmed: Bool? = nil, bodyLoaded: Bool? = nil) {
+        self.action = action; self.job = job; self.card = card; self.cardAction = cardAction; self.digest = digest; self.input = input; self.request = request; self.itemKey = itemKey; self.chat = chat; self.typing = typing; self.disabled = disabled; self.resolved = resolved; self.events = events; self.eventID = eventID; self.answers = answers; self.proposalID = proposalID; self.hidden = hidden; self.backupConfig = backupConfig; self.confirmed = confirmed; self.bodyLoaded = bodyLoaded
     }
 }
 public enum RemoteFailure: Error, LocalizedError {
