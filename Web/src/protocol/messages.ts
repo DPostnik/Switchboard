@@ -40,8 +40,10 @@ export function mergeTranscript(full: WebMessage[] | null | undefined, snapshot:
   const result: TranscriptMessage[] = normalizeWebMessages(full).map((row) => {
     const live = latest.get(row.id)
     const origin = row.origin ?? live?.origin
-    const at = live?.at ?? undefined
-    const duration = typeof live?.duration === 'number' ? live.duration : undefined
+    const at = live?.at ?? row.at ?? undefined
+    const duration = typeof live?.duration === 'number'
+      ? live.duration
+      : (typeof row.duration === 'number' ? row.duration : undefined)
     // Streaming may run ahead of the table: a complete, longer snapshot text wins.
     if (live && live.truncated !== true && live.text.length > row.text.length) return fromSnapshot({ ...row, ...live,
       images: row.images ?? live.images, imageError: live.imageError ?? row.imageError, origin, at, duration })

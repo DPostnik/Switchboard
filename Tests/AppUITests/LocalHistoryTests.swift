@@ -284,3 +284,52 @@ import AgentContract
     #expect(await store.usageWriteCount == writesAfterFirst)
     await model.shutdown()
 }
+
+@Test func transcriptTimestampsSurviveMergeHistoryReloadAndBlobDecode() throws {
+    let t0 = Date(timeIntervalSince1970: 1_767_000_000)
+    let t1 = t0.addingTimeInterval(12)
+    let t2 = t0.addingTimeInterval(45)
+    let t3 = t0.addingTimeInterval(90)
+
+    // Merging preserves earliest createdAt on local-user replacement and same-id updates.
+    var items: [TranscriptItem] = [
+        TranscriptItem(id: "local-user:1", kind: "user", text: "Deploy fix", createdAt: t0)
+    ]
+    var echoed = TranscriptItem(id: "u-1", kind: "user", text: "Deploy fix", createdAt: t1)
+    echoed.turnID = "turn-1"
+    TranscriptItem.merge(echoed, into: &items)
+    #expect(items.count == 1)
+    #expect(items[0].id == "u-1")
+    #expect(items[0].createdAt == t0)
+
+    var stage1 = TranscriptItem(id: "a-stage-1", kind: "assistant", text: "Checking build", createdAt: t1)
+    stage1.turnID = "turn-1"
+    var stage2 = TranscriptItem(id: "a-stage-2", kind: "assistant", text: "Running tests", createdAt: t2)
+    stage2.turnID = "turn-1"
+    var finalReply = TranscriptItem(id: "a-final", kind: "assistant", text: "Done",
+                                    timing: ResponseTiming(startedAt: t0, completedAt: t3), createdAt: t3)
+    finalReply.turnID = "turn-1"
+    items.append(contentsOf: [stage1, stage2, finalReply])
+
+    // Reloading from engine history (which has no createdAt) carries every message's timestamp from previous items.
+    let engineTurn = AgentHistoryTurn(
+        id: "turn-1",
+        items: [
+            TranscriptItem(id: "u-1", kind: "user", text: "Deploy fix"),
+            TranscriptItem(id: "a-stage-1", kind: "assistant", text: "Checking build"),
+            TranscriptItem(id: "a-stage-2", kind: "assistant", text: "Running tests"),
+            TranscriptItem(id: "a-final", kind: "assistant", text: "Done"),
+        ],
+        startedAt: nil, completedAt: nil, duration: nil, isComplete: true
+    )
+    let carried = LocalHistory.applyTimestamps(to: [engineTurn], previous: items, timings: ["turn-1": ResponseTiming(startedAt: t0, completedAt: t3)])
+    #expect(carried[0].items.map(\.createdAt) == [t0, t1, t2, t3])
+
+    // Lightweight blob decoding preserves createdAt and timing for non-open chats.
+    let source = AgentSessionReference(connection: .originalCodex, nativeID: "ts-1")
+    let (snapshot, itemsJSON) = try LocalHistory.snapshotWithItemsJSON(conversation: ConversationID("chat-ts"), source: source, items: items)
+    let blob = try LocalHistory.encodeSnapshot(snapshot, itemsJSON: itemsJSON)
+    let decoded = try #require(LocalHistory.recentMessagesAndPlan(from: blob, conversationID: "chat-ts", limit: 20))
+    #expect(decoded.messages.map(\.createdAt) == [t0, t1, t2, t3])
+    #expect(decoded.messages.last?.timing?.completedAt == t3)
+}

@@ -946,8 +946,15 @@ extension RemoteChat {
         let latest = Dictionary(messages.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
         var result = full.sorted { $0.seq < $1.seq }.map { row -> RemoteMessage in
             let live = latest[row.id]
-            if let live, live.truncated != true, live.text.count > row.text.count { return live }
-            var message = RemoteMessage(id: row.id, role: row.role, text: row.text, origin: row.origin ?? live?.origin, at: live?.at, duration: live?.duration)
+            let at = live?.at ?? row.at
+            let duration = live?.duration ?? row.duration
+            if let live, live.truncated != true, live.text.count > row.text.count {
+                var merged = live
+                merged.at = at
+                merged.duration = duration
+                return merged
+            }
+            var message = RemoteMessage(id: row.id, role: row.role, text: row.text, origin: row.origin ?? live?.origin, at: at, duration: duration)
             message.truncated = row.truncated
             message.images = row.images ?? live?.images
             message.imageError = live?.imageError ?? row.imageError
@@ -1298,6 +1305,49 @@ public struct RemoteMessage: Codable, Identifiable, Sendable, Equatable {
         let combined = text + more
         text = Self.clip(combined)
         if combined.count > Self.textLimit { truncated = true }
+    }
+    /// Resolves `(at, duration)` for each visible user/assistant message in order.
+    /// Uses `timing.completedAt` for final replies, `createdAt` for user and intermediate agent stage messages,
+    /// and falls back to turn start times for older transcripts that predate `createdAt`.
+    public static func resolveTimestamps(
+        for messages: [TranscriptItem],
+        running: Bool = false,
+        runningTurnID: String? = nil,
+        runningSince: Date? = nil,
+        formatDate: (Date) -> String
+    ) -> [(at: String?, duration: Int?)] {
+        var turnStartByID: [String: Date] = [:]
+        for item in messages {
+            if let turnID = item.turnID, let startedAt = item.timing?.startedAt, turnStartByID[turnID] == nil {
+                turnStartByID[turnID] = startedAt
+            }
+        }
+        if running, let runningTurnID, let runningSince, turnStartByID[runningTurnID] == nil {
+            turnStartByID[runningTurnID] = runningSince
+        }
+        return messages.enumerated().map { index, item in
+            if item.kind == "assistant" {
+                let date = item.timing?.completedAt ?? item.createdAt
+                return (date.map(formatDate), item.timing?.resolvedDurationSeconds)
+            }
+            if item.kind == "user" {
+                var nextTurnStart: Date?
+                var cursor = index + 1
+                while cursor < messages.count && messages[cursor].kind != "user" {
+                    if let startedAt = messages[cursor].timing?.startedAt {
+                        nextTurnStart = startedAt
+                        break
+                    }
+                    cursor += 1
+                }
+                let date = item.createdAt
+                    ?? item.turnID.flatMap { turnStartByID[$0] }
+                    ?? nextTurnStart
+                    ?? (running && index == messages.count - 1 ? runningSince : nil)
+                return (date.map(formatDate), nil)
+            }
+            return (nil, nil)
+        }
     }
     private static let orderedListRegex = try! NSRegularExpression(pattern: #"\d{1,3}[.)] "#)
     private static let sentenceBoundaryRegex = try! NSRegularExpression(pattern: #"[.!?…](?=\s)"#)
@@ -2571,8 +2621,12 @@ public struct RemoteWebMessage: Codable, Sendable, Hashable {
     public var updated: String?
     /// Who wrote a user message; nil means the user or an older host.
     public var origin: MessageOrigin?
-    public init(id: String, seq: Int, role: String, fullText: String, origin: MessageOrigin? = nil) {
-        self.id = id; self.seq = seq; self.role = role; self.origin = origin
+    /// ISO 8601 timestamp of the message (send time, stage time, or reply completion time); nil when unknown or on older hosts.
+    public var at: String?
+    /// Elapsed turn duration in whole seconds for assistant replies; nil when unknown or on older hosts.
+    public var duration: Int?
+    public init(id: String, seq: Int, role: String, fullText: String, origin: MessageOrigin? = nil, at: String? = nil, duration: Int? = nil) {
+        self.id = id; self.seq = seq; self.role = role; self.origin = origin; self.at = at; self.duration = duration
         if fullText.count > Self.textLimit { text = RemoteMessage.clip(fullText, limit: Self.textLimit); truncated = true }
         else { text = fullText }
     }

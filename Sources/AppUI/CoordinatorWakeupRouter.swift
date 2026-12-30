@@ -423,10 +423,10 @@ import Foundation
             chat.updated = now; chat.archived = true; chat.autoArchivedAt = now
             model.state.chats.append(chat)
         }
-        var items = evidence.map { [TranscriptItem(id: "evidence:" + id, kind: "user", text: $0, origin: .system)] } ?? []
+        var items = evidence.map { [TranscriptItem(id: "evidence:" + id, kind: "user", text: $0, origin: .system, createdAt: now)] } ?? []
         let verdict = claim.verdict.map { "\n\n" + $0.action.rawValue + ($0.parkReason.map { " · " + $0.rawValue } ?? "") } ?? ""
         let link = source.map { "\n\nswitchboard-chat:" + $0.id } ?? ""
-        items.append(TranscriptItem(id: "result:" + id, kind: "assistant", text: title + (detail.isEmpty ? "" : "\n\n" + detail) + verdict + link))
+        items.append(TranscriptItem(id: "result:" + id, kind: "assistant", text: title + (detail.isEmpty ? "" : "\n\n" + detail) + verdict + link, createdAt: now))
         for index in items.indices { items[index].turnID = id }
         do {
             try await model.store.save(model.state)
@@ -852,13 +852,13 @@ import Foundation
             audit.updated = now; audit.archived = true; audit.autoArchivedAt = now
             model.state.chats.append(audit)
         }
-        var items = evidence.map { [TranscriptItem(id: "evidence:" + id, kind: "user", text: $0, origin: .system)] } ?? []
+        var items = evidence.map { [TranscriptItem(id: "evidence:" + id, kind: "user", text: $0, origin: .system, createdAt: now)] } ?? []
         let verdictLine = verdict.map {
             let extra = $0.optionIndex.map { " · option \($0)" } ?? $0.escalationReason.map { " · " + $0.rawValue } ?? ""
             return "\n\n" + $0.action.rawValue + extra
         } ?? ""
         let link = "\n\nswitchboard-chat:" + source.id
-        items.append(TranscriptItem(id: "result:" + id, kind: "assistant", text: title + (detail.isEmpty ? "" : "\n\n" + detail) + verdictLine + link))
+        items.append(TranscriptItem(id: "result:" + id, kind: "assistant", text: title + (detail.isEmpty ? "" : "\n\n" + detail) + verdictLine + link, createdAt: now))
         for index in items.indices { items[index].turnID = id }
         do {
             try await model.store.save(model.state)

@@ -149,9 +149,13 @@ export function ChatView({ engine, state: stateProp, device, chatID, covered = f
     )
   }
   if (!chat) {
+    const outgoingCreation = chatOutgoing(state, key)[0]
     const creation = pendingCreations(state, device).find((command) => command.chat === chatID)
       ?? state.commands.find((command) => command.chat === chatID && command.kind !== 'restore' && state.own.has(command.id))
-      ?? chatOutgoing(state, key).map((item) => ({ ...item.command, status: item.status }))[0]
+      ?? (outgoingCreation ? { ...outgoingCreation.command, status: outgoingCreation.status } : undefined)
+    const creationAt = outgoingCreation && Number.isFinite(outgoingCreation.sent)
+      ? new Date(outgoingCreation.sent).toISOString()
+      : undefined
     return (
       <section className="chat">
         <Toolbar title={(creation && displayPastedTexts(creation.text).split('\n')[0].slice(0, 80)) || s('newChat')} subtitle={findProject(device, creation?.project)?.name} />
@@ -160,7 +164,7 @@ export function ChatView({ engine, state: stateProp, device, chatID, covered = f
             <div className="column">
               {creation ? (
                 <>
-                  <Message message={{ id: creation.id, role: 'user', text: displayPastedTexts(creation.text), truncated: false, full: true }} />
+                  <Message message={{ id: creation.id, role: 'user', text: displayPastedTexts(creation.text), truncated: false, full: true, ...(creationAt ? { at: creationAt } : {}) }} />
                   {creation.status === 'rejected' || creation.status === 'uncertain'
                     ? <p className={'status-line ' + statusTone(creation.status)}>{commandStatusText(creation)}</p>
                     : state.settledCreations.has(creation.id) ? <p className="transcript-note">{s('chatNoLongerListed')}</p>

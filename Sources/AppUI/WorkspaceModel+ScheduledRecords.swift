@@ -47,7 +47,7 @@ import AgentContract
         do { try await store.save(state) }
         catch { state.chats.removeAll { $0.id == chat.id }; throw error }
         let turn = run.id.uuidString
-        var user = TranscriptItem(id: "user:" + turn, kind: "user", text: prompt); user.turnID = turn
+        var user = TranscriptItem(id: "user:" + turn, kind: "user", text: prompt, createdAt: run.started); user.turnID = turn
         try await store.saveTranscript(LocalHistory.snapshot(conversation: chat.conversationID, source: session, items: [user]))
         runs[chat.id, default: ChatRunState()].running = true
         runs[chat.id, default: ChatRunState()].turnID = turn
@@ -70,8 +70,10 @@ import AgentContract
             let started = jobLedger.runs.first { $0.id == id }?.started
             let text = output.trimmingCharacters(in: .whitespacesAndNewlines)
             if !text.isEmpty {
+                let completedAt = Date()
                 var answer = TranscriptItem(id: "assistant:" + turn, kind: "assistant", text: text,
-                                            timing: ResponseTiming(startedAt: started, completedAt: Date()))
+                                            timing: ResponseTiming(startedAt: started, completedAt: completedAt),
+                                            createdAt: completedAt)
                 answer.turnID = turn; answer.agentName = agentName(session.connection)
                 TranscriptItem.merge(answer, into: &entries)
             }

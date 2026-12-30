@@ -400,7 +400,7 @@ import Foundation
     private func create(showing text: String, _ message: String) async throws -> Chat {
         guard let project = home, let agent else { throw ConversationIdentity.unavailable }
         starting = true; defer { starting = false }
-        transcript.merge(TranscriptItem(id: message, kind: "user", text: text, phase: L10n.text("Отправляется…", "Sending…")))
+        transcript.merge(TranscriptItem(id: message, kind: "user", text: text, phase: L10n.text("Отправляется…", "Sending…"), createdAt: Date()))
         try await model.requireReadyAgent(agent)
         let choice = newSelection(agent)
         let chat = try await model.createBackgroundChat(in: project, agent: agent, model: choice.model, effort: choice.effort,
@@ -453,7 +453,7 @@ import Foundation
         }.chat
         loadedChatID = created.id
         transcript.cancelPending()
-        transcript.replace([TranscriptItem(id: localID, kind: "user", text: text, phase: L10n.text("Отправляется…", "Sending…"))])
+        transcript.replace([TranscriptItem(id: localID, kind: "user", text: text, phase: L10n.text("Отправляется…", "Sending…"), createdAt: Date())])
         // The token of the previous conversation stops working at once.
         if model.chatControlToken != nil { _ = model.chatControlAccess() }
         model.reconcileCoordinatorDigests()

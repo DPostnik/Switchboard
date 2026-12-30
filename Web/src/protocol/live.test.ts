@@ -21,7 +21,7 @@ const shown = (id: string, text: string, full = true): TranscriptMessage => ({ i
 describe('live text', () => {
   it('puts the text of the Mac together exactly', () => {
     const live = apply(packets)
-    expect(live.texts).toEqual([{ message: 'm1', run: 7, text: fixture.text, done: true, early: [] }])
+    expect(live.texts).toEqual([{ message: 'm1', run: 7, text: fixture.text, done: true, startedAt: expect.any(String), early: [] }])
   })
 
   it('gives the same text for every order of the packets, with repeats', () => {
@@ -40,7 +40,7 @@ describe('live text', () => {
     expect(lost.texts[0]!.done).toBe(false)
     expect(hasLiveGap(lost)).toBe(true)
     const repeated = apply([part(8, 0, fixture.text, true), packets[3]!], lost)
-    expect(repeated.texts).toEqual([{ message: 'm1', run: 8, text: fixture.text, done: true, early: [] }])
+    expect(repeated.texts).toEqual([{ message: 'm1', run: 8, text: fixture.text, done: true, startedAt: expect.any(String), early: [] }])
   })
 
   it('shows a message the database lacks and hands over to its row', () => {
@@ -245,5 +245,14 @@ describe('chat history and turn details', () => {
     }
     for (const data of ['{"messages":[]}', '{"total":1}', '{"messages":[],"total":-1}']) expect(parseLivePacket({ ...history, data })).toBeNull()
     for (const bad of [{ turn: '' }, { turn: 't'.repeat(501) }, { section: 'diff' }, { section: 'step' }]) expect(parseLivePacket({ ...turn, data: '{}', ...bad })).toBeNull()
+  })
+
+  it('stamps an ISO timestamp on newly streamed assistant stage messages', () => {
+    const live = applyLiveText(emptyLive, { kind: 'text', device, chat: 'c', message: 'stage-1', run: 1, at: 0, text: 'Inspecting files…', done: false })
+    const merged = mergeLive([], live, true)
+    expect(merged).toHaveLength(1)
+    expect(merged[0]?.id).toBe('stage-1')
+    expect(merged[0]?.at).toBeTruthy()
+    expect(Number.isFinite(Date.parse(merged[0]!.at!))).toBe(true)
   })
 })

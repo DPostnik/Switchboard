@@ -530,6 +530,7 @@ describe('clean chat and explicit project of a new chat', () => {
     setLanguage(lang)
     const now = Date.now()
     const userAt = new Date(now - 180_000).toISOString()
+    const stageAt = new Date(now - 150_000).toISOString()
     const replyAt = new Date(now - 120_000).toISOString()
     const runStart = new Date(now - 95_000).toISOString()
     const stalledAt = new Date(now - 65_000).toISOString()
@@ -538,6 +539,7 @@ describe('clean chat and explicit project of a new chat', () => {
       runningSince: runStart, lastActivityAt: stalledAt, stalledSince: stalledAt, activity: 'Bash · swift test',
       messages: [
         { id: 'u1', role: 'user', text: 'Check tests', at: userAt },
+        { id: 'a0', role: 'assistant', text: 'Running unit tests…', at: stageAt },
         { id: 'a1', role: 'assistant', text: 'All green', at: replyAt, duration: 60 },
       ],
       progress: {
@@ -556,6 +558,10 @@ describe('clean chat and explicit project of a new chat', () => {
     expect(userMsg.querySelector('.message-time')?.getAttribute('datetime')).toBe(userAt)
     expect(userMsg.querySelector('.message-duration')).toBeNull()
 
+    const stageMsg = container.querySelector('[data-message-id="a0"]')!
+    expect(stageMsg.querySelector('.message-time')?.getAttribute('datetime')).toBe(stageAt)
+    expect(stageMsg.querySelector('.message-duration')).toBeNull()
+
     const replyMsg = container.querySelector('[data-message-id="a1"]')!
     expect(replyMsg.querySelector('.message-time')?.getAttribute('datetime')).toBe(replyAt)
     expect(replyMsg.querySelector('.message-duration')?.textContent).toBe(lang === 'ru' ? 'Работал 1 мин 0 с' : 'Worked for 1m 0s')
@@ -571,12 +577,17 @@ describe('clean chat and explicit project of a new chat', () => {
   })
 
   it('preserves message timestamps and reply durations when merging web transcript with snapshot', () => {
+    const oldAt = '2026-12-29T12:30:00.000Z'
     const at = '2026-12-29T12:34:00.000Z'
     const merged = mergeTranscript(
-      [{ id: 'm1', seq: 1, role: 'assistant', text: 'Full text from web table' }],
+      [
+        { id: 'm0', seq: 0, role: 'user', text: 'Earlier message outside snapshot', at: oldAt },
+        { id: 'm1', seq: 1, role: 'assistant', text: 'Full text from web table' },
+      ],
       [{ id: 'm1', role: 'assistant', text: 'Full text', truncated: true, at, duration: 42 }],
     )
-    expect(merged[0]).toMatchObject({ id: 'm1', text: 'Full text from web table', full: true, at, duration: 42 })
+    expect(merged[0]).toMatchObject({ id: 'm0', text: 'Earlier message outside snapshot', full: true, at: oldAt })
+    expect(merged[1]).toMatchObject({ id: 'm1', text: 'Full text from web table', full: true, at, duration: 42 })
   })
 
   it('changes the project inside the new chat form and keeps the typed text', async () => {

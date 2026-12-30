@@ -147,6 +147,8 @@ import UniformTypeIdentifiers
         var text: String
         var turnID: String?
         var origin: MessageOrigin?
+        var at: String?
+        var duration: Int?
     }
     private struct WebMessageDigest: Equatable, Sendable {
         var seq: Int
@@ -211,7 +213,7 @@ import UniformTypeIdentifiers
     var requestRestart: (() -> Void)?
     private let imagePreviews = RemoteGeneratedImagePreviews()
     /// Chat ID -> full text of messages streamed while the chat is not open on the desktop.
-    private var webLive: [String: [(id: String, role: String, text: String, origin: MessageOrigin?)]] = [:]
+    private var webLive: [String: [(id: String, role: String, text: String, origin: MessageOrigin?, at: String?, duration: Int?)]] = [:]
     /// Chat ID -> what this subscription uploaded: message ID -> order number and content hash, and the last activity.
     private var webPublished: [String: (messages: [String: WebMessageDigest], active: Date)] = [:]
     /// Chat ID -> cached prepared `publishWeb` messages and hashes, invalidated on input or slide-archive changes.
@@ -653,7 +655,9 @@ import UniformTypeIdentifiers
                 }
                 list = Array(list.suffix(limit))
                 let seqs = WebChats.sequence(list.map(\.id), previous: previousSeqs)
-                let messages = zip(list, seqs).map { RemoteWebMessage(id: $0.id, seq: $1, role: $0.role, fullText: $0.text, origin: $0.origin) }
+                let messages = zip(list, seqs).map {
+                    RemoteWebMessage(id: $0.id, seq: $1, role: $0.role, fullText: $0.text, origin: $0.origin, at: $0.at, duration: $0.duration)
+                }
                 var lastID: [String: String] = [:]
                 for item in stored where item.role == "assistant" {
                     if let turn = item.turnID { lastID[turn] = item.id }
@@ -698,9 +702,23 @@ import UniformTypeIdentifiers
             // An unfinished message the cloud already has keeps its row as it is; a new one gets its row when it ends.
             let writing = unfinished[id], keptRow = writing.flatMap { previous?.messages[$0] }
             let omitted = keptRow == nil ? writing : nil
-            let storedInputs = stored.filter { $0.id != omitted }.map { WebMessageInput(id: $0.id, role: $0.kind, text: $0.text, turnID: $0.turnID, origin: $0.origin) }
+            let running = model.isChatWorking(id)
+            let run = model.runs[id]
+            let (_, runningSince) = model.runActivity(threadID: id)
+            let resolvedTimestamps = RemoteMessage.resolveTimestamps(
+                for: stored,
+                running: running,
+                runningTurnID: run?.turnID,
+                runningSince: runningSince,
+                formatDate: WorkspaceModel.remoteTimestampFormatter.string(from:)
+            )
+            let storedInputs = zip(stored, resolvedTimestamps).compactMap { item, resolved -> WebMessageInput? in
+                guard item.id != omitted else { return nil }
+                return WebMessageInput(id: item.id, role: item.kind, text: item.text, turnID: item.turnID, origin: item.origin,
+                                       at: resolved.at, duration: resolved.duration)
+            }
             let liveInputs: [WebMessageInput] = (id != model.chatID ? webLive[id] : nil)?.filter { $0.id != omitted }.map {
-                WebMessageInput(id: $0.id, role: $0.role, text: $0.text, turnID: nil, origin: $0.origin)
+                WebMessageInput(id: $0.id, role: $0.role, text: $0.text, turnID: nil, origin: $0.origin, at: $0.at, duration: $0.duration)
             } ?? []
             let projectRecord = model.project(chat.projectID)
             let imageAccess = allowedImageRoots(for: chat, project: projectRecord)
@@ -856,7 +874,7 @@ import UniformTypeIdentifiers
             liveActivity[thread] = nil
         case .item(let item) where ["user", "assistant"].contains(item.kind):
             if item.kind == "assistant" { liveActivity[thread] = nil }
-            let timestamp = WorkspaceModel.remoteTimestampFormatter.string(from: item.timing?.completedAt ?? Date())
+            let timestamp = WorkspaceModel.remoteTimestampFormatter.string(from: item.timing?.completedAt ?? item.createdAt ?? Date())
             let message = RemoteMessage(id: item.id, role: item.kind, fullText: item.text, origin: item.origin,
                                         at: timestamp, duration: item.timing?.resolvedDurationSeconds)
             var entries = liveMessages[thread] ?? []
@@ -868,7 +886,7 @@ import UniformTypeIdentifiers
             if let i = entries.firstIndex(where: { $0.id == id }) { entries[i].append(text) }
             else {
                 var message = lastPublished?.chats.first(where: { $0.id == thread })?.messages.first(where: { $0.id == id })
-                    ?? RemoteMessage(id: id, role: "assistant", text: "")
+                    ?? RemoteMessage(id: id, role: "assistant", text: "", at: WorkspaceModel.remoteTimestampFormatter.string(from: Date()))
                 message.append(text)
                 entries.append(message)
             }
@@ -1242,11 +1260,22 @@ import UniformTypeIdentifiers
         var entries = webLive[thread] ?? []
         switch event.payload {
         case .item(let item) where ["user", "assistant"].contains(item.kind):
-            if let i = entries.firstIndex(where: { $0.id == item.id }) { entries[i].text = item.text; entries[i].origin = item.origin ?? entries[i].origin }
-            else { entries.append((item.id, item.kind, item.text, item.origin)) }
+            let timestamp = WorkspaceModel.remoteTimestampFormatter.string(from: item.timing?.completedAt ?? item.createdAt ?? Date())
+            let duration = item.timing?.resolvedDurationSeconds
+            if let i = entries.firstIndex(where: { $0.id == item.id }) {
+                entries[i].text = item.text
+                entries[i].origin = item.origin ?? entries[i].origin
+                entries[i].at = item.timing != nil ? timestamp : (entries[i].at ?? timestamp)
+                entries[i].duration = duration ?? entries[i].duration
+            } else {
+                entries.append((item.id, item.kind, item.text, item.origin, timestamp, duration))
+            }
         case .delta(_, let id, let text):
             if let i = entries.firstIndex(where: { $0.id == id }) { entries[i].text += text }
-            else { entries.append((id, "assistant", text, nil)) }
+            else {
+                let timestamp = WorkspaceModel.remoteTimestampFormatter.string(from: Date())
+                entries.append((id, "assistant", text, nil, timestamp, nil))
+            }
         default: return
         }
         webLive[thread] = Array(entries.suffix(20))

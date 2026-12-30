@@ -169,6 +169,108 @@ public enum LocalHistory {
         }
     }
 
+    /// Preserves per-message timestamps recorded while the chat ran when the engine's history replaces the transcript.
+    public static func applyTimestamps(to turns: [AgentHistoryTurn], previous: [TranscriptItem],
+                                       timings: [String: ResponseTiming] = [:]) -> [AgentHistoryTurn] {
+        struct TurnText: Hashable { let turn: String; let text: String }
+        var byID: [String: Date] = [:]
+        var userByTurnText: [TurnText: Date] = [:]
+        var localUsersByText: [String: [Date]] = [:]
+        for item in previous {
+            let timestamp = item.createdAt ?? (item.kind == "assistant" ? item.timing?.completedAt : nil)
+            guard let timestamp else { continue }
+            if byID[item.id] == nil { byID[item.id] = timestamp }
+            if item.kind == "user" {
+                if let turn = item.turnID, userByTurnText[TurnText(turn: turn, text: item.text)] == nil {
+                    userByTurnText[TurnText(turn: turn, text: item.text)] = timestamp
+                }
+                if item.id.hasPrefix("local-user:") {
+                    localUsersByText[item.text, default: []].append(timestamp)
+                }
+            }
+        }
+        return turns.map { turn in
+            let turnTiming = turn.timing(fallback: turn.id.flatMap { timings[$0] })
+            let lastAssistantIndex = turn.items.lastIndex { $0.kind == "assistant" }
+            var changed = false
+            let updated = turn.items.enumerated().map { index, item -> TranscriptItem in
+                guard item.createdAt == nil else { return item }
+                var next = item
+                if let known = byID[item.id] {
+                    next.createdAt = known
+                } else if item.kind == "user" {
+                    if let turnID = item.turnID ?? turn.id, let known = userByTurnText[TurnText(turn: turnID, text: item.text)] {
+                        next.createdAt = known
+                    } else if var queue = localUsersByText[item.text], !queue.isEmpty {
+                        next.createdAt = queue.removeFirst()
+                        localUsersByText[item.text] = queue
+                    } else if let startedAt = turnTiming?.startedAt {
+                        next.createdAt = startedAt
+                    }
+                } else if item.kind == "assistant", index == lastAssistantIndex {
+                    next.createdAt = item.timing?.completedAt ?? turnTiming?.completedAt
+                }
+                if next.createdAt != item.createdAt { changed = true }
+                return next
+            }
+            return changed ? turn.replacingItems(updated) : turn
+        }
+    }
+
+    private struct LightTranscriptBlob: Decodable {
+        struct Item: Decodable {
+            struct Presentation: Decodable {
+                let kind: String
+                let turnID: String?
+                let origin: MessageOrigin?
+                let plan: AgentPlan?
+                let createdAt: Date?
+                let timing: ResponseTiming?
+            }
+            let id: String
+            let kind: String
+            let text: String
+            let presentation: Presentation?
+        }
+        let version: Int
+        let conversation: ConversationID
+        let items: [Item]
+    }
+
+    /// Lightweight decoder for stored transcript blobs that preserves `createdAt` and `timing` alongside the latest plan.
+    public static func recentMessagesAndPlan(from blob: Data, conversationID: String, limit: Int,
+                                             timings: [String: ResponseTiming] = [:])
+        -> (messages: [TranscriptItem], plan: (plan: AgentPlan, turnID: String?)?)? {
+        guard let light = try? JSONDecoder().decode(LightTranscriptBlob.self, from: blob),
+              light.version == AgentTranscriptSnapshot.schemaVersion,
+              light.conversation.value == conversationID else { return nil }
+        let latestPlan: (plan: AgentPlan, turnID: String?)? = light.items.lazy.reversed().compactMap { item in
+            guard let presentation = item.presentation, presentation.kind == AgentPlan.itemKind, let plan = presentation.plan else { return nil }
+            return (plan, presentation.turnID)
+        }.first
+        var messages: [TranscriptItem] = light.items.compactMap { entry in
+            let kind = entry.presentation?.kind ?? entry.kind
+            guard kind == "user" || kind == "assistant" else { return nil }
+            var item = TranscriptItem(id: entry.id, kind: kind, text: "",
+                                      timing: entry.presentation?.timing,
+                                      origin: entry.presentation?.origin,
+                                      createdAt: entry.presentation?.createdAt)
+            item.text = entry.text
+            item.turnID = entry.presentation?.turnID
+            return item
+        }
+        if !timings.isEmpty {
+            var lastAssistantByTurn: [String: Int] = [:]
+            for index in messages.indices where messages[index].kind == "assistant" {
+                if let turnID = messages[index].turnID { lastAssistantByTurn[turnID] = index }
+            }
+            for (turnID, index) in lastAssistantByTurn where messages[index].timing == nil {
+                if let timing = timings[turnID] { messages[index].timing = timing }
+            }
+        }
+        return (Array(messages.suffix(limit)), latestPlan)
+    }
+
     public static func notice(_ snapshot: AgentTranscriptSnapshot?, language: AppLanguage = L10n.language) -> String {
         guard let snapshot else {
             return L10n.text("Локальная история ещё не сохранена. Подключи исходного агента, чтобы загрузить её.",

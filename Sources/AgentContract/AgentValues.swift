@@ -237,8 +237,11 @@ public struct TranscriptItem: Identifiable, Codable, Sendable, Equatable {
     public var plan: AgentPlan?
     /// Who wrote a `user` item; nil means the user.
     public var origin: MessageOrigin?
-    public init(id: String, kind: String, text: String, phase: String? = nil, timing: ResponseTiming? = nil, origin: MessageOrigin? = nil) {
-        self.id = id; self.kind = kind; self.phase = phase; self.timing = timing
+    /// When this message was created or first observed; nil on items stored before it existed.
+    public var createdAt: Date?
+    public init(id: String, kind: String, text: String, phase: String? = nil, timing: ResponseTiming? = nil,
+                origin: MessageOrigin? = nil, createdAt: Date? = nil) {
+        self.id = id; self.kind = kind; self.phase = phase; self.timing = timing; self.createdAt = createdAt
         guard kind == "user" else { self.text = text; self.origin = origin; return }
         self.origin = origin ?? (CoordinatorMessageNote.isAutoReply(text) ? .coordinatorAutoReply : CoordinatorMessageNote.contains(text) ? .coordinator : SwitchboardNotes.isSystemMarker(text) ? .system : nil)
         self.text = SwitchboardNotes.stripped(text)
@@ -249,12 +252,14 @@ public struct TranscriptItem: Identifiable, Codable, Sendable, Equatable {
             updated.timing = item.timing ?? items[index].timing
             updated.turnID = item.turnID ?? items[index].turnID
             updated.origin = item.origin ?? items[index].origin
+            updated.createdAt = items[index].createdAt ?? item.createdAt
             items[index] = updated
         } else if item.kind == "user", let index = items.firstIndex(where: {
             $0.kind == "user" && $0.id.hasPrefix("local-user:") && $0.text == item.text
         }) {
             var updated = item
             updated.origin = item.origin ?? items[index].origin
+            updated.createdAt = items[index].createdAt ?? item.createdAt
             items[index] = updated
         } else { items.append(item) }
     }

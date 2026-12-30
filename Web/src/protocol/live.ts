@@ -159,6 +159,8 @@ export interface LiveText {
   run: number
   text: string
   done: boolean
+  /** ISO 8601 timestamp recorded when the first packet of this run arrived. */
+  startedAt?: string
   /** Parts that arrived before the text in front of them. */
   early: readonly LivePart[]
 }
@@ -432,7 +434,9 @@ export function parseLivePacket(payload: unknown): LivePacket | null {
 export function applyLiveText(live: LiveChat, packet: LiveTextPacket): LiveChat {
   const known = live.texts.find((value) => value.message === packet.message)
   if (known && packet.run < known.run) return live
-  const current = known?.run === packet.run ? known : { message: packet.message, run: packet.run, text: '', done: false, early: [] }
+  const current = known?.run === packet.run
+    ? known
+    : { message: packet.message, run: packet.run, text: '', done: false, startedAt: new Date().toISOString(), early: [] }
   let { text, done } = current
   let early = [...current.early, { at: packet.at, text: packet.text, done: packet.done }]
   for (let next = early.find((part) => part.at <= text.length); next; next = early.find((part) => part.at <= text.length)) {
@@ -459,12 +463,21 @@ export function mergeLive(messages: TranscriptMessage[], live: LiveChat | undefi
     const index = result.findIndex((message) => message.id === value.message)
     const row = result[index]
     if (!row) {
-      if (value.text) result.push({ id: value.message, role: 'assistant', text: value.text, truncated: false, full: false })
+      if (value.text) {
+        result.push({
+          id: value.message,
+          role: 'assistant',
+          text: value.text,
+          truncated: false,
+          full: false,
+          ...(value.startedAt ? { at: value.startedAt } : {}),
+        })
+      }
       return
     }
     // Without its last packet a text is only trusted while it can still grow and continues what the database has.
     const grows = running && order === live.texts.length - 1 && value.text.length > row.text.length && (!row.full || value.text.startsWith(row.text))
-    if (value.done || grows) result[index] = { ...row, text: value.text, truncated: false }
+    if (value.done || grows) result[index] = { ...row, text: value.text, truncated: false, ...(row.at || !value.startedAt ? {} : { at: value.startedAt }) }
   })
   return result
 }

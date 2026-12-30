@@ -1281,6 +1281,10 @@ export interface WebMessage {
   images?: RemoteImage[] | null
   imageError?: boolean | null
   origin?: MessageOrigin | null
+  /** ISO 8601 timestamp of the message (send time, stage time, or reply completion time); absent on older hosts/schemas. */
+  at?: string | null
+  /** Elapsed turn duration in whole seconds for assistant replies; absent on older hosts/schemas. */
+  duration?: number | null
   updated?: string | null
 }
 

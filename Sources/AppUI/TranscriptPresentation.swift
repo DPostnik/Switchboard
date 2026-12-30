@@ -117,7 +117,7 @@ import AppCore
                 next[index].turnID = delta.turn
                 delta.decorate(&next[index])
             } else {
-                var item = TranscriptItem(id: id, kind: "assistant", text: delta.text)
+                var item = TranscriptItem(id: id, kind: "assistant", text: delta.text, createdAt: Date())
                 item.turnID = delta.turn; delta.decorate(&item)
                 next.append(item); addedItem = true
             }

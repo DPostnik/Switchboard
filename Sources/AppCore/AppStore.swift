@@ -842,7 +842,7 @@ public actor AppStore {
             let messages = items.filter(RemoteTurnHistory.isMessage)
             let recent = messages.suffix(limit).map { message in
                 // Stored text as it is (the initializer would strip an interrupted-turn note from user text).
-                var item = TranscriptItem(id: message.id, kind: message.kind, text: "", timing: message.timing, origin: message.origin)
+                var item = TranscriptItem(id: message.id, kind: message.kind, text: "", timing: message.timing, origin: message.origin, createdAt: message.createdAt)
                 item.text = message.text; item.turnID = message.turnID
                 return item
             }
@@ -856,7 +856,7 @@ public actor AppStore {
             struct Presence: Decodable { init(from decoder: any Decoder) {} }
             struct Presentation: Decodable {
                 let kind: String; let turnID: String?; let origin: MessageOrigin?; let plan: AgentPlan?; let phase: String?; let compaction: ContextCompaction?
-                let timing: ResponseTiming?; let tool: String?; let reduced: Bool?; let seconds: Double?; let toolCall: Presence?
+                let timing: ResponseTiming?; let createdAt: Date?; let tool: String?; let reduced: Bool?; let seconds: Double?; let toolCall: Presence?
             }
             let id: String
             let kind: String
@@ -864,7 +864,7 @@ public actor AppStore {
             let presentation: Presentation?
             /// The decoded fields only; a structured call is an empty placeholder.
             var transcriptItem: TranscriptItem {
-                var item = TranscriptItem(id: id, kind: presentation?.kind ?? kind, text: "", phase: presentation?.phase, timing: presentation?.timing)
+                var item = TranscriptItem(id: id, kind: presentation?.kind ?? kind, text: "", phase: presentation?.phase, timing: presentation?.timing, createdAt: presentation?.createdAt)
                 item.text = text; item.origin = presentation?.origin; item.turnID = presentation?.turnID
                 item.plan = presentation?.plan; item.compaction = presentation?.compaction
                 item.tool = presentation?.tool; item.reduced = presentation?.reduced; item.seconds = presentation?.seconds

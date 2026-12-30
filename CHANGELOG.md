@@ -10,6 +10,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 - Display open structured backlog items (title, project/section, readiness status, effort, and summary) as filterable cards on Web Overview via the remote snapshot.
 
+- Persist and display exact timestamps on every chat message in Web UI (user messages, intermediate agent stage messages, and final replies) across snapshots, live streaming, and full web message history.
+
 - Add on-demand full chat history and turn details to Switchboard Web: scrolling up loads earlier messages from the Mac while keeping the scroll position, restores answer timestamps and durations across full history, and lets you expand Thinking, "Actions · N", action details, paged command output, and per-turn agent plans on demand over the live channel with secret redaction, 32 KiB packet limits, and clear offline notices without storing extra transcript data in the cloud database.
 
 - Add chat context usage, compaction, new-chat nudge, and default model settings to Switchboard Web: show host-computed context percentage, token/cache breakdown, an inline auto-compaction warning with a duplicate-safe Compact button (refused while running), the high-context new-chat suggestion strip, transcript compaction dividers, and per-project or global default model actions in the model menu.

@@ -202,10 +202,18 @@ public enum RemoteTurnHistory {
         }
         if running, let turnID, let runningSince, starts[turnID] == nil { starts[turnID] = runningSince }
         return messages.enumerated().map { index, item in
-            if item.kind == "assistant" { return (item.timing?.completedAt, item.timing?.resolvedDurationSeconds) }
-            let next = index + 1 < messages.count ? messages[index + 1] : nil
-            return (item.turnID.flatMap { starts[$0] } ?? (next?.kind == "assistant" ? next?.timing?.startedAt : nil)
-                        ?? (running && next == nil ? runningSince : nil), nil)
+            if item.kind == "assistant" { return (item.timing?.completedAt ?? item.createdAt, item.timing?.resolvedDurationSeconds) }
+            var nextTurnStart: Date?
+            var cursor = index + 1
+            while cursor < messages.count && messages[cursor].kind != "user" {
+                if let startedAt = messages[cursor].timing?.startedAt {
+                    nextTurnStart = startedAt
+                    break
+                }
+                cursor += 1
+            }
+            return (item.createdAt ?? item.turnID.flatMap { starts[$0] } ?? nextTurnStart
+                        ?? (running && index == messages.count - 1 ? runningSince : nil), nil)
         }
     }
 

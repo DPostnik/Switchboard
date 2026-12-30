@@ -35,12 +35,12 @@ export function formatClockTime(iso: string | Date | null | undefined, now = Dat
   return formatDateTime(date)
 }
 
-/** Full date and time for tooltips. */
+/** Full date and time (with seconds) for tooltips. */
 export function formatFullDateTime(iso: string | Date | null | undefined): string | null {
   if (!iso) return null
   const date = iso instanceof Date ? iso : new Date(iso)
   if (!Number.isFinite(date.getTime())) return null
-  return formatDateTime(date)
+  return date.toLocaleString(locale(), { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', second: '2-digit' })
 }
 
 /** Finished response duration label matching macOS `ResponseTiming.label`. */

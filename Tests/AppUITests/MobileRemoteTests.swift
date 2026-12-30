@@ -2729,3 +2729,50 @@ private func isUncertain(_ error: any Error) -> Bool { if case RemoteFailure.unc
     #expect(try await click(digest, bodyLoaded: true) == "submitted")
     #expect(model.overviewActions.records.first?.cardID == "R-7")
 }
+
+@Test @MainActor func remoteSnapshotAndWebMessagesCarryEveryMessageTimestamp() async throws {
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    let store = AppStore(file: folder.appendingPathComponent("metadata.sqlite"))
+    let model = WorkspaceModel(store: store, summaryResources: nil)
+    let project = Project(path: folder.path)
+    let source = AgentSessionReference(connection: .originalCodex, nativeID: "bg-ts")
+    let chat = Chat(session: source, projectID: project.id, title: "Stage timing", model: "m")
+    model.state.projects = [project]
+    model.state.chats = [chat]
+    try await store.save(model.state)
+
+    let t0 = Date(timeIntervalSince1970: 1_767_000_000)
+    let t1 = t0.addingTimeInterval(15)
+    let t2 = t0.addingTimeInterval(75)
+    var u1 = TranscriptItem(id: "u1", kind: "user", text: "Run task", createdAt: t0); u1.turnID = "turn-1"
+    var a1 = TranscriptItem(id: "a1", kind: "assistant", text: "Stage 1: inspecting", createdAt: t1); a1.turnID = "turn-1"
+    var a2 = TranscriptItem(id: "a2", kind: "assistant", text: "Finished",
+                            timing: ResponseTiming(startedAt: t0, completedAt: t2), createdAt: t2); a2.turnID = "turn-1"
+    try await store.saveTranscript(LocalHistory.snapshot(conversation: chat.conversationID, source: source, items: [u1, a1, a2]))
+
+    // Chat is NOT currently selected on Mac (`model.chatID == nil`), yet snapshot and webMessages still carry all timestamps.
+    let snap = await model.remoteSnapshot(projects: [project.id.uuidString])
+    let remoteChat = try #require(snap.chats.first { $0.id == chat.id })
+    let fmt = WorkspaceModel.remoteTimestampFormatter
+    #expect(remoteChat.messages.map(\.at) == [fmt.string(from: t0), fmt.string(from: t1), fmt.string(from: t2)])
+    #expect(remoteChat.messages.map(\.duration) == [nil, nil, 75])
+    let webItems = try #require(await model.webMessages(chat.id, limit: 20))
+    #expect(webItems.map(\.createdAt) == [t0, t1, t2])
+    #expect(webItems.last?.timing?.completedAt == t2)
+
+    // Full web transcript preserves timestamps from RemoteWebMessage even for older rows absent from snapshot.
+    let olderAt = fmt.string(from: t0.addingTimeInterval(-600))
+    let merged = remoteChat.transcript(full: [
+        RemoteWebMessage(id: "old-u", seq: 0, role: "user", fullText: "Earlier prompt", at: olderAt),
+        RemoteWebMessage(id: "old-a", seq: 1, role: "assistant", fullText: "Earlier reply", at: fmt.string(from: t0.addingTimeInterval(-540)), duration: 60),
+        RemoteWebMessage(id: "u1", seq: 2, role: "user", fullText: "Run task", at: fmt.string(from: t0)),
+        RemoteWebMessage(id: "a1", seq: 3, role: "assistant", fullText: "Stage 1: inspecting", at: fmt.string(from: t1)),
+        RemoteWebMessage(id: "a2", seq: 4, role: "assistant", fullText: "Finished", at: fmt.string(from: t2), duration: 75),
+    ])
+    #expect(merged[0].at == olderAt && merged[0].duration == nil)
+    #expect(merged[1].at == fmt.string(from: t0.addingTimeInterval(-540)) && merged[1].duration == 60)
+    #expect(merged[3].at == fmt.string(from: t1) && merged[3].duration == nil)
+    await model.shutdown()
+}

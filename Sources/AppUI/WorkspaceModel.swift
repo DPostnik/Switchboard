@@ -1684,7 +1684,9 @@ struct ChatRunState: Equatable {
                 let timings = try await self.store.loadTimings(threadID: chat.id)
                 let sent = await self.coordinatorSent(chat.id)
                 guard !Task.isCancelled, self.selectionGeneration == generation else { return }
-                let turns = Self.keepingAppItems(of: chat, from: self.items, in: LocalHistory.applyOrigin(to: planned, records: sent, previous: self.items))
+                let attributed = LocalHistory.applyOrigin(to: planned, records: sent, previous: self.items)
+                let timestamped = LocalHistory.applyTimestamps(to: attributed, previous: self.items, timings: timings)
+                let turns = Self.keepingAppItems(of: chat, from: self.items, in: timestamped)
                 guard self.historyEventRevisions[chat.id, default: 0] == eventRevision else { return }
                 let speaker = self.agentName(session.connection)
                 var loaded = turns.flatMap { turn in
@@ -1767,9 +1769,10 @@ struct ChatRunState: Equatable {
                 // Plans live only in the stored transcript; keep them when it is rewritten from the engine's history.
                 let stored = (try? await store.loadTranscript(conversationID: chat.id)).flatMap { $0 }.map(LocalHistory.items) ?? []
                 let kept = AnchoredCoordinatorDigest.carry(from: await coordinatorDigests(chat), into: AgentPlan.carry(from: stored, into: history))
-                let turns = Self.keepingAppItems(of: chat, from: stored, in: LocalHistory.applyOrigin(to: kept,
-                                                     records: await coordinatorSent(chat.id), previous: stored))
                 let timings = try await store.loadTimings(threadID: chat.id)
+                let attributed = LocalHistory.applyOrigin(to: kept, records: await coordinatorSent(chat.id), previous: stored)
+                let timestamped = LocalHistory.applyTimestamps(to: attributed, previous: stored, timings: timings)
+                let turns = Self.keepingAppItems(of: chat, from: stored, in: timestamped)
                 // Encoding a long transcript takes tens of milliseconds; on the main actor it made scrolling stutter.
                 let conversation = ConversationID(chat.id)
                 let snapshot = try await Task.detached(priority: .utility) {
@@ -2410,7 +2413,7 @@ struct ChatRunState: Equatable {
         let selection = selectionGeneration
         let visible = scheduledRun == nil && threadID == chatID && project.id == projectID
         if scheduledRun == nil, let threadID, !localID.hasPrefix(LimitResume.messageIDPrefix) { dropLimitResume(threadID) }
-        let sent = TranscriptItem(id: localID, kind: "user", text: text, phase: L10n.text("Отправляется…", "Sending…"), origin: storedOrigin)
+        let sent = TranscriptItem(id: localID, kind: "user", text: text, phase: L10n.text("Отправляется…", "Sending…"), origin: storedOrigin, createdAt: Date())
         if visible { items.append(sent) }
         if let threadID { coordinator.transcript(of: threadID)?.merge(sent) }
         let initialKey = threadID ?? scheduledRun.map { "job:" + $0.uuidString } ?? currentRunKey
@@ -3530,6 +3533,9 @@ struct ChatRunState: Equatable {
         case .item(let incoming):
             var item = incoming
             if item.agentName == nil, !name.isEmpty { item.agentName = name }
+            if item.createdAt == nil, item.kind == "user" || item.kind == "assistant" {
+                item.createdAt = item.timing?.completedAt ?? Date()
+            }
             if let thread {
                 historyEventRevisions[thread, default: 0] += 1
                 invalidateCachedTranscript(thread)

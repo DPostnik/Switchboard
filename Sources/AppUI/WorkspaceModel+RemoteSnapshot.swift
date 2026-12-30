@@ -128,7 +128,17 @@ struct RemoteChatCacheKey: Equatable {
                     totalMessages = cached.totalMessages
                     turnSummaries = cached.turnSummaries
                 } else {
-                    let stored = try? await store.recentMessagesAndPlan(conversationID: chat.id, limit: shown)
+                    var stored = try? await store.recentMessagesAndPlan(conversationID: chat.id, limit: shown)
+                    if var result = stored, result.messages.contains(where: { $0.kind == "assistant" && $0.timing == nil }) {
+                        let timings = (try? await store.loadTimings(threadID: chat.id)) ?? [:]
+                        if !timings.isEmpty {
+                            result.messages = result.messages.map { item in
+                                guard item.kind == "assistant", item.timing == nil, let timing = timings[item.id] else { return item }
+                                var updated = item; updated.timing = timing; return updated
+                            }
+                            stored = result
+                        }
+                    }
                     messages = stored?.messages ?? []
                     plan = stored?.plan.flatMap { RemoteChatPlan(plan: $0.plan, turnID: $0.turnID) }
                     compactions = stored?.compactions ?? []
@@ -151,10 +161,15 @@ struct RemoteChatCacheKey: Equatable {
             let (activityStatus, runningSince) = runActivity(threadID: chat.id)
             let lastActivityAt: Date? = running ? (turnStallClock.turns[chat.id]?.lastEventAt ?? runningSince) : nil
             let stalledSince: Date? = running ? activity.turnStalls[chat.id]?.since : nil
-            let times = RemoteTurnHistory.messageTimes(visibleMessages, running: running, turnID: run?.turnID, runningSince: runningSince)
-            let messageInputs = zip(visibleMessages, times).map { item, time in
-                RemoteChatCacheKey.MessageInput(id: item.id, kind: item.kind, text: item.text, origin: item.origin,
-                                                at: time.at.map { Self.remoteTimestampFormatter.string(from: $0) }, duration: time.duration)
+            let resolvedTimestamps = RemoteMessage.resolveTimestamps(
+                for: visibleMessages,
+                running: running,
+                runningTurnID: run?.turnID,
+                runningSince: runningSince,
+                formatDate: Self.remoteTimestampFormatter.string(from:)
+            )
+            let messageInputs: [RemoteChatCacheKey.MessageInput] = zip(visibleMessages, resolvedTimestamps).map { item, resolved in
+                RemoteChatCacheKey.MessageInput(id: item.id, kind: item.kind, text: item.text, origin: item.origin, at: resolved.at, duration: resolved.duration)
             }
             let turnProgress: TurnProgressState?
             if let run, run.running {
@@ -679,6 +694,19 @@ struct RemoteChatCacheKey: Equatable {
         overview.handlerChat = overviewActions.handlerChat(of: project.id)?.id
         return overview.limited()
     }
+    /// Reads recent user/assistant messages and latest plan from stored transcript blobs while preserving `createdAt` and `timing`.
+    private func storedMessagesAndPlan(conversationID id: String, limit: Int) async
+        -> (messages: [TranscriptItem], plan: (plan: AgentPlan, turnID: String?)?)? {
+        if let blob = (try? await store.transcriptBlobs(conversationIDs: [id]))?[id] {
+            let timings = (try? await store.loadTimings(threadID: id)) ?? [:]
+            if let decoded = LocalHistory.recentMessagesAndPlan(from: blob, conversationID: id, limit: limit, timings: timings) {
+                return decoded
+            }
+        }
+        guard let stored = try? await store.recentMessagesAndPlan(conversationID: id, limit: limit) else { return nil }
+        return (stored.messages, stored.plan)
+    }
+
     /// Full user and assistant messages of a published chat, the latest `limit`: the open chat from memory,
     /// others from the store, decoded again only when the stored transcript changed. Nil for an unknown chat.
     func webMessages(_ id: String, limit: Int) async -> [TranscriptItem]? {
@@ -687,7 +715,8 @@ struct RemoteChatCacheKey: Equatable {
         let revision = await store.transcriptRevision(conversationID: id)
         if let cached = webHistoryCache[id], cached.revision == revision, cached.session == chat.nativeSession, cached.limit == limit { return cached.messages }
         // A failed read publishes nothing rather than an empty chat.
-        guard let messages = try? await store.recentMessages(conversationID: id, limit: limit) else { return nil }
+        guard let stored = await storedMessagesAndPlan(conversationID: id, limit: limit) else { return nil }
+        let messages = stored.messages
         webHistoryCache[id] = (revision, chat.nativeSession, limit, messages)
         return messages
     }
