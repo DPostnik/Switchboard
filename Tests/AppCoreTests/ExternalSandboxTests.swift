@@ -769,6 +769,45 @@ private let gitFixture = ExternalSandboxPlanner.gitCommand("/opt/homebrew/bin/gi
     }
 }
 
+@Test func agentZshRefusesPatchFromPipeOnlyUnderTheBoundary() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent("sb-zdot-git-\(UUID().uuidString)", isDirectory: true)
+    let bin = root.appendingPathComponent("bin", isDirectory: true)
+    try FileManager.default.createDirectory(at: bin, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    try AgentZshEnvironment.materialize(in: root)
+    let fakeGit = bin.appendingPathComponent("git")
+    try "#!\(fixturePython)\nprint('ran')\n".write(to: fakeGit, atomically: true, encoding: .utf8)
+    try installFixtureExecutable(at: fakeGit)
+
+    func run(_ script: String, boundary: Bool = true) throws -> (Int32, String) {
+        let process = Process(), out = Pipe()
+        process.executableURL = URL(fileURLWithPath: "/bin/zsh")
+        process.arguments = ["-c", script]
+        process.environment = ["PATH": bin.path + ":/usr/bin:/bin", "HOME": root.path, "ZDOTDIR": root.path,
+                               "SWITCHBOARD_EXTERNAL_SANDBOX": boundary ? "1" : "0"]
+        process.standardInput = FileHandle.nullDevice
+        process.standardOutput = out
+        process.standardError = out
+        try process.run()
+        let data = out.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        return (process.terminationStatus, String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines))
+    }
+    for arguments in ["am", "am --3way", "-C '/any path/w' am --3way", "-c a=b --no-pager apply --index", "apply -", "apply --cached -",
+                      "apply -p 1", "am --"] {
+        let (status, output) = try run("print x | git \(arguments)")
+        #expect(status == 126 && output == AgentZshEnvironment.gitPatchPipeRefusal, "\(arguments): \(status) \(output)")
+    }
+    for arguments in ["am --3way /tmp/a.patch", "apply -p 1 a.patch", "apply -- a.patch", "am --continue", "-C /w am --abort",
+                      "commit -F -", "log apply", "-C am status", "-C"] {
+        let (status, output) = try run("print x | git \(arguments)")
+        #expect(status == 0 && output == "ran", "\(arguments): \(status) \(output)")
+    }
+    #expect(try run("git am") == (0, "ran"))
+    #expect(try run("git apply < \(fakeGit.path)") == (0, "ran"))
+    #expect(try run("print x | git am", boundary: false) == (0, "ran"))
+}
+
 @Test(.tags(.critical)) func agentZshEnvironmentEnablesNullGlobPipeFailNoBgNice() throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent("sb-zdot-\(UUID().uuidString)", isDirectory: true)
     let zdot = root.appendingPathComponent("agent-zdot", isDirectory: true)

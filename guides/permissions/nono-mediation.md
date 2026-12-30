@@ -129,7 +129,8 @@ Retained until 7-day Wave 7 soak completes (Wave 4A-4):
     under `nono`, outside every agent-writable root, invariant 4) for Claude, Codex, and
     Antigravity (both under `nono` and on native/Operator paths). Its startup files relay any
     readable user dotfiles without modifying `~/.zshenv` or `~/.zshrc` and enable
-    `setopt NULL_GLOB PIPE_FAIL NO_BG_NICE`.
+    `setopt NULL_GLOB PIPE_FAIL NO_BG_NICE`. Under `nono`, `.zshenv` also refuses `git am`/`git apply` with a piped
+    patch (2026-12-30, "Known gaps" in `providers-and-gaps.md`).
 - **Network allow-list & proxy credentials (`nono 0.83.0`):**
   - `Editor` (without network) is eligible for `nono` whenever the adapter supplies `modelDomains`
     (`api.anthropic.com`; `api.openai.com`/`chatgpt.com`/`auth.openai.com`; `*.googleapis.com`) and

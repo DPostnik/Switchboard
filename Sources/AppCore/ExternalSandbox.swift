@@ -1324,6 +1324,7 @@ public enum ExternalSandboxLog {
 /// Enables `NULL_GLOB` (unmatched globs expand to empty instead of aborting), `PIPE_FAIL` (failing pipeline stages
 /// are never masked by `| tail`/`| head`), and `NO_BG_NICE` (suppresses `nice(5) failed: operation not permitted`
 /// warnings in sandboxed background jobs) without modifying the user's `~/.zshenv` or `~/.zshrc`.
+/// Under the external boundary a `git` function also refuses `am`/`apply` that read the patch from a pipe (`gitPipeGuard`).
 public enum AgentZshEnvironment {
     public static var directory: URL { ExternalSandboxLocations.agentZdot }
     public static let optionsLine = "setopt NULL_GLOB PIPE_FAIL NO_BG_NICE"
@@ -1331,11 +1332,61 @@ public enum AgentZshEnvironment {
 
     public static var files: [String: String] {
         [
-            ".zshenv": relay(".zshenv", applyOptions: true),
+            ".zshenv": relay(".zshenv", applyOptions: true) + gitPipeGuard,
             ".zprofile": relay(".zprofile", applyOptions: true),
             ".zshrc": relay(".zshrc", applyOptions: true),
             ".zlogin": relay(".zlogin", applyOptions: false),
         ]
+    }
+
+    public static var gitPatchPipeRefusal: String {
+        L10n.text(
+            "git am и git apply с патчем из канала под внешней границей отклонены: если вход идёт от другой посредничаемой команды (`git format-patch --stdout … | git am`), nono оставляет канал открытым и команда зависает. Команда не запущена. Сохрани патч в файл (например, `git format-patch -o \"$TMPDIR/patches\" …` или `git diff … > \"$TMPDIR/x.patch\"`) и передай путь к файлу.",
+            "git am and git apply with a patch from a pipe are refused under the external boundary: when the input comes from another mediated command (`git format-patch --stdout … | git am`), nono keeps the pipe open and the command hangs. The command did not start. Save the patch to a file (for example `git format-patch -o \"$TMPDIR/patches\" …` or `git diff … > \"$TMPDIR/x.patch\"`) and pass the file path."
+        )
+    }
+
+    /// nono's argv rules cannot express "no patch file" behind an arbitrary `-C <path>`, and they cannot see stdin: a rule there
+    /// would also refuse `git am <file>` or the verification queue's `git apply … -`. A usability guard, not a permission:
+    /// `command git`, other shells and subprocesses pass it by.
+    static var gitPipeGuard: String {
+        #"""
+        if [[ "${SWITCHBOARD_EXTERNAL_SANDBOX:-}" == 1 ]]; then
+          function git {
+            emulate -L zsh
+            if [[ -p /dev/stdin ]]; then
+              local -a rest=("$@")
+              while [[ "${rest[1]:-}" == -* ]]; do
+                case "${rest[1]}" in
+                  -C|-c|--git-dir|--work-tree|--namespace|--config-env) shift rest ;;
+                esac
+                (( $#rest )) && shift rest
+              done
+              if [[ "${rest[1]:-}" == (am|apply) ]]; then
+                shift rest
+                local reads_stdin=1
+                while (( $#rest )); do
+                  case "${rest[1]}" in
+                    --continue|--resolved|-r|--skip|--abort|--quit|--retry|--allow-empty|--show-current-patch*|-h|--help) reads_stdin=0 ;;
+                    -p|-C|--directory|--exclude|--include|--whitespace) (( $#rest > 1 )) && shift rest ;;
+                    -) reads_stdin=1; break ;;
+                    --) (( $#rest > 1 )) && [[ "${rest[2]}" != - ]] && reads_stdin=0; break ;;
+                    -*) ;;
+                    *) reads_stdin=0 ;;
+                  esac
+                  shift rest
+                done
+                if (( reads_stdin )); then
+                  print -ru2 -- '\#(gitPatchPipeRefusal)'
+                  return 126
+                fi
+              fi
+            fi
+            command git "$@"
+          }
+        fi
+
+        """#
     }
 
     private static func relay(_ name: String, applyOptions: Bool) -> String {

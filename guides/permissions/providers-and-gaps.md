@@ -264,7 +264,10 @@ Check this list before treating a failure as a new defect.
   waiting for EOF (`git diff | git apply`, `git show | git hash-object --stdin`, `git ls-files | git
   add --pathspec-from-file=-`, `gh`/`security` pipes). Mitigation refuses `git hash-object [--stdin |
   -w --stdin | --stdin-paths | -w --stdin-paths]` and `git ... --pathspec-from-file=-` (`--pathspec-from-file -`)
-  with file-route text; other stdin-reading mediated pipelines still hang if fed by another mediated
+  with file-route text. `git am` and `git apply` that read the patch from a pipe are refused (exit 126, user
+  decision 2026-12-30) by a `git` function in the agent `.zshenv` (`AgentZshEnvironment.gitPipeGuard`), because nono's
+  argv rules cannot express "no patch file" behind `-C <path>`; it also refuses a plain writer, and `command git`, other
+  shells and subprocesses pass it by. Other stdin-reading mediated pipelines still hang if fed by another mediated
   command. Plain-writer to mediated-reader and mediated-writer to plain-reader work.
 - **`gh` mediated sandbox residual risk (`gh` gap):** `gh`'s sandbox holds Keychain read and may
   exec `/usr/bin/security` for go-keyring, and `gh api`/`release upload` can upload readable files.
