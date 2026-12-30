@@ -4,7 +4,7 @@ import { s, type StringKey } from '../i18n/strings'
 import { APP_NAME } from '../identity'
 import { allDeliverables, attentionChatPrefix, autonomyEventChatPrefix, autoReadyChatPrefix, backlogChatPrefix, cardChatPrefix, chatAnswerPrefix, chatWaitingPrefix, commands, jobChatPrefix } from '../protocol/commands'
 import { uiActions, UIElementID } from '../telemetry/uiActions'
-import { activePlans, autonomyEvents, autoReadyItems, backlogCards, doneChats, entryCategory, isOpenEvent, isRunBannerCard, isStale, needsUser, overviewCategories, planNeedsAttention, progressChats, recentDoneItems, waitingEntries, type ActivePlanEntry, type OverviewCategory, type WaitingEntry } from '../protocol/overview'
+import { activePlans, autonomyEvents, autoReadyItems, backlogCards, backlogItems, doneChats, entryCategory, isOpenEvent, isRunBannerCard, isStale, needsUser, overviewCategories, planNeedsAttention, progressChats, recentDoneItems, waitingEntries, type ActivePlanEntry, type OverviewCategory, type WaitingEntry } from '../protocol/overview'
 import { chatKey } from '../protocol/receipts'
 import { isChatUnread } from '../protocol/snapshot'
 import type { RemoteAttentionItem, RemoteAutonomyEvent, RemoteAutoReadyItem, RemoteBacklogCard, RemoteChat, RemoteChatState, RemoteCommand, RemoteDevice, RemoteOverview, RemoteOverviewCard, RemoteOverviewEvent, RemoteOverviewRoutine, RemoteProject, RemoteRecentDoneItem } from '../protocol/types'
@@ -18,7 +18,7 @@ import type { EngineLike } from './engineLike'
 import { HandoffCard, useOpenLaunchedChat } from './HandoffCard'
 import { HandoffPlanCard } from './HandoffPlanCard'
 import { Icon } from './Icon'
-import { AutonomyBanners, autoReadyStateTexts, BacklogActions, backlogMeta, categoryTitles, CategoryTile, dateText, formatMeta, ItemCard, kindTitle, ProjectCardForm, reasonText, recommendationText, recommendedAnswers, SiteLink, toneText, VerificationTrainStrip, waitingItemText, type AutonomyBannerEntry, type CardProps, type OverviewItem, type Progress } from './OverviewCards'
+import { AutonomyBanners, autoReadyStateTexts, BacklogActions, BacklogItemCard, backlogMeta, backlogReadinessKey, backlogReadinessText, categoryTitles, CategoryTile, dateText, formatMeta, ItemCard, kindTitle, ProjectCardForm, reasonText, recommendationText, recommendedAnswers, SiteLink, toneText, VerificationTrainStrip, waitingItemText, type AutonomyBannerEntry, type CardProps, type OverviewItem, type Progress } from './OverviewCards'
 import { findCoordinatorHome, NewConversationButton, NewCoordinatorView, useCoordinatorStart } from './NewCoordinatorView'
 import { QuickMessage } from './QuickMessage'
 import { store, stored } from './storage'
@@ -53,6 +53,8 @@ export function OverviewPage({ engine, state, device, covered = false, onOpen, o
   const [selectedID, setSelectedID] = useState(() => stored(projectKey))
   const [page, setPage] = useState<{ category: OverviewCategory; project?: string } | null>(null)
   const [listPage, setListPage] = useState(0)
+  const [backlogFilter, setBacklogFilter] = useState<string>('all')
+  const [backlogPage, setBacklogPage] = useState(0)
   /** `key`: the card the review starts with. */
   const [review, setReview] = useState<{ category: OverviewCategory; project?: string; key?: string } | null>(null)
   const [reviewChat, setReviewChat] = useState<string | null>(null)
@@ -77,6 +79,23 @@ export function OverviewPage({ engine, state, device, covered = false, onOpen, o
   const projectID = project?.id
   const everything = useMemo(() => waitingEntries(device, now), [device, now])
   const allBacklog = useMemo(() => backlogCards(device), [device])
+  const scopedBacklogItems = useMemo(() => backlogItems(device, projectID), [device, projectID])
+  const backlogStatuses = useMemo(() => {
+    const order = ['ready', 'needs_decision', 'raw', 'waiting_external', 'deferred', 'untagged']
+    const counts = new Map<string, number>()
+    for (const entry of scopedBacklogItems) {
+      const key = backlogReadinessKey(entry.item.readiness)
+      counts.set(key, (counts.get(key) ?? 0) + 1)
+    }
+    return order.filter((key) => counts.has(key)).map((key) => ({ key, count: counts.get(key)! }))
+  }, [scopedBacklogItems])
+  const activeBacklogFilter = backlogFilter === 'all' || backlogStatuses.some((entry) => entry.key === backlogFilter) ? backlogFilter : 'all'
+  const visibleBacklogItems = useMemo(
+    () => (activeBacklogFilter === 'all' ? scopedBacklogItems : scopedBacklogItems.filter(({ item }) => backlogReadinessKey(item.readiness) === activeBacklogFilter)),
+    [scopedBacklogItems, activeBacklogFilter],
+  )
+  const backlogPages = Math.max(1, Math.ceil(visibleBacklogItems.length / listLimit))
+  const currentBacklogPage = Math.min(backlogPage, backlogPages - 1)
   const waitingCounts = useMemo(() => {
     const counts = new Map<string, number>()
     const owners = [...everything.map((entry) => entry.project), ...allBacklog.filter((entry) => needsUser(entry.category)).map((entry) => entry.project)]
@@ -89,6 +108,7 @@ export function OverviewPage({ engine, state, device, covered = false, onOpen, o
     () => projects.filter((value) => projectID === undefined || value.id === projectID).flatMap((value) => {
       const texts = value.overview ? overviewNotices(value.overview, now) : []
       if (value.backlogCardsOmitted) texts.push(t(`Не поместилось задач бэклога, смотри на Mac: ${value.backlogCardsOmitted}.`, `Backlog items that did not fit here, see the Mac: ${value.backlogCardsOmitted}.`))
+      if (value.backlogItemsOmitted) texts.push(t(`Не поместилось карточек бэклога, смотри на Mac: ${value.backlogItemsOmitted}.`, `More backlog items are on the Mac: ${value.backlogItemsOmitted}.`))
       return texts.map((text) => (projectID !== undefined ? text : `${value.name}: ${text}`))
     }),
     [projects, projectID, now, lang],
@@ -125,6 +145,8 @@ export function OverviewPage({ engine, state, device, covered = false, onOpen, o
     uiActions.recordScreenView(id ? UIElementID.screenOverviewProject : UIElementID.screenOverviewProjects, { project: id || undefined })
     setSelectedID(id)
     setPage(null)
+    setBacklogFilter('all')
+    setBacklogPage(0)
     store(projectKey, id)
   }
   const hideCoordinator = (hidden: boolean) => {
@@ -642,6 +664,38 @@ export function OverviewPage({ engine, state, device, covered = false, onOpen, o
                     <Section title={s(project ? 'activePlans' : 'plansToCheck')} count={shownPlans.length}><div className="overview-plans">{shownPlans.map(planCard)}</div></Section>
                   )}
                   {needed < items.length && <Section title={s('rightNow')}>{tileGrid(false)}</Section>}
+                  {scopedBacklogItems.length > 0 && (
+                    <Section title={s('backlogSection')} count={visibleBacklogItems.length}>
+                      {backlogStatuses.length > 1 && (
+                        <div className="backlog-filters" role="group" aria-label={s('backlogSection')}>
+                          <button type="button" className={'button small backlog-filter' + (activeBacklogFilter === 'all' ? ' active' : '')}
+                            aria-pressed={activeBacklogFilter === 'all'}
+                            onClick={() => { setBacklogFilter('all'); setBacklogPage(0) }}>
+                            {`${s('backlogFilterAll')} · ${scopedBacklogItems.length}`}
+                          </button>
+                          {backlogStatuses.map(({ key, count }) => (
+                            <button key={key} type="button" className={'button small backlog-filter' + (activeBacklogFilter === key ? ' active' : '')}
+                              aria-pressed={activeBacklogFilter === key}
+                              onClick={() => { setBacklogFilter(key); setBacklogPage(0) }}>
+                              {`${backlogReadinessText(key)} · ${count}`}
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                      <div className="item-grid">
+                        {visibleBacklogItems.slice(currentBacklogPage * listLimit, (currentBacklogPage + 1) * listLimit).map(({ item, project: owner }) => (
+                          <BacklogItemCard key={`${owner.id}:${item.id}`} item={item} projectName={project ? null : owner.name} />
+                        ))}
+                      </div>
+                      {backlogPages > 1 && (
+                        <nav className="overview-pager" aria-label={s('pages')}>
+                          <button type="button" className="button small" disabled={currentBacklogPage === 0} onClick={() => setBacklogPage(currentBacklogPage - 1)}>{s('previousPage')}</button>
+                          <span>{t(`${currentBacklogPage + 1} из ${backlogPages}`, `${currentBacklogPage + 1} of ${backlogPages}`)}</span>
+                          <button type="button" className="button small" disabled={currentBacklogPage === backlogPages - 1} onClick={() => setBacklogPage(currentBacklogPage + 1)}>{s('nextPage')}</button>
+                        </nav>
+                      )}
+                    </Section>
+                  )}
                   {project?.overview && (
                     <>
                       {project.overview.metrics && <Metrics metrics={project.overview.metrics} />}

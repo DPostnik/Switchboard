@@ -8,8 +8,8 @@ import { describe, expect, it } from 'vitest'
 import { HandoffPlanCard } from '../components/HandoffPlanCard'
 import { setLanguage } from '../i18n'
 import type { EngineLike } from '../components/engineLike'
-import { actionBlocker, autonomyEvents, chatState, doneChats, isOpenEvent, isStale, progressChats, safeLink, waitingCount, waitingEntries } from './overview'
-import type { RemoteAutonomyEvent, RemoteChat, RemoteDevice, RemoteHandoffPlan, RemoteOverview } from './types'
+import { actionBlocker, autonomyEvents, backlogItems, chatState, doneChats, isOpenEvent, isStale, progressChats, safeLink, waitingCount, waitingEntries } from './overview'
+import type { RemoteAutonomyEvent, RemoteBacklogItem, RemoteChat, RemoteDevice, RemoteHandoffPlan, RemoteOverview } from './types'
 
 /** Also read by RemoteOverviewTests.swift: the Mac must publish exactly this. */
 const overview = JSON.parse(readFileSync(resolve(__dirname, '../../../Tests/Fixtures/overview/overview-v1-published.json'), 'utf8')) as RemoteOverview
@@ -159,4 +159,22 @@ it('shows a step as not done only when the agent reported it', () => {
     container.remove()
     expect(labels).toEqual([['handoff-plan-step-status', done], ['handoff-plan-step-status', done], ['handoff-plan-step-status not-done', notDone]])
   }
+})
+
+it('collects backlog items from visible projects and filters by project', () => {
+  const item = (id: string, title: string): RemoteBacklogItem => ({ id, title, source: 'hub', readiness: 'ready', effort: 'light' })
+  const withBacklog: RemoteDevice = {
+    ...device,
+    snapshot: {
+      version: 1,
+      chats: [],
+      projects: [
+        { id: 'p1', name: 'Switchboard', backlogItems: [item('i1', 'First')] },
+        { id: 'p2', name: 'Hidden', hidden: true, backlogItems: [item('i2', 'Hidden item')] },
+        { id: 'p3', name: 'Wiki', backlogItems: [item('i3', 'Second')] },
+      ],
+    },
+  }
+  expect(backlogItems(withBacklog).map(({ item: entry, project: owner }) => [owner.id, entry.id])).toEqual([['p1', 'i1'], ['p3', 'i3']])
+  expect(backlogItems(withBacklog, 'p3').map(({ item: entry }) => entry.id)).toEqual(['i3'])
 })

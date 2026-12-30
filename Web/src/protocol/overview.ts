@@ -1,7 +1,7 @@
 // The Overview page's data. The Mac decides where a chat stands (`RemoteChat.state`) and publishes everything else that
 // waits for the user; this file only groups it, so both pages show the same list.
 import { findProject, openAttentionItems } from './snapshot'
-import type { RemoteAttentionItem, RemoteAutonomyEvent, RemoteAutoReadyItem, RemoteBacklogCard, RemoteChat, RemoteChatState, RemoteDevice, RemoteHandoffPlan, RemoteOverview, RemoteOverviewAction, RemoteOverviewCard, RemoteProject, RemoteRecentDoneItem, RemoteWaitingItem } from './types'
+import type { RemoteAttentionItem, RemoteAutonomyEvent, RemoteAutoReadyItem, RemoteBacklogCard, RemoteBacklogItem, RemoteChat, RemoteChatState, RemoteDevice, RemoteHandoffPlan, RemoteOverview, RemoteOverviewAction, RemoteOverviewCard, RemoteProject, RemoteRecentDoneItem, RemoteWaitingItem } from './types'
 
 /** Older than this, a project's data is out of date (`ProjectOverview.staleAfter`). */
 export const staleAfter = 24 * 3_600_000
@@ -126,6 +126,13 @@ export function backlogCards(device: RemoteDevice, projectID?: string): Array<{ 
     .flatMap((project) => (project.backlogCards ?? []).map((card) => ({
       card, project, category: overviewCategories.find((value) => value === card.category) ?? 'attention',
     })))
+}
+
+/** Open structured backlog items outside hidden projects; `projectID` keeps those of one project. */
+export function backlogItems(device: RemoteDevice, projectID?: string): Array<{ item: RemoteBacklogItem; project: RemoteProject }> {
+  return device.snapshot.projects
+    .filter((project) => project.hidden !== true && (projectID === undefined || project.id === projectID))
+    .flatMap((project) => (project.backlogItems ?? []).map((item) => ({ item, project })))
 }
 
 /** What the page's tiles ask of the user. The app icon's badge keeps `waitingCount`, which the Mac counts the same way. */

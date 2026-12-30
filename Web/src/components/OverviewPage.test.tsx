@@ -6,7 +6,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { setLanguage } from '../i18n'
 import { s } from '../i18n/strings'
-import type { RemoteBacklogCard, RemoteChat, RemoteCommand, RemoteDevice, RemoteHandoffPlan, RemoteOverviewCard, RemoteOverviewCardBody, RemoteProject, RemoteVerificationTrain } from '../protocol/types'
+import type { RemoteBacklogCard, RemoteBacklogItem, RemoteChat, RemoteCommand, RemoteDevice, RemoteHandoffPlan, RemoteOverviewCard, RemoteOverviewCardBody, RemoteProject, RemoteVerificationTrain } from '../protocol/types'
 import { chatReferenceLink } from '../protocol/links'
 import { creationKey } from '../protocol/receipts'
 import { Engine } from '../sync/engine'
@@ -1047,5 +1047,96 @@ describe('projects, plans and texts on the page', () => {
       expect(button('Send it', container)?.disabled ?? true).toBe(true)
       expect(container.textContent).toContain(s('truncated' in answer ? 'cardBodyCut' : 'openOnMac'))
     })
+  })
+})
+
+describe('structured backlog item cards on Overview', () => {
+  let root: Root, container: HTMLElement
+  const other = '44444444-4444-4444-8444-444444444444'
+  const engine = { owner, isBlocked: () => false, perform: async () => null } as unknown as Engine
+
+  const render = (device: RemoteDevice) => act(async () => {
+    const state = { devices: [device], commands: [], inFlight: new Set<string>(), macs: new Map([[deviceID, null]]), readCompletions: {} } as unknown as ReturnType<Engine['getState']>
+    root.render(<OverviewPage engine={engine} state={state} device={device} onOpen={() => {}} />)
+  })
+
+  beforeEach(() => {
+    ;(globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+    localStorage.clear()
+    setLanguage('en')
+    container = document.createElement('div')
+    document.body.appendChild(container)
+    root = createRoot(container)
+  })
+  afterEach(() => { act(() => root.unmount()); container.remove() })
+
+  it('displays structured backlog cards with status, project/section, effort, details, and status filters without inflating neededFromYou', async () => {
+    const itemsA: RemoteBacklogItem[] = [
+      { id: 'b1', title: 'Add Overview backlog cards', details: 'Render open backlog items from snapshot.', section: 'Web UI', source: 'hub', readiness: 'ready', effort: 'medium' },
+      { id: 'b2', title: 'Clarify archive retention', details: 'Decide retention window.', section: 'Switchboard', source: 'local', readiness: 'needs_decision', effort: 'light', pendingClose: true },
+    ]
+    const itemsB: RemoteBacklogItem[] = [
+      { id: 'b3', title: 'Sync wiki index', details: 'Keep hub sections indexed.', section: 'SuperWiki', source: 'hub', readiness: 'raw', effort: 'heavy' },
+    ]
+    const device: RemoteDevice = {
+      id: deviceID, owner, name: 'Mac', seen: '', revision: 1, projects: [project, other],
+      snapshot: {
+        version: 1, chats: [],
+        projects: [
+          { id: project, name: 'Switchboard', backlogItems: itemsA, backlogItemsOmitted: 2 },
+          { id: other, name: 'SuperWiki', backlogItems: itemsB },
+        ],
+      },
+    }
+    await render(device)
+
+    // Backlog items are informational cards and do not inflate "Needed from you".
+    expect(container.textContent).toContain(s('nothingNeedsYou'))
+    expect(container.textContent).toContain('More backlog items are on the Mac: 2.')
+
+    const cards = [...container.querySelectorAll('.backlog-item-card')]
+    expect(cards).toHaveLength(3)
+    expect(cards[0].textContent).toContain('Add Overview backlog cards')
+    expect(cards[0].textContent).toContain('Switchboard · Web UI')
+    expect(cards[0].textContent).toContain('Ready')
+    expect(cards[0].textContent).toContain('Medium')
+    expect(cards[0].textContent).toContain('Hub')
+    expect(cards[0].textContent).toContain('Render open backlog items from snapshot.')
+
+    expect(cards[1].textContent).toContain('Clarify archive retention')
+    expect(cards[1].textContent).toContain('Needs decision')
+    expect(cards[1].textContent).toContain('Light')
+    expect(cards[1].textContent).toContain('Local')
+    expect(cards[1].textContent).toContain('Closing')
+
+    // Filter by readiness status.
+    const readyFilter = [...container.querySelectorAll<HTMLButtonElement>('.backlog-filter')].find((btn) => btn.textContent?.startsWith('Ready'))!
+    await act(async () => readyFilter.click())
+    expect(container.querySelectorAll('.backlog-item-card')).toHaveLength(1)
+    expect(container.querySelector('.backlog-item-card')?.textContent).toContain('Add Overview backlog cards')
+
+    // Russian localization works cleanly too.
+    setLanguage('ru')
+    await render(device)
+    expect(container.textContent).toContain('Бэклог')
+    expect(container.querySelector('.backlog-item-card')?.textContent).toContain('Готово к запуску')
+    expect(container.querySelector('.backlog-item-card')?.textContent).toContain('Средняя')
+  })
+
+  it('paginates backlog item cards when there are more than one page', async () => {
+    const many: RemoteBacklogItem[] = Array.from({ length: 10 }, (_, index) => ({
+      id: `item-${index}`, title: `Backlog task #${index + 1}`, source: 'local', readiness: 'raw', effort: 'light',
+    }))
+    const device: RemoteDevice = {
+      id: deviceID, owner, name: 'Mac', seen: '', revision: 1, projects: [project],
+      snapshot: { version: 1, chats: [], projects: [{ id: project, name: 'Switchboard', backlogItems: many }] },
+    }
+    await render(device)
+    expect(container.querySelectorAll('.backlog-item-card')).toHaveLength(8)
+    const nextBtn = [...container.querySelectorAll<HTMLButtonElement>('.overview-pager button')].find((btn) => btn.textContent === s('nextPage'))!
+    await act(async () => nextBtn.click())
+    expect(container.querySelectorAll('.backlog-item-card')).toHaveLength(2)
+    expect(container.textContent).toContain('Backlog task #9')
+    expect(container.textContent).toContain('Backlog task #10')
   })
 })

@@ -333,6 +333,7 @@ extension WorkspaceModel {
                                           "The backlog was changed, but the decision was not stored, so the item still waits for one."))
         }
         await refreshBacklog(owner.id, script: script)
+        await backlogOverview.refresh(projectID: owner.id, model: self, script: script)
         return result
     }
 

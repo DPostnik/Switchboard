@@ -3,7 +3,7 @@ import { t } from '../i18n'
 import { s, trainBatchLabel, type StringKey } from '../i18n/strings'
 import { chatReferenceLink } from '../protocol/links'
 import { actionBlocker, safeLink, type OverviewCategory } from '../protocol/overview'
-import type { RemoteAttentionItem, RemoteBacklogActionID, RemoteBacklogCard, RemoteBacklogQuestion, RemoteChat, RemoteOverviewAction, RemoteOverviewCard, RemoteOverviewCardBody, RemoteProject, RemoteVerificationTrain, RemoteWaitingItem } from '../protocol/types'
+import type { RemoteAttentionItem, RemoteBacklogActionID, RemoteBacklogCard, RemoteBacklogItem, RemoteBacklogQuestion, RemoteChat, RemoteOverviewAction, RemoteOverviewCard, RemoteOverviewCardBody, RemoteProject, RemoteVerificationTrain, RemoteWaitingItem } from '../protocol/types'
 import { ActionMenu } from './ComposerMenus'
 import { formatDateTime, formatRelative } from './format'
 import { Icon } from './Icon'
@@ -187,6 +187,72 @@ export function ItemCard({ item, projectName, now }: { item: OverviewItem; proje
       {item.meta && <div className="attention-card-meta">{item.meta}</div>}
       <div className="item-foot">{item.actions(false)}</div>
       <CopyChatLink chatID={item.chatID ?? item.chat?.id} />
+    </article>
+  )
+}
+
+const backlogReadinessTexts = new Map<string, StringKey>([
+  ['raw', 'backlogStatusRaw'],
+  ['needs_decision', 'backlogStatusNeedsDecision'],
+  ['waiting_external', 'backlogStatusWaitingExternal'],
+  ['ready', 'backlogStatusReady'],
+  ['deferred', 'backlogStatusDeferred'],
+])
+
+const backlogEffortTexts = new Map<string, StringKey>([
+  ['light', 'backlogEffortLight'],
+  ['medium', 'backlogEffortMedium'],
+  ['heavy', 'backlogEffortHeavy'],
+])
+
+export function backlogReadinessKey(readiness: string | null | undefined): string {
+  const normalized = readiness?.trim().toLowerCase() ?? ''
+  return normalized && backlogReadinessTexts.has(normalized) ? normalized : 'untagged'
+}
+
+export function backlogReadinessText(readiness: string | null | undefined): string {
+  const key = backlogReadinessKey(readiness)
+  return s(backlogReadinessTexts.get(key) ?? 'backlogStatusUntagged')
+}
+
+export function backlogEffortText(effort: string | null | undefined): string | null {
+  const normalized = effort?.trim().toLowerCase() ?? ''
+  if (!normalized) return null
+  const key = backlogEffortTexts.get(normalized)
+  return key ? s(key) : effort!.trim()
+}
+
+function backlogReadinessChipClass(readiness: string | null | undefined): string {
+  switch (backlogReadinessKey(readiness)) {
+    case 'ready': return 'item-chip ready'
+    case 'needs_decision': return 'item-chip warning'
+    case 'waiting_external': return 'item-chip waiting'
+    case 'deferred': return 'item-chip muted'
+    default: return 'item-chip plain'
+  }
+}
+
+/** One open structured backlog item rendered as a card on the Overview page. */
+export function BacklogItemCard({ item, projectName }: { item: RemoteBacklogItem; projectName: string | null }) {
+  const section = item.section?.trim() || null
+  const showSection = section && (!projectName || section.toLowerCase() !== projectName.toLowerCase()) ? section : null
+  const sourceLabel = [projectName, showSection].filter(Boolean).join(' · ')
+  const effort = backlogEffortText(item.effort)
+  const originChip = item.source === 'hub' ? s('backlogSourceHub') : item.source === 'local' ? s('backlogSourceLocal') : item.source
+  const chips = [effort, originChip, item.pendingClose === true ? s('backlogPendingClose') : null].filter((value): value is string => Boolean(value))
+  return (
+    <article className="item-card backlog-item-card" aria-label={item.title}>
+      <div className="item-head">
+        <span className={backlogReadinessChipClass(item.readiness)}>{backlogReadinessText(item.readiness)}</span>
+        {sourceLabel && <span className="item-source ellipsis">{sourceLabel}</span>}
+      </div>
+      <h3 className="item-title">{item.title}</h3>
+      {item.details && <p className="item-detail">{item.details}</p>}
+      {chips.length > 0 && (
+        <div className="item-chips">
+          {chips.map((chip) => <span key={chip} className="item-chip plain">{chip}</span>)}
+        </div>
+      )}
     </article>
   )
 }

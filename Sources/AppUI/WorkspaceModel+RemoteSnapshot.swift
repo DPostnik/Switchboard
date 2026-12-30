@@ -441,6 +441,9 @@ struct RemoteChatCacheKey: Equatable {
             let backlog = remoteBacklogCards(projectID: selectedProject.id)
             if !backlog.isEmpty { project.backlogCards = Array(backlog.prefix(RemoteBacklogCard.projectLimit)) }
             if backlog.count > RemoteBacklogCard.projectLimit { project.backlogCardsOmitted = backlog.count - RemoteBacklogCard.projectLimit }
+            let backlogItems = remoteBacklogItems(projectID: selectedProject.id)
+            if !backlogItems.isEmpty { project.backlogItems = Array(backlogItems.prefix(RemoteBacklogItem.projectLimit)) }
+            if backlogItems.count > RemoteBacklogItem.projectLimit { project.backlogItemsOmitted = backlogItems.count - RemoteBacklogItem.projectLimit }
             if selectedProject.hasOverviewModule, !selectedProject.isHidden { project.overview = remoteOverview(selectedProject, runIndex) }
             if selectedProject.isHidden { project.hidden = true }
             if selectedProject.id == coordinatorHome { project.canStartCoordinator = true }

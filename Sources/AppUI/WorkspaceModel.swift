@@ -505,6 +505,7 @@ struct ChatRunState: Equatable {
     let coordinatorAccess = CoordinatorAccessRuntime()
     let autonomyTriage = AutonomyTriageRuntime()
     let autonomyBacklogGrooming = AutonomyBacklogGroomingRuntime()
+    let backlogOverview = BacklogOverviewStore()
     let autonomyWatchdog: AutonomyWatchdogRuntime
     var userActivityClock = UserActivityClock()
     lazy var autonomyEngine = AutonomySelfHealingEngine(model: self)
@@ -1135,6 +1136,7 @@ struct ChatRunState: Equatable {
             overviewActions.recoverAfterRestart()
             projectOverviews.start(model: self)
             autonomyBacklogGrooming.start(model: self)
+            backlogOverview.start(model: self)
             autonomyBacklogExecutor.start()
             autonomySelfCheck.start()
             startSQLiteBackups()

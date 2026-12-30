@@ -1,10 +1,104 @@
 import AppCore
 import AppTranscript
+import Combine
 import Foundation
+
+/// Read-only cache of open structured backlog items across all projects (including projects with autonomy off)
+/// so Web Overview can display backlog tasks as cards via the remote snapshot.
+@MainActor final class BacklogOverviewStore: ObservableObject {
+    @Published private(set) var snapshots: [UUID: BacklogHostSnapshot] = [:]
+
+    var pollInterval: Duration = .seconds(300)
+    var script = Bundle.main.resourceURL?.appendingPathComponent("ChatDirectoryRuntime/backlog.py")
+    var listOverride: (@MainActor (Project) async throws -> BacklogHostSnapshot)?
+
+    private var pollTask: Task<Void, Never>?
+    private var readings: [UUID: UUID] = [:]
+
+    func start(model: WorkspaceModel) {
+        guard pollTask == nil else { return }
+        pollTask = Task { [weak self, weak model] in
+            while !Task.isCancelled, let interval = self?.pollInterval {
+                if let model { await self?.refreshAll(model: model) }
+                do { try await Task.sleep(for: interval) } catch { return }
+            }
+        }
+    }
+
+    func stop() {
+        pollTask?.cancel()
+        pollTask = nil
+    }
+
+    func refreshAll(model: WorkspaceModel) async {
+        let activeProjects = model.state.projects.filter { !$0.isRemoved }
+        let activeIDs = Set(activeProjects.map(\.id))
+        let pruned = snapshots.filter { activeIDs.contains($0.key) }
+        if pruned != snapshots { snapshots = pruned }
+        for project in activeProjects {
+            await refresh(projectID: project.id, model: model)
+            guard !Task.isCancelled else { return }
+        }
+    }
+
+    func refresh(projectID: UUID, model: WorkspaceModel, script overrideScript: URL? = nil) async {
+        guard let project = model.project(projectID), !project.isRemoved else {
+            snapshots[projectID] = nil
+            return
+        }
+        let reading = UUID()
+        readings[projectID] = reading
+        do {
+            let snapshot: BacklogHostSnapshot
+            if let listOverride {
+                snapshot = try await listOverride(project)
+            } else if let script = overrideScript ?? script {
+                snapshot = try await BacklogHostReader(script: script).list(project: project, hub: model.backlogHub)
+            } else {
+                return
+            }
+            guard !Task.isCancelled, readings[projectID] == reading,
+                  model.project(projectID)?.isRemoved == false else { return }
+            if snapshots[projectID]?.hash != snapshot.hash {
+                snapshots[projectID] = snapshot
+            }
+        } catch {
+            AppLog.remote.debug("Backlog overview read skipped for \(project.name, privacy: .private): \(error.localizedDescription, privacy: .private)")
+        }
+    }
+}
 
 /// The backlog autonomy on the web's Overview: the same cards as on the Mac, and the clicks that come back.
 /// Reverting a build, full-access launches, pushing a local merge, and delivering an unverified branch stay on the Mac.
 extension WorkspaceModel {
+    /// Open structured backlog items for Web Overview cards, enriched with groomed effort/summary when available.
+    func remoteBacklogItems(projectID: UUID) -> [RemoteBacklogItem] {
+        guard let items = backlogOverview.snapshots[projectID]?.items, !items.isEmpty else { return [] }
+        let groomingEntries = (autonomyBacklogGrooming.decisions + autonomyBacklogGrooming.groomerReady + autonomyBacklogGrooming.autoReadyLight)
+            .filter { $0.projectID == projectID }
+        var groomedByKey: [String: AutonomyBacklogDecisionEntry] = [:]
+        for entry in groomingEntries { groomedByKey[entry.item.itemKey] = entry }
+        var seenCounts: [String: Int] = [:]
+        return items.map { item in
+            let count = (seenCounts[item.itemKey] ?? 0) + 1
+            seenCounts[item.itemKey] = count
+            let uniqueID = count == 1 ? item.itemKey : "\(item.itemKey)#\(count)"
+            let groomed = groomedByKey[item.itemKey].flatMap { $0.item.contentHash == item.contentHash ? $0 : nil }
+            let summary = groomed?.spec?.summary ?? item.details
+            let effort = item.effort ?? groomed?.spec?.effort
+            return RemoteBacklogItem(
+                id: uniqueID,
+                title: item.title,
+                details: summary,
+                section: item.section,
+                source: item.source.isEmpty ? "local" : item.source,
+                readiness: item.readiness,
+                effort: effort,
+                file: item.file,
+                pendingClose: item.pendingClose ? true : nil
+            )
+        }
+    }
     func remoteBacklogCards(projectID: UUID) -> [RemoteBacklogCard] {
         let runtime = autonomyBacklogGrooming, language = L10n.language, other: AppLanguage = language == .russian ? .english : .russian
         let decisions = AutonomyDecisionItem.decisionItems(grooming: runtime, intake: autonomyIntake, projectID: projectID)

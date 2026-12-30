@@ -91,6 +91,10 @@ export interface RemoteProject {
   backlogCards?: RemoteBacklogCard[] | null
   /** How many of them did not fit. */
   backlogCardsOmitted?: number | null
+  /** Open structured backlog items (from local and hub backlogs) shown as cards on Overview; absent when empty or on older hosts. */
+  backlogItems?: RemoteBacklogItem[] | null
+  /** How many open backlog items did not fit. */
+  backlogItemsOmitted?: number | null
   /** The coordinator lives in this project and the Mac can start a new conversation with it; absent otherwise and on older hosts. */
   canStartCoordinator?: boolean | null
   /** The Overview module. Its presence also means that the Mac and the cloud accept `control` commands. */
@@ -280,6 +284,25 @@ export interface RemoteBacklogCard {
   diffURL?: string | null
   /** What started the run when it was no backlog item; `self_healing` is the repair of an incident. */
   sourceCode?: string | null
+}
+
+/** One open structured backlog item (from local or hub backlog), displayed as a card on Web Overview. */
+export interface RemoteBacklogItem {
+  id: string
+  title: string
+  details?: string | null
+  /** Markdown section or project heading where the item lives. */
+  section?: string | null
+  /** `local` or `hub`. */
+  source: string
+  /** Structured readiness status (`raw`, `needs_decision`, `waiting_external`, `ready`, `deferred`), or absent when untagged. */
+  readiness?: string | null
+  /** Effort estimate (`light`, `medium`, `heavy`), or absent when unset. */
+  effort?: string | null
+  /** Relative backlog file path (e.g. `BACKLOG.md` or `wiki/backlog.md`). */
+  file?: string | null
+  /** True when an inbox note already asks the hub to close this item. */
+  pendingClose?: boolean | null
 }
 
 /** One rollout-safe auto-ready light backlog item shown in the Overview Auto-ready section. */

@@ -176,6 +176,7 @@ import Foundation
         planQueue.stop()
         await stopAutonomyTriage()
         await stopAutonomyBacklogGrooming()
+        backlogOverview.stop()
     }
 
     /// Why autonomy does less than usual now; nil while it is off or nothing holds it.

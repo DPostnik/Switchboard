@@ -235,6 +235,10 @@ public struct RemoteProject: Codable, Identifiable, Sendable, Equatable {
     public var backlogCards: [RemoteBacklogCard]?
     /// How many cards did not fit into `backlogCards`; nil when all did.
     public var backlogCardsOmitted: Int?
+    /// Open structured backlog items (from local and hub backlogs) for Web Overview cards; nil when empty or on older hosts.
+    public var backlogItems: [RemoteBacklogItem]?
+    /// How many open backlog items did not fit into `backlogItems`; nil when all did.
+    public var backlogItemsOmitted: Int?
     /// The Overview module of a visible project that has it on. The host publishes it only to a cloud schema with
     /// `remote_overview_version`, so its presence also means that the Mac accepts `RemoteCommand.controlKind`.
     public var overview: RemoteOverview?
@@ -581,6 +585,45 @@ public struct RemoteBacklogCard: Codable, Identifiable, Sendable, Equatable {
         let other = Texts(tag: card.tag == tag ? nil : card.tag, title: card.title == title ? nil : card.title, detail: card.detail == detail ? nil : card.detail,
                           chips: card.chips == chips ? nil : card.chips, confirmation: card.confirmation == confirmation ? nil : card.confirmation)
         if other != Texts() { texts = [language.rawValue: other] }
+    }
+}
+/// One open structured backlog item (from local or hub backlog), displayed as a card on Web Overview.
+public struct RemoteBacklogItem: Codable, Identifiable, Sendable, Equatable {
+    public static let projectLimit = 50
+    public static let textLimit = 500
+    public static let metaLimit = 160
+
+    public var id: String
+    public var title: String
+    public var details: String?
+    /// Markdown section or project heading where the item lives.
+    public var section: String?
+    /// `local` or `hub`.
+    public var source: String
+    /// Structured readiness status (`raw`, `needs_decision`, `waiting_external`, `ready`, `deferred`), or nil when untagged.
+    public var readiness: String?
+    /// Effort estimate (`light`, `medium`, `heavy`), or nil when unset.
+    public var effort: String?
+    /// Relative backlog file path (e.g. `BACKLOG.md` or `wiki/backlog.md`).
+    public var file: String?
+    /// True when an inbox note already asks the hub to close this item; nil otherwise.
+    public var pendingClose: Bool?
+
+    public init(id: String, title: String, details: String? = nil, section: String? = nil, source: String,
+                readiness: String? = nil, effort: String? = nil, file: String? = nil, pendingClose: Bool? = nil) {
+        func trimmed(_ value: String?, limit: Int) -> String? {
+            let text = value?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            return text.isEmpty ? nil : String(text.prefix(limit))
+        }
+        self.id = id
+        self.title = String(title.trimmingCharacters(in: .whitespacesAndNewlines).prefix(Self.textLimit))
+        self.details = trimmed(details, limit: Self.textLimit)
+        self.section = trimmed(section, limit: Self.metaLimit)
+        self.source = String(source.prefix(Self.metaLimit))
+        self.readiness = trimmed(readiness, limit: Self.metaLimit)
+        self.effort = trimmed(effort, limit: Self.metaLimit)
+        self.file = trimmed(file, limit: Self.metaLimit)
+        self.pendingClose = pendingClose == true ? true : nil
     }
 }
 /// A parked browser tab, a pull request alert, an open autonomy event or an unread completion on the Mac's Overview page.
