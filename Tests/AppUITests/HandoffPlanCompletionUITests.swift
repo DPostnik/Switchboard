@@ -25,6 +25,8 @@ struct HandoffPlanCompletionUITests {
             summaryHome: root.appendingPathComponent("claude"),
             jobStore: JobStore(file: root.appendingPathComponent("jobs.json"))
         )
+        model.handoffPlansDirectory = root.appendingPathComponent("handoff-plans", isDirectory: true)
+        model.handoffProposalDirectory = root.appendingPathComponent("handoff-proposals", isDirectory: true)
         model.state.projects = [project]
         model.state.defaultConnection = profile.connection
         await model.connect(profile.connection)
