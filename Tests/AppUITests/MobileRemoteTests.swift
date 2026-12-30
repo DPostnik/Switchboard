@@ -49,14 +49,17 @@ import AppCore
     // Defaults: quiet publishing on, 30 minutes between updates while no phone was seen.
     #expect(host.quietPublishing && host.quietIntervalMinutes == 30)
     #expect(host.publicationDelay(now: start) == .seconds(1800))
+    #expect(host.publicationDelay(immediate: true, now: start) == .seconds(1800))
     host.quietIntervalMinutes = 10
     #expect(host.publicationDelay(now: start) == .seconds(600))
     // A phone in the channel: one-second cadence, and for an hour after it leaves.
     host.notePhonePresence(true, now: start)
     #expect(host.publicationDelay(now: start.addingTimeInterval(5 * 3600)) == .seconds(1))
+    #expect(host.publicationDelay(immediate: true, now: start.addingTimeInterval(5 * 3600)) == .zero)
     host.notePhonePresence(false, now: start)
     #expect(host.publicationDelay(now: start.addingTimeInterval(3599)) == .seconds(1))
     #expect(host.publicationDelay(now: start.addingTimeInterval(3601)) == .seconds(600))
+    #expect(host.publicationDelay(immediate: true, now: start.addingTimeInterval(3601)) == .seconds(600))
     // A command from the phone opens the window again; a presence report without phones does not.
     host.notePhoneActivity(now: start.addingTimeInterval(7200))
     #expect(host.publicationDelay(now: start.addingTimeInterval(7200 + 3599)) == .seconds(1))
@@ -65,6 +68,7 @@ import AppCore
     // Quiet publishing off: always one second.
     host.quietPublishing = false
     #expect(host.publicationDelay(now: start.addingTimeInterval(9 * 3600)) == .seconds(1))
+    #expect(host.publicationDelay(immediate: true, now: start.addingTimeInterval(9 * 3600)) == .zero)
     // Settings persist in the host's configuration and reload; unknown intervals fall back to the default.
     let reloaded = MobileRemoteHost(setupFile: file, configFile: config)
     #expect(!reloaded.quietPublishing && reloaded.quietIntervalMinutes == 10)
@@ -75,6 +79,201 @@ import AppCore
     let fallback = MobileRemoteHost(setupFile: file, configFile: config)
     #expect(fallback.quietPublishing && fallback.quietIntervalMinutes == 30)
     fallback.quietIntervalMinutes = 30; fallback.quietPublishing = true
+}
+
+/// A connected host without a phone; publications are recorded instead of sent, on a clock the test moves.
+@MainActor private final class QuietHostBench {
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent("remote-quiet-" + UUID().uuidString)
+    let model: WorkspaceModel
+    let host: MobileRemoteHost
+    let recorder = PushRecorder()
+    let hostName = UUID().uuidString.lowercased() + ".invalid"
+    var modes: [MobileRemoteHost.PublishMode] = []
+    var clock = Date()
+    /// Keeps every publication running until it is cleared or the publication is cancelled.
+    var holds = false
+
+    init(recordsModes: Bool = true, realtime: RemoteRealtime? = nil) throws {
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        model = WorkspaceModel(store: AppStore(file: folder.appendingPathComponent("metadata.sqlite")), summaryResources: nil)
+        host = MobileRemoteHost(setupFile: folder.appendingPathComponent("setup.json"), configFile: folder.appendingPathComponent("remote.json"))
+        let api = try pushAPI(recorder, host: hostName)
+        let record: @MainActor (MobileRemoteHost.PublishMode) async throws -> Void = { [unowned self] mode in
+            self.modes.append(mode)
+            while self.holds { try await Task.sleep(for: .milliseconds(5)) }
+        }
+        host.attachForTesting(model: model, api: api, realtime: realtime, connectionState: .connected,
+                              now: { [unowned self] in self.clock }, publishOverride: recordsModes ? record : nil)
+    }
+    func close() {
+        PushURLProtocol.registry.set(hostName, nil)
+        try? FileManager.default.removeItem(at: folder)
+    }
+    func wait(_ predicate: () -> Bool) async throws {
+        let deadline = ContinuousClock.now + .seconds(5)
+        while !predicate(), ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(predicate())
+    }
+    /// Time for a publication that must not start.
+    func settle() async throws { try await Task.sleep(for: .milliseconds(50)) }
+}
+
+@Test @MainActor func immediatePublicationsWaitQuietlyUntilAPhoneAppears() async throws {
+    let bench = try QuietHostBench(); defer { bench.close() }
+    bench.host.requestPublication(immediate: true)
+    try await bench.settle()
+    #expect(bench.host.hasPendingPublication && bench.modes.isEmpty)
+    // The mode is decided when the publication runs, not when the change was queued.
+    bench.host.notePhonePresence(true)
+    bench.host.requestPublication(immediate: true)
+    try await bench.wait { bench.modes == [.active] && !bench.host.hasPendingPublication }
+    await bench.host.disable()
+    #expect(bench.modes == [.active], "Nothing waits, so nothing is flushed")
+}
+
+@Test @MainActor func quietSettingsShortenAWaitingPublication() async throws {
+    let bench = try QuietHostBench(); defer { bench.close() }
+    let host = bench.host
+    host.quietIntervalMinutes = 60
+    #expect(!host.hasPendingPublication, "A setting alone queues nothing")
+    host.requestPublication()
+    bench.clock += 4 * 60
+    #expect(host.remainingQuietDelay() == .seconds(56 * 60))
+    host.quietIntervalMinutes = 30
+    #expect(host.remainingQuietDelay() == .seconds(26 * 60))
+    bench.clock += 51 * 60
+    #expect(host.remainingQuietDelay() == .zero)
+    try await bench.settle()
+    #expect(bench.modes.isEmpty)
+    host.quietIntervalMinutes = 10
+    try await bench.wait { bench.modes == [.quiet] && !host.hasPendingPublication }
+    #expect(host.remainingQuietDelay() == .seconds(600), "The next change waits from its own start")
+
+    host.requestPublication(immediate: true)
+    host.quietPublishing = false
+    try await bench.wait { bench.modes == [.quiet, .active] }
+}
+
+@Test @MainActor func aNewConnectionPublishesAgainOnlyForAChangeDuringItsSync() async throws {
+    let bench = try QuietHostBench(); defer { bench.close() }
+    let host = bench.host
+    host.connectionChanged(.syncing); host.connectionChanged(.connected)
+    #expect(!host.hasPendingPublication)
+    host.connectionChanged(.syncing)
+    host.requestPublication()
+    #expect(!host.hasPendingPublication)
+    host.connectionChanged(.connected)
+    #expect(host.hasPendingPublication)
+    host.connectionChanged(.connecting)
+    #expect(!host.hasPendingPublication)
+    // A change noted by a connection that failed belongs to the sync of the next one.
+    host.connectionChanged(.syncing); host.requestPublication(); host.connectionChanged(.retrying)
+    host.connectionChanged(.syncing); host.connectionChanged(.connected)
+    #expect(!host.hasPendingPublication && bench.modes.isEmpty)
+}
+
+@Test @MainActor func stoppingFlushesAWaitingChangeOnce() async throws {
+    let bench = try QuietHostBench(); defer { bench.close() }
+    bench.host.requestPublication()
+    bench.holds = true
+    let stop = Task { await bench.host.disable() }
+    try await bench.wait { bench.modes == [.flush] }
+    // A change during the flush neither cancels it nor starts another publication.
+    bench.host.requestPublication(immediate: true)
+    bench.host.quietPublishing = false
+    #expect(bench.host.enabled && bench.host.transitioning && !bench.host.hasPendingPublication)
+    bench.holds = false
+    await stop.value
+    #expect(bench.modes == [.flush] && !bench.host.enabled && !bench.host.transitioning)
+
+    let sleeper = try QuietHostBench(); defer { sleeper.close() }
+    sleeper.host.requestPublication()
+    sleeper.host.systemWillSleep()
+    #expect(!sleeper.host.hasPendingPublication && sleeper.host.activity == nil)
+    try await sleeper.wait { sleeper.modes == [.flush] }
+    sleeper.host.requestPublication(immediate: true)
+    await sleeper.host.disable()
+    #expect(sleeper.modes == [.flush])
+}
+
+@Test @MainActor func aStuckFlushDoesNotHoldTheStop() async throws {
+    let bench = try QuietHostBench(); defer { bench.close() }
+    bench.host.requestPublication()
+    bench.holds = true
+    let began = ContinuousClock.now
+    await bench.host.disable()
+    let elapsed = ContinuousClock.now - began
+    #expect(elapsed >= .seconds(2) && elapsed < .seconds(10))
+    #expect(bench.modes == [.flush] && !bench.host.enabled && !bench.host.transitioning)
+}
+
+@Test @MainActor func restartAndCloudDeletionSkipTheFlush() async throws {
+    let restarting = try QuietHostBench(); defer { restarting.close() }
+    restarting.host.requestPublication()
+    restarting.model.restartRequested = true
+    await restarting.host.disable()
+    #expect(restarting.modes.isEmpty && !restarting.host.enabled)
+
+    let deleted = try QuietHostBench(); defer { deleted.close() }
+    deleted.host.requestPublication()
+    let generation = deleted.host.publishGeneration
+    await deleted.host.turnOff(flushPending: false)
+    #expect(deleted.modes.isEmpty && !deleted.host.enabled && deleted.host.publishGeneration > generation)
+}
+
+@Test @MainActor func wakingDuringTheSleepFlushAnnouncesNoSleep() async throws {
+    let owner = UUID().uuidString, phone = UUID().uuidString.lowercased()
+    var sockets: [ScriptedRemoteSocket] = []
+    let channel = RemoteRealtime(role: "mac", device: UUID().uuidString.lowercased(), credentials: {
+        RemoteRealtimeCredentials(url: URL(string: "wss://example.invalid")!, owner: owner, token: "test")
+    }, ready: {}, factory: { _ in let socket = ScriptedRemoteSocket(); sockets.append(socket); return socket }, monitorNetwork: false)
+    let bench = try QuietHostBench(realtime: channel); defer { bench.close() }
+    channel.start()
+    func showPhone() async throws {
+        try await bench.wait { channel.canSendPackets }
+        let meta = ["role": "phone", "device": phone, "phx_ref": UUID().uuidString, "live": "1"]
+        try sockets.last!.push(event: "presence_state", payload: ["phone:" + phone: ["metas": [meta]]], topic: "realtime:remote:" + owner.lowercased())
+        try await bench.wait { channel.presence.livePhones == [phone] }
+    }
+    try await showPhone()
+    try await bench.wait { bench.modes == [.active] && !bench.host.hasPendingPublication }
+
+    bench.host.requestPublication()
+    bench.holds = true
+    bench.host.systemWillSleep()
+    try await bench.wait { bench.modes.last == .flush }
+    #expect(channel.state == .connected, "The channel stays until the flush ends")
+    bench.host.systemDidWake()
+    try await bench.wait { sockets.count == 2 }
+    bench.holds = false
+    try await showPhone()
+    try await bench.settle()
+    let notices = sockets.flatMap(\.sent).filter { (($0["payload"] as? [String: Any])?["payload"] as? [String: String])?["kind"] == "host_status" }
+    #expect(notices.isEmpty && channel.state == .connected && bench.host.activity != nil)
+    channel.stop()
+}
+
+@Test @MainActor func theSleepFlushPublishesTheSnapshotAndFullTextForReal() async throws {
+    let bench = try QuietHostBench(recordsModes: false); defer { bench.close() }
+    let project = Project(path: bench.folder.path)
+    var chat = Chat(id: "c-flush", projectID: project.id, title: "Flush", model: "m")
+    chat.updated = Date(); chat.webSince = chat.updated
+    bench.model.state.projects = [project]
+    bench.model.state.chats = [chat]
+    bench.model.chatID = chat.id
+    bench.model.items = [TranscriptItem(id: "u1", kind: "user", text: "Question"), TranscriptItem(id: "a1", kind: "assistant", text: "Last answer")]
+
+    bench.host.requestPublication(immediate: true)
+    #expect(bench.host.hasPendingPublication && bench.host.lastPublishedSnapshot == nil)
+    bench.host.systemWillSleep()
+    // Any other publication stops at the sleep check, so only the flush can pass every check on its way.
+    await #expect(throws: CancellationError.self) { try await bench.host.publishCurrentNow() }
+    try await bench.wait { bench.host.lastPublishedSnapshot != nil }
+    #expect(bench.host.lastPublishedSnapshot?.chats.first?.messages.map(\.id) == ["u1", "a1"])
+    #expect(bench.host.lastPublishedSnapshot?.chats.first?.webMessages == 2)
+    let requests = bench.recorder.lock.withLock { bench.recorder.requests }
+    #expect(requests.filter { $0.url.hasSuffix("patch_remote_snapshot") }.count == 1)
+    #expect(requests.contains { $0.url.contains("web_chat") && $0.body.map { String(decoding: $0, as: UTF8.self).contains("Last answer") } == true })
 }
 
 @Test @MainActor func remoteHostKeepsConnectionFromConfigWithARetiredProjectSelection() throws {

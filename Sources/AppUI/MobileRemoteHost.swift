@@ -27,9 +27,22 @@ import UniformTypeIdentifiers
     private var projects: Set<String> { model?.state.remoteProjectIDs ?? [] }
     /// Without a phone around, model changes reach the cloud at most once per `quietIntervalMinutes`; a phone that
     /// appears (or a command it sends) opens an active window with the usual one-second cadence.
-    @Published var quietPublishing = true { didSet { if quietPublishing != oldValue { saveConfig() } } }
+    @Published var quietPublishing = true {
+        didSet {
+            guard quietPublishing != oldValue else { return }
+            saveConfig()
+            if !quietPublishing, !stopping { requestPublication() }
+        }
+    }
     @Published var quietIntervalMinutes = MobileRemoteHost.defaultQuietIntervalMinutes {
-        didSet { if quietIntervalMinutes != oldValue { saveConfig() } }
+        didSet {
+            guard quietIntervalMinutes != oldValue else { return }
+            saveConfig()
+            // Only a waiting change has a wait to shorten; the time it already waited counts.
+            guard quietIntervalMinutes < oldValue, !stopping, enabled, !sleeping, connectionState == .connected,
+                  pendingPublicationSince != nil, quietPublishing, !phoneActive() else { return }
+            enqueuePublication(delay: remainingQuietDelay())
+        }
     }
     @Published private(set) var enabled = false
     @Published private(set) var transitioning = false
@@ -133,6 +146,13 @@ import UniformTypeIdentifiers
         }
     }
     private let publication = RemoteEventWork()
+    /// When the oldest change of the waiting publication was requested; nil when none waits.
+    private var pendingPublicationSince: Date?
+    /// A change arrived while a new connection published its first snapshot, which may not contain it.
+    private var dirtyWhileSyncing = false
+    /// Replaced by tests, like `publishOverride`.
+    private var now: () -> Date = Date.init
+    private var publishOverride: (@MainActor (PublishMode) async throws -> Void)?
     private let commandWork = RemoteEventWork()
     private var modelChanges: AnyCancellable?
     private weak var model: WorkspaceModel?
@@ -193,6 +213,9 @@ import UniformTypeIdentifiers
     private var workspaceObservers: [NSObjectProtocol] = []
     private var powerSource: CFRunLoopSource?
     private var sleeping = false
+    /// `disable` is running: nothing new is queued while it sends the last pending change.
+    private var stopping = false
+    private var flushTask: Task<Void, Never>?
     /// The cloud schema accepts answers, queued and interrupt-and-send messages; checked on every subscription.
     private var interactionsReady = false
     /// The cloud schema carries web chats (`WebChats`); checked on every subscription.
@@ -359,7 +382,7 @@ import UniformTypeIdentifiers
                 self.videosReady = await videos
                 self.overviewReady = await overview
                 self.webCloud = self.webReady ? Set(try await client.webChats(device: self.device)) : []
-                try await self.publishCurrent()
+                try await self.publishCurrent(mode: .sync)
             }
             channel.restart = restart
             attach(channel)
@@ -408,9 +431,13 @@ import UniformTypeIdentifiers
         else if value == .failed || value == .authenticationRequired { statusFailed = true }
         if value == .authenticationRequired { needsReauth = true }
         AppLog.remote.notice("Remote connection: \(String(describing: value), privacy: .public)")
-        if value == .connecting { publication.cancel() }
+        if value == .connecting { cancelPublication() }
+        let missedChange = dirtyWhileSyncing
+        dirtyWhileSyncing = false
         if value == .connected {
-            requestPublication(immediate: true); requestCommands()
+            // The connection has just published the current state.
+            if phonePresent || missedChange { requestPublication(immediate: true) }
+            requestCommands()
             // Phones may name their chats while this connection still synchronizes.
             for chat in Set(phoneChats.values) { restartLive(chat) }
         }
@@ -500,7 +527,9 @@ import UniformTypeIdentifiers
 
     func attachForTesting(model: WorkspaceModel, api: RemoteAPI, device: String? = nil, webReady: Bool = true,
                           attachmentsReady: Bool = false, attachmentSchemaVersion: Int? = nil, interactionsReady: Bool = true, webImagesReady: Bool = true,
-                          overviewReady: Bool = false, realtime: RemoteRealtime? = nil) {
+                          overviewReady: Bool = false, realtime: RemoteRealtime? = nil,
+                          connectionState: RemoteConnectionState = .stopped, now: (() -> Date)? = nil,
+                          publishOverride: (@MainActor (PublishMode) async throws -> Void)? = nil) {
         if let realtime { attach(realtime) }
         if let device, device != self.device {
             self.device = device
@@ -510,6 +539,9 @@ import UniformTypeIdentifiers
         self.api = api
         self.enabled = true
         self.sleeping = false
+        self.connectionState = connectionState
+        if let now { self.now = now }
+        self.publishOverride = publishOverride
         self.webReady = webReady
         self.attachmentSchemaVersion = attachmentSchemaVersion ?? (attachmentsReady ? 1 : 0)
         self.interactionsReady = interactionsReady
@@ -517,12 +549,26 @@ import UniformTypeIdentifiers
         self.overviewReady = overviewReady
     }
 
+    var hasPendingPublication: Bool { publication.hasPendingWork }
+
     func publishCurrentNow() async throws {
-        try await publishCurrent()
+        try await publishCurrent(mode: .sync)
     }
 
-    private func publishCurrent() async throws {
-        guard enabled, !sleeping, let model, let api else { throw CancellationError() }
+    /// Why a snapshot is written; goes to the log.
+    enum PublishMode: String { case sync, active, quiet, flush }
+    /// `superseded`: a newer publication, a reconnect or a stop took over before the snapshot was sent.
+    private enum PublishOutcome: String { case sent, unchanged, superseded }
+
+    private func canContinuePublish(generation: UInt64, allowWhileStopping: Bool) -> Bool {
+        generation == publishGeneration && enabled && (allowWhileStopping || !sleeping)
+    }
+
+    /// `allowWhileStopping` lets the last flush run after the Mac announced its sleep.
+    @discardableResult
+    private func publishCurrent(mode: PublishMode, allowWhileStopping: Bool = false) async throws -> PublishOutcome {
+        guard canContinuePublish(generation: publishGeneration, allowWhileStopping: allowWhileStopping),
+              let model, let api else { throw CancellationError() }
         if lastPublishedDevice != nil && lastPublishedDevice != device {
             invalidatePublishState()
         }
@@ -535,14 +581,14 @@ import UniformTypeIdentifiers
         // Chat -> the message that stays out of this publication because its agent still writes it.
         let unfinished = keepsLocal ? replies.filter { reply in snapshot.chats.contains { $0.id == reply.key && $0.running } }.mapValues(\.message) : [:]
         try Task.checkCancellation()
-        guard generation == publishGeneration, enabled, !sleeping else { return }
+        guard canContinuePublish(generation: generation, allowWhileStopping: allowWhileStopping) else { return .superseded }
         for index in snapshot.chats.indices {
             let chat = snapshot.chats[index].id
             if attachmentsEnabled, let record = model.chat(chat),
                let project = model.project(record.projectID) {
                 let jobs = await RemoteAttachmentInbox.loadStatuses(project: project.id, root: record.workingDirectory(in: project), chat: chat)
                 try Task.checkCancellation()
-                guard generation == publishGeneration, enabled, !sleeping else { return }
+                guard canContinuePublish(generation: generation, allowWhileStopping: allowWhileStopping) else { return .superseded }
                 snapshot.chats[index].audioJobs = jobs.isEmpty ? nil : jobs
             }
             // Off-screen streaming events are not in the selected desktop transcript.
@@ -581,7 +627,7 @@ import UniformTypeIdentifiers
                                                             maxCount: 4, maxPerImageBytes: 64 * 1024)
                 } else { continue }
                 try Task.checkCancellation()
-                guard generation == publishGeneration, enabled, !sleeping else { return }
+                guard canContinuePublish(generation: generation, allowWhileStopping: allowWhileStopping) else { return .superseded }
                 let bytes = previews.images.reduce(0) { $0 + $1.data.utf8.count }
                 if !previews.images.isEmpty, bytes <= imageBudget {
                     snapshot.chats[index].messages[messageIndex].images = previews.images
@@ -611,8 +657,9 @@ import UniformTypeIdentifiers
         liveMessages = liveMessages.filter { key, _ in snapshot.chats.contains { $0.id == key } }
         liveActivity = liveActivity.filter { key, _ in snapshot.chats.contains { $0.id == key && $0.running } }
         // Before the snapshot check: a long message keeps growing after its clipped snapshot copy stopped changing.
-        try await publishWeb(&snapshot, model: model, api: api, generation: generation, targetDevice: targetDevice, unfinished: unfinished)
-        guard generation == publishGeneration, enabled, !sleeping else { return }
+        try await publishWeb(&snapshot, model: model, api: api, generation: generation, targetDevice: targetDevice, unfinished: unfinished,
+                             allowWhileStopping: allowWhileStopping)
+        guard canContinuePublish(generation: generation, allowWhileStopping: allowWhileStopping) else { return .superseded }
         // A chat where only the agent's current action or sub-agent/task progress changed is not written again:
         // phones get frequent progress over the live channel, and the database gets status/lifecycle changes.
         if keepsLocal, let previousPublished {
@@ -620,6 +667,10 @@ import UniformTypeIdentifiers
                 guard let old = previousPublished.chats.first(where: { $0.id == snapshot.chats[index].id }) else { continue }
                 var chat = snapshot.chats[index]
                 chat.activity = old.activity; chat.lastActivityAt = old.lastActivityAt; chat.progress?.activeTool = old.progress?.activeTool
+                if chat.running, old.running {
+                    chat.totalMessages = old.totalMessages
+                    chat.turnSummaries = old.turnSummaries
+                }
                 if let current = chat.subagents, let prior = old.subagents,
                    current.count == prior.count,
                    zip(current, prior).allSatisfy({ $0.sameLifecycle(as: $1) }) {
@@ -638,17 +689,18 @@ import UniformTypeIdentifiers
                 if chat == old { snapshot.chats[index] = old }
             }
         }
-        guard snapshot != previousPublished else { return }
+        guard snapshot != previousPublished else { return .unchanged }
         let owner = try await api.owner()
         try Task.checkCancellation()
-        guard generation == publishGeneration, enabled, !sleeping else { return }
+        guard canContinuePublish(generation: generation, allowWhileStopping: allowWhileStopping) else { return .superseded }
         let bytes = try await api.publishChanges(RemoteDevice(id: targetDevice, owner: owner, snapshot: snapshot), previous: previousPublished,
                                                  keepsProjects: overviewReady)
-        AppLog.remote.info("Snapshot update sent: \(bytes, privacy: .public) bytes, projects \(snapshot.projects == previousPublished?.projects ? "unchanged" : "changed", privacy: .public)")
+        AppLog.remote.info("Snapshot update sent: \(bytes, privacy: .public) bytes, projects \(snapshot.projects == previousPublished?.projects ? "unchanged" : "changed", privacy: .public), mode \(mode.rawValue, privacy: .public)")
         try Task.checkCancellation()
-        guard generation == publishGeneration, enabled, !sleeping, device == targetDevice else { return }
+        guard canContinuePublish(generation: generation, allowWhileStopping: allowWhileStopping), device == targetDevice else { return .sent }
         lastPublished = snapshot
         lastPublishedDevice = targetDevice
+        return .sent
     }
     nonisolated static func prepareWebMessages(stored: [WebMessageInput], live: [WebMessageInput], limit: Int,
                                                previousSeqs: [String: Int]) async -> (list: [WebMessageInput], messages: [RemoteWebMessage], turnByMessage: [String: String]) {
@@ -687,10 +739,11 @@ import UniformTypeIdentifiers
     /// the phone's other chats: `phoneMessageLimit`): only changed messages, in bounded chunks, with the complete ID
     /// list when messages left the chat's window. Chats that left the snapshot leave the cloud.
     private func publishWeb(_ snapshot: inout RemoteSnapshot, model: WorkspaceModel, api: RemoteAPI,
-                            generation: UInt64, targetDevice: String, unfinished: [String: String]) async throws {
+                            generation: UInt64, targetDevice: String, unfinished: [String: String],
+                            allowWhileStopping: Bool) async throws {
         guard webReady else { return }
         let slideRevision = await RemoteSlideArchive.shared.revision
-        guard generation == publishGeneration, enabled, !sleeping else { return }
+        guard canContinuePublish(generation: generation, allowWhileStopping: allowWhileStopping) else { return }
         var shown: Set<String> = []
         for index in snapshot.chats.indices {
             let id = snapshot.chats[index].id
@@ -701,7 +754,7 @@ import UniformTypeIdentifiers
             // the next subscription uploads it again.
             let active = WebChats.lastActive(updated: chat.updated, webSince: chat.webSince) ?? chat.updated
             try Task.checkCancellation()
-            guard generation == publishGeneration, enabled, !sleeping else { return }
+            guard canContinuePublish(generation: generation, allowWhileStopping: allowWhileStopping) else { return }
             shown.insert(id)
             guard !webRejected.contains(id) else { continue }
             let previous = webPublished[id]
@@ -751,7 +804,7 @@ import UniformTypeIdentifiers
             } else {
                 let prepared = await Self.prepareWebMessages(stored: storedInputs, live: liveInputs, limit: limit, previousSeqs: previousSeqs)
                 try Task.checkCancellation()
-                guard generation == publishGeneration, enabled, !sleeping else { return }
+                guard canContinuePublish(generation: generation, allowWhileStopping: allowWhileStopping) else { return }
                 var built = prepared.messages
                 let scope = attachmentsEnabled && attachmentsReady ? chat.projectID.uuidString + "/" + id : nil
                 for messageIndex in built.indices {
@@ -770,7 +823,7 @@ import UniformTypeIdentifiers
                                                               videos: videosReady && scope != nil)
                     } else { continue }
                     try Task.checkCancellation()
-                    guard generation == publishGeneration, enabled, !sleeping else { return }
+                    guard canContinuePublish(generation: generation, allowWhileStopping: allowWhileStopping) else { return }
                     if webImagesReady {
                         built[messageIndex].images = previews.images.isEmpty ? nil : previews.images
                         built[messageIndex].imageError = previews.failed ? true : nil
@@ -784,7 +837,7 @@ import UniformTypeIdentifiers
                 for messageIndex in built.indices where built[messageIndex].role == "refusal" { built[messageIndex].role = "assistant" }
                 let digests = await Self.hashWebMessages(built)
                 try Task.checkCancellation()
-                guard generation == publishGeneration, enabled, !sleeping else { return }
+                guard canContinuePublish(generation: generation, allowWhileStopping: allowWhileStopping) else { return }
                 messages = built
                 current = digests
                 webPublishCache[id] = WebChatCacheEntry(key: cacheKey, messages: built, current: digests)
@@ -801,7 +854,7 @@ import UniformTypeIdentifiers
                     try await api.putWebChat(device: targetDevice, chat: id, active: active, messages: chunk,
                                              keep: replace && number == chunks.count - 1 ? messages.map(\.id) : nil)
                     try Task.checkCancellation()
-                    guard generation == publishGeneration, enabled, !sleeping else { return }
+                    guard canContinuePublish(generation: generation, allowWhileStopping: allowWhileStopping) else { return }
                 }
             } catch let failure as RemoteFailure where failure.refusedRows {
                 guard generation == publishGeneration else { return }
@@ -846,29 +899,53 @@ import UniformTypeIdentifiers
     static let quietIntervalChoices = [10, 30, 60]
     static let defaultQuietIntervalMinutes = 30
     /// A phone in the channel, or one seen within the active window, keeps the one-second cadence.
-    func phoneActive(now: Date = Date()) -> Bool {
-        phonePresent || phoneActiveUntil.map { now < $0 } == true
+    func phoneActive(now: Date? = nil) -> Bool {
+        phonePresent || phoneActiveUntil.map { (now ?? self.now()) < $0 } == true
     }
-    /// Coalescing delay for a model-change publication: one second while a phone is active (or quiet publishing
-    /// is off), otherwise the quiet interval. The cloud copy still receives every change, just later.
-    func publicationDelay(now: Date = Date()) -> Duration {
-        guard quietPublishing, !phoneActive(now: now) else { return Self.publicationInterval }
-        return .seconds(60 * quietIntervalMinutes)
+    /// Delay of a publication. Without an active phone (and with quiet publishing on) it is the quiet interval, even
+    /// for an `immediate` request: nobody reads the cloud copy, which still receives every change, just later.
+    /// Otherwise an immediate request does not wait and the others coalesce for one second.
+    func publicationDelay(immediate: Bool = false, now: Date? = nil) -> Duration {
+        if quietPublishing, !phoneActive(now: now) { return .seconds(60 * quietIntervalMinutes) }
+        return immediate ? .zero : Self.publicationInterval
     }
-    func notePhonePresence(_ present: Bool, now: Date = Date()) {
-        if phonePresent || present { phoneActiveUntil = now.addingTimeInterval(Self.activeWindow) }
+    /// What is left of the quiet interval for the change that waits longest.
+    func remainingQuietDelay(now: Date? = nil) -> Duration {
+        let interval = Duration.seconds(60 * quietIntervalMinutes)
+        guard let since = pendingPublicationSince else { return interval }
+        return max(.zero, interval - .seconds((now ?? self.now()).timeIntervalSince(since)))
+    }
+    func notePhonePresence(_ present: Bool, now: Date? = nil) {
+        if phonePresent || present { notePhoneActivity(now: now) }
         phonePresent = present
     }
-    func notePhoneActivity(now: Date = Date()) {
-        phoneActiveUntil = now.addingTimeInterval(Self.activeWindow)
+    func notePhoneActivity(now: Date? = nil) {
+        phoneActiveUntil = (now ?? self.now()).addingTimeInterval(Self.activeWindow)
     }
-    /// `immediate` publishes without the coalescing delay: a new connection, a phone that just appeared,
-    /// or the outcome of a command the phone sent. A pending quiet-interval wait is cut short by it.
+    /// `immediate` skips the one-second coalescing while a phone is active: a phone that just appeared, or the outcome
+    /// of a command it sent. It also cuts short a quiet-interval wait that began before the phone appeared.
     func requestPublication(immediate: Bool = false) {
-        guard enabled, !sleeping, connectionState == .connected else { return }
-        publication.enqueue(delay: immediate ? .zero : publicationDelay(), operation: { [weak self] in
-            try await self?.publishCurrent()
+        guard enabled, !sleeping, !stopping else { return }
+        if connectionState == .syncing { dirtyWhileSyncing = true }
+        guard connectionState == .connected else { return }
+        enqueuePublication(delay: publicationDelay(immediate: immediate))
+    }
+    private func enqueuePublication(delay: Duration) {
+        pendingPublicationSince = pendingPublicationSince ?? now()
+        publication.enqueue(delay: delay, operation: { [weak self] in
+            guard let self else { return }
+            pendingPublicationSince = nil
+            // Decided at the run: a phone can appear while a quiet publication waits.
+            _ = try await publish(mode: !quietPublishing || phoneActive() ? .active : .quiet)
         }, failure: { [weak self] error in self?.realtime?.recover(from: error) })
+    }
+    private func publish(mode: PublishMode, allowWhileStopping: Bool = false) async throws -> PublishOutcome {
+        guard let publishOverride else { return try await publishCurrent(mode: mode, allowWhileStopping: allowWhileStopping) }
+        try await publishOverride(mode)
+        return .sent
+    }
+    private func cancelPublication() {
+        publication.cancel(); pendingPublicationSince = nil
     }
     func observe(_ event: AgentEvent, thread: String?) {
         guard enabled, let thread, let model,
@@ -1276,7 +1353,7 @@ import UniformTypeIdentifiers
         }
     }
     private func requestLive(_ chat: String, delay: Duration? = nil) {
-        guard enabled, !sleeping, realtime?.canSendPackets == true, isWatched(chat) else { return }
+        guard enabled, !sleeping, !stopping, realtime?.canSendPackets == true, isWatched(chat) else { return }
         let long = (webLive[chat]?.last?.text.utf8.count ?? 0) > Self.longLiveText
         liveWork.enqueue(delay: delay ?? (long ? Self.longLiveInterval : Self.liveInterval), operation: { [weak self] in
             try await self?.sendLive()
@@ -1339,13 +1416,15 @@ import UniformTypeIdentifiers
         webLive[thread] = Array(entries.suffix(20))
     }
     private func requestCommands() {
-        guard enabled, !sleeping, connectionState == .connected else { return }
+        guard enabled, !sleeping, !stopping, connectionState == .connected else { return }
         commandWork.enqueue(operation: { [weak self] in
             guard let self, let api, let model else { return }
             while enabled, !sleeping {
                 try Task.checkCancellation()
                 let commands = try await api.claim(device: device)
                 guard !commands.isEmpty else { return }
+                // The commands come from an open cloud client, which waits for the changes they make.
+                notePhoneActivity()
                 for command in commands {
                     // Once claimed, an uncertain command is never requeued or redispatched.
                     try Task.checkCancellation()
@@ -1431,24 +1510,37 @@ import UniformTypeIdentifiers
         return "submitted"
     }
     /// User-initiated off: unlike quitting, it also stops access from returning on the next launch.
-    func turnOff() async {
+    func turnOff(flushPending: Bool = true) async {
         active = false; clearProblem(); saveConfig()
-        await disable()
+        await disable(flushPending: flushPending)
     }
-    func disable() async {
+    /// `flushPending` sends a change that still waits for its interval; an app restart publishes it by itself.
+    func disable(flushPending: Bool = true) async {
+        // Another stop in progress owns `transitioning` and ends it; its flush gives way to this stop.
+        let wasTransitioning = transitioning && !stopping
+        stopping = true
+        defer { stopping = false }
+        flushTask?.cancel()
+        let shouldFlush = flushPending && enabled && !sleeping && connectionState == .connected
+            && publication.hasPendingWork && model?.restartRequested != true
+        cancelPublication(); commandWork.cancel(); liveWork.cancel()
         cancelRestoreRetry()
         pushSetup?.cancel(); pushSetup = nil; push.reset()
+        // The state is cleared after the flush and the notice, so `enable` is refused until then.
+        if shouldFlush {
+            transitioning = true
+            await flushPendingPublicationBeforeStop()
+            transitioning = wasTransitioning
+        }
         enabled = false; sleeping = false; stopsAfterSleepNotice = false
         if let channel = realtime {
-            // The state is cleared after the notice, so `enable` is refused until then.
-            let wasTransitioning = transitioning
             transitioning = true
             await announceStop(model?.shuttingDown != true ? .disabled : model?.restartRequested == true ? .restarting : .shutdown, over: channel)
             transitioning = wasTransitioning
         }
         realtime?.stop(); realtime = nil
         connectionState = .stopped
-        publication.cancel(); commandWork.cancel(); liveWork.cancel(); modelChanges = nil
+        cancelPublication(); commandWork.cancel(); liveWork.cancel(); modelChanges = nil
         workspaceObservers.forEach(NSWorkspace.shared.notificationCenter.removeObserver)
         workspaceObservers = []
         if let powerSource { CFRunLoopRemoveSource(CFRunLoopGetMain(), powerSource, .commonModes) }
@@ -1459,6 +1551,31 @@ import UniformTypeIdentifiers
         phonePresent = false; phoneActiveUntil = nil
         releaseSleepAssertion(); updateActivity()
         status = L10n.text("Удалённый доступ выключен. Очередь в облаке сохранена.", "Remote access disabled. Cloud queue retained.")
+    }
+    /// How long a stop waits for the last pending publication.
+    private static let sleepFlushLimit: Duration = .seconds(2)
+    /// Publishes the waiting change before the Mac leaves, best effort: a slow connection must not hold the stop.
+    private func flushPendingPublicationBeforeStop() async {
+        let started = ContinuousClock.now
+        let (outcomes, signal) = AsyncStream.makeStream(of: String.self)
+        let flush = Task {
+            do {
+                let outcome = try await publish(mode: .flush, allowWhileStopping: true)
+                signal.yield(outcome == .superseded ? "failed" : outcome.rawValue)
+            } catch {
+                AppLog.remote.notice("Pending flush not sent: \(Self.logSummary(error), privacy: .public)")
+                signal.yield("failed")
+            }
+        }
+        flushTask = flush
+        let limit = Task { try? await ContinuousClock().sleep(for: Self.sleepFlushLimit); signal.yield("timeout") }
+        var outcome = "timeout"
+        for await first in outcomes { outcome = first; break }
+        limit.cancel()
+        if outcome == "timeout" { flush.cancel(); publishGeneration &+= 1 }
+        if flushTask == flush { flushTask = nil }
+        let elapsed = Int((ContinuousClock.now - started) / .milliseconds(1))
+        AppLog.remote.notice("Pending flush outcome: \(outcome, privacy: .public), \(elapsed, privacy: .public) ms")
     }
     /// How long a stop waits for its last packet.
     private static let stopNoticeLimit: Duration = .seconds(1)
@@ -1500,21 +1617,30 @@ import UniformTypeIdentifiers
     func systemWillSleep() {
         guard enabled else { return }
         AppLog.remote.notice("Mac goes to sleep, remote channel stops")
-        sleeping = true; publication.cancel(); commandWork.cancel()
-        if let channel = realtime, hasListeners(channel) {
+        let shouldFlush = !sleeping && !stopping && connectionState == .connected && publication.hasPendingWork
+        sleeping = true; cancelPublication(); commandWork.cancel()
+        let channel = realtime
+        if shouldFlush || channel.map(hasListeners) == true {
             stopsAfterSleepNotice = true
             Task {
-                await announceStop(.sleep, over: channel)
-                if stopsAfterSleepNotice { stopsAfterSleepNotice = false; channel.stop(reason: .sleep) }
+                if shouldFlush { await flushPendingPublicationBeforeStop() }
+                // The Mac can wake during the flush: the channel then runs again and must not announce a stop.
+                guard sleeping, stopsAfterSleepNotice else { return }
+                if let channel { await announceStop(.sleep, over: channel) }
+                if stopsAfterSleepNotice { stopsAfterSleepNotice = false; channel?.stop(reason: .sleep) }
             }
-        } else { realtime?.stop(reason: .sleep) }
+        } else { channel?.stop(reason: .sleep) }
         releaseSleepAssertion(); updateActivity()
     }
     func systemDidWake() {
         guard enabled else { return }
         AppLog.remote.notice("Mac woke, remote channel starts")
-        // The Mac slept before the notice went out.
-        if stopsAfterSleepNotice { stopsAfterSleepNotice = false; realtime?.stop(reason: .sleep) }
+        // The Mac slept before the flush or the notice went out; the new connection publishes everything again.
+        if stopsAfterSleepNotice {
+            stopsAfterSleepNotice = false
+            flushTask?.cancel(); publishGeneration &+= 1
+            realtime?.stop(reason: .sleep)
+        }
         sleeping = false; updateSleepAssertion(); updateActivity(); realtime?.start()
     }
     /// The Mac kept running with its display off; someone is back, so a dead connection must not wait for the next heartbeat.
@@ -1531,7 +1657,7 @@ import UniformTypeIdentifiers
         }
     }
     func forgetCloudCopy() async {
-        await turnOff()
+        await turnOff(flushPending: false)
         do {
             let client = try connectionClient()
             try await client.deleteDevice(device)

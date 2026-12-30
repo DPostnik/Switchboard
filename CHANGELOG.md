@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Remote access writes to Supabase far less often: while no cloud web tab is open, every update now waits for the quiet interval (30 minutes by default), and a pending update is sent before sleep, turning access off, or quitting; if the Mac stops suddenly, the cloud copy can lag by up to that interval.
+
 - My Chrome (`switchboard_user_chrome`): return `extension_update_required` with update steps instead of silently ignoring new arguments when the installed Chrome components are outdated, and attach uploads to the file field the page clicked when Chrome opens no file chooser (extension 1.5.9).
 
 - Fix & Merge with Agent now imports quarantined autonomous run changes onto a local branch in the main project checkout and launches the repair chat there so `origin`, `.build/verification`, and `request_app_restart` work end-to-end.

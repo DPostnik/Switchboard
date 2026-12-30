@@ -162,6 +162,8 @@ public struct RemotePresence: Equatable, Sendable {
     /// Delay before the next run, nil when none is pending.
     private var pendingDelay: Duration?
     private var timer: Task<Void, Error>?
+    /// A run waits, is in progress, or was requested again during one.
+    public var hasPendingWork: Bool { dirty || task != nil }
     public init() {}
     public func cancel() {
         generation = UUID(); task?.cancel(); task = nil; timer?.cancel(); timer = nil; dirty = false; pendingDelay = nil

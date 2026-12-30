@@ -1663,7 +1663,7 @@ public struct RemoteMessage: Codable, Identifiable, Sendable, Equatable {
             let date = item.createdAt
                 ?? item.turnID.flatMap { turnStartByID[$0] }
                 ?? nextTurnStart
-                ?? (running && index == messages.count - 1 ? runningSince : nil)
+                ?? (running && cursor == messages.count ? runningSince : nil)
             return (date.map(formatDate), nil)
         }
     }
