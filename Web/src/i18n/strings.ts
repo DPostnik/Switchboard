@@ -146,6 +146,24 @@ export const strings = {
   projectActions: ['Действия с проектом', 'Project actions'],
   addProject: ['Добавить проект', 'Add project'],
   deleteProject: ['Удалить проект', 'Delete project'],
+  projectSettings: ['Настройки проекта', 'Project settings'],
+  projectSettingsSearch: ['Поиск настроек', 'Search settings'],
+  projectSettingsNothing: ['Ничего не найдено', 'Nothing found'],
+  projectSettingsMissing: ['Проект не найден', 'Project not found'],
+  projectSettingsUpdateMac: [`Обнови ${APP_NAME} на Mac, чтобы менять настройки проекта здесь.`, `Update ${APP_NAME} on the Mac to change project settings here.`],
+  projectSettingsSaving: ['Применяем на Mac…', 'Applying on the Mac…'],
+  projectRole: ['Роль новых чатов', 'Role for new chats'],
+  projectAddOns: ['Дополнения', 'Add-ons'],
+  projectFolders: ['Папки', 'Folders'],
+  projectFolder: ['Папка проекта', 'Project folder'],
+  projectFoldersDirectOnly: ['Папки видны только через прямой Tailscale.', 'Folders are shown only over Direct Tailscale.'],
+  projectAccessSets: ['Наборы доступа', 'Access sets'],
+  folderRelocate: ['Выбрать новую папку', 'Choose new folder'],
+  folderSelect: ['Выбрать эту папку', 'Choose this folder'],
+  folderGrant: ['Добавить папку', 'Add folder'],
+  folderAccess: ['Доступ к папке', 'Folder access'],
+  folderReadOnly: ['Только чтение', 'Read only'],
+  folderReadWrite: ['Чтение и запись', 'Read and write'],
   folderAdd: ['Добавить эту папку', 'Add this folder'],
   folderUp: ['Вверх', 'Up'],
   folderHome: ['Домой', 'Home'],
@@ -1250,6 +1268,14 @@ export function devServerFallback({ remotePort, localPort, conflictOwner, confli
   return holder
     ? t(`Порт ${remotePort} на MacBook занимает ${holder}. Страница открывается на порту ${localPort}.`, `Port ${remotePort} on the MacBook is used by ${holder}. The page opens on port ${localPort}.`)
     : t(`Порт ${remotePort} на MacBook освобождён или занят. Страница открывается на порту ${localPort}.`, `Port ${remotePort} on the MacBook is released or in use. The page opens on port ${localPort}.`)
+}
+
+export function folderWriteLabel(path: string): string {
+  return t(`Разрешить запись в ${path}`, `Allow writing to ${path}`)
+}
+
+export function folderRemoveLabel(path: string): string {
+  return t(`Убрать папку ${path}`, `Remove folder ${path}`)
 }
 
 export function bridgeNeedsLink(device: string | null): string {

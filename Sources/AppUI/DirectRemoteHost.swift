@@ -690,11 +690,19 @@ enum DirectRemoteSystemEvent: Equatable, Sendable {
         streamed = streamed.filter { listed.contains($0.key) }
         tools = tools.filter { listed.contains($0.key) }
         served = served.filter { listed.contains($0.key) }
-        if history.record(next) {
+        if history.record(next, projects: projectMetas(model)) {
             send(DirectEventsPacket(type: DirectEventsPacket.changed, payload: ["entity": "device", "device": device, "revision": String(history.revision)]), nil)
         }
         // Reading them also reports what changed. Nothing served yet: the tab reads the messages itself.
         for chat in Set(watched.values) where served[chat] != nil { _ = await messages(chat: chat) }
+    }
+
+    /// The folders of the shared projects. They never go into `RemoteSnapshot`, which the cloud gets too.
+    private func projectMetas(_ model: WorkspaceModel) -> [String: DirectProjectMeta] {
+        let shared = projects
+        return Dictionary(uniqueKeysWithValues: model.state.projects.filter { shared.contains($0.id.uuidString) }.map { project in
+            (project.id.uuidString, DirectProjectMeta(projectRoot: project.path, extraRoots: (project.extraRoots ?? []).map { .init(path: $0.path, writable: $0.writable) }))
+        })
     }
 
     /// Adds streamed messages the store does not have yet. The one the agent still writes stays as it was: tabs get its text live.
@@ -721,13 +729,12 @@ enum DirectRemoteSystemEvent: Equatable, Sendable {
         guard let model, let snapshot = history.snapshot else { return nil }
         var device = RemoteDevice(id: self.device, owner: owner, snapshot: snapshot)
         device.revision = history.revision
-        var roots: [String: DirectProjectMeta] = [:], folders: [String: DirectChatMeta] = [:]
-        for project in model.state.projects where projects.contains(project.id.uuidString) { roots[project.id.uuidString] = DirectProjectMeta(projectRoot: project.path) }
+        var folders: [String: DirectChatMeta] = [:]
         for listed in snapshot.chats {
             guard let chat = model.chat(listed.id), let project = model.project(chat.projectID) else { continue }
             folders[chat.id] = DirectChatMeta(cwd: chat.workingDirectory(in: project))
         }
-        return DirectRemoteEnvelope(device: device, sshHost: ssh.host, sshUser: ssh.user, sshHostPublicKey: ssh.hostPublicKey, projects: roots, chats: folders)
+        return DirectRemoteEnvelope(device: device, sshHost: ssh.host, sshUser: ssh.user, sshHostPublicKey: ssh.hostPublicKey, projects: history.projects ?? [:], chats: folders)
     }
 
     func changes(since: Int64) async -> DirectSnapshotDelta? {
@@ -907,8 +914,8 @@ enum DirectRemoteSystemEvent: Equatable, Sendable {
 
     // MARK: dangerous actions
 
-    func listFolders(path: String?) async -> Result<DirectFolderListResponse, DirectActionError> {
-        await model?.listDirectFolders(path: path) ?? .failure(.unavailable)
+    func listFolders(path: String?, allowExistingProjects: Bool) async -> Result<DirectFolderListResponse, DirectActionError> {
+        await model?.listDirectFolders(path: path, allowExistingProjects: allowExistingProjects) ?? .failure(.unavailable)
     }
     func confirmDangerousAction(_ request: DirectConfirmRequest, sessionID: UUID) async -> Result<DirectConfirmResponse, DirectActionError> {
         await model?.confirmDirectDangerousAction(request, sessionID: sessionID) ?? .failure(.unavailable)

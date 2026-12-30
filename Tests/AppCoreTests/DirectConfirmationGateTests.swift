@@ -54,6 +54,55 @@ import Testing
         for item in FolderRefusal.allCases { #expect(item.localizedMessage(language: .russian) != item.localizedMessage(language: .english)) }
     }
 
+    // MARK: project access
+
+    @Test(.tags(.critical)) func onlyARoleThatAddsNoRightIsNarrower() {
+        let ids = AgentRoleID.order
+        var narrower: [String: [String]] = [:]
+        for from in ids {
+            narrower[from] = ids.filter { ProjectAccessChangePolicy.isStrictlyNarrowerRole(from: AgentRoleCatalog.preset(from), to: AgentRoleCatalog.preset($0)) }
+        }
+        #expect(narrower == [AgentRoleID.fullOperator: [AgentRoleID.reader, AgentRoleID.editor, AgentRoleID.developer, AgentRoleID.routineOperator],
+                             AgentRoleID.developer: [AgentRoleID.editor], AgentRoleID.editor: [], AgentRoleID.reader: [], AgentRoleID.routineOperator: []])
+        var custom = AgentRoleCatalog.preset(AgentRoleID.editor)
+        custom.builtin = false
+        #expect(!ProjectAccessChangePolicy.isStrictlyNarrowerRole(from: AgentRoleCatalog.preset(AgentRoleID.fullOperator), to: custom))
+        custom.id = "own"
+        #expect(!ProjectAccessChangePolicy.isStrictlyNarrowerRole(from: custom, to: AgentRoleCatalog.preset(AgentRoleID.reader)))
+    }
+
+    @Test(.tags(.critical)) func everyDimensionCanMakeARoleWider() {
+        let base = AgentRoleCatalog.preset(AgentRoleID.developer)
+        func isNarrower(from change: (inout AgentRole) -> Void = { _ in }, to widen: (inout AgentRole) -> Void) -> Bool {
+            var old = base, new = base
+            old.profile.filesystem = .readOnly; old.profile.network = false; old.profile.webSearch = false; old.profile.shell = .off
+            old.profile.projectWrites = .ask; old.profile.browser = .off; old.profile.connectors = .off; old.profile.cookieImport = .none
+            old.profile.approvals = .blocked; old.profile.developmentEnvFiles = nil; old.profile.subagentRole = nil; old.acceptsExtraRoots = false
+            change(&old)
+            new.id = AgentRoleID.editor; new.profile = old.profile; new.acceptsExtraRoots = old.acceptsExtraRoots
+            widen(&new)
+            return ProjectAccessChangePolicy.isStrictlyNarrowerRole(from: old, to: new)
+        }
+        #expect(isNarrower { _ in })
+        let widenings: [(String, (inout AgentRole) -> Void)] = [
+            ("filesystem", { $0.profile.filesystem = .project(extraRoots: []) }), ("extra roots", { $0.acceptsExtraRoots = true }),
+            ("network", { $0.profile.network = true }), ("web search", { $0.profile.webSearch = true }), ("shell", { $0.profile.shell = .sandboxed }),
+            ("writes", { $0.profile.projectWrites = .silent }), ("browser", { $0.profile.browser = .app }), ("connectors", { $0.profile.connectors = .read }),
+            ("cookies", { $0.profile.cookieImport = .sites(["a.com"]) }), ("approvals", { $0.profile.approvals = .ask }), ("audit", { $0.profile.audit = true }),
+            (".env", { $0.profile.developmentEnvFiles = true }), ("scratch", { $0.profile.scratch = "research" }), ("subagents", { $0.profile.subagentRole = "reader" })
+        ]
+        for (name, widen) in widenings { #expect(!isNarrower(to: widen), "\(name)") }
+        #expect(!isNarrower(from: { $0.profile.shell = .on }, to: { $0.profile.commandInspection = .init() }))
+        #expect(!isNarrower(from: { $0.profile.cookieImport = .sites(["a.com"]) }, to: { $0.profile.cookieImport = .sites(["a.com", "b.com"]) }))
+    }
+
+    @Test func aProjectTargetHasOneText() {
+        let target = DirectProjectActionTarget(project: "P", path: "/a/b", writable: true)
+        #expect(target.target == #"{"path":"/a/b","project":"P","writable":true}"#)
+        #expect(DirectProjectActionTarget(#"{ "writable": true, "project": "P", "path": "\/a\/b" }"#) == target)
+        #expect(DirectProjectActionTarget("P") == nil && DirectProjectActionTarget(#"{"path":"/a"}"#) == nil)
+    }
+
     // MARK: folders
 
     /// In `/tmp`, because the usual temporary folder is inside `/var`, which is protected.
@@ -74,8 +123,8 @@ import Testing
         func validate(_ path: String, exists: Bool = true) -> Result<String, FolderRefusal> {
             ProtectedFolderPolicy.validateProjectFolder(path, home: url, dataRoots: [data], sandboxRoot: sandbox, requireExistingDirectory: exists)
         }
-        func list(_ path: String?, projects: Set<String> = []) -> Result<DirectFolderListResponse, FolderRefusal> {
-            ProtectedFolderPolicy.listSubdirectories(at: path, existingProjectPaths: projects, home: url, dataRoots: [data], sandboxRoot: sandbox)
+        func list(_ path: String?, projects: Set<String> = [], allowProjects: Bool = false) -> Result<DirectFolderListResponse, FolderRefusal> {
+            ProtectedFolderPolicy.listSubdirectories(at: path, existingProjectPaths: projects, allowExistingProjects: allowProjects, home: url, dataRoots: [data], sandboxRoot: sandbox)
         }
         func canBrowse(_ path: String) -> Bool { ProtectedFolderPolicy.canBrowseDirectory(path, home: url, dataRoots: [data], sandboxRoot: sandbox) }
         func remove() { try? FileManager.default.removeItem(at: url) }
@@ -135,6 +184,11 @@ import Testing
         #expect(try home.list("~/Library/Application Support").get().entries.isEmpty)
         let project = try home.list(app, projects: [app]).get()
         #expect(!project.canSelectCurrent && project.currentRefusalReason == ProtectedFolderPolicy.alreadyProjectMessage())
+        let forFolder = try home.list("~/Work", projects: [app], allowProjects: true).get()
+        #expect(forFolder.entries.allSatisfy(\.canSelect) && forFolder.entries.map(\.isAlreadyProject) == [false, true, false, true])
+        #expect(try home.list(app, projects: [app], allowProjects: true).get().canSelectCurrent)
+        #expect(try home.list(nil, allowProjects: true).get().entries.map(\.canSelect) == [false, true], "The other rules stay")
+        #expect(try !home.list(nil, allowProjects: true).get().canSelectCurrent && refusal(home.list("~/.ssh", allowProjects: true)) == .protected)
         #expect(refusal(home.list("~/Work/file.txt")) == .notDirectory && refusal(home.list("~/none")) == .notFound)
         #expect(try home.list("/tmp").get().parentPath == nil, "The disk root is not listed")
     }

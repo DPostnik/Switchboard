@@ -214,7 +214,7 @@ function HostStatus({ device, devices, online, reason, onChooseDevice }: Pick<Pr
   )
 }
 
-function Group({ title, children }: { title: string; children: ReactNode }) {
+export function Group({ title, children }: { title: string; children: ReactNode }) {
   return (
     <section className="settings-group">
       <h2>{title}</h2>
@@ -223,7 +223,7 @@ function Group({ title, children }: { title: string; children: ReactNode }) {
   )
 }
 
-function Row({ title, detail, children }: { title: string; detail?: string; children: ReactNode }) {
+export function Row({ title, detail, children }: { title: string; detail?: string; children: ReactNode }) {
   return (
     <div className="settings-row">
       <div className="settings-row-text">
@@ -235,7 +235,7 @@ function Row({ title, detail, children }: { title: string; detail?: string; chil
   )
 }
 
-function Switch({ label, on, disabled = false, onClick }: { label: string; on: boolean; disabled?: boolean; onClick: () => void }) {
+export function Switch({ label, on, disabled = false, onClick }: { label: string; on: boolean; disabled?: boolean; onClick: () => void }) {
   return <button type="button" role="switch" className="switch" aria-checked={on} aria-label={label} disabled={disabled} onClick={onClick} />
 }
 

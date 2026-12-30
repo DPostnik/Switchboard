@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Switchboard Web: add the Project settings page (opened from the project menu, with live settings search) to manage a project's default chat role, Mail and My Chrome add-ons, granted folders (add, write access, remove), access sets, and moved project folder path; widening rights and relocating folders require Direct Tailscale one-time confirmation while narrowing works on both transports and host folder paths stay off Supabase.
+
 - Switchboard Web: add a reusable host-enforced Direct Tailscale confirmation gate for dangerous Web actions (one-time short-lived tokens bound to session, action, and target; refused over Supabase and inaccessible to agents), plus Direct-only Add project (safe folder browser refusing protected folders), Delete project (archives active chats while keeping files on disk), and manual full-access launch for narrow-access-blocked handoff plan steps.
 
 - Switchboard Web: show model refusals in chat, stop running cross-reviews (including reviewer stages), retry stalled turns safely without auto-resending, manage "Continue after limit reset" (enable, cancel, hide), stop background tasks and coding workers (with on-demand coding worker details and stop without an active chat turn), toggle automatic long-turn summaries, display dismissible Mac host errors/warnings and `syspolicyd` health alerts, and show known Mac unreachable reasons (sleep, shutdown, paused, Direct/server errors).

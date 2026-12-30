@@ -412,7 +412,16 @@ extension RemoteCommand {
             guard control.digest == alert.eventID else { throw RemoteFailure.invalidCommand }
             dismissedHostHealthEventID = alert.eventID
             return "submitted"
-        case RemoteControl.addProject, RemoteControl.deleteProject, RemoteControl.launchPlanStepFullAccess:
+        case RemoteControl.narrowProjectAccess:
+            try requireRemoteProject(command)
+            guard command.chat == RemoteControl.narrowProjectAccessPrefix + command.project.lowercased(), let operation = control.cardAction, let value = control.input,
+                  let project = state.projects.first(where: { $0.id.uuidString == command.project }) else { throw RemoteFailure.invalidCommand }
+            try narrowProjectAccess(project, operation: operation, value: value)
+            try await store.save(state)
+            return "submitted"
+        case RemoteControl.addProject, RemoteControl.deleteProject, RemoteControl.launchPlanStepFullAccess, RemoteControl.widenProjectRole,
+             RemoteControl.enableProjectAddOn, RemoteControl.addProjectFolder, RemoteControl.grantProjectFolderWrite,
+             RemoteControl.enableProjectAccessPreset, RemoteControl.relocateProject:
             // A command carries no confirmation, whichever channel brought it.
             if case .failure(let refusal) = directConfirmationGate.consume(token: nil, origin: .supabase, action: control.action, target: control.input ?? command.project) {
                 AppLog.remote.notice("Remote command \(control.action, privacy: .public) refused: \(refusal.rawValue, privacy: .public)")
@@ -453,6 +462,47 @@ extension RemoteCommand {
     private func requireRemoteProject(_ command: RemoteCommand) throws {
         guard state.remoteProjectIDs.contains(command.project),
               state.projects.contains(where: { $0.id.uuidString == command.project && !$0.isRemoved }) else { throw RemoteFailure.invalidCommand }
+    }
+    /// Every operation only takes a right away that the project has now; anything else is refused on every channel.
+    private func narrowProjectAccess(_ project: Project, operation: String, value: String) throws {
+        switch operation {
+        case RemoteControl.narrowRole:
+            guard let role = roleCatalog.interactive.first(where: { $0.id == value }),
+                  ProjectAccessChangePolicy.isStrictlyNarrowerRole(from: project.chatRole(roleCatalog), to: role) else { throw RemoteFailure.invalidCommand }
+            changeProjectAccess(project, chatRole: role.id)
+        case RemoteControl.removeAddOn:
+            var addOns = Self.projectAddOns(project)
+            guard let addOn = RoleAddOn(rawValue: value), addOns.remove(addOn) != nil else { throw RemoteFailure.invalidCommand }
+            changeProjectAccess(project, addOns: addOns)
+        case RemoteControl.folderReadOnly:
+            var roots = project.extraRoots ?? []
+            let writable = extraRootIndices(roots, matching: value).filter { roots[$0].writable }
+            guard !writable.isEmpty else { throw RemoteFailure.invalidCommand }
+            for index in writable { roots[index].writable = false }
+            changeProjectAccess(project, extraRoots: roots)
+        case RemoteControl.removeFolder:
+            let roots = project.extraRoots ?? [], removed = extraRootIndices(roots, matching: value)
+            guard !removed.isEmpty else { throw RemoteFailure.invalidCommand }
+            changeProjectAccess(project, extraRoots: roots.indices.filter { !removed.contains($0) }.map { roots[$0] })
+        case RemoteControl.removeAccessPreset:
+            let presets = project.accessPresets ?? []
+            guard presets.contains(value) else { throw RemoteFailure.invalidCommand }
+            changeProjectAccess(project, presets: presets.filter { $0 != value })
+        default: throw RemoteFailure.invalidCommand
+        }
+    }
+    /// Every entry that opens the folder, also through a link: a second one would keep the right.
+    private func extraRootIndices(_ roots: [AgentPermissionProfile.Root], matching path: String) -> [Int] {
+        let canonical = ProtectedFolderPolicy.canonicalPath(path) ?? path
+        return roots.indices.filter { roots[$0].path == path || ProtectedFolderPolicy.canonicalPath(roots[$0].path) == canonical }
+    }
+    /// The same steps as saving the project settings on the Mac.
+    private func changeProjectAccess(_ project: Project, chatRole: String? = nil, extraRoots: [AgentPermissionProfile.Root]? = nil,
+                                     addOns: Set<RoleAddOn>? = nil, presets: [String]? = nil) {
+        updateProjectRoles(project.id, chatRole: chatRole, jobRole: nil, extraRoots: extraRoots, cookieSites: nil, chatAddOns: addOns,
+                           sandbox: presets.map { (project.usesCommandSandbox, $0, project.sandboxCommands ?? []) })
+        // A new role or access set may let waiting items start.
+        autonomyBacklogExecutor.reconcile()
     }
     /// Stops the chat's coding worker, cross-review and turn, whichever run. Its queue waits for the user.
     private func stopRemoteWork(_ id: String) async throws {
@@ -1283,10 +1333,12 @@ extension RemoteCommand {
         DirectActionError(status: status, errorCode: code, message: message)
     }
 
-    func listDirectFolders(path: String?) async -> Result<DirectFolderListResponse, DirectActionError> {
+    func listDirectFolders(path: String?, allowExistingProjects: Bool = false) async -> Result<DirectFolderListResponse, DirectActionError> {
         let projects = Set(state.visibleProjects.map(\.path))
         // A slow disk or a system permission dialog must not hold the main thread.
-        return await Task.detached { ProtectedFolderPolicy.listSubdirectories(at: path, existingProjectPaths: projects).mapError(\.directError) }.value
+        return await Task.detached {
+            ProtectedFolderPolicy.listSubdirectories(at: path, existingProjectPaths: projects, allowExistingProjects: allowExistingProjects).mapError(\.directError)
+        }.value
     }
 
     func confirmDirectDangerousAction(_ request: DirectConfirmRequest, sessionID: UUID) async -> Result<DirectConfirmResponse, DirectActionError> {
@@ -1297,6 +1349,9 @@ extension RemoteCommand {
             case .addProject: try addProjectSummary(request.target)
             case .deleteProject: try await deleteProjectSummary(request.target)
             case .launchPlanStepFullAccess: try launchPlanStepSummary(request.target)
+            case .widenProjectRole, .enableProjectAddOn, .addProjectFolder, .grantProjectFolderWrite, .enableProjectAccessPreset:
+                try projectAccessChange(action, request.target).summary
+            case .relocateProject: try relocateProjectSummary(request.target)
             }
         } catch { return .failure(error) }
         let issued = directConfirmationGate.issue(sessionID: sessionID, action: action.rawValue, target: confirmedSubject(action, summary.target))
@@ -1317,6 +1372,9 @@ extension RemoteCommand {
             case .addProject: try addDirectProject(request.target)
             case .deleteProject: try await deleteDirectProject(request.target)
             case .launchPlanStepFullAccess: try await launchDirectPlanStep(request.target)
+            case .widenProjectRole, .enableProjectAddOn, .addProjectFolder, .grantProjectFolderWrite, .enableProjectAccessPreset:
+                try widenDirectProject(action, request.target)
+            case .relocateProject: try await relocateDirectProject(request.target)
             }
             AppLog.remote.notice("Direct action \(action.rawValue, privacy: .public) done")
             return .success(response)
@@ -1331,6 +1389,7 @@ extension RemoteCommand {
     }
 
     /// What a confirmation is bound to. For a plan also the step itself: an agent can rewrite the plan after the user confirmed.
+    /// For a moved project also the project it would be merged into.
     private func confirmedSubject(_ action: DirectDangerousAction, _ target: String) -> String {
         switch action {
         case .addProject: return ProtectedFolderPolicy.canonicalPath(target) ?? target
@@ -1338,6 +1397,13 @@ extension RemoteCommand {
         case .launchPlanStepFullAccess:
             guard let (plan, step) = try? narrowBlockedStep(target) else { return target.lowercased() }
             return [plan.id.lowercased(), step.id.lowercased(), step.targetProjectID.uuidString, step.title, step.prompt].joined(separator: "\n")
+        case .widenProjectRole, .enableProjectAddOn, .addProjectFolder, .grantProjectFolderWrite, .enableProjectAccessPreset, .relocateProject:
+            guard var request = DirectProjectActionTarget(target) else { return target }
+            let id = UUID(uuidString: request.project)
+            request.project = id?.uuidString ?? request.project
+            request.path = request.path.map { ProtectedFolderPolicy.canonicalPath($0) ?? $0 }
+            guard action == .relocateProject, let id, let path = request.path else { return request.target }
+            return request.target + "\n" + (projectToMergeInto(id, path: path)?.id.uuidString ?? "")
         }
     }
 
@@ -1370,13 +1436,17 @@ extension RemoteCommand {
 
     // MARK: delete_project
 
+    private func directProject(_ id: String) throws(DirectActionError) -> Project {
+        guard let id = UUID(uuidString: id), let project = self.project(id), !project.isRemoved else {
+            throw Self.directError(404, "project_not_found", L10n.text("Такого проекта уже нет.", "This project no longer exists."))
+        }
+        return project
+    }
     private func deletableProject(_ target: String) async throws(DirectActionError) -> Project {
         // Before that the job list may still be empty.
         await ensureSchedulerReady()
-        guard let id = UUID(uuidString: target), let project = self.project(id), !project.isRemoved else {
-            throw Self.directError(404, "project_not_found", L10n.text("Такого проекта уже нет.", "This project no longer exists."))
-        }
-        if let blocker = projectDeletionBlocker(id) { throw Self.directError(409, "project_has_jobs", blocker) }
+        let project = try directProject(target)
+        if let blocker = projectDeletionBlocker(project.id) { throw Self.directError(409, "project_has_jobs", blocker) }
         return project
     }
     private func deleteProjectSummary(_ target: String) async throws(DirectActionError) -> (target: String, title: String, effect: String, details: [String]) {
@@ -1425,6 +1495,142 @@ extension RemoteCommand {
                 ?? L10n.text("Шаг не запустился. Проверь план на Mac.", "The step did not start. Check the plan on the Mac."))
         }
         return DirectExecuteActionResponse(ok: true, projectId: step.targetProjectID.uuidString, chatId: chat.id)
+    }
+
+    // MARK: project settings
+
+    private typealias ActionSummary = (target: String, title: String, effect: String, details: [String])
+
+    private func projectActionTarget(_ target: String) throws(DirectActionError) -> (project: Project, request: DirectProjectActionTarget) {
+        guard let request = DirectProjectActionTarget(target) else { throw Self.invalidProjectTarget }
+        return (try directProject(request.project), request)
+    }
+    private static var invalidProjectTarget: DirectActionError {
+        directError(400, "invalid_target", L10n.text("Mac не понимает, что изменить. Обнови страницу.", "The Mac does not understand what to change. Reload the page."))
+    }
+    private static func alreadyOn(_ name: String) -> DirectActionError {
+        directError(409, "already_set", L10n.text("«\(name)» уже включено в проекте.", "“\(name)” is already on in the project."))
+    }
+
+    /// Checks the change against the project as it is now, both before the confirmation and before `apply`.
+    private func projectAccessChange(_ action: DirectDangerousAction, _ target: String) throws(DirectActionError) -> (summary: ActionSummary, project: Project, apply: () -> Void) {
+        let (project, request) = try projectActionTarget(target), id = project.id.uuidString
+        let projectLine = L10n.text("Проект: \(project.name)", "Project: \(project.name)")
+        switch action {
+        case .widenProjectRole:
+            let current = project.chatRole(roleCatalog)
+            guard let role = roleCatalog.interactive.first(where: { $0.id == request.value }) else { throw Self.invalidProjectTarget }
+            guard role.id != current.id else { throw Self.alreadyOn(role.title) }
+            let effect = role.id == AgentRoleID.fullOperator
+                ? L10n.text("Агенты получат полный доступ к Mac без подтверждений: файлы, команды, сеть, коннекторы и твой Chrome.",
+                            "Agents get full access to the Mac without prompts: files, commands, network, connectors and your Chrome.")
+                : role.summary
+            return ((DirectProjectActionTarget(project: id, value: role.id).target,
+                     L10n.text("Дать проекту роль «\(role.title)»?", "Give the project the role “\(role.title)”?"), effect,
+                     [projectLine, L10n.text("Роль сейчас: \(current.title)", "Role now: \(current.title)"),
+                      L10n.text("Роль получат новые чаты и чаты без своей роли.", "New chats and chats without a role of their own get it.")]),
+                    project, { self.changeProjectAccess(project, chatRole: role.id) })
+        case .enableProjectAddOn:
+            let addOns = Self.projectAddOns(project)
+            guard let addOn = request.value.flatMap(RoleAddOn.init(rawValue:)) else { throw Self.invalidProjectTarget }
+            guard !addOns.contains(addOn) else { throw Self.alreadyOn(addOn.title) }
+            return ((DirectProjectActionTarget(project: id, value: addOn.rawValue).target,
+                     L10n.text("Включить «\(addOn.title)» в проекте?", "Turn on “\(addOn.title)” in the project?"), addOn.summary,
+                     [projectLine, L10n.text("Дополнение получат новые чаты и чаты без своих дополнений.", "New chats and chats without add-ons of their own get it.")]),
+                    project, { self.changeProjectAccess(project, addOns: addOns.union([addOn])) })
+        case .enableProjectAccessPreset:
+            let presets = project.accessPresets ?? []
+            guard let preset = request.value.flatMap(AccessPresetCatalog.preset) else { throw Self.invalidProjectTarget }
+            guard !presets.contains(preset.id) else { throw Self.alreadyOn(preset.title) }
+            var details = [projectLine]
+            func add(_ russian: String, _ english: String, _ values: [String]) {
+                if !values.isEmpty { details.append(L10n.text(russian, english) + ": " + values.joined(separator: ", ")) }
+            }
+            add("Чтение", "Reads", preset.read)
+            add("Запись", "Writes", preset.write)
+            add("Команды вне песочницы", "Commands outside the sandbox", preset.unsandboxed)
+            add("Сокеты", "Sockets", preset.unixSockets)
+            return ((DirectProjectActionTarget(project: id, value: preset.id).target,
+                     L10n.text("Включить набор «\(preset.title)» в проекте?", "Turn on the set “\(preset.title)” in the project?"), preset.summary, details),
+                    project, { self.changeProjectAccess(project, presets: presets + [preset.id]) })
+        case .addProjectFolder:
+            let path = try projectFolder(request), roots = project.extraRoots ?? [], writable = request.writable == true
+            guard path != ProtectedFolderPolicy.canonicalPath(project.path), extraRootIndices(roots, matching: path).isEmpty else {
+                throw Self.directError(409, "already_added", L10n.text("Эта папка уже доступна проекту.", "The project already has this folder."))
+            }
+            return ((DirectProjectActionTarget(project: id, path: path, writable: writable).target,
+                     L10n.text("Открыть проекту папку «\(URL(fileURLWithPath: path).lastPathComponent)»?", "Open the folder “\(URL(fileURLWithPath: path).lastPathComponent)” to the project?"),
+                     writable ? Self.folderWriteEffect : L10n.text("Агенты проекта смогут читать файлы в этой папке.", "The project's agents will be able to read files in this folder."),
+                     [projectLine, L10n.text("Папка на Mac: \(path)", "Folder on the Mac: \(path)")]),
+                    project, { self.changeProjectAccess(project, extraRoots: roots + [.init(path: path, writable: writable)]) })
+        case .grantProjectFolderWrite:
+            let path = try projectFolder(request)
+            var roots = project.extraRoots ?? []
+            let matching = extraRootIndices(roots, matching: path)
+            guard !matching.isEmpty else {
+                throw Self.directError(404, "folder_not_added", L10n.text("Этой папки уже нет в проекте.", "The project no longer has this folder."))
+            }
+            guard matching.contains(where: { !roots[$0].writable }) else {
+                throw Self.directError(409, "already_set", L10n.text("Запись в эту папку уже разрешена.", "Writing to this folder is already allowed."))
+            }
+            for index in matching { roots[index].writable = true }
+            let changed = roots
+            return ((DirectProjectActionTarget(project: id, path: path, writable: true).target,
+                     L10n.text("Разрешить запись в «\(URL(fileURLWithPath: path).lastPathComponent)»?", "Allow writing to “\(URL(fileURLWithPath: path).lastPathComponent)”?"),
+                     Self.folderWriteEffect, [projectLine, L10n.text("Папка на Mac: \(path)", "Folder on the Mac: \(path)")]),
+                    project, { self.changeProjectAccess(project, extraRoots: changed) })
+        case .addProject, .deleteProject, .launchPlanStepFullAccess, .relocateProject: throw Self.unknownDirectAction
+        }
+    }
+    private static var folderWriteEffect: String {
+        L10n.text("Агенты проекта смогут читать, менять и удалять файлы в этой папке.", "The project's agents will be able to read, change and delete files in this folder.")
+    }
+    private func projectFolder(_ request: DirectProjectActionTarget) throws(DirectActionError) -> String {
+        switch ProtectedFolderPolicy.validateProjectFolder(request.path ?? "") {
+        case .success(let folder): return folder
+        case .failure(let refusal): throw refusal.directError
+        }
+    }
+    private func widenDirectProject(_ action: DirectDangerousAction, _ target: String) throws(DirectActionError) -> DirectExecuteActionResponse {
+        let change = try projectAccessChange(action, target)
+        change.apply()
+        return DirectExecuteActionResponse(ok: true, projectId: change.project.id.uuidString)
+    }
+
+    // MARK: relocate_project
+
+    /// Another project, also a deleted one, that already has the folder (`SavedState.relocateProject`).
+    private func projectToMergeInto(_ id: UUID, path: String) -> Project? {
+        state.projects.first { $0.id != id && ProtectedFolderPolicy.canonicalPath($0.path) == path }
+    }
+    private func relocation(_ target: String) throws(DirectActionError) -> (project: Project, path: String) {
+        let (project, request) = try projectActionTarget(target), path = try projectFolder(request)
+        guard path != ProtectedFolderPolicy.canonicalPath(project.path) else {
+            throw Self.directError(409, "already_set", L10n.text("Проект уже в этой папке.", "The project already uses this folder."))
+        }
+        if let blocker = projectRelocationBlocker(project.id) { throw Self.directError(409, "project_busy", blocker) }
+        return (project, path)
+    }
+    private func relocateProjectSummary(_ target: String) throws(DirectActionError) -> ActionSummary {
+        let (project, path) = try relocation(target), other = projectToMergeInto(project.id, path: path)
+        let effect = other.map {
+            L10n.text("В этой папке уже есть проект «\($0.name)»: чаты перейдут в него и получат его права, а запись «\(project.name)» пропадёт.",
+                      "The project “\($0.name)” already uses this folder: the chats move to it and get its rights, and “\(project.name)” goes away.")
+        } ?? L10n.text("Чаты проекта продолжат работу в новой папке и получат доступ к её файлам.", "The project's chats go on in the new folder and get access to its files.")
+        return (DirectProjectActionTarget(project: project.id.uuidString, path: path).target,
+                L10n.text("Сменить папку проекта «\(project.name)»?", "Change the folder of the project “\(project.name)”?"), effect,
+                [L10n.text("Сейчас: \(project.path)", "Now: \(project.path)"), L10n.text("Новая папка: \(path)", "New folder: \(path)"),
+                 L10n.text("Файлы на Mac не переносятся.", "Files on the Mac are not moved.")])
+    }
+    private func relocateDirectProject(_ target: String) async throws(DirectActionError) -> DirectExecuteActionResponse {
+        let (project, path) = try relocation(target), other = projectToMergeInto(project.id, path: path)?.id, earlier = error
+        await relocateProject(project.id, to: path)
+        let current = self.project(project.id), problem = newError(since: earlier)
+        guard current.map({ ProtectedFolderPolicy.canonicalPath($0.path) == path }) ?? (other != nil) else {
+            throw Self.directError(409, "project_not_relocated", problem ?? L10n.text("Папка проекта не изменилась. Проверь проект на Mac.", "The project folder did not change. Check the project on the Mac."))
+        }
+        // The folder changed, but some chats or browser profiles may have stayed behind.
+        return DirectExecuteActionResponse(ok: true, projectId: (current?.id ?? other)?.uuidString, message: problem)
     }
 
     /// The reason an operation left in `error`, unless it was there before.

@@ -2,9 +2,17 @@ import AppCore
 import Foundation
 import SwitchboardShared
 
+/// A folder outside the project that its agents may use.
+public struct DirectProjectExtraRoot: Codable, Equatable, Sendable {
+    public var path: String
+    public var writable: Bool
+    public init(path: String, writable: Bool) { self.path = path; self.writable = writable }
+}
+
 public struct DirectProjectMeta: Codable, Equatable, Sendable {
     public var projectRoot: String
-    public init(projectRoot: String) { self.projectRoot = projectRoot }
+    public var extraRoots: [DirectProjectExtraRoot]
+    public init(projectRoot: String, extraRoots: [DirectProjectExtraRoot] = []) { self.projectRoot = projectRoot; self.extraRoots = extraRoots }
 }
 
 public struct DirectChatMeta: Codable, Equatable, Sendable {
@@ -37,26 +45,31 @@ public struct DirectSnapshotDelta: Encodable, Sendable {
     public var chats: [RemoteChat]
     /// Every chat of the snapshot, in order.
     public var order: [String]
+    /// By project ID, every shared project; nil when the client already has them.
+    public var projects: [String: DirectProjectMeta]?
 }
 
-/// The current snapshot with the revision of the last change of each chat.
+/// The current snapshot and project folders, with the revision of the last change of each chat and of the folders.
 public struct DirectSnapshotHistory: Sendable {
     public private(set) var snapshot: RemoteSnapshot?
+    public private(set) var projects: [String: DirectProjectMeta]?
     public private(set) var revision: Int64
+    private var projectsRevision: Int64 = 0
     private var chatRevisions: [String: Int64] = [:]
 
     /// Revisions start at the current time in milliseconds, so they keep growing when the app restarts.
     public init(start: Int64 = Int64(Date().timeIntervalSince1970 * 1000)) { revision = start }
 
     /// False when nothing changed.
-    public mutating func record(_ next: RemoteSnapshot) -> Bool {
-        guard next != snapshot else { return false }
+    public mutating func record(_ next: RemoteSnapshot, projects nextProjects: [String: DirectProjectMeta] = [:]) -> Bool {
+        guard next != snapshot || nextProjects != projects else { return false }
         let old = Dictionary((snapshot?.chats ?? []).map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         revision += 1
         var revisions: [String: Int64] = [:]
         for chat in next.chats { revisions[chat.id] = old[chat.id] == chat ? chatRevisions[chat.id] : revision }
         chatRevisions = revisions
         snapshot = next
+        if nextProjects != projects { projects = nextProjects; projectsRevision = revision }
         return true
     }
 
@@ -66,7 +79,8 @@ public struct DirectSnapshotHistory: Sendable {
         guard let snapshot, since < revision else { return nil }
         var device = RemoteDevice(id: id, owner: owner, snapshot: RemoteSnapshot(projects: snapshot.projects, chats: []))
         device.revision = revision
-        return DirectSnapshotDelta(device: device, chats: snapshot.chats.filter { (chatRevisions[$0.id] ?? revision) > since }, order: snapshot.chats.map(\.id))
+        return DirectSnapshotDelta(device: device, chats: snapshot.chats.filter { (chatRevisions[$0.id] ?? revision) > since }, order: snapshot.chats.map(\.id),
+                                   projects: projectsRevision > since ? projects : nil)
     }
 }
 
@@ -151,8 +165,8 @@ public protocol DirectRemoteBackend: Sendable {
     func chatRoot(chat: String) async -> String?
     /// Nil until this Mac knows its own name.
     func sshTarget() async -> DirectSSHTarget?
-    /// The folders inside `path`, or inside the home folder. Never files.
-    func listFolders(path: String?) async -> Result<DirectFolderListResponse, DirectActionError>
+    /// The folders inside `path`, or inside the home folder. Never files. `allowExistingProjects` also offers the folders of projects.
+    func listFolders(path: String?, allowExistingProjects: Bool) async -> Result<DirectFolderListResponse, DirectActionError>
     /// Describes the action and gives a one-time token bound to this Web session.
     func confirmDangerousAction(_ request: DirectConfirmRequest, sessionID: UUID) async -> Result<DirectConfirmResponse, DirectActionError>
     func executeDangerousAction(_ request: DirectExecuteActionRequest, sessionID: UUID) async -> Result<DirectExecuteActionResponse, DirectActionError>
@@ -166,7 +180,9 @@ extension DirectRemoteBackend {
     public func stopDevServer(chat: String, pid: Int32) async -> Bool { false }
     public func chatRoot(chat: String) async -> String? { nil }
     public func sshTarget() async -> DirectSSHTarget? { nil }
-    public func listFolders(path: String?) async -> Result<DirectFolderListResponse, DirectActionError> { .failure(.unavailable) }
+    public func listFolders(path: String?, allowExistingProjects: Bool = false) async -> Result<DirectFolderListResponse, DirectActionError> {
+        .failure(.unavailable)
+    }
     public func confirmDangerousAction(_ request: DirectConfirmRequest, sessionID: UUID) async -> Result<DirectConfirmResponse, DirectActionError> {
         .failure(.unavailable)
     }

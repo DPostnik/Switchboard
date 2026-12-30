@@ -1,21 +1,30 @@
 // Actions that need a confirmation issued by the Mac. The context is null on the cloud site: there the dialogs only say where the action works.
-import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react'
+import { createContext, useContext, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { s } from '../i18n/strings'
 import { RemoteError } from '../protocol/api'
 import {
   DirectActionFailure, type DirectConfirmResponse, type DirectDangerousAction, type DirectExecuteActionResponse, type DirectFolderListResponse,
-  type DirectTailscaleTransport,
+  type DirectFolderMode, type DirectProjectMeta, type DirectTailscaleTransport,
 } from '../protocol/directTransport'
 import { Icon } from './Icon'
 import { SheetModal } from './SheetModal'
 
 export type DirectActionsClient = Pick<DirectTailscaleTransport, 'listFolders' | 'confirmDangerousAction' | 'executeDangerousAction'>
+  & Partial<Pick<DirectTailscaleTransport, 'subscribeMetadata' | 'getProjectMeta'>>
 
 const DirectActionsContext = createContext<DirectActionsClient | null>(null)
 export const useDirectActions = (): DirectActionsClient | null => useContext(DirectActionsContext)
 
 export function DirectActionsProvider({ transport, children }: { transport: DirectActionsClient; children: ReactNode }) {
   return <DirectActionsContext.Provider value={transport}>{children}</DirectActionsContext.Provider>
+}
+
+const noSubscription = () => () => {}
+
+/** The folders of a project on the Mac; null on the cloud site, which never gets them, and until the Mac sent them. */
+export function useDirectProjectMeta(projectId: string): DirectProjectMeta | null {
+  const client = useDirectActions()
+  return useSyncExternalStore(client?.subscribeMetadata ?? noSubscription, () => client?.getProjectMeta?.(projectId) ?? null)
 }
 
 function localizedFallback(errorCode: string | undefined): string {
@@ -134,6 +143,24 @@ export function DirectConfirmDialog({ action, target, title, danger = false, con
 
 /** Picks a folder on the Mac, then confirms it as a project. */
 export function AddProjectDialog({ onClose, onAdded }: { onClose: () => void; onAdded?: (projectId?: string) => void }) {
+  return <FolderPickerDialog mode="project" action="add_project" targetOf={(path) => path} title={s('addProject')} selectLabel={s('folderAdd')} confirmLabel={s('addProject')}
+    directOnlyText={s('directOnlyAddProject')} onClose={onClose} onSuccess={(result) => onAdded?.(result.projectId)} />
+}
+
+/** Picks a folder on the Mac, then confirms `action` with it. */
+export function FolderPickerDialog({ mode, action, targetOf, title, selectLabel, confirmLabel, directOnlyText, options, onClose, onSuccess }: {
+  mode: DirectFolderMode
+  action: DirectDangerousAction
+  targetOf: (path: string) => string
+  title: string
+  selectLabel: string
+  confirmLabel?: string
+  directOnlyText?: string
+  /** Choices that go with the folder. */
+  options?: ReactNode
+  onClose: () => void
+  onSuccess?: (result: DirectExecuteActionResponse) => void
+}) {
   const client = useDirectActions()
   /** A new object loads again, also for the same folder. Without a path the Mac lists its home folder. */
   const [request, setRequest] = useState<{ path?: string }>({})
@@ -148,7 +175,7 @@ export function AddProjectDialog({ onClose, onAdded }: { onClose: () => void; on
     let current = true
     setLoading(true)
     setError(null)
-    client.listFolders(request.path).then(
+    client.listFolders(request.path, mode).then(
       (value) => {
         if (!current) return
         setListing(value)
@@ -161,7 +188,7 @@ export function AddProjectDialog({ onClose, onAdded }: { onClose: () => void; on
       },
     )
     return () => { current = false }
-  }, [client, request])
+  }, [client, mode, request])
   useEffect(() => {
     if (!list.current) return
     list.current.scrollTop = 0
@@ -169,18 +196,18 @@ export function AddProjectDialog({ onClose, onAdded }: { onClose: () => void; on
     if (document.activeElement === document.body) list.current.focus()
   }, [listing])
 
-  if (!client) return <DirectOnlyNotice title={s('addProject')} text={s('directOnlyAddProject')} onClose={onClose} />
+  if (!client) return <DirectOnlyNotice title={title} text={directOnlyText ?? s('directOnlyAction')} onClose={onClose} />
   if (chosen !== null) {
-    return <DirectConfirmDialog action="add_project" target={chosen} title={s('addProject')} confirmLabel={s('addProject')}
-      onBack={() => setChosen(null)} onClose={onClose} onSuccess={(result) => onAdded?.(result.projectId)} />
+    return <DirectConfirmDialog action={action} target={targetOf(chosen)} title={title} confirmLabel={confirmLabel}
+      onBack={() => setChosen(null)} onClose={onClose} onSuccess={onSuccess} />
   }
 
   const parent = listing?.parentPath
   return (
-    <SheetModal title={s('addProject')} onClose={onClose} footer={
+    <SheetModal title={title} onClose={onClose} footer={
       <>
         <button type="button" className="button" onClick={onClose}>{s('cancel')}</button>
-        <button type="button" className="button primary" disabled={loading || !listing?.canSelectCurrent} onClick={() => { if (listing) setChosen(listing.path) }}>{s('folderAdd')}</button>
+        <button type="button" className="button primary" disabled={loading || !listing?.canSelectCurrent} onClick={() => { if (listing) setChosen(listing.path) }}>{selectLabel}</button>
       </>
     }>
       {listing && (
@@ -200,6 +227,7 @@ export function AddProjectDialog({ onClose, onAdded }: { onClose: () => void; on
             ))}
             {listing.entries.length === 0 && <p className="folder-picker-note">{s('folderEmpty')}</p>}
           </div>
+          {options}
           {!listing.canSelectCurrent && listing.currentRefusalReason && <p className="status-line wait" role="status">{listing.currentRefusalReason}</p>}
         </>
       )}

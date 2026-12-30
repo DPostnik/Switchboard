@@ -475,6 +475,7 @@ struct RemoteChatCacheKey: Equatable {
             if index == 0 {
                 project.accountLimits = accountLimits; project.backupStatus = remoteBackupStatus()
                 project.turnProgressAutoSummary = TurnProgress.isAutoSummaryEnabled
+                project.accessPresetCatalog = AccessPresetCatalog.all.map { RemoteAccessPresetOption(id: $0.id, name: $0.title) }
                 project.hostNotices = RemoteHostNotices(error: error, warning: warning)
                 if let alert = hostHealthAlert, alert.eventID != dismissedHostHealthEventID {
                     project.hostHealthAlert = RemoteHostHealthAlert(alert, formatDate: Self.remoteTimestampFormatter.string(from:))
@@ -483,6 +484,8 @@ struct RemoteChatCacheKey: Equatable {
             project.models = settingsOptions
             project.newChatModels = newChatModels
             let projectRole = selectedProject.chatRole(roleCatalog)
+            project.accessPresets = selectedProject.resolvedAccessPresets.map(\.id)
+            project.narrowerProjectRoles = roleCatalog.interactive.filter { ProjectAccessChangePolicy.isStrictlyNarrowerRole(from: projectRole, to: $0) }.map(\.id)
             project.settings = RemoteChatSettings(options: RemoteChatOptions(model: defaultModel, effort: defaultEffort(selectedProject.id, model: defaultModel)),
                 projectAccess: RemoteAccessMode(rawValue: projectRole.legacyAccessMode.rawValue)!, canEdit: !newChatModels.isEmpty,
                 projectRole: projectRole.id, roles: roles,

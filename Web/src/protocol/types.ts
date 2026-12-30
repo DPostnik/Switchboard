@@ -124,6 +124,17 @@ export interface RemoteProject {
   hostNotices?: RemoteHostNotices | null
   /** Repeated crashes of a macOS service, on the first shared project; absent when none, after a dismissal or on older hosts. */
   hostHealthAlert?: RemoteHostHealthAlert | null
+  /** IDs of the access sets that are on in the project; absent on older hosts. */
+  accessPresets?: string[] | null
+  /** Roles the project can take with `narrow_project_access`; any other one needs a confirmation of the Mac. Absent on older hosts. */
+  narrowerProjectRoles?: string[] | null
+  /** Every access set the Mac knows, on the first shared project; absent on older hosts. */
+  accessPresetCatalog?: RemoteAccessPresetOption[] | null
+}
+
+export interface RemoteAccessPresetOption {
+  id: string
+  name: string
 }
 
 export interface RemoteHostNotices {

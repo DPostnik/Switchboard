@@ -22,6 +22,7 @@ import { LimitsPage } from './LimitsPage'
 import { OverviewPage } from './OverviewPage'
 import { NewChatForm } from './NewChatForm'
 import { ensureRootHistoryEntry, navigateDesktop, navigateToView, parseHash, startDesktopHistory, syncDesktopHistory, type HistoryStack, type View } from './routing'
+import { ProjectSettingsPage } from './ProjectSettingsPage'
 import { SearchForm } from './SearchForm'
 import { SettingsPage } from './SettingsPage'
 import { Sidebar } from './Sidebar'
@@ -282,7 +283,7 @@ export function WorkspaceShell({ engine, lang, theme, onToggleLanguage, onSignOu
           ? UIElementID.screenSearch
           : view.kind === 'limits'
             ? UIElementID.screenLimits
-            : view.kind === 'settings'
+            : view.kind === 'settings' || view.kind === 'project-settings'
               ? UIElementID.screenSettings
               : view.kind === 'archive'
                 ? UIElementID.screenArchive
@@ -316,6 +317,10 @@ export function WorkspaceShell({ engine, lang, theme, onToggleLanguage, onSignOu
     setDraftStart((value) => value + 1)
     setView({ kind: 'new' })
   }, [chooseProject, setView])
+  const openProjectSettings = useCallback((id: string) => {
+    chooseProject(id)
+    setView({ kind: 'project-settings', id })
+  }, [chooseProject, setView])
   const closeDrawer = useCallback(() => setDrawerOpen(false), [])
   const reach = useReachability(state, device)
   const restart = useRestart(state, device)
@@ -334,6 +339,7 @@ export function WorkspaceShell({ engine, lang, theme, onToggleLanguage, onSignOu
   else if (view.kind === 'new') main = <WithEngineState key="new" engine={engine} isEqual={sameFormState}>{(full) => <NewChatForm key={device.id + '|' + draftStart} engine={engine} state={full} device={device} projects={creatable} project={draftProject} onSelectProject={chooseProject} onOpen={openChat} onCancel={() => setView({ kind: 'none' })} />}</WithEngineState>
   else if (view.kind === 'search') main = <WithEngineState key="search" engine={engine} isEqual={sameFormState}>{(full) => <SearchForm engine={engine} state={full} device={device} initialProject={selectedProject} onOpen={openChat} onCancel={() => setView({ kind: 'none' })} />}</WithEngineState>
   else if (view.kind === 'limits') main = <LimitsPage engine={engine} device={device} online={state.macs.has(device.id.toLowerCase())} />
+  else if (view.kind === 'project-settings') main = <ProjectSettingsPage key={device.id} engine={engine} device={device} projectID={view.id} online={state.macs.has(device.id.toLowerCase())} onOpenProject={openProjectSettings} />
   else if (view.kind === 'archive') main = <WithEngineState key="archive" engine={engine} isEqual={samePageState}>{(full) => <ArchivePage key={device.id} engine={engine} state={full} device={device} chatID={view.id} onOpen={openChat} onShow={(id) => setView({ kind: 'archive', id })} />}</WithEngineState>
   else if (view.kind === 'chat') main = <ChatView key={device.id + '|' + view.id} engine={engine} device={device} chatID={view.id} covered={narrow && drawerOpen} onOpen={openChat} onNewChat={openNewChat} />
   else main = <WithEngineState key="overview" engine={engine} isEqual={sameOverviewState}>{(full) => <OverviewPage key={device.id} engine={engine} state={full} device={device} covered={narrow && drawerOpen} onOpen={openChat} onNewChat={openNewChat} />}</WithEngineState>

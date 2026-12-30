@@ -150,8 +150,30 @@ another worktree. Nothing answers a request from this verdict yet.
   (`~/.claude`, `~/.codex`, `~/.gemini`), and system roots. Actions using this gate: `add_project`
   (1/2), `delete_project` (2/9; archives active chats, leaves disk files untouched, refuses when
   scheduled jobs exist), and `launch_plan_step_full_access` (18/10; `narrowAccessBlocked` plans,
-  target bound to step title/prompt/project); later steps reuse the same gate for widening project
-  rights and autonomy/Watchdog changes.
+  target bound to step title/prompt/project), and the project settings below; later steps reuse the
+  same gate for autonomy/Watchdog changes.
+- **Web project settings: widening vs narrowing (2026-12-30):** the host, not the browser, decides
+  which changes take rights away.
+  - *Widening is Direct-only with a confirmation:* `widen_project_role`, `enable_project_add_on`,
+    `add_project_folder`, `grant_project_folder_write`, `enable_project_access_preset`, and
+    `relocate_project`. The target is canonical JSON (`DirectProjectActionTarget`: project, value,
+    path, writable), so a token fits only that project, value and resolved folder; for
+    `relocate_project` it is also bound to the project it would merge into. The host checks the
+    change again on execution. Folders go through `ProtectedFolderPolicy`; `mode=folder|relocate` of
+    `GET /api/v1/fs/folders` additionally offers folders of existing projects, nothing else.
+  - *Narrowing works on both transports without a confirmation:* `RemoteControl.narrowProjectAccess`
+    (`role`, `remove_add_on`, `folder_read_only`, `remove_folder`, `remove_access_preset`) removes
+    only a right the project has now; everything else is refused, also over Direct.
+  - *Dimension-strict role rule (`ProjectAccessChangePolicy.isStrictlyNarrowerRole`):* a role change
+    is narrowing only between built-in roles, to a lower rank, when no profile dimension gains a
+    right. Editor -> Reader (network, connectors), Developer -> Reader (connectors, no prompts) and
+    Routine operator -> Developer (prompts, `.env*`) therefore need the Direct confirmation;
+    Operator -> any built-in role and Developer -> Editor do not. Custom roles always need it.
+  - *Host paths stay Direct-only:* `RemoteProject` carries only access set IDs and names and the
+    narrower role IDs. Project and extra folder paths are only in `DirectProjectMeta`
+    (`DirectRemoteEnvelope`, `DirectSnapshotDelta.projects`).
+  - Both ways save through `updateProjectRoles` (grant origins, `userChrome` revocation, coding
+    worker stop) and then `autonomyBacklogExecutor.reconcile()`, like the Mac's own settings.
 - **All projects on the web (2026-12-22):** the Mac publishes active chats of every project except
   deleted ones to the owner's Supabase and accepts the owner's web commands for them
   (`SavedState.remoteProjectIDs`); no per-project opt-in. Projects hidden in the Mac sidebar are

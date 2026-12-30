@@ -45,8 +45,10 @@ public enum DirectRemoteProtocol {
     public static let confirmActionPath = "/api/v1/confirm"
     /// `POST`, browsers only: `DirectExecuteActionRequest`.
     public static let executeActionPath = "/api/v1/actions/execute"
-    /// `GET`, browsers only, `?path=<folder>`: the folders inside it, or inside the home folder.
+    /// `GET`, browsers only, `?path=<folder>`: the folders inside it, or inside the home folder. `mode` says what the folder is for.
     public static let foldersPath = "/api/v1/fs/folders"
+    /// Values of `mode` that also offer the folders of existing projects; any other value means a new project.
+    public static let folderModesWithProjects: Set<String> = ["folder", "relocate"]
 
     // MARK: files
     /// `GET` with the query of a `DirectMediaTokenResponse`; the link itself is the proof.
@@ -188,12 +190,43 @@ public enum DirectDangerousAction: String, Codable, CaseIterable, Sendable {
     case addProject = "add_project"
     case deleteProject = "delete_project"
     case launchPlanStepFullAccess = "launch_plan_step_full_access"
+    // The target of the actions below is a `DirectProjectActionTarget`.
+    case widenProjectRole = "widen_project_role"
+    case enableProjectAddOn = "enable_project_add_on"
+    case addProjectFolder = "add_project_folder"
+    case grantProjectFolderWrite = "grant_project_folder_write"
+    case enableProjectAccessPreset = "enable_project_access_preset"
+    case relocateProject = "relocate_project"
+}
+
+/// What a project settings action changes. It travels as JSON text in `target`.
+public struct DirectProjectActionTarget: Codable, Equatable, Sendable {
+    public var project: String
+    /// The ID of a role, an add-on or an access set.
+    public var value: String?
+    /// A folder on the Mac.
+    public var path: String?
+    /// Whether agents may write to `path`.
+    public var writable: Bool?
+
+    public init(project: String, value: String? = nil, path: String? = nil, writable: Bool? = nil) {
+        self.project = project; self.value = value; self.path = path; self.writable = writable
+    }
+    public init?(_ target: String) {
+        guard let decoded = try? DirectRemoteProtocol.decoder().decode(Self.self, from: Data(target.utf8)) else { return nil }
+        self = decoded
+    }
+    /// One text for one set of values: sorted keys, absent values left out.
+    public var target: String {
+        guard let data = try? DirectRemoteProtocol.encoder().encode(self) else { preconditionFailure("Text and flags always encode") }
+        return String(decoding: data, as: UTF8.self)
+    }
 }
 
 public struct DirectConfirmRequest: Codable, Equatable, Sendable {
     /// A `DirectDangerousAction`; a plain string, so an unknown action gets its own answer.
     public var action: String
-    /// A folder path, a project ID or a plan ID.
+    /// A folder path, a project ID, a plan ID or a `DirectProjectActionTarget`.
     public var target: String
 
     public init(action: String, target: String) { self.action = action; self.target = target }
@@ -256,7 +289,7 @@ public struct DirectFolderListResponse: Codable, Equatable, Sendable {
     public var parentPath: String?
     public var homePath: String
     public var canSelectCurrent: Bool
-    /// Text for the user: why this folder cannot become a project.
+    /// Text for the user: why this folder cannot be chosen.
     public var currentRefusalReason: String?
     public var entries: [DirectFolderEntry]
 

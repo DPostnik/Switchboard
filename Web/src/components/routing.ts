@@ -1,5 +1,6 @@
 /** `none` is the address without a hash: the landing screen, which shows Overview. */
 export type View = { kind: 'none' } | { kind: 'chat'; id: string } | { kind: 'new' } | { kind: 'search' } | { kind: 'overview' } | { kind: 'limits' } | { kind: 'settings' }
+  | { kind: 'project-settings'; id: string }
   /** The list of archived chats, or one of them with an `id`. */
   | { kind: 'archive'; id?: string }
 
@@ -35,7 +36,7 @@ export function parseHash(hash: string): View {
   if (hash === '#/limits') return { kind: 'limits' }
   if (hash === '#/settings') return { kind: 'settings' }
   if (hash === '#/archive') return { kind: 'archive' }
-  for (const kind of ['chat', 'archive'] as const) {
+  for (const kind of ['chat', 'archive', 'project-settings'] as const) {
     const prefix = `#/${kind}/`
     if (!hash.startsWith(prefix)) continue
     try {
@@ -56,6 +57,7 @@ export function hashOf(view: View): string {
     case 'overview': return '#/overview'
     case 'limits': return '#/limits'
     case 'settings': return '#/settings'
+    case 'project-settings': return '#/project-settings/' + encodeURIComponent(view.id)
     case 'archive': return view.id ? '#/archive/' + encodeURIComponent(view.id) : '#/archive'
     default: return ''
   }

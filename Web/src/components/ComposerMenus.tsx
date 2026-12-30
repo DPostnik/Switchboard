@@ -150,7 +150,7 @@ export function addOnTitle(option: Pick<RemoteAddOnOption, 'id' | 'name'>): stri
   return option.name
 }
 
-function addOnSummary(option: Pick<RemoteAddOnOption, 'id' | 'summary'>): string | null {
+export function addOnSummary(option: Pick<RemoteAddOnOption, 'id' | 'summary'>): string | null {
   if (option.id === 'mail') return s('addOnMailSummary')
   if (option.id === 'userChrome') return s('addOnUserChromeSummary')
   return option.summary ?? null

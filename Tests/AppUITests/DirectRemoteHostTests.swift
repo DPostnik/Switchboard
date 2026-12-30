@@ -534,7 +534,9 @@ import Testing
         let folder = temporaryFolder()
         defer { try? FileManager.default.removeItem(at: folder) }
         let (model, project) = try workspace(chats: 1, in: folder)
-        #expect(DirectDangerousAction.allCases.map(\.rawValue) == [RemoteControl.addProject, RemoteControl.deleteProject, RemoteControl.launchPlanStepFullAccess])
+        #expect(DirectDangerousAction.allCases.map(\.rawValue) == [
+            RemoteControl.addProject, RemoteControl.deleteProject, RemoteControl.launchPlanStepFullAccess, RemoteControl.widenProjectRole, RemoteControl.enableProjectAddOn,
+            RemoteControl.addProjectFolder, RemoteControl.grantProjectFolderWrite, RemoteControl.enableProjectAccessPreset, RemoteControl.relocateProject])
         for action in DirectDangerousAction.allCases {
             var command = RemoteCommand(owner: "o", device: "d", project: project.id.uuidString, chat: "x", kind: RemoteCommand.controlKind)
             command.text = String(decoding: try JSONEncoder().encode(RemoteControl(action: action.rawValue, input: "/tmp", confirmed: true)), as: UTF8.self)
@@ -544,6 +546,158 @@ import Testing
             }
         }
         #expect(model.state.projects == [project])
+    }
+
+    // MARK: project settings
+
+    private func refusalCode(_ rig: WebRig, _ action: DirectDangerousAction, _ target: DirectProjectActionTarget) async throws -> String {
+        let body = try JSONEncoder().encode(DirectConfirmRequest(action: action.rawValue, target: target.target))
+        return try rig.refusal(await rig.request("POST", DirectRemoteProtocol.confirmActionPath, body: body))
+    }
+
+    @Test(.tags(.critical)) func aProjectGetsWiderRightsOnlyAfterAConfirmation() async throws {
+        let folder = temporaryFolder(), open = try openFolder()
+        defer { for url in [folder, open] { try? FileManager.default.removeItem(at: url) } }
+        let (model, original) = try workspace(chats: 1, in: folder), rig = try await WebRig(model, folder), id = original.id.uuidString, path = open.path + "/New"
+        model.state.projects[0].chatRoleID = AgentRoleID.editor
+        model.state.projects[0].sandboxCommands = ["make"]
+        func project() -> Project { model.state.projects[0] }
+        func run(_ action: DirectDangerousAction, _ target: DirectProjectActionTarget) async throws -> DirectConfirmResponse {
+            let before = project(), confirmed = try await rig.confirm(action, target.target)
+            #expect(project() == before, "A confirmation alone changes nothing")
+            #expect(try await rig.execute(action, confirmed.target, confirmed.token).status == 200)
+            return confirmed
+        }
+
+        // Reader ranks lower than Editor, but adds rights.
+        let role = try await run(.widenProjectRole, .init(project: id.lowercased(), value: AgentRoleID.reader))
+        #expect(role.target == DirectProjectActionTarget(project: id, value: AgentRoleID.reader).target && project().chatRoleID == AgentRoleID.reader)
+        #expect(try await refusalCode(rig, .widenProjectRole, .init(project: id, value: AgentRoleID.reader)) == "409 already_set")
+        for hidden in [AgentRoleID.autonomyFixWorker, "missing"] {
+            #expect(try await refusalCode(rig, .widenProjectRole, .init(project: id, value: hidden)) == "400 invalid_target", "\(hidden)")
+        }
+        _ = try await run(.enableProjectAddOn, .init(project: id, value: "mail"))
+        #expect(project().chatRoleAddOns == ["mail"])
+        _ = try await run(.enableProjectAccessPreset, .init(project: id, value: "github"))
+        #expect(project().accessPresets == ["github"] && project().sandboxCommands == ["make"] && project().grantOrigins?[GrantOrigin.presetKey("github")]?.source == "settings")
+
+        // The confirmation fits only the folder and the access that the user saw.
+        let reading = try await rig.confirm(.addProjectFolder, DirectProjectActionTarget(project: id, path: path + "/").target)
+        #expect(reading.target == DirectProjectActionTarget(project: id, path: path, writable: false).target && reading.details?.contains { $0.contains(path) } == true)
+        for other in [DirectProjectActionTarget(project: id, path: path, writable: true), .init(project: id, path: open.path, writable: false), .init(project: UUID().uuidString, path: path, writable: false)] {
+            #expect(try rig.refusal(await rig.execute(.addProjectFolder, other.target, reading.token)) == "403 confirmation_mismatch")
+        }
+        #expect(try await rig.execute(.addProjectFolder, reading.target, reading.token).status == 200)
+        #expect(project().extraRoots == [.init(path: path, writable: false)])
+        #expect(try await refusalCode(rig, .addProjectFolder, .init(project: id, path: path, writable: true)) == "409 already_added")
+        _ = try await run(.grantProjectFolderWrite, .init(project: id, path: path))
+        #expect(project().extraRoots == [.init(path: path, writable: true)])
+        #expect(try await refusalCode(rig, .grantProjectFolderWrite, .init(project: id, path: path)) == "409 already_set")
+        #expect(try await refusalCode(rig, .grantProjectFolderWrite, .init(project: id, path: open.path)) == "404 folder_not_added")
+        for action in [DirectDangerousAction.addProjectFolder, .grantProjectFolderWrite, .relocateProject] {
+            for protected in ["~", "/", "~/.ssh", Locations.root.path] {
+                #expect(try await refusalCode(rig, action, .init(project: id, path: protected)) == "403 protected_folder", "\(action) \(protected)")
+            }
+        }
+        await rig.stop()
+    }
+
+    @Test(.tags(.critical)) func aConfirmedProjectMovesOrJoinsAnother() async throws {
+        let folder = temporaryFolder(), open = try openFolder()
+        defer { for url in [folder, open] { try? FileManager.default.removeItem(at: url) } }
+        let (model, original) = try workspace(chats: 0, in: folder), rig = try await WebRig(model, folder), id = original.id.uuidString, path = open.path + "/New"
+        let target = DirectProjectActionTarget(project: id, path: path)
+        var chat = Chat(id: "busy", projectID: original.id, title: "Busy chat", model: "")
+        chat.updated = Date()
+        model.state.chats = [chat]
+        model.runs["busy"] = ChatRunState(running: true)
+        #expect(try await refusalCode(rig, .relocateProject, target) == "409 project_busy")
+        model.runs["busy"] = nil; model.state.chats = []
+
+        let moving = try await rig.confirm(.relocateProject, target.target)
+        // Another project took the folder after the confirmation: moving would now merge them.
+        let other = Project(path: path)
+        model.state.projects.append(other)
+        #expect(try rig.refusal(await rig.execute(.relocateProject, moving.target, moving.token)) == "403 confirmation_mismatch")
+        model.state.projects.removeLast()
+        #expect(try await rig.execute(.relocateProject, moving.target, moving.token).status == 200)
+        #expect(model.project(original.id)?.path == path)
+        #expect(try await refusalCode(rig, .relocateProject, target) == "409 already_set")
+
+        let home = Project(path: open.path)
+        model.state.projects.append(home)
+        let merging = try await rig.confirm(.relocateProject, DirectProjectActionTarget(project: id, path: open.path).target)
+        #expect(merging.effect.contains(home.name))
+        let merged = try await rig.execute(.relocateProject, merging.target, merging.token)
+        #expect(try JSONDecoder().decode(DirectExecuteActionResponse.self, from: merged.body).projectId == home.id.uuidString)
+        #expect(model.state.projects.map(\.id) == [home.id])
+        await rig.stop()
+    }
+
+    @Test(.tags(.critical)) func commandsOnlyNarrowAProjectOnBothTransports() async throws {
+        let folder = temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let (model, original) = try workspace(chats: 1, in: folder), id = original.id.uuidString
+        for run in [model.executeRemote, model.executeDirectRemote] {
+            var start = original
+            start.chatRoleID = AgentRoleID.fullOperator; start.chatRoleAddOns = ["mail", "userChrome"]; start.accessPresets = ["github", "node"]
+            start.extraRoots = [.init(path: "/tmp/secret-extra", writable: true), .init(path: "/tmp/secret-other", writable: false)]
+            model.state.projects = [start]
+            func narrow(_ operation: String, _ value: String) async throws {
+                let command = try RemoteCommand.narrowProjectAccess(owner: "o", device: "d", project: id, operation: operation, value: value)
+                try command.validate()
+                _ = try await run(command)
+            }
+            func isRefused(_ operation: String, _ value: String) async throws {
+                let before = model.state.projects
+                do { try await narrow(operation, value); Issue.record("\(operation) \(value) ran") } catch RemoteFailure.invalidCommand {}
+                #expect(model.state.projects == before, "\(operation) \(value)")
+            }
+            try await narrow("role", AgentRoleID.developer)
+            for wider in [AgentRoleID.fullOperator, AgentRoleID.routineOperator, AgentRoleID.reader, AgentRoleID.developer, AgentRoleID.autonomyFixWorker, "missing"] {
+                try await isRefused("role", wider)
+            }
+            try await narrow("role", AgentRoleID.editor)
+            try await isRefused("role", AgentRoleID.reader)
+            try await narrow("remove_add_on", "mail")
+            try await isRefused("remove_add_on", "mail")
+            try await narrow("remove_access_preset", "github")
+            try await isRefused("remove_access_preset", "docker")
+            try await narrow("folder_read_only", "/tmp/secret-extra")
+            try await isRefused("folder_read_only", "/tmp/secret-other")
+            try await narrow("remove_folder", "/tmp/secret-other")
+            try await isRefused("remove_folder", "/tmp/new")
+            let project = model.state.projects[0]
+            #expect(project.chatRoleID == AgentRoleID.editor && project.chatRoleAddOns == ["userChrome"] && project.accessPresets == ["node"])
+            #expect(project.extraRoots == [.init(path: "/tmp/secret-extra", writable: false)])
+        }
+        #expect(throws: RemoteFailure.self) { try RemoteCommand.narrowProjectAccess(owner: "o", device: "d", project: id, operation: "add_folder", value: "/tmp").validate() }
+        #expect(throws: RemoteFailure.self) { try RemoteCommand.narrowProjectAccess(owner: "o", device: "d", project: id, operation: "role", value: "").validate() }
+    }
+
+    @Test(.tags(.critical)) func folderChangesReachTheDeltaButNotTheCloud() async throws {
+        let folder = temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let (model, project) = try workspace(chats: 1, in: folder), rig = ContentRig(model, folder), id = project.id.uuidString
+        model.state.projects[0].chatRoleID = AgentRoleID.developer
+        model.state.projects[0].accessPresets = ["node"]
+        let envelope = try #require(await rig.content.snapshot()), revision = try #require(envelope.device.revision)
+        #expect(envelope.projects[id] == DirectProjectMeta(projectRoot: project.path))
+        let shared = try #require(envelope.device.snapshot.projects.first)
+        #expect(shared.accessPresets == ["node"] && shared.narrowerProjectRoles == [AgentRoleID.editor] && shared.accessPresetCatalog?.map(\.id) == AccessPresetCatalog.all.map(\.id))
+
+        model.state.projects[0].extraRoots = [.init(path: "/tmp/secret-extra", writable: true)]
+        await rig.eventually { await rig.content.changes(since: revision) != nil }
+        let delta = try #require(await rig.content.changes(since: revision))
+        #expect(delta.projects?[id] == DirectProjectMeta(projectRoot: project.path, extraRoots: [.init(path: "/tmp/secret-extra", writable: true)]))
+        #expect(!String(decoding: try JSONEncoder().encode(delta.device), as: UTF8.self).contains("secret-"))
+
+        let next = try #require(delta.device.revision)
+        model.state.chats[0].title = "Renamed"
+        await rig.eventually { await rig.content.changes(since: next) != nil }
+        #expect(await rig.content.changes(since: next)?.projects == nil, "The client already has the folders")
+        let cloud = String(decoding: try JSONEncoder().encode(await model.remoteSnapshot(projects: [id])), as: UTF8.self)
+        for word in ["secret-", "extraRoots", "projectRoot"] { #expect(!cloud.contains(word), "\(word)") }
     }
 
     @Test(.tags(.critical)) func aBlockedPlanStepIsLaunchedOnlyAfterItsConfirmation() async throws {

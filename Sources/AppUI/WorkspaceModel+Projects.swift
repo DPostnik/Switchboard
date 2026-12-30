@@ -99,16 +99,23 @@ import AppCore
         guard panel.runModal() == .OK, let url = panel.url else { return }
         Task { await relocateProject(id, to: url.path) }
     }
+    /// Why the project cannot move now: one of its chats works or waits for an answer.
+    func projectRelocationBlocker(_ id: UUID) -> String? {
+        let waiting = Set(pending.map(\.threadID))
+        guard let busy = state.chats.first(where: {
+            $0.projectID == id && (isBusy(threadID: $0.id) || isChangingChat($0.id) || runs[$0.id]?.sending == true || waiting.contains($0.id))
+        }) else { return nil }
+        return L10n.text("Чат «\(busy.title)» сейчас работает. Дождись конца хода и попробуй снова.", "The chat \(busy.title) is working. Wait for the turn to end and try again.")
+    }
     /// Points a project at its moved folder, or merges it into the project that already has that folder (`relocateProject`).
     /// Agent sessions are pointed at the new folder first, so the chats go on in it; a chat with its own worktree keeps it.
     func relocateProject(_ id: UUID, to path: String) async {
         guard let project = project(id) else { return }
-        let chats = state.chats.filter { $0.projectID == id }
-        let waiting = Set(pending.map(\.threadID))
-        if let busy = chats.first(where: { isBusy(threadID: $0.id) || isChangingChat($0.id) || runs[$0.id]?.sending == true || waiting.contains($0.id) }) {
-            error = L10n.text("Чат «\(busy.title)» сейчас работает. Дождись конца хода и попробуй снова.", "The chat \(busy.title) is working. Wait for the turn to end and try again.")
+        if let blocker = projectRelocationBlocker(id) {
+            error = blocker
             return
         }
+        let chats = state.chats.filter { $0.projectID == id }
         let directory = URL(fileURLWithPath: path).standardizedFileURL.resolvingSymlinksInPath().path
         var failed: [String] = []
         for chat in chats where chat.worktree == nil && !isScheduledRecord(chat.id) {

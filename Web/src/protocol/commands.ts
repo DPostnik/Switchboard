@@ -47,6 +47,7 @@ export const limits = {
   handoffPlanSummaryBytes: 2_048,
   controlBytes: 65_536,
   taskIDLength: 200,
+  narrowingValueBytes: 4096,
 } as const
 
 /** Kinds that bring a message to the agent; the cloud queue runs them one at a time per chat. */
@@ -160,6 +161,10 @@ export const stopCodingWorkerPrefix = 'stop-coding-worker:'
 export const turnProgressAutoPrefix = 'turn-progress-auto:'
 export const hostNoticeDismissPrefix = 'host-notice-dismiss:'
 export const hostHealthDismissPrefix = 'host-health-dismiss:'
+/** Synthetic chat column of `narrow_project_access`, before the lowercase project ID. */
+export const projectNarrowPrefix = 'project-narrow:'
+const narrowingOperations = ['role', 'remove_add_on', 'folder_read_only', 'remove_folder', 'remove_access_preset'] as const
+export type NarrowingOperation = (typeof narrowingOperations)[number]
 const limitResumeChoices = new Set<unknown>(['arm', 'cancel', 'dismiss'] satisfies LimitResumeChoice[])
 const chatControlPrefixes = new Map([
   ['retry_queue', queueRetryChatPrefix], ['clear_queue', queueClearChatPrefix], ['archive_chat', archiveChatPrefix], ['delete_chat', deleteChatPrefix],
@@ -168,6 +173,7 @@ const chatControlPrefixes = new Map([
 ])
 const projectControlPrefixes = new Map([
   ['set_turn_progress_auto_summary', turnProgressAutoPrefix], ['dismiss_host_notice', hostNoticeDismissPrefix], ['dismiss_host_health_alert', hostHealthDismissPrefix],
+  ['narrow_project_access', projectNarrowPrefix],
 ])
 /** Synthetic chat column of `set_project_hidden`, before the lowercase project ID. */
 export const projectHiddenPrefix = 'project-hidden:'
@@ -524,6 +530,12 @@ export const commands = {
   setProjectHidden(base: Base, hidden: boolean): RemoteCommand {
     return make(base, projectHiddenPrefix + base.project.toLowerCase(), 'control', { text: JSON.stringify({ action: 'set_project_hidden', hidden }) })
   },
+  /** Takes a right away from the project. `value` is the role, add-on, folder or access set. */
+  narrowProjectAccess(base: Base, operation: NarrowingOperation, value: string): RemoteCommand {
+    return make(base, projectNarrowPrefix + base.project.toLowerCase(), 'control', {
+      text: JSON.stringify({ action: 'narrow_project_access', cardAction: operation, input: value }),
+    })
+  },
   /** Launches a staged handoff confirmation card (`HandoffProposal`) on the Mac. */
   launchHandoff(base: Base, chat: string, payload: RemoteHandoffLaunch): RemoteCommand {
     const clean: RemoteHandoffLaunch = {
@@ -765,9 +777,9 @@ export function validateCommand(command: RemoteCommand): void {
     if (total > limits.answersTotalBytes) fail('answers size')
   } else if (answers != null) fail('answers')
   if (kind === 'control') {
-    let action: unknown, input: unknown, chat: unknown, proposalID: unknown, hidden: unknown, backupConfig: unknown, confirmed: unknown, model: unknown, effort: unknown, projectOnly: unknown, digest: unknown, enabled: unknown
+    let action: unknown, input: unknown, chat: unknown, proposalID: unknown, hidden: unknown, backupConfig: unknown, confirmed: unknown, model: unknown, effort: unknown, projectOnly: unknown, digest: unknown, enabled: unknown, cardAction: unknown
     try {
-      ({ action, input, chat, proposalID, hidden, backupConfig, confirmed, model, effort, projectOnly, digest, enabled } = (JSON.parse(text) as Record<string, unknown> | null) ?? {})
+      ({ action, input, chat, proposalID, hidden, backupConfig, confirmed, model, effort, projectOnly, digest, enabled, cardAction } = (JSON.parse(text) as Record<string, unknown> | null) ?? {})
     } catch {
       fail('control json')
     }
@@ -793,6 +805,8 @@ export function validateCommand(command: RemoteCommand): void {
     const projectPrefix = projectControlPrefixes.get(action)
     if (projectPrefix !== undefined && command.chat !== projectPrefix + command.project.toLowerCase()) fail('project control')
     if (action === 'set_turn_progress_auto_summary' && typeof enabled !== 'boolean') fail('auto summary')
+    if (action === 'narrow_project_access' && (!(narrowingOperations as readonly unknown[]).includes(cardAction)
+      || typeof input !== 'string' || input === '' || utf8Length(input) > limits.narrowingValueBytes || asciiControlPattern.test(input))) fail('narrow project access')
     if (action === 'dismiss_host_notice' && ((input !== 'error' && input !== 'warning') || (digest !== undefined && typeof digest !== 'string'))) fail('host notice')
     if (action === 'dismiss_host_health_alert' && (typeof digest !== 'string' || digest === '')) fail('host health')
     if (action === 'delete_chat' && confirmed !== true) fail('unconfirmed delete')

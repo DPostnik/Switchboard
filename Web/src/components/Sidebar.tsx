@@ -359,7 +359,7 @@ export const Sidebar = memo(function Sidebar({ engine, state: stateProp, device,
         <ChatContextMenu engine={engine} device={device} chat={menuChat} point={menuTarget} onClose={closeMenu} />
       )}
       {device && menuTarget && menuProject && (
-        <ProjectMenu engine={engine} device={device} project={menuProject} point={menuTarget} onClose={closeMenu} />
+        <ProjectMenu engine={engine} device={device} project={menuProject} point={menuTarget} onView={onView} onClose={closeMenu} />
       )}
       {adding && <AddProjectDialog onClose={() => setAdding(false)} onAdded={(id) => { if (id) onSelectProject(id) }} />}
       <div className="sidebar-footer">
@@ -945,12 +945,13 @@ export function ChatContextMenu({ engine, device, chat, point, onClose }: {
     </ContextMenu>
   )
 }
-/** Hides a project from the list or returns it, as on the Mac, and deletes it over the direct connection. */
-function ProjectMenu({ engine, device, project, point, onClose }: {
+/** Opens the settings of a project, hides it from the list or returns it, as on the Mac, and deletes it over the direct connection. */
+function ProjectMenu({ engine, device, project, point, onView, onClose }: {
   engine: EngineLike
   device: RemoteDevice
   project: RemoteProject
   point: { x: number; y: number }
+  onView: (view: View) => void
   onClose: () => void
 }) {
   const state = useEngineSelector(engine, (value) => value, sameCommandState)
@@ -970,8 +971,16 @@ function ProjectMenu({ engine, device, project, point, onClose }: {
     return <DirectConfirmDialog action="delete_project" target={project.id} title={s('deleteProject')} danger confirmLabel={s('deleteProject')} onClose={onClose} />
   }
   return (
-    <ContextMenu title={project.name} label={s('projectActions')} point={point} height={130} onClose={onClose}>
+    <ContextMenu title={project.name} label={s('projectActions')} point={point} height={165} onClose={onClose}>
       <div className="composer-popover-list chat-menu-list">
+        <button type="button" role="menuitem" className="composer-menu-row" onClick={() => {
+          uiActions.record({ element: UIElementID.navSettings, action: 'click', category: 'navigation', project: project.id })
+          onView({ kind: 'project-settings', id: project.id })
+          onClose()
+        }}>
+          <Icon name="gear" size={14} className="composer-menu-row-icon" />
+          <span className="composer-menu-row-text"><span className="composer-menu-row-title">{s('projectSettings')}</span></span>
+        </button>
         <button type="button" role="menuitem" className="composer-menu-row" disabled={disabled} onClick={toggle}>
           <Icon name={hidden ? 'tray' : 'minusCircle'} size={14} className="composer-menu-row-icon" />
           <span className="composer-menu-row-text"><span className="composer-menu-row-title">{s(hidden ? 'showProject' : 'hideProject')}</span></span>

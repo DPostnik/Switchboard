@@ -208,7 +208,8 @@ public actor DirectRemoteServer {
         case DirectRemoteProtocol.foldersPath:
             guard request.method == "GET" else { return Self.methodNotAllowed("GET") }
             _ = try await webSession(request)
-            return try Self.answer(await backend?.listFolders(path: Self.query(request)["path"]))
+            let query = Self.query(request), forProject = !DirectRemoteProtocol.folderModesWithProjects.contains(query["mode"] ?? "")
+            return try Self.answer(await backend?.listFolders(path: query["path"], allowExistingProjects: !forProject))
         case DirectRemoteProtocol.confirmActionPath:
             guard request.method == "POST" else { return Self.methodNotAllowed("POST") }
             let session = try await webSession(request).id

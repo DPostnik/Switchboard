@@ -275,9 +275,21 @@ public struct RemoteProject: Codable, Identifiable, Sendable, Equatable {
     public var hostNotices: RemoteHostNotices?
     /// Repeated crashes of a macOS service, on the first shared project; nil when none, after the web dismissed it, or on older hosts.
     public var hostHealthAlert: RemoteHostHealthAlert?
+    /// IDs of the access sets that are on in the project. Nil on older hosts.
+    public var accessPresets: [String]?
+    /// Roles the project can take with `RemoteControl.narrowProjectAccess`; any other one needs `DirectDangerousAction.widenProjectRole`.
+    /// Nil on older hosts.
+    public var narrowerProjectRoles: [String]?
+    /// Every access set this Mac knows, on the first shared project. Nil on older hosts.
+    public var accessPresetCatalog: [RemoteAccessPresetOption]?
     public init(id: String, name: String, canCreateChat: Bool? = nil) {
         self.id = id; self.name = name; self.canCreateChat = canCreateChat
     }
+}
+public struct RemoteAccessPresetOption: Codable, Identifiable, Sendable, Equatable {
+    public var id: String
+    public var name: String
+    public init(id: String, name: String) { self.id = id; self.name = name }
 }
 /// What the Mac's window reports outside the chats. `RemoteControl.dismissHostNotice` clears one of them.
 public struct RemoteHostNotices: Codable, Sendable, Equatable {
@@ -3176,6 +3188,11 @@ public struct RemoteCommand: Codable, Identifiable, Sendable {
         return Self(owner: owner, device: device, project: project, chat: RemoteControl.projectHiddenPrefix + project.lowercased(), kind: controlKind,
                     text: String(decoding: try JSONEncoder().encode(control), as: UTF8.self))
     }
+    /// Takes a right away from the project. `operation` is one of `RemoteControl.narrowingOperations`, `value` the role, add-on, folder or access set.
+    public static func narrowProjectAccess(owner: String, device: String, project: String, operation: String, value: String) throws -> Self {
+        try control(RemoteControl(action: RemoteControl.narrowProjectAccess, cardAction: operation, input: value),
+                    column: RemoteControl.narrowProjectAccessPrefix + project.lowercased(), owner: owner, device: device, project: project)
+    }
     /// Connects the chat's agent if needed and releases its paused queue.
     public static func retryQueue(owner: String, device: String, project: String, chat: String) throws -> Self {
         try chatControl(RemoteControl.retryQueue, prefix: RemoteControl.queueRetryChatPrefix, owner: owner, device: device, project: project, chat: chat)
@@ -3387,6 +3404,10 @@ public struct RemoteCommand: Codable, Identifiable, Sendable {
                 _ = try config.validated()
             case RemoteControl.setProjectHidden:
                 guard control.hidden != nil, chat == RemoteControl.projectHiddenPrefix + project.lowercased() else { throw RemoteFailure.invalidCommand }
+            case RemoteControl.narrowProjectAccess:
+                guard chat == RemoteControl.narrowProjectAccessPrefix + project.lowercased(),
+                      let operation = control.cardAction, RemoteControl.narrowingOperations.contains(operation),
+                      let value = control.input, !value.isEmpty, value.utf8.count <= 4096, !DirectRemoteProtocol.hasControlCharacters(value) else { throw RemoteFailure.invalidCommand }
             case RemoteControl.compactChat:
                 guard let target = control.chat, !target.isEmpty, chat == RemoteControl.compactChatPrefix + target else { throw RemoteFailure.invalidCommand }
             case RemoteControl.setDefaultModel:
@@ -3620,6 +3641,14 @@ public struct RemoteControl: Codable, Sendable, Equatable {
     public static let setProjectHidden = "set_project_hidden"
     /// Synthetic chat column prefix (`project-hidden:<lowercase project ID>`).
     public static let projectHiddenPrefix = "project-hidden:"
+    /// Takes a right away from the command's project: `cardAction` is one of `narrowingOperations`, `input` its value.
+    /// The Mac refuses a change that would add a right.
+    public static let narrowProjectAccess = "narrow_project_access"
+    /// Synthetic chat column prefix (`project-narrow:<lowercase project ID>`).
+    public static let narrowProjectAccessPrefix = "project-narrow:"
+    public static let narrowRole = "role", removeAddOn = "remove_add_on", folderReadOnly = "folder_read_only", removeFolder = "remove_folder",
+                      removeAccessPreset = "remove_access_preset"
+    public static let narrowingOperations = [narrowRole, removeAddOn, folderReadOnly, removeFolder, removeAccessPreset]
     /// Compacts the context of `chat`, which must be idle, without queued messages or pending requests.
     public static let compactChat = "compact_chat"
     /// Synthetic chat column prefix (`compact-chat:<chatID>`).
@@ -3667,6 +3696,12 @@ public struct RemoteControl: Codable, Sendable, Equatable {
     public static let addProject = DirectDangerousAction.addProject.rawValue
     public static let deleteProject = DirectDangerousAction.deleteProject.rawValue
     public static let launchPlanStepFullAccess = DirectDangerousAction.launchPlanStepFullAccess.rawValue
+    public static let widenProjectRole = DirectDangerousAction.widenProjectRole.rawValue
+    public static let enableProjectAddOn = DirectDangerousAction.enableProjectAddOn.rawValue
+    public static let addProjectFolder = DirectDangerousAction.addProjectFolder.rawValue
+    public static let grantProjectFolderWrite = DirectDangerousAction.grantProjectFolderWrite.rawValue
+    public static let enableProjectAccessPreset = DirectDangerousAction.enableProjectAccessPreset.rawValue
+    public static let relocateProject = DirectDangerousAction.relocateProject.rawValue
     public var action: String
     public var job: String?
     public var card: String?

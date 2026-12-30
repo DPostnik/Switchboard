@@ -27,17 +27,26 @@ const idsPerRequest = 100
 /** The server answers a commit with these when chunks this browser remembers are not there any more. */
 const lostChunkCodes = new Set(['missing_chunk', 'size_mismatch', 'hash_mismatch', 'type_mismatch'])
 
+/** `DirectProjectMeta`. */
+export interface DirectProjectMeta {
+  projectRoot: string
+  /** Folders outside the project that its agents may use. */
+  extraRoots?: { path: string; writable: boolean }[]
+}
+
 export interface DirectHostMetadata {
   sshHost: string | null
   sshUser: string | null
   sshHostPublicKey: string | null
   /** By project ID. */
-  projects: Record<string, { projectRoot: string }>
+  projects: Record<string, DirectProjectMeta>
   /** By chat ID. */
   chats: Record<string, { cwd: string }>
 }
 
 type DirectEnvelope = Partial<DirectHostMetadata> & { device: RemoteDevice }
+/** `projects` is missing when the page already has them. */
+type DirectDelta = RemoteSnapshotDelta & { projects?: DirectHostMetadata['projects'] | null }
 
 /** What the Mac and the MacBook bridge last reported. Replaced as a whole on every change. */
 export interface DirectBridgeStatus {
@@ -70,7 +79,17 @@ export interface DirectBridgeOpenResult {
 }
 
 /** `DirectDangerousAction`; the Mac refuses an action it does not know. */
-export type DirectDangerousAction = 'add_project' | 'delete_project' | 'launch_plan_step_full_access' | (string & {})
+export type DirectDangerousAction = 'add_project' | 'delete_project' | 'launch_plan_step_full_access'
+  | 'widen_project_role' | 'enable_project_add_on' | 'add_project_folder' | 'grant_project_folder_write' | 'enable_project_access_preset' | 'relocate_project'
+  | (string & {})
+
+/** `DirectProjectActionTarget` as the Mac writes it: sorted keys, absent values left out. */
+export function projectActionTarget({ project, value, path, writable }: { project: string; value?: string; path?: string; writable?: boolean }): string {
+  return JSON.stringify({ path, project, value, writable })
+}
+
+/** What a folder is picked for. Only `project` leaves out the folders of existing projects. */
+export type DirectFolderMode = 'project' | 'folder' | 'relocate'
 
 /** What the user confirms, as the Mac sees it. */
 export interface DirectConfirmResponse {
@@ -174,6 +193,7 @@ export class DirectTailscaleTransport implements RemoteTransport {
   private announced: number | null = null
   private bridgeStatus: DirectBridgeStatus
   private readonly bridgeListeners = new Set<() => void>()
+  private readonly metadataListeners = new Set<() => void>()
   /** Added to the server's revisions, so that they still grow for the engine when the server starts over from a lower one. */
   private revisionOffset = 0
 
@@ -276,9 +296,25 @@ export class DirectTailscaleTransport implements RemoteTransport {
       sshHost: envelope.sshHost ?? null, sshUser: envelope.sshUser ?? null, sshHostPublicKey: envelope.sshHostPublicKey ?? null,
       projects: envelope.projects ?? {}, chats: envelope.chats ?? {},
     }
+    this.metadataChanged()
     const { sshHost, sshUser } = this.metadata
     this.updateBridge({ ssh: sshHost && sshUser ? { host: sshHost, user: sshUser } : null })
     return envelope
+  }
+
+  readonly subscribeMetadata = (listener: () => void): (() => void) => {
+    this.metadataListeners.add(listener)
+    return () => { this.metadataListeners.delete(listener) }
+  }
+
+  /** The same object until the Mac sends the projects again. */
+  readonly getProjectMeta = (projectId: string): DirectProjectMeta | null => {
+    const id = projectId.toLowerCase()
+    return Object.entries(this.metadata?.projects ?? {}).find(([key]) => key.toLowerCase() === id)?.[1] ?? null
+  }
+
+  private metadataChanged(): void {
+    for (const listener of this.metadataListeners) listener()
   }
 
   private async snapshot(): Promise<RemoteDevice | null> {
@@ -316,8 +352,15 @@ export class DirectTailscaleTransport implements RemoteTransport {
   async changes(device: string, since: number): Promise<RemoteSnapshotDelta | null> {
     if (!isUUID(device)) throw new RemoteError('invalid')
     const revision = since < 0 ? since : since - this.revisionOffset
-    const delta = await this.read<RemoteSnapshotDelta>(`/api/v1/changes?since=${revision}`)
-    if (delta) return { ...delta, device: this.remember(delta.device, delta.order) }
+    const answer = await this.read<DirectDelta>(`/api/v1/changes?since=${revision}`)
+    if (answer) {
+      const { projects, ...delta } = answer
+      if (projects && this.metadata) {
+        this.metadata = { ...this.metadata, projects }
+        this.metadataChanged()
+      }
+      return { ...delta, device: this.remember(delta.device, delta.order) }
+    }
     if (this.last?.revision === revision && (this.announced ?? revision) === revision) {
       return { device: this.last.device, chats: [], order: this.last.order }
     }
@@ -456,9 +499,10 @@ export class DirectTailscaleTransport implements RemoteTransport {
   // MARK: Dangerous actions
 
   /** The folders inside `path`, or inside the home folder of the Mac. */
-  async listFolders(path?: string): Promise<DirectFolderListResponse> {
+  async listFolders(path?: string, mode: DirectFolderMode = 'project'): Promise<DirectFolderListResponse> {
     await this.restarting?.ended
-    return actionAnswer(await this.request('/api/v1/fs/folders' + (path ? '?' + new URLSearchParams({ path }) : '')))
+    const query = new URLSearchParams({ ...(path ? { path } : {}), ...(mode === 'project' ? {} : { mode }) }).toString()
+    return actionAnswer(await this.request('/api/v1/fs/folders' + (query && '?' + query)))
   }
 
   async confirmDangerousAction(action: DirectDangerousAction, target: string): Promise<DirectConfirmResponse> {
