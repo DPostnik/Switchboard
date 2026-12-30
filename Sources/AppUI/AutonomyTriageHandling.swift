@@ -70,6 +70,7 @@ import Foundation
 
     /// Starts the diagnosis of the most severe waiting incident. Safe to call at any event.
     func reconcileAutonomyTriage(now: Date = Date()) {
+        resolveObsoleteRestartIncidents()
         let runtime = autonomyTriage
         guard mayTriageIncidents, runtime.task == nil else { return }
         let budget = state.autonomyTriageBudget ?? .init()

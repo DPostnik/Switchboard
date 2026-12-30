@@ -2415,6 +2415,56 @@ func coordinatorHandoffsStartWithTheTargetProjectsDefault(coordinatorAgent: Agen
         await fixture.plans.base.remove()
     }
 
+    @Test(arguments: ["finished", "finished before the crash", "cancelled", "step by step"]) func anIncidentOfAPlanThatIsOverCloses(_ end: String) async throws {
+        let fixture = try await RestartFixture(completed: true), model = fixture.model, project = fixture.plans.base.project.id
+        model.state.projects[0].autonomyMode = .groomingOnly
+        var finished = fixture.plan
+        for index in finished.steps.indices { finished.steps[index].status = .completed }
+        if end == "finished before the crash" { try fixture.plans.write(finished) }
+        fixture.boot()
+        #expect(fixture.reason == .appRestarted)
+        guard let incident = await fixture.incidents().first else {
+            #expect(end == "finished before the crash")
+            return await fixture.plans.base.remove()
+        }
+        // The plan still waits, so its card stays.
+        model.refreshHandoffPlans()
+        #expect(await fixture.incidents().map(\.id) == [incident.id] && model.autonomyDecisionItems(projectID: project).count == 1)
+
+        switch end {
+        case "finished": try fixture.plans.write(finished)
+        case "cancelled": model.cancelHandoffPlan(fixture.plan.id)
+        case "step by step": model.mutateHandoffPlanControl(for: fixture.plan.id) { $0.autoAdvanceEnabled = false }
+        default: Issue.record("The finished plan raised an incident")
+        }
+        // The card goes at once, even before the plans are read again.
+        if end != "finished" { #expect(model.autonomyDecisionItems(projectID: project).isEmpty) }
+        model.refreshHandoffPlans()
+        #expect(model.autonomyDecisionItems(projectID: project).isEmpty)
+        #expect(await fixture.incidents().isEmpty)
+        #expect(try await model.autonomyIntake.ledger.incident(incident.id)?.state == .resolved)
+        await fixture.plans.base.remove()
+    }
+
+    @Test func theWebDismissesTheIncidentOfAPausedPlan() async throws {
+        let fixture = try await RestartFixture(completed: true), model = fixture.model, project = fixture.plans.base.project.id
+        model.state.projects[0].autonomyMode = .groomingOnly
+        fixture.boot()
+        let incident = try #require(await fixture.incidents().first)
+        func card() -> RemoteBacklogCard? { model.remoteBacklogCards(projectID: project).first { $0.id == "incident:" + incident.id.uuidString } }
+        let shown = try #require(card())
+        #expect(shown.actions == ["resume", "dismiss"])
+        // A pause that the user cannot simply end still has a way out.
+        model.mutateHandoffPlanControl(for: fixture.plan.id) { $0.pausedReason = .planModified }
+        #expect(card()?.actions == ["dismiss"])
+        let click = try RemoteCommand.backlogAction(owner: "o", device: "d", project: project.uuidString, card: shown.id, action: .dismiss, digest: shown.digest)
+        #expect(try await model.executeRemote(click) == "submitted")
+        #expect(card() == nil && fixture.reason == .planModified)
+        #expect(try await model.autonomyIntake.ledger.incident(incident.id)?.state == .ignored)
+        await #expect(throws: RemoteFailure.self) { try await model.executeRemote(click) }
+        await fixture.plans.base.remove()
+    }
+
     @Test func aCrashDuringALaunchRaisesAnIncidentToo() async throws {
         let fixture = try await RestartFixture(completed: true)
         fixture.model.mutateHandoffPlanControl(for: fixture.plan.id) { $0.stepLaunchStates[fixture.plan.steps[1].id] = .launching }

@@ -410,6 +410,8 @@ enum HandoffModelValidationOutcome: Equatable {
     /// Without autonomy in the project, only the plan's ID is recorded.
     private func reportUnexpectedRestart(planKey: String, reason: HandoffPlanPauseReason) {
         let plan = HandoffPlanStore.load(id: planKey, projects: state.projects, directory: handoffPlansDirectory)
+        // `finishedAt` may be missing although the last step reported its end.
+        guard plan?.isFinished(control: handoffPlanControl(for: planKey)) != true else { return }
         let code = Self.unexpectedRestartIncidentCode(planID: planKey)
         let next = plan.flatMap { remainingStepsForAutoAdvanceReview(plan: $0).first }
         // The step that ran, or the last one before it that did.
@@ -434,6 +436,24 @@ enum HandoffModelValidationOutcome: Equatable {
                 }
             }
         }
+    }
+
+    /// The incident says that a plan is paused, but the plan has finished, was withdrawn or replaced, or is not paused any more.
+    func isObsoleteRestartIncident(_ incident: AutonomyIncident) -> Bool {
+        guard incident.kind == .unexpectedRestart, let planID = Self.unexpectedRestartPlanID(from: incident.code) else { return false }
+        let control = handoffPlanControl(for: planID)
+        guard control.autoAdvanceEnabled, control.pausedReason != nil, !control.isWithdrawn, control.finishedAt == nil else { return true }
+        guard let plan = handoffPlan(id: planID) else { return false }
+        return plan.isFinished(control: control) || plan.unhandledReplacement(control: control) != nil
+    }
+
+    /// Runs after each change of the plan files and of the incidents. Before the plans are loaded nothing is known about them.
+    func resolveObsoleteRestartIncidents() {
+        guard handoffPlansLoaded else { return }
+        let obsolete = autonomyIntake.incidents.filter { isObsoleteRestartIncident($0) && !autonomyIntake.hasRepairRun($0.id) }
+        guard !obsolete.isEmpty else { return }
+        for incident in obsolete { autonomyIntake.mirrorIncidentState(incident.id, to: .resolved, reason: "plan is over or not paused") }
+        mobileRemote.requestPublication(immediate: true)
     }
 
     // MARK: - Model & Reasoning Effort Options and Validation
@@ -984,6 +1004,7 @@ enum HandoffModelValidationOutcome: Equatable {
             handoffPlans = loaded
         }
         closeReplacedHandoffPlans(loaded)
+        resolveObsoleteRestartIncidents()
         if plansChanged { markCoordinatorDigestPlans(loaded) }
         logHandoffPlanStates()
         await autoArchiveCompletedPlanChats()
@@ -1015,6 +1036,7 @@ enum HandoffModelValidationOutcome: Equatable {
             handoffPlans = loaded
         }
         closeReplacedHandoffPlans(loaded)
+        resolveObsoleteRestartIncidents()
         if changed { markCoordinatorDigestPlans(loaded) }
         logHandoffPlanStates()
         reconcileHandoffPlanProposals(plans: loaded)

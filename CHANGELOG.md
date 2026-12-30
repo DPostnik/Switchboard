@@ -8,6 +8,10 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 - Recover handoff plan auto-advance when a step completes and stages the next step, even if the turn-end event is missed or interrupted by a provider server disconnect or restart.
 
+- Overview no longer shows "A plan is paused after an unexpected restart" for a plan that has finished, was closed or is not paused any more.
+
+- Web: incident cards in Overview have a Dismiss button, as on the Mac.
+
 - Display open structured backlog items (title, project/section, readiness status, effort, and summary) as filterable cards on Web Overview via the remote snapshot.
 
 - Persist and display exact timestamps on every chat message in Web UI (user messages, intermediate agent stage messages, and final replies) across snapshots, live streaming, and full web message history.

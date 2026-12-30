@@ -401,7 +401,7 @@ export function BacklogActions({ card, review, unavailable, send, onAction, onRe
         ) : (
           <>
             {actions.map((action, index) => (
-              <button key={action} type="button" className={'button small' + (index === 0 ? ' primary' : '')} data-answer={(action === 'approve' && review) || undefined}
+              <button key={action} type="button" className={'button small' + (index === 0 && action !== 'dismiss' ? ' primary' : '')} data-answer={(action === 'approve' && review) || undefined}
                 disabled={disabled || (decides(action) && !answered)} onClick={() => press(action)}>
                 {backlogActionLabel(card, action)}
               </button>

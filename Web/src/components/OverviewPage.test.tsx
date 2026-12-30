@@ -445,6 +445,18 @@ describe('decisions and the coordinator', () => {
     expect(button(dialog(), s('backlogApprove')).disabled).toBe(false)
   })
 
+  it('dismisses an incident card, with or without a plan to resume', async () => {
+    const incident = decision('incident:1', { questions: [], batch: null, digest: 'detected', actions: ['resume', 'dismiss'] })
+    await renderBacklog(incident)
+    await openTile(container, 'decisions')
+    expect(button(container, s('backlogResume')).classList.contains('primary')).toBe(true)
+    await renderBacklog({ ...incident, actions: ['dismiss'] })
+    const dismiss = button(container, s('backlogDismiss'))
+    expect(dismiss.classList.contains('primary')).toBe(false)
+    await act(async () => dismiss.click())
+    expect(controls()).toEqual([{ action: 'backlog_action', card: 'incident:1', cardAction: 'dismiss', digest: 'detected' }])
+  })
+
   it('shows the texts of the Mac in the language of the page and marks a warning', async () => {
     await renderBacklog(decision('branch', { category: 'merge', tag: 'Не проверено', warns: true, detail: 'Сам', questions: [], chips: ['b'], texts: { en: { tag: 'Unverified', detail: 'Yourself' } } }))
     await openTile(container, 'merge')

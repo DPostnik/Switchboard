@@ -141,7 +141,7 @@ extension WorkspaceModel {
     /// Nil `projectID`: all projects.
     func overviewCategories(projectID: UUID?, now: Date = Date()) -> OverviewCategories {
         func shows(_ id: UUID?) -> Bool { projectID == nil || id == projectID }
-        let decisions = AutonomyDecisionItem.decisionItems(grooming: autonomyBacklogGrooming, intake: autonomyIntake, projectID: projectID)
+        let decisions = autonomyDecisionItems(projectID: projectID)
         let incidents = decisions.count(where: \.isIncident)
         // A hidden project has a page too.
         let chats = if let project = projectID.flatMap(project) { overviewChats(for: project) } else { overviewChats }

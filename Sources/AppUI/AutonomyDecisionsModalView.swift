@@ -61,7 +61,7 @@ struct AutonomyDecisionsModalView: View {
     private static let maximumDots = 12
 
     var body: some View {
-        let items = AutonomyDecisionItem.decisionItems(grooming: grooming, intake: intake, projectID: projectID)
+        let items = model.autonomyDecisionItems(projectID: projectID)
         let live = items.map(\.id)
         VStack(spacing: 0) {
             if let item = items.first(where: { $0.id == queue.currentID }) {
@@ -467,7 +467,7 @@ struct AutonomyDecisionsModalView: View {
             defer { busy.remove(item.id) }
             do {
                 try await action()
-                queue.pass(item.id, live: AutonomyDecisionItem.decisionItems(grooming: grooming, intake: intake, projectID: projectID).map(\.id))
+                queue.pass(item.id, live: model.autonomyDecisionItems(projectID: projectID).map(\.id))
             } catch { errors[item.id] = error.localizedDescription }
         }
     }

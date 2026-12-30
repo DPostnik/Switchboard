@@ -32,6 +32,15 @@ enum AutonomyDecisionItem: Identifiable, Equatable {
     }
 }
 
+extension WorkspaceModel {
+    /// What Overview, its review and the web show: `decisionItems` without incidents of plans that are over.
+    func autonomyDecisionItems(projectID: UUID?) -> [AutonomyDecisionItem] {
+        AutonomyDecisionItem.decisionItems(grooming: autonomyBacklogGrooming, intake: autonomyIntake, projectID: projectID).filter {
+            if case .incident(let incident) = $0 { !isObsoleteRestartIncident(incident) } else { true }
+        }
+    }
+}
+
 /// Texts of the decisions, the auto-ready items and the duplicate titles for Overview and `AutonomyDecisionsModalView`.
 @MainActor enum AutonomyDecisionsView {
     static func triggerTitle(_ count: Int, language: AppLanguage = L10n.language) -> String {

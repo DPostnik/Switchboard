@@ -101,7 +101,7 @@ extension WorkspaceModel {
     }
     func remoteBacklogCards(projectID: UUID) -> [RemoteBacklogCard] {
         let runtime = autonomyBacklogGrooming, language = L10n.language, other: AppLanguage = language == .russian ? .english : .russian
-        let decisions = AutonomyDecisionItem.decisionItems(grooming: runtime, intake: autonomyIntake, projectID: projectID)
+        let decisions = autonomyDecisionItems(projectID: projectID)
         let runs = AutonomyBacklogRunsView.items(model: self, executor: autonomyBacklogExecutor, projectID: projectID)
         func cards(_ language: AppLanguage) -> [RemoteBacklogCard] {
             decisions.map { remoteDecisionCard($0, language) } + runs.map { remoteRunCard($0, language) } + runtime.duplicateWarnings.filter { $0.projectID == projectID }.map {
@@ -408,7 +408,7 @@ extension WorkspaceModel {
 
     private func remoteBacklogWork(_ id: String, _ action: RemoteBacklogCard.Action, _ control: RemoteControl, project: UUID) throws -> @MainActor () async throws -> Void {
         let executor = autonomyBacklogExecutor
-        if let decision = AutonomyDecisionItem.decisionItems(grooming: autonomyBacklogGrooming, intake: autonomyIntake, projectID: project).first(where: { $0.id == id }) {
+        if let decision = autonomyDecisionItems(projectID: project).first(where: { $0.id == id }) {
             switch (decision, action) {
             case (.backlog(let entry, _), .approve), (.backlog(let entry, _), .coordinator):
                 let note = try Self.remoteDecisionNote(entry.spec?.decisionQuestions ?? [], answers: control.answers, input: control.input)
