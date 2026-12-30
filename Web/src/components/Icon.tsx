@@ -1,6 +1,6 @@
 /** Line icons drawn after the SF Symbols the Mac app uses, so the site needs no icon font. Decorative by default. */
 export type IconName =
-  | 'sidebar' | 'compose' | 'search' | 'folder' | 'folderFill' | 'chevronRight' | 'arrowUp' | 'stop' | 'globe' | 'mail'
+  | 'home' | 'sidebar' | 'compose' | 'search' | 'folder' | 'folderFill' | 'chevronRight' | 'arrowUp' | 'stop' | 'globe' | 'mail'
   | 'signOut' | 'copy' | 'check' | 'sparkle' | 'lock' | 'lockOpen' | 'desktop' | 'bubbles' | 'warning' | 'diamond'
   | 'hourglass' | 'close' | 'arrowDown' | 'tray' | 'cpu' | 'person' | 'phone' | 'interrupt'
   | 'sun' | 'moon' | 'paperclip' | 'audio' | 'image' | 'download' | 'external' | 'pencil' | 'pin' | 'bell' | 'bellOff' | 'link' | 'mic' | 'refresh' | 'calendar' | 'play' | 'document' | 'more' | 'gear' | 'terminal' | 'chart'
@@ -8,6 +8,7 @@ export type IconName =
   | 'checklist' | 'circle' | 'circleHalf' | 'checkCircle' | 'minusCircle' | 'xCircle'
 
 const paths: Record<IconName, string> = {
+  home: 'M2 7.6 8 2.4l6 5.2M3.6 6.4v6.2a1 1 0 0 0 1 1h6.8a1 1 0 0 0 1-1V6.4M6.5 13.4V9.8h3v3.6',
   sidebar: 'M2.5 3.5h11a1 1 0 0 1 1 1v7a1 1 0 0 1-1 1h-11a1 1 0 0 1-1-1v-7a1 1 0 0 1 1-1ZM6 3.5v9M3.3 5.6h1.3M3.3 7.4h1.3',
   compose: 'M13.6 2.4a1.4 1.4 0 0 1 0 2L8 10l-2.3.6.6-2.3 5.6-5.6a1.4 1.4 0 0 1 1.7-.3ZM12 8.6V12.5a1 1 0 0 1-1 1H3.5a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1h3.9',
   search: 'M7 12A5 5 0 1 0 7 2a5 5 0 0 0 0 10ZM10.6 10.6 14 14',

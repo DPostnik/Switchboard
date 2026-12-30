@@ -24,7 +24,7 @@ import { useEngineSelector } from './useEngineSelector'
 import { useMediaQuery } from './useMediaQuery'
 import type { View } from './Workspace'
 import { store, stored } from './storage'
-import { ShellContext } from './Toolbar'
+import { ShellContext, SidebarToggle } from './Toolbar'
 
 interface Props {
   engine: EngineLike
@@ -112,9 +112,7 @@ function focusField(field: HTMLInputElement | null): void {
   field?.select()
 }
 
-const isApple = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform)
-
-/** The Mac app's sidebar: title, instant search, page rows, projects with their chats, and Settings. */
+/** The Mac app's sidebar: Overview, search, New chat, projects with their chats, and the other pages. */
 export const Sidebar = memo(function Sidebar({ engine, state: stateProp, device, selectedProject, onSelectProject, view, onView, narrow, onCloseDrawer, hidden }: Props) {
   const selectedState = useEngineSelector(engine, (s) => s, sameSidebarState)
   const state = stateProp ?? selectedState
@@ -164,7 +162,8 @@ export const Sidebar = memo(function Sidebar({ engine, state: stateProp, device,
   const menuProject = menuTarget && 'projectID' in menuTarget ? projects.find((project) => project.id === menuTarget.projectID) : undefined
 
   const search = useRef<HTMLInputElement>(null)
-  const focusSearch = useRef(false)
+  /** In a wide window the search field appears only on Cmd+K. */
+  const [searchOpen, setSearchOpen] = useState(false)
   const { toggleSidebar } = useContext(ShellContext)
   useEffect(() => {
     if (narrow) return
@@ -174,25 +173,23 @@ export const Sidebar = memo(function Sidebar({ engine, state: stateProp, device,
       if (document.querySelector('[aria-modal="true"]')) return
       event.preventDefault()
       uiActions.record({ element: UIElementID.paletteOpen, action: 'shortcut', category: 'palette' })
-      if (hidden) {
-        focusSearch.current = true
-        toggleSidebar()
-      } else focusField(search.current)
+      setSearchOpen(true)
+      if (hidden) toggleSidebar()
+      else focusField(search.current)
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [narrow, hidden, toggleSidebar])
   useEffect(() => {
-    if (hidden || !focusSearch.current) return
-    focusSearch.current = false
-    focusField(search.current)
-  }, [hidden])
+    if (searchOpen && !hidden) focusField(search.current)
+  }, [searchOpen, hidden])
   const openFound = useCallback((next: View) => {
     if (next.kind === 'chat') {
       const matched = device?.snapshot.chats.find((chat) => chat.id === next.id)
       uiActions.record({ element: UIElementID.paletteSelect, action: 'submit', category: 'palette', project: matched?.project, chat: next.id })
     }
     setQuery('')
+    setSearchOpen(false)
     onView(next)
   }, [device, onView])
   const openChatMenu = useCallback((chat: RemoteChat, point: { x: number; y: number }) => {
@@ -261,14 +258,19 @@ export const Sidebar = memo(function Sidebar({ engine, state: stateProp, device,
   return (
     <aside className="sidebar" id="sidebar" aria-hidden={hidden || undefined} inert={hidden || undefined}>
       <div className="sidebar-head">
-        <div className="sidebar-title">{s('appName')}</div>
-        {narrow && (
+        <button type="button" className={'nav-row' + (onOverview ? ' selected' : '')} disabled={!device}
+          aria-current={onOverview ? 'page' : undefined} onClick={() => { uiActions.record({ element: UIElementID.navOverview, action: 'click', category: 'navigation' }); onView({ kind: 'overview' }) }}>
+          <Icon name="home" />
+          <span>{s('overview')}</span>
+          {waiting > 0 && <span className="nav-badge" aria-label={t(`Ждёт тебя: ${waiting}`, `Waiting for you: ${waiting}`)}>{waiting}</span>}
+        </button>
+        {narrow ? (
           <button type="button" className="icon-button" onClick={onCloseDrawer} aria-label={s('closeSidebar')} title={s('closeSidebar')}>
             <Icon name="close" size={16} />
           </button>
-        )}
+        ) : <SidebarToggle />}
       </div>
-      <div className="sidebar-search">
+      {(narrow || searchOpen) && <div className="sidebar-search">
         <Icon name="search" size={14} />
         <input ref={search} type="search" value={query} placeholder={s('searchChats')} aria-label={s('searchChats')} autoComplete="off" spellCheck={false}
           onChange={(event) => setQuery(event.target.value)}
@@ -278,21 +280,16 @@ export const Sidebar = memo(function Sidebar({ engine, state: stateProp, device,
               event.preventDefault()
               event.stopPropagation()
               setQuery('')
-            } else if (event.key === 'Enter' && !event.nativeEvent.isComposing && found[0]) openFound({ kind: 'chat', id: found[0].id })
+            } else if (event.key === 'Escape' && !narrow) setSearchOpen(false)
+            else if (event.key === 'Enter' && !event.nativeEvent.isComposing && found[0]) openFound({ kind: 'chat', id: found[0].id })
           }} />
-        {query ? (
-          <button type="button" className="icon-button small" onClick={() => { setQuery(''); search.current?.focus() }} aria-label={s('searchClear')} title={s('searchClear')}>
+        {(query || !narrow) && (
+          <button type="button" className="icon-button small" onClick={() => { setQuery(''); if (query) search.current?.focus(); else setSearchOpen(false) }} aria-label={s(query ? 'searchClear' : 'close')} title={s(query ? 'searchClear' : 'close')}>
             <Icon name="close" size={12} />
           </button>
-        ) : !narrow && <kbd>{isApple ? '⌘K' : 'Ctrl K'}</kbd>}
-      </div>
+        )}
+      </div>}
       <nav className="sidebar-pages">
-        <button type="button" className={'nav-row' + (onOverview ? ' selected' : '')} disabled={!device}
-          aria-current={onOverview ? 'page' : undefined} onClick={() => { uiActions.record({ element: UIElementID.navOverview, action: 'click', category: 'navigation' }); onView({ kind: 'overview' }) }}>
-          <Icon name="tray" />
-          <span>{s('overview')}</span>
-          {waiting > 0 && <span className="nav-badge" aria-label={t(`Ждёт тебя: ${waiting}`, `Waiting for you: ${waiting}`)}>{waiting}</span>}
-        </button>
         <button type="button" className={'nav-row' + (view.kind === 'new' ? ' selected' : '')} disabled={!canCreate}
           aria-current={view.kind === 'new' ? 'page' : undefined} onClick={() => { uiActions.record({ element: UIElementID.navNewChat, action: 'click', category: 'navigation', outcome: 'sidebar' }); onView({ kind: 'new' }) }}>
           <Icon name="compose" />
@@ -360,20 +357,17 @@ export const Sidebar = memo(function Sidebar({ engine, state: stateProp, device,
         <ProjectMenu engine={engine} device={device} project={menuProject} point={menuTarget} onClose={closeMenu} />
       )}
       <div className="sidebar-footer">
-        <button type="button" className={'nav-row' + (view.kind === 'archive' ? ' selected' : '')} disabled={!device}
-          aria-current={view.kind === 'archive' ? 'page' : undefined} onClick={() => { uiActions.record({ element: UIElementID.navArchive, action: 'click', category: 'navigation' }); onView({ kind: 'archive' }) }}>
-          <Icon name="archive" />
-          <span>{s('archive')}</span>
+        <button type="button" className={'icon-button' + (view.kind === 'archive' ? ' active' : '')} disabled={!device}
+          aria-label={s('archive')} title={s('archive')} aria-current={view.kind === 'archive' ? 'page' : undefined} onClick={() => { uiActions.record({ element: UIElementID.navArchive, action: 'click', category: 'navigation' }); onView({ kind: 'archive' }) }}>
+          <Icon name="archive" size={18} />
         </button>
-        <button type="button" className={'nav-row' + (view.kind === 'limits' ? ' selected' : '')} disabled={!device}
-          aria-current={view.kind === 'limits' ? 'page' : undefined} onClick={() => { uiActions.record({ element: UIElementID.navLimits, action: 'click', category: 'navigation' }); onView({ kind: 'limits' }) }}>
-          <Icon name="chart" />
-          <span>{s('limitsNav')}</span>
+        <button type="button" className={'icon-button' + (view.kind === 'limits' ? ' active' : '')} disabled={!device}
+          aria-label={s('limitsNav')} title={s('limitsNav')} aria-current={view.kind === 'limits' ? 'page' : undefined} onClick={() => { uiActions.record({ element: UIElementID.navLimits, action: 'click', category: 'navigation' }); onView({ kind: 'limits' }) }}>
+          <Icon name="chart" size={18} />
         </button>
-        <button type="button" className={'nav-row' + (view.kind === 'settings' ? ' selected' : '')}
-          aria-current={view.kind === 'settings' ? 'page' : undefined} onClick={() => { uiActions.record({ element: UIElementID.navSettings, action: 'click', category: 'navigation' }); onView({ kind: 'settings' }) }}>
-          <Icon name="gear" />
-          <span>{s('settings')}</span>
+        <button type="button" className={'icon-button' + (view.kind === 'settings' ? ' active' : '')}
+          aria-label={s('settings')} title={s('settings')} aria-current={view.kind === 'settings' ? 'page' : undefined} onClick={() => { uiActions.record({ element: UIElementID.navSettings, action: 'click', category: 'navigation' }); onView({ kind: 'settings' }) }}>
+          <Icon name="gear" size={18} />
         </button>
       </div>
     </aside>
@@ -544,12 +538,6 @@ const ProjectGroup = memo(function ProjectGroup({ engine, deviceID, project, cha
           {project.folderMissing === true && <Mark icon="warning" tone="attention" label={s('projectFolderMissing')} />}
           <GroupStatus status={open ? { ...status, running: false, unread: false } : status} />
         </button>
-        {canCreate && (
-          <button type="button" className="row-tool" onClick={() => onNewChatInProject(project.id)}
-            title={t(`Новый чат в проекте ${project.name}`, `New chat in ${project.name}`)} aria-label={t(`Новый чат в проекте ${project.name}`, `New chat in ${project.name}`)}>
-            <Icon name="compose" />
-          </button>
-        )}
         {canHide && (
           <button type="button" className="row-tool" aria-haspopup="menu" title={s('projectActions')} aria-label={t(`Действия с проектом ${project.name}`, `Actions for ${project.name}`)}
             onClick={(event) => {
@@ -557,6 +545,12 @@ const ProjectGroup = memo(function ProjectGroup({ engine, deviceID, project, cha
               onOpenProjectMenu(project.id, { x: left, y: bottom + 4 })
             }}>
             <Icon name="more" />
+          </button>
+        )}
+        {canCreate && (
+          <button type="button" className="row-tool" onClick={() => onNewChatInProject(project.id)}
+            title={t(`Новый чат в проекте ${project.name}`, `New chat in ${project.name}`)} aria-label={t(`Новый чат в проекте ${project.name}`, `New chat in ${project.name}`)}>
+            <Icon name="compose" />
           </button>
         )}
       </div>

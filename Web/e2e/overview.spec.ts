@@ -20,7 +20,7 @@ test('the sidebar opens a chat and returns to Overview', async ({ page }) => {
   await page.locator('#sidebar').getByText('Queue waits for the agent').click()
   await expect(page.getByRole('heading', { name: 'Queue waits for the agent' })).toBeVisible()
   await openSidebar(page)
-  await page.locator('#sidebar .sidebar-pages').getByRole('button', { name: /^Overview/ }).click()
+  await page.locator('#sidebar .sidebar-head').getByRole('button', { name: /^Overview/ }).click()
   await expect(page.locator('.overview-tile.tone-merge')).toBeVisible()
   await expectNoOverflowX(page)
 })

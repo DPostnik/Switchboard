@@ -1,4 +1,5 @@
 import { createContext, useContext, type ReactNode } from 'react'
+import { flushSync } from 'react-dom'
 import { s } from '../i18n/strings'
 import { Icon } from './Icon'
 
@@ -15,16 +16,31 @@ export const ShellContext = createContext<Shell>({ sidebarVisible: true, toggleS
  *  `keepsFocus`: something else holds the keyboard, so a chat shown in the panel must not take it. */
 export const PanelContext = createContext<{ leading?: ReactNode; trailing?: ReactNode; keepsFocus?: boolean } | null>(null)
 
-/** The window toolbar of the Mac app: sidebar toggle, then the title with the project as subtitle. */
+/** In a wide window it stands in the sidebar's head, and in the toolbar only while the sidebar is hidden. */
+export function SidebarToggle() {
+  const shell = useContext(ShellContext)
+  const toggle = () => {
+    if (!shell.history) return shell.toggleSidebar()
+    // The pressed button goes away, so the keyboard focus moves to the one that replaces it.
+    flushSync(shell.toggleSidebar)
+    const buttons = [...document.querySelectorAll<HTMLElement>('[aria-controls="sidebar"]')]
+    buttons.find((button) => !button.closest('[inert]'))?.focus()
+  }
+  return (
+    <button type="button" className="icon-button" onClick={toggle} aria-label={s('toggleSidebar')} title={s('toggleSidebar')}
+      aria-expanded={shell.sidebarVisible} aria-controls="sidebar">
+      <Icon name="sidebar" size={18} />
+    </button>
+  )
+}
+
+/** The window toolbar of the Mac app: sidebar toggle while it is needed, then the title with the project as subtitle. */
 export function Toolbar({ title, subtitle, leading, children }: { title: string; subtitle?: string | null; leading?: ReactNode; children?: ReactNode }) {
   const shell = useContext(ShellContext)
   const panel = useContext(PanelContext)
   return (
     <header className="toolbar">
-      {panel ? panel.leading : <button type="button" className="icon-button" onClick={shell.toggleSidebar} aria-label={s('toggleSidebar')} title={s('toggleSidebar')}
-        aria-expanded={shell.sidebarVisible} aria-controls="sidebar">
-        <Icon name="sidebar" size={18} />
-      </button>}
+      {panel ? panel.leading : !(shell.history && shell.sidebarVisible) && <SidebarToggle />}
       {!panel && shell.history && (
         <div className="toolbar-history">
           <button type="button" className="icon-button" disabled={!shell.history.canBack} onClick={shell.history.back} aria-label={s('back')} title={s('back')}>

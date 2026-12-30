@@ -99,7 +99,7 @@ it('lands on Overview without a hash, and opens Settings from the drawer', async
   expect(location.hash).toBe('')
   expect(host.querySelector('.attention-page')).not.toBeNull()
   await toggle()
-  await tap('.nav-row', s('settings'))
+  await tap(`.sidebar-footer [aria-label="${s('settings')}"]`)
   expect(location.hash).toBe('#/settings')
   expect(isOpen()).toBe(false)
   expect(host.querySelector('.settings-page')).not.toBeNull()
@@ -108,7 +108,7 @@ it('lands on Overview without a hash, and opens Settings from the drawer', async
 it('keeps signing out within reach before the first sync', async () => {
   act(() => (engine as unknown as { set(patch: Partial<EngineState>): void }).set({ synced: false, devices: [] }))
   await toggle()
-  await tap('.nav-row', s('settings'))
+  await tap(`.sidebar-footer [aria-label="${s('settings')}"]`)
   expect(host.querySelector('.settings-sign-out')).not.toBeNull()
 })
 

@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Switchboard Web: Overview is now the home button at the top of the sidebar, next to the button that hides the sidebar; Archive, Usage & limits and Settings are one row of icons; chat search opens with Cmd+K in a wide window; New chat is the last button of a project row; and the thinking, actions and plan of a turn stand one under another.
+
 - Made `switchboard-chat:` links in Switchboard Web (UUID, `web:`, and `mobile:`) clickable for archived chats, loading and opening them on demand without manual unarchiving and showing an unavailable status when a link cannot be opened.
 
 - Recover handoff plan auto-advance when a step completes and stages the next step, even if the turn-end event is missed or interrupted by a provider server disconnect or restart.

@@ -141,7 +141,7 @@ describe('per-project new-chat composer drafts', () => {
       chatBtn!.click()
     })
     await act(async () => {
-      const overviewBtn = [...container.querySelectorAll<HTMLButtonElement>('.sidebar-pages button')]
+      const overviewBtn = [...container.querySelectorAll<HTMLButtonElement>('.sidebar-head button')]
         .find((el) => el.textContent?.includes('Overview'))
       expect(overviewBtn).toBeDefined()
       overviewBtn!.click()

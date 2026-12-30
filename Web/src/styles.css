@@ -429,8 +429,8 @@ button:disabled { cursor: default; }
   pointer-events: none;
   transition: transform 0.22s cubic-bezier(0.32, 0.72, 0, 1), visibility 0s linear 0.22s;
 }
-.sidebar-head { display: flex; align-items: center; justify-content: space-between; padding: 14px 12px 0 16px; gap: 8px; }
-.sidebar-title { font-size: var(--fs-headline); font-weight: 700; letter-spacing: -0.01em; line-height: 1.3; }
+.sidebar-head { display: flex; align-items: center; justify-content: space-between; padding: 10px 10px 0; gap: 4px; }
+.sidebar-head .nav-row { flex: 1; min-width: 0; }
 
 .sidebar-search {
   display: flex; align-items: center; gap: 8px; min-height: 36px; margin: 0 12px; padding: 0 8px 0 10px;
@@ -440,11 +440,10 @@ button:disabled { cursor: default; }
 .sidebar-search input { flex: 1; min-width: 0; padding: 6px 0; border: none; outline: none; background: transparent; color: var(--ink); font-size: 13.5px; appearance: none; }
 .sidebar-search input::placeholder { color: var(--muted); opacity: 1; }
 .sidebar-search input::-webkit-search-cancel-button { display: none; }
-.sidebar-search kbd { flex: none; padding: 1px 6px; border: 1px solid var(--border); border-radius: 6px; background: var(--subtle); color: var(--muted); font: 600 11px/1.5 var(--font); }
 .sidebar-search-note { padding: 6px 10px; color: var(--muted); font-size: var(--fs-caption); }
 .sidebar-search-note:empty { display: none; }
 .sidebar-projects-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-.sidebar-footer { padding: 8px 10px calc(8px + var(--mobile-safe-bottom)); border-top: 1px solid var(--border); }
+.sidebar-footer { display: flex; gap: 4px; padding: 8px 10px calc(8px + var(--mobile-safe-bottom)); border-top: 1px solid var(--border); }
 
 /* Compact dropdown trigger of pages and the drawer */
 .select-trigger {
@@ -830,7 +829,7 @@ button:disabled { cursor: default; }
 
 /* Thinking, actions and plan of one turn */
 .turn-details { min-width: 0; font-size: 13px; color: var(--ink-soft); }
-.turn-details-bar { display: flex; flex-wrap: wrap; gap: 2px 14px; }
+.turn-details-bar { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; }
 .turn-details-toggle {
   display: inline-flex; align-items: center; gap: 5px; border: 0; background: none; padding: 4px 0;
   color: var(--muted); font-size: 12px; font-weight: 500; font-variant-numeric: tabular-nums;
@@ -2709,6 +2708,7 @@ button.turn-action-row:hover { color: var(--ink); }
   .archive-search .icon-button { width: 40px; height: 40px; margin-right: -8px; }
   .archive-filters .select-trigger, .archive-more, .archive-page .empty-actions .button, .archived-chat .empty-actions .button, .archive-unreadable .button { min-height: 42px; }
   .archived-chat .toolbar .icon-button, .chat .toolbar .icon-button[aria-haspopup='menu'], .archived-chat .round-button { width: 40px; height: 40px; }
-  .chat-menu-list .composer-menu-row, .sidebar-footer .nav-row { min-height: 42px; }
+  .chat-menu-list .composer-menu-row { min-height: 42px; }
+  .sidebar-footer .icon-button { width: 44px; height: 42px; }
   .composer-sheet:has(.chat-menu-list) .sheet-header .icon-button, .modal-sheet-head .icon-button { width: 40px; height: 40px; }
 }

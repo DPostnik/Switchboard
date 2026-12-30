@@ -124,7 +124,10 @@ describe('Sidebar indicators on a phone', () => {
     show(deviceWith(done))
     act(() => { window.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyK', key: 'л', metaKey: true })) })
     expect(hidden).toBe(false)
-    expect(document.activeElement).toBe(host.querySelector('.sidebar-search input'))
+    const field = host.querySelector<HTMLInputElement>('.sidebar-search input')!
+    expect(document.activeElement).toBe(field)
+    act(() => { field.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })) })
+    expect(host.querySelector('.sidebar-search')).toBeNull()
     narrow = true
   })
 
