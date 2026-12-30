@@ -3,6 +3,19 @@ import SwiftUI
 import AppCore
 import AppTranscript
 
+/// A client of the Direct Tailscale server that needs the list. Scans then also run while the app is in the background.
+@MainActor final class AgentServersDirectWatch {
+    fileprivate(set) var tracker = AgentServersStabilityTracker()
+    /// Nil when the owner is gone, which ends the watch.
+    fileprivate let attribute: ([AgentServer]) -> [AgentServersStabilityTracker.Attributed]?
+    /// After every scan, also one that changed nothing.
+    fileprivate let scanned: () -> Void
+
+    init(attribute: @escaping ([AgentServer]) -> [AgentServersStabilityTracker.Attributed]?, scanned: @escaping () -> Void) {
+        self.attribute = attribute; self.scanned = scanned
+    }
+}
+
 /// Servers the chats' agents started (`AgentServers`), rescanned every few seconds while a chat view is shown and the
 /// app is active. One scan serves every window.
 @MainActor final class AgentServersMonitor: ObservableObject {
@@ -10,6 +23,9 @@ import AppTranscript
     @Published private(set) var servers: [AgentServer] = []
     @Published private(set) var stopping: Set<String> = []
     private var watchers = 0
+    private var directWatches: [AgentServersDirectWatch] = []
+    private var lastScan: Task<Void, Never>?
+    private var scanDuration: Duration = .zero
     private var loop: Task<Void, Never>?
     private let activeInterval: Duration = .seconds(3)
     private let idleInterval: Duration = .seconds(10)
@@ -17,23 +33,65 @@ import AppTranscript
     /// Keeps the scan running while the calling view's task lives.
     func watch() async {
         watchers += 1
-        if loop == nil {
-            loop = Task { [weak self, activeInterval, idleInterval] in
-                while !Task.isCancelled {
-                    await self?.refresh()
-                    let delay = (self?.servers.isEmpty ?? true) ? idleInterval : activeInterval
-                    try? await Task.sleep(for: delay)
-                }
-            }
-        }
+        if loop == nil { startLoop() }
         while !Task.isCancelled { try? await Task.sleep(for: .seconds(3600)) }
         watchers -= 1
-        if watchers == 0 { loop?.cancel(); loop = nil }
+        stopLoopIfUnused()
+    }
+
+    func add(_ watch: AgentServersDirectWatch) {
+        directWatches.append(watch)
+        // The running loop may be in its long pause.
+        loop?.cancel()
+        startLoop()
+    }
+    func remove(_ watch: AgentServersDirectWatch) {
+        directWatches.removeAll { $0 === watch }
+        stopLoopIfUnused()
+    }
+
+    private func startLoop() {
+        loop = Task { [weak self, idleInterval] in
+            while !Task.isCancelled {
+                await self?.refresh()
+                try? await Task.sleep(for: self?.interval ?? idleInterval)
+            }
+        }
+    }
+    private func stopLoopIfUnused() {
+        if watchers == 0, directWatches.isEmpty { loop?.cancel(); loop = nil }
+    }
+    private var interval: Duration {
+        directWatches.map { $0.tracker.interval(scan: scanDuration) }.min() ?? (servers.isEmpty ? idleInterval : activeInterval)
     }
 
     func refresh(force: Bool = false) async {
-        guard force || NSApplication.shared.isActive else { return }
-        let found = await Task.detached(priority: .utility) { AgentServers.current() }.value
+        guard force || !directWatches.isEmpty || NSApplication.shared.isActive else { return }
+        // One after another: a forced scan starts after the call, and an older result never replaces a newer one.
+        let previous = lastScan
+        let scan = Task {
+            await previous?.value
+            await self.scan()
+        }
+        lastScan = scan
+        await scan.value
+    }
+
+    private func scan() async {
+        let (found, duration) = await Task.detached(priority: .utility) {
+            let start = ContinuousClock.now, found = AgentServers.current()
+            return (found, start.duration(to: .now))
+        }.value
+        scanDuration = duration
+        publish(found)
+        for watch in directWatches {
+            guard let attributed = watch.attribute(found) else { remove(watch); continue }
+            watch.tracker.update(attributed)
+            watch.scanned()
+        }
+    }
+
+    private func publish(_ found: [AgentServer]) {
         guard found != servers else { return }
         AppLog.processes.notice("Agent servers: \(found.map { "\($0.port) pid \($0.record.pid)" }.joined(separator: ", "), privacy: .public)")
         servers = found

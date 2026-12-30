@@ -33,13 +33,14 @@ public actor DirectRemoteServer {
     private let timing: Timing
     private let hub = DirectEventsHub()
     private let attachments: DirectAttachmentsHandler
+    private let previews: PreviewTunnelHandler
     private var publicOrigin: String?
     private var backend: (any DirectRemoteBackend)?
 
     /// `lifecycle` closes the server when the app quits.
     public init(auth: DirectRemoteAuth, webDist: DirectWebDist = DirectWebDist(), attachments: DirectAttachmentsHandler = DirectAttachmentsHandler(),
-                timing: Timing = Timing(), lifecycle: DirectRemoteLifecycle = .shared) {
-        self.auth = auth; self.webDist = webDist; self.attachments = attachments; self.timing = timing
+                previews: PreviewTunnelHandler = PreviewTunnelHandler(), timing: Timing = Timing(), lifecycle: DirectRemoteLifecycle = .shared) {
+        self.auth = auth; self.webDist = webDist; self.attachments = attachments; self.previews = previews; self.timing = timing
         lifecycle.onShutdown { [hub] in hub.shutdown() }
     }
 
@@ -52,7 +53,10 @@ public actor DirectRemoteServer {
 
     /// Listens on `127.0.0.1` and returns the port.
     public func start() async throws -> UInt16 {
-        await auth.setRevocationHandler { [hub] in hub.close($0, code: DirectWSCloseCode.unauthorized) }
+        await auth.setRevocationHandler { [hub, previews] client in
+            hub.close(client, code: DirectWSCloseCode.unauthorized)
+            if case .bridge(let id) = client { await previews.end(id) }
+        }
         let parameters = NWParameters.tcp
         parameters.requiredLocalEndpoint = .hostPort(host: .ipv4(.loopback), port: .any)
         let listener = try NWListener(using: parameters)
@@ -68,16 +72,18 @@ public actor DirectRemoteServer {
                 default: break
                 }
             }
-            listener.start(queue: DirectEventsHub.queue)
+            listener.start(queue: NWConnection.directRemoteQueue)
         }
         guard ready, let port = listener.port?.rawValue else { listener.cancel(); throw DirectRemoteServerError.bindFailed }
         guard AgentServers.listeningPorts(getpid()).contains(port) else { listener.cancel(); throw DirectRemoteServerError.portNotOwned }
+        await previews.setOwnPort(port)
         guard hub.open(listener) else { throw DirectRemoteServerError.bindFailed }
         return port
     }
 
     /// Clients see 1012 before a restart and 1001 when the user turns Direct Tailscale off.
-    public func stop(restarting: Bool = false) {
+    public func stop(restarting: Bool = false) async {
+        await previews.endAll()
         hub.closeAll(code: restarting ? DirectWSCloseCode.serviceRestart : DirectWSCloseCode.goingAway)
     }
 
@@ -88,10 +94,10 @@ public actor DirectRemoteServer {
         hub.broadcast(String(decoding: try DirectRemoteProtocol.encoder().encode(message), as: UTF8.self))
     }
 
-    /// Sends to these tabs, or with nil to every signed-in browser. Packets leave in call order.
+    /// Sends to these connections, or with nil to every signed-in browser. Packets leave in call order.
     public nonisolated func send(_ packet: DirectEventsPacket, to connections: Set<UUID>?) {
         guard let data = try? DirectRemoteProtocol.encoder().encode(packet) else { return }
-        hub.sendToBrowsers(String(decoding: data, as: UTF8.self), connections: connections)
+        hub.send(String(decoding: data, as: UTF8.self), connections: connections)
     }
 
     // MARK: connections
@@ -99,13 +105,17 @@ public actor DirectRemoteServer {
     private nonisolated func serve(_ connection: NWConnection) async {
         guard hub.add(connection) else { connection.cancel(); return }
         defer { hub.remove(connection); connection.cancel() }
-        connection.start(queue: DirectEventsHub.queue)
+        connection.start(queue: NWConnection.directRemoteQueue)
         var parser = DirectHTTPRequestParser()
         do {
             while true {
                 guard let request = try await nextRequest(connection, &parser) else { return }
                 if request.path == "/api/v1/events", request.method == "GET", request.headers.contains("Upgrade", token: "websocket") {
                     try await serveEvents(connection, request, early: parser.takeRemaining())
+                    return
+                }
+                if request.path == DirectRemoteProtocol.previewTunnelPath {
+                    try await serveTunnel(connection, request, early: parser.takeRemaining())
                     return
                 }
                 let response = await respond(to: request)
@@ -171,9 +181,10 @@ public actor DirectRemoteServer {
             guard request.method == "GET" else { return Self.methodNotAllowed("GET") }
             return try await bootstrap(request, origin: origin)
         case "/api/v1/events":
-            var response = Self.failure(426, "upgrade_required")
-            try response.headers.add("Upgrade", "websocket")
-            return response
+            return try Self.upgradeRequired()
+        case DirectRemoteProtocol.previewEnsurePath, DirectRemoteProtocol.previewApprovePath, DirectRemoteProtocol.stopDevServerPath:
+            guard request.method == "POST" else { return Self.methodNotAllowed("POST") }
+            return try await preview(request, origin: origin)
         case let path where path.hasPrefix(Self.sessionsPrefix):
             guard request.method == "DELETE" else { return Self.methodNotAllowed("DELETE") }
             return try await deleteSession(request)
@@ -289,9 +300,7 @@ public actor DirectRemoteServer {
             return try Self.json(DirectBootstrapResponse(environmentId: environmentId, webBuildId: build, bridgeState: state))
         }
         let grant = try await auth.verifyBridgeRequest(request, hostOrigin: origin)
-        var response = try Self.json(DirectBootstrapResponse(environmentId: environmentId, webBuildId: build, bridgeState: .online))
-        try response.headers.add(DirectRemoteProtocol.serverSignatureHeader, grant.serverSignature(status: response.status))
-        return response
+        return try Self.signed(Self.json(DirectBootstrapResponse(environmentId: environmentId, webBuildId: build, bridgeState: .online)), by: grant)
     }
 
     private func deleteSession(_ request: DirectHTTPRequest) async throws -> DirectHTTPResponse {
@@ -307,6 +316,85 @@ public actor DirectRemoteServer {
         return response
     }
 
+    // MARK: previews
+
+    private func preview(_ request: DirectHTTPRequest, origin: String) async throws -> DirectHTTPResponse {
+        let decoder = DirectRemoteProtocol.decoder()
+        guard request.headers[DirectRemoteProtocol.bridgeIDHeader] != nil else {
+            // Only the bridge opens ports, so only its user confirms them.
+            guard request.path == DirectRemoteProtocol.stopDevServerPath else { return Self.failure(403, "bridge_only") }
+            _ = try await webSession(request)
+            return try await stopDevServer(request)
+        }
+        let grant = try await auth.verifyBridgeRequest(request, hostOrigin: origin), response: DirectHTTPResponse
+        switch request.path {
+        case DirectRemoteProtocol.previewEnsurePath:
+            if let body = try? decoder.decode(DirectPreviewEnsureRequest.self, from: request.body) {
+                let status = await previews.ensure(body.port, bridge: grant.bridgeId, backend: backend)
+                response = try Self.json(DirectPreviewEnsureResponse(port: body.port, status: status))
+            } else { response = Self.failure(400, "bad_request") }
+        case DirectRemoteProtocol.previewApprovePath:
+            if let body = try? decoder.decode(DirectPreviewApprovePortRequest.self, from: request.body) {
+                let status = await previews.approve(body.port, bridge: grant.bridgeId)
+                response = try Self.json(DirectPreviewApprovePortResponse(port: body.port, status: status))
+            } else { response = Self.failure(400, "bad_request") }
+        default: response = try await stopDevServer(request)
+        }
+        return try Self.signed(response, by: grant)
+    }
+
+    private func stopDevServer(_ request: DirectHTTPRequest) async throws -> DirectHTTPResponse {
+        guard let body = try? DirectRemoteProtocol.decoder().decode(DirectStopDevServerRequest.self, from: request.body) else { return Self.failure(400, "bad_request") }
+        guard await backend?.stopDevServer(chat: body.chatId, pid: body.pid) == true else { return Self.failure(404, "not_found") }
+        return try DirectHTTPResponse(status: 204, headers: ["Cache-Control": "no-store"])
+    }
+
+    private enum TunnelAdmission {
+        case refused(DirectHTTPResponse)
+        case open(PreviewTunnelStream, DirectHTTPResponse)
+    }
+
+    private func admitTunnel(_ connection: NWConnection, _ request: DirectHTTPRequest) async throws -> TunnelAdmission {
+        // A browser's credentials never open a tunnel, not even next to a valid signature.
+        guard request.headers[DirectRemoteProtocol.bridgeIDHeader] != nil, request.headers[DirectRemoteProtocol.originTokenHeader] == nil,
+              DirectCookies.value(DirectRemoteProtocol.sessionCookieName, in: request.headers) == nil else { return .refused(Self.failure(403, "bridge_only")) }
+        guard let origin = publicOrigin, Self.origin(of: request) == origin else { return .refused(Self.failure(421, "wrong_host")) }
+        guard request.method == "GET", request.headers.contains("Upgrade", token: "websocket") else { return .refused(try Self.upgradeRequired()) }
+        let accepted = try Self.upgradeResponse(to: request)
+        let grant = try await auth.verifyBridgeUpgrade(request, hostOrigin: origin)
+        guard let port = Self.query(request)["port"].flatMap(UInt16.init) else { return .refused(try Self.signed(Self.failure(400, "bad_request"), by: grant)) }
+        let stream: PreviewTunnelStream
+        do { stream = try await previews.open(port, bridge: grant.bridgeId, client: connection, backend: backend) } catch {
+            var response = Self.failure(error.status, error.rawValue)
+            try response.headers.add(DirectRemoteProtocol.tunnelPortRefusedHeader, "1")
+            return .refused(try Self.signed(response, by: grant))
+        }
+        // From here a revocation finds the stream; one that came earlier is visible now.
+        guard await auth.isPaired(.bridge(grant.bridgeId)) else {
+            await previews.finish(stream)
+            throw DirectRemoteAuthError.unauthorized
+        }
+        return .open(stream, try Self.signed(accepted, by: grant))
+    }
+
+    private nonisolated func serveTunnel(_ connection: NWConnection, _ request: DirectHTTPRequest, early: Data) async throws {
+        var refusal: DirectHTTPResponse
+        do {
+            switch try await admitTunnel(connection, request) {
+            case .refused(let response): refusal = response
+            case .open(let stream, let response):
+                if (try? await connection.sendAll(response.serialized(), timeout: timing.idle)) != nil {
+                    await stream.run(early: early, idle: timing.idle, closeGrace: timing.closeGrace)
+                }
+                await previews.finish(stream)
+                return
+            }
+        } catch let error where !(error is DirectHTTPError) { refusal = Self.refusal(error) }
+        try refusal.headers.add("Connection", "close")
+        try await connection.sendAll(refusal.serialized(), timeout: timing.idle, isLast: true)
+        await connection.drain(for: timing.closeGrace)
+    }
+
     // MARK: events
 
     private struct EventsAdmission {
@@ -317,15 +405,10 @@ public actor DirectRemoteServer {
 
     private func admitEvents(_ request: DirectHTTPRequest) async throws -> EventsAdmission {
         guard let origin = publicOrigin, Self.origin(of: request) == origin else { throw DirectHTTPError.malformed }
-        guard request.headers.contains("Connection", token: "upgrade"), request.headers["Sec-WebSocket-Version"] == "13",
-              let key = request.headers["Sec-WebSocket-Key"], DirectWebSocket.isValidKey(key) else { throw DirectHTTPError.malformed }
-        var response = try DirectHTTPResponse(status: 101, headers: [
-            "Upgrade": "websocket", "Connection": "Upgrade", "Sec-WebSocket-Accept": DirectWebSocket.accept(key: key)
-        ])
+        let response = try Self.upgradeResponse(to: request)
         if request.headers[DirectRemoteProtocol.bridgeIDHeader] != nil {
             let grant = try await auth.verifyBridgeUpgrade(request, hostOrigin: origin)
-            try response.headers.add(DirectRemoteProtocol.serverSignatureHeader, grant.serverSignature(status: 101))
-            return EventsAdmission(client: .bridge(grant.bridgeId), response: response)
+            return EventsAdmission(client: .bridge(grant.bridgeId), response: try Self.signed(response, by: grant))
         }
         let session = try await auth.verifyWebUpgrade(sessionToken: DirectCookies.value(DirectRemoteProtocol.sessionCookieName, in: request.headers),
                                                       origin: request.headers["Origin"], expectedOrigin: origin)
@@ -335,7 +418,7 @@ public actor DirectRemoteServer {
     private nonisolated func serveEvents(_ connection: NWConnection, _ request: DirectHTTPRequest, early: Data) async throws {
         let admission: EventsAdmission
         do { admission = try await admitEvents(request) } catch let error where !(error is DirectHTTPError) {
-            let response = error as? DirectRemoteAuthError == .unauthorized ? Self.failure(401, "unauthorized") : Self.failure(500, "internal_error")
+            let response = Self.refusal(error)
             try await connection.sendAll(response.serialized(), timeout: timing.idle, isLast: true)
             await connection.drain(for: timing.closeGrace)
             return
@@ -348,6 +431,7 @@ public actor DirectRemoteServer {
         var helloTimer: Task<Void, Never>?
         if case .bridge = admission.client {
             try await signIn(socket)
+            if socket.isSignedIn { await backend?.bridgeConnected(socket.id) }
         } else {
             helloTimer = Task { [hello = timing.hello] in
                 guard (try? await Task.sleep(for: hello)) != nil, !socket.isSignedIn else { return }
@@ -360,7 +444,7 @@ public actor DirectRemoteServer {
         }
         defer { helloTimer?.cancel(); pings.cancel() }
         await readEvents(socket, early: early)
-        if let peer = socket.peer { await backend?.disconnected(peer) }
+        if let peer = socket.peer { await backend?.disconnected(peer) } else { await backend?.bridgeDisconnected(socket.id) }
     }
 
     private nonisolated func readEvents(_ socket: DirectEventsSocket, early: Data) async {
@@ -415,6 +499,29 @@ public actor DirectRemoteServer {
 
     // MARK: answers
 
+    private static func upgradeRequired() throws -> DirectHTTPResponse {
+        var response = failure(426, "upgrade_required")
+        try response.headers.add("Upgrade", "websocket")
+        return response
+    }
+    /// The 101 for a complete WebSocket handshake.
+    private static func upgradeResponse(to request: DirectHTTPRequest) throws -> DirectHTTPResponse {
+        guard request.headers.contains("Connection", token: "upgrade"), request.headers["Sec-WebSocket-Version"] == "13",
+              let key = request.headers["Sec-WebSocket-Key"], DirectWebSocket.isValidKey(key) else { throw DirectHTTPError.malformed }
+        return try DirectHTTPResponse(status: 101, headers: [
+            "Upgrade": "websocket", "Connection": "Upgrade", "Sec-WebSocket-Accept": DirectWebSocket.accept(key: key)
+        ])
+    }
+    private static func signed(_ response: DirectHTTPResponse, by grant: DirectBridgeGrant) throws -> DirectHTTPResponse {
+        var response = response
+        try response.headers.add(DirectRemoteProtocol.serverSignatureHeader, grant.serverSignature(status: response.status))
+        return response
+    }
+    /// The answer to a failed sign-in of a WebSocket.
+    private static func refusal(_ error: any Error) -> DirectHTTPResponse {
+        error as? DirectRemoteAuthError == .unauthorized ? failure(401, "unauthorized") : failure(500, "internal_error")
+    }
+
     /// The origin the client dialed. `tailscale serve` passes `Host` on unchanged and always ends TLS itself.
     private static func origin(of request: DirectHTTPRequest) -> String {
         let host = (request.headers["Host"] ?? "").lowercased()
@@ -449,11 +556,14 @@ public enum DirectTimestamp {
 
 // MARK: sockets
 
-private extension NWConnection {
+extension NWConnection {
+    /// Serial, so the callbacks of one connection keep their order; they only resume waiting tasks.
+    static let directRemoteQueue = DispatchQueue(label: "switchboard.direct-remote")
+
     /// The next bytes, or nil at the end of the stream. Silence longer than `timeout` cancels the connection.
-    func receiveSome(timeout: Duration) async throws -> Data? {
-        let timer = cancelTimer(timeout)
-        defer { timer.cancel() }
+    func receiveSome(timeout: Duration?) async throws -> Data? {
+        let timer = timeout.map(cancelTimer)
+        defer { timer?.cancel() }
         return try await withCheckedThrowingContinuation { continuation in
             receive(minimumIncompleteLength: 1, maximumLength: 64 * 1024) { data, _, isComplete, error in
                 if let data, !data.isEmpty { continuation.resume(returning: data) }
@@ -491,7 +601,7 @@ private extension NWConnection {
         while let data = try? await receiveSome(timeout: limit), !data.isEmpty {}
     }
 
-    private func cancelTimer(_ delay: Duration) -> Task<Void, Never> {
+    func cancelTimer(_ delay: Duration) -> Task<Void, Never> {
         Task { if (try? await Task.sleep(for: delay)) != nil { self.cancel() } }
     }
 }
@@ -565,8 +675,6 @@ private final class DirectEventsSocket: Sendable {
 
 /// Every open connection. A lock instead of an actor: quitting the app must close them synchronously.
 private final class DirectEventsHub: Sendable {
-    /// Serial, so the callbacks of one connection keep their order; they only resume waiting tasks.
-    static let queue = DispatchQueue(label: "switchboard.direct-remote")
     private struct State {
         var listener: NWListener?
         var connections: [ObjectIdentifier: NWConnection] = [:]
@@ -610,9 +718,9 @@ private final class DirectEventsHub: Sendable {
         for socket in sockets { socket.send(frame, signedInOnly: true) }
     }
 
-    func sendToBrowsers(_ text: String, connections: Set<UUID>?) {
+    func send(_ text: String, connections: Set<UUID>?) {
         let frame = DirectWSFrame(opcode: .text, payload: Data(text.utf8))
-        for socket in sockets where socket.peer != nil && connections?.contains(socket.id) != false { socket.send(frame, signedInOnly: true) }
+        for socket in sockets where connections?.contains(socket.id) ?? (socket.peer != nil) { socket.send(frame, signedInOnly: true) }
     }
 
     func close(_ client: DirectClientID, code: UInt16) {
@@ -643,7 +751,7 @@ private final class DirectEventsHub: Sendable {
     }
 }
 
-private final class LockedValue<Value>: @unchecked Sendable {
+final class LockedValue<Value>: @unchecked Sendable {
     private let lock = NSLock()
     private var value: Value
     init(_ value: Value) { self.value = value }

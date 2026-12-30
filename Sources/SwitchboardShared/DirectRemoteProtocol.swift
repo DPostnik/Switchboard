@@ -17,8 +17,18 @@ public enum DirectRemoteProtocol {
     public static let nonceHeader = "X-Switchboard-Nonce"
     public static let signatureHeader = "X-Switchboard-Sig"
     public static let serverSignatureHeader = "X-Switchboard-Server-Sig"
-    /// Sent with a 404 when nothing listens on the requested port of the Mac Studio.
+    /// `1` on every answer that refuses a preview tunnel; the body has a `DirectTunnelRefusal` code.
     public static let tunnelPortRefusedHeader = "X-Switchboard-Tunnel-Port-Refused"
+
+    // MARK: previews
+    /// WebSocket with raw TCP bytes, `?port=<N>`. Bridges only.
+    public static let previewTunnelPath = "/api/preview/tunnel"
+    /// `POST`, bridges only.
+    public static let previewEnsurePath = "/api/v1/preview/ensure"
+    /// `POST`, bridges only.
+    public static let previewApprovePath = "/api/v1/preview/approve-port"
+    /// `POST`, browsers and bridges.
+    public static let stopDevServerPath = "/api/v1/preview/stop-dev-server"
 
     /// The pairing-code socket in the app's data folder; `scripts/direct-pair-code.sh` connects to it.
     public static let adminSocketName = "direct-admin.sock"
@@ -224,11 +234,151 @@ public struct DirectEventsPacket: Codable, Equatable, Sendable {
     public static let voice = "voice"
     /// Server only: `status` is `pending`, `restarting` or `none`.
     public static let restart = "restart"
+    /// Server only, to browsers and bridges: `data` is a `DirectServersUpdatedPayload` in JSON.
+    public static let serversUpdated = "servers.updated"
+    /// Bridge only: `data` is a `DirectBridgeTunnelsPayload` in JSON.
+    public static let bridgeTunnels = "bridge.tunnels"
     /// A plain string: the other side ignores a type it does not know.
     public var type: String
     public var payload: [String: String]
 
     public init(type: String, payload: [String: String]) { self.type = type; self.payload = payload }
+}
+
+// MARK: previews
+
+/// Which addresses a dev server accepts connections on.
+public enum DirectListeningAddressKind: String, Codable, CaseIterable, Sendable {
+    case ipv4Loopback = "ipv4_loopback"
+    case ipv6Loopback = "ipv6_loopback"
+    case ipv4Any = "ipv4_any"
+    /// `::`, which usually takes IPv4 connections too.
+    case ipv6Any = "ipv6_any"
+    /// One interface address; the tunnel dials loopback and does not reach it.
+    case specific
+}
+
+public struct DirectDevServerPort: Codable, Equatable, Sendable {
+    public var port: UInt16
+    public var addressKind: DirectListeningAddressKind
+    /// The bridge opens the port without a click.
+    public var autoForward: Bool
+
+    public init(port: UInt16, addressKind: DirectListeningAddressKind, autoForward: Bool) {
+        self.port = port; self.addressKind = addressKind; self.autoForward = autoForward
+    }
+}
+
+/// How the server knows the chat of a dev server.
+public enum DirectDevServerConfidence: String, Codable, CaseIterable, Sendable {
+    /// The process has the label of the chat.
+    case env
+    /// The process works in the chat's folder.
+    case cwd
+}
+
+public struct DirectDevServer: Codable, Equatable, Sendable {
+    public var chatId: String
+    public var pid: Int32
+    public var name: String
+    public var ports: [DirectDevServerPort]
+    public var confidence: DirectDevServerConfidence
+
+    public init(chatId: String, pid: Int32, name: String, ports: [DirectDevServerPort], confidence: DirectDevServerConfidence) {
+        self.chatId = chatId; self.pid = pid; self.name = name; self.ports = ports; self.confidence = confidence
+    }
+}
+
+public struct DirectServersUpdatedPayload: Codable, Equatable, Sendable {
+    public var servers: [DirectDevServer]
+    public init(servers: [DirectDevServer]) { self.servers = servers }
+}
+
+public enum DirectBridgeMappingStatus: String, Codable, CaseIterable, Sendable {
+    case exact, fallback
+    case capQueued = "cap_queued"
+    case error
+}
+
+/// Who holds the port on the MacBook.
+public enum DirectConflictOwner: String, Codable, CaseIterable, Sendable {
+    case sameUser = "same_user"
+    case otherUser = "other_user"
+}
+
+public struct DirectBridgePortMapping: Codable, Equatable, Sendable {
+    public var remotePort: UInt16
+    public var localPort: UInt16
+    public var status: DirectBridgeMappingStatus
+    public var conflictOwner: DirectConflictOwner?
+    public var conflictPid: Int32?
+    public var conflictName: String?
+
+    public init(remotePort: UInt16, localPort: UInt16, status: DirectBridgeMappingStatus,
+                conflictOwner: DirectConflictOwner? = nil, conflictPid: Int32? = nil, conflictName: String? = nil) {
+        self.remotePort = remotePort; self.localPort = localPort; self.status = status
+        self.conflictOwner = conflictOwner; self.conflictPid = conflictPid; self.conflictName = conflictName
+    }
+}
+
+public struct DirectBridgeTunnelsPayload: Codable, Equatable, Sendable {
+    public var bridgeDeviceId: UUID
+    public var deviceName: String
+    public var mappings: [DirectBridgePortMapping]
+
+    public init(bridgeDeviceId: UUID, deviceName: String, mappings: [DirectBridgePortMapping]) {
+        self.bridgeDeviceId = bridgeDeviceId; self.deviceName = deviceName; self.mappings = mappings
+    }
+}
+
+public enum DirectPreviewPortStatus: String, Codable, CaseIterable, Sendable {
+    case ready
+    /// No agent started this server: the user of the bridge must confirm the port.
+    case approvalRequired = "approval_required"
+    /// Never forwarded, also after a confirmation.
+    case denied = "port_denied"
+}
+
+public struct DirectPreviewEnsureRequest: Codable, Equatable, Sendable {
+    public var port: UInt16
+    public init(port: UInt16) { self.port = port }
+}
+
+public struct DirectPreviewEnsureResponse: Codable, Equatable, Sendable {
+    public var port: UInt16
+    public var status: DirectPreviewPortStatus
+    public init(port: UInt16, status: DirectPreviewPortStatus) { self.port = port; self.status = status }
+}
+
+public struct DirectPreviewApprovePortRequest: Codable, Equatable, Sendable {
+    public var port: UInt16
+    public init(port: UInt16) { self.port = port }
+}
+
+/// `ready` or `port_denied`.
+public struct DirectPreviewApprovePortResponse: Codable, Equatable, Sendable {
+    public var port: UInt16
+    public var status: DirectPreviewPortStatus
+    public init(port: UInt16, status: DirectPreviewPortStatus) { self.port = port; self.status = status }
+}
+
+/// Both fields as in `DirectDevServer`.
+public struct DirectStopDevServerRequest: Codable, Equatable, Sendable {
+    public var chatId: String
+    public var pid: Int32
+    public init(chatId: String, pid: Int32) { self.chatId = chatId; self.pid = pid }
+}
+
+/// Why the server did not open a preview tunnel.
+public enum DirectTunnelRefusal: String, Codable, CaseIterable, Error, Sendable {
+    /// Nothing listens on the port.
+    case portRefused = "port_refused"
+    case portDenied = "port_denied"
+    case approvalRequired = "approval_required"
+    /// Too many open streams of this bridge.
+    case tunnelLimit = "tunnel_limit"
+
+    public var status: Int { self == .tunnelLimit ? 429 : 404 }
 }
 
 /// Finishes an upload whose chunks the server has. `filename` may instead have been sent as the chunk `name`.

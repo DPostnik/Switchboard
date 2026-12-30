@@ -609,12 +609,23 @@ enum DirectRemoteSystemEvent: Equatable, Sendable {
     /// Grows across app launches too, so a tab never takes a new launch's text for an old run.
     private var liveRun = Int(Date().timeIntervalSince1970 * 1000)
     private var voice: Voice?
+
+    /// Open connections of bridges.
+    private var bridges: Set<UUID> = []
+    private let serversMonitor: AgentServersMonitor
+    /// Held while any client is connected.
+    private var serversWatch: AgentServersDirectWatch?
+    /// Nil until the first scan for the connected clients.
+    private var sentServers: [DirectDevServer]?
+    private var isStopped = false
     var restart: RemoteRestart? { didSet { if restart != oldValue { sendRestart(to: nil) } } }
 
     init(model: WorkspaceModel, device: String, folder: URL, attachments: DirectAttachmentsHandler, sshTarget: @escaping @MainActor () async -> SSHTarget,
          dictation: @escaping @Sendable () async -> Result<any DictationSession, DictationFailure> = { await AgentIntegrationFactory.dictationSession(project: nil, branch: nil) },
+         serversMonitor: AgentServersMonitor = .shared,
          send: @escaping @Sendable (DirectEventsPacket, Set<UUID>?) -> Void) {
         self.model = model; self.device = device; self.attachments = attachments; self.sshTarget = sshTarget; self.dictation = dictation; self.send = send
+        self.serversMonitor = serversMonitor
         journal = RemoteJournal(file: folder.appendingPathComponent("direct-remote-journal.json"))
         logFile = folder.appendingPathComponent("direct-remote-commands.json")
         log = (try? Data(contentsOf: logFile)).flatMap { try? JSONDecoder().decode([RemoteCommand].self, from: $0) } ?? []
@@ -630,7 +641,9 @@ enum DirectRemoteSystemEvent: Equatable, Sendable {
         modelChanges = nil
         publication.cancel(); liveWork.cancel()
         endVoice()
-        tabs = []; watched = [:]
+        tabs = []; watched = [:]; bridges = []
+        isStopped = true
+        updateServersWatch()
     }
 
     // MARK: snapshot
@@ -902,10 +915,22 @@ enum DirectRemoteSystemEvent: Equatable, Sendable {
         tabs.insert(peer.connection)
         if restart != nil { sendRestart(to: [peer.connection]) }
         if isDirty { requestPublication(delay: .zero) }
+        updateServersWatch()
+        sendServers(to: [peer.connection])
     }
     func disconnected(_ peer: DirectEventsPeer) async {
         tabs.remove(peer.connection); watched[peer.connection] = nil
         if voice?.connection == peer.connection { endVoice() }
+        updateServersWatch()
+    }
+    func bridgeConnected(_ connection: UUID) async {
+        bridges.insert(connection)
+        updateServersWatch()
+        sendServers(to: [connection])
+    }
+    func bridgeDisconnected(_ connection: UUID) async {
+        bridges.remove(connection)
+        updateServersWatch()
     }
     private func sendRestart(to connections: Set<UUID>?) {
         send(DirectEventsPacket(type: DirectEventsPacket.restart, payload: ["device": device, "status": restart?.rawValue ?? "none"]), connections)
@@ -984,6 +1009,72 @@ enum DirectRemoteSystemEvent: Equatable, Sendable {
             RemoteSkillsList(SkillSuggestions.skills(syntax, projectPath: path), syntax: syntax).encodedJSON()
         }.value
         return fields
+    }
+
+    // MARK: dev servers
+
+    private func updateServersWatch() {
+        let isNeeded = !isStopped && !(tabs.isEmpty && bridges.isEmpty)
+        guard isNeeded != (serversWatch != nil) else { return }
+        if let serversWatch {
+            serversMonitor.remove(serversWatch)
+            self.serversWatch = nil; sentServers = nil
+            return
+        }
+        let watch = AgentServersDirectWatch(attribute: { [weak self] in self?.attributed($0) }, scanned: { [weak self] in self?.serversScanned() })
+        serversWatch = watch
+        serversMonitor.add(watch)
+    }
+
+    private func serversScanned() {
+        guard let serversWatch else { return }
+        let servers = DirectDevServer.list(serversWatch.tracker)
+        guard servers != sentServers else { return }
+        sentServers = servers
+        sendServers(to: nil)
+        if !bridges.isEmpty { sendServers(to: bridges) }
+    }
+    private func sendServers(to connections: Set<UUID>?) {
+        guard let sentServers, let data = try? DirectRemoteProtocol.encoder().encode(DirectServersUpdatedPayload(servers: sentServers)) else { return }
+        send(DirectEventsPacket(type: DirectEventsPacket.serversUpdated, payload: ["device": device, "data": String(decoding: data, as: UTF8.self)]), connections)
+    }
+
+    /// Gives each server one chat of a shared project: the one its label names, else the last used one in the closest folder.
+    private func attributed(_ servers: [AgentServer]) -> [AgentServersStabilityTracker.Attributed]? {
+        guard let model else { return nil }
+        guard !servers.isEmpty else { return [] }
+        let shared = projects, chats = model.state.chats.filter { shared.contains($0.projectID.uuidString) }
+        let labels = Dictionary(chats.compactMap { chat in chat.nativeSession.map { ($0.nativeID, chat.id) } }, uniquingKeysWith: { first, _ in first })
+        var folders: [String: Chat] = [:]
+        if servers.contains(where: { $0.record.chat.flatMap { labels[$0] } == nil }) {
+            for chat in chats where chat.takesMessages {
+                guard let folder = model.project(chat.projectID).map(chat.workingDirectory) else { continue }
+                if folders[folder].map({ $0.updated < chat.updated }) ?? true { folders[folder] = chat }
+            }
+        }
+        return servers.compactMap { server in
+            if let chat = server.record.chat.flatMap({ labels[$0] }) { return .init(chat: chat, server: server, isLabelled: true) }
+            guard let directory = server.directory else { return nil }
+            // Of the folders that contain one directory, the longest path is the innermost.
+            let closest = folders.filter { AgentServers.contains($0.key, directory) }.max { $0.key.count < $1.key.count }
+            return closest.map { .init(chat: $0.value.id, server: server, isLabelled: false) }
+        }
+    }
+
+    func devServers(refresh: Bool) async -> [DirectDevServer] {
+        if refresh || sentServers == nil { await serversMonitor.refresh(force: true) }
+        if let serversWatch { return DirectDevServer.list(serversWatch.tracker) }
+        var tracker = AgentServersStabilityTracker()
+        tracker.update(attributed(serversMonitor.servers) ?? [])
+        return DirectDevServer.list(tracker)
+    }
+
+    func stopDevServer(chat: String, pid: Int32) async -> Bool {
+        // A fresh scan: the PID may belong to another process by now.
+        await serversMonitor.refresh(force: true)
+        guard let found = attributed(serversMonitor.servers)?.first(where: { $0.chat == chat && $0.server.record.pid == pid }) else { return false }
+        serversMonitor.stop(found.server)
+        return true
     }
 
     // MARK: live text

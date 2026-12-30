@@ -84,6 +84,28 @@ public struct DirectMessagesProbe: Codable, Equatable, Sendable {
     public init(count: Int, maxUpdated: String?) { self.count = count; self.maxUpdated = maxUpdated }
 }
 
+// MARK: dev servers
+
+extension DirectDevServer {
+    /// One entry for each chat and process.
+    public static func list(_ tracker: AgentServersStabilityTracker) -> [DirectDevServer] {
+        var servers: [DirectDevServer] = []
+        for entry in tracker.entries {
+            let source = entry.source, endpoint = entry.endpoint
+            // The bridge must not open a port by itself that the tunnel refuses or cannot reach.
+            let autoForward = entry.isStable && endpoint.addressKind != .specific && !PreviewTunnelHandler.isDeniedNumber(endpoint.port)
+            let port = DirectDevServerPort(port: endpoint.port, addressKind: endpoint.addressKind, autoForward: autoForward)
+            if let index = servers.firstIndex(where: { $0.chatId == source.chat && $0.pid == source.server.record.pid }) {
+                servers[index].ports.append(port)
+            } else {
+                servers.append(DirectDevServer(chatId: source.chat, pid: source.server.record.pid, name: source.server.name, ports: [port],
+                                               confidence: source.isLabelled ? .env : .cwd))
+            }
+        }
+        return servers
+    }
+}
+
 // MARK: backend
 
 public enum DirectCommandReceipt: Sendable {
@@ -118,4 +140,19 @@ public protocol DirectRemoteBackend: Sendable {
     func disconnected(_ peer: DirectEventsPeer) async
     /// Packets of one peer arrive in order; the next one waits until this returns.
     func receive(_ packet: DirectEventsPacket, from peer: DirectEventsPeer) async
+    /// An `/api/v1/events` connection of a bridge.
+    func bridgeConnected(_ connection: UUID) async
+    func bridgeDisconnected(_ connection: UUID) async
+    /// Servers the agents of shared chats started. `refresh` looks for new ones first.
+    func devServers(refresh: Bool) async -> [DirectDevServer]
+    /// False when this chat has no such server.
+    func stopDevServer(chat: String, pid: Int32) async -> Bool
+}
+
+/// A backend without dev servers: every preview port needs a confirmation.
+extension DirectRemoteBackend {
+    public func bridgeConnected(_ connection: UUID) async {}
+    public func bridgeDisconnected(_ connection: UUID) async {}
+    public func devServers(refresh: Bool) async -> [DirectDevServer] { [] }
+    public func stopDevServer(chat: String, pid: Int32) async -> Bool { false }
 }

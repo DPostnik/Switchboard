@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Add Direct Tailscale dev-server discovery, hardened Bridge-only preview tunneling (`/api/preview/tunnel`, `/api/v1/preview/ensure`, `/api/v1/preview/approve-port`, `/api/v1/preview/stop-dev-server`), and the `SwitchboardBridge.app` MacBook menu-bar helper with 3-layer dual-stack port conflict fallback, 16-port FIFO cap, reverse-conflict port release, fail-closed local UID socket verification, and RU/EN UI.
+
 - Add full Switchboard Web parity over Direct Tailscale: `RemoteSnapshotProfile` (leaving Supabase caps and host-path exclusion untouched), `DirectRemoteEnvelope` & delta history, 4 MiB chunked Direct attachment uploads and 60 s signed original downloads, per-tab `/api/v1/events` live text, detail RPCs, dictation, and `1012` restart indicator, plus `RemoteTransport` / `DirectTailscaleTransport` with zero Supabase calls and a new-build reload banner.
 
 - Add Mac Studio Direct Tailscale Remote server, origin-bound dual-factor Web auth & Bridge mutual-HMAC verification, supervised `tailscale serve` management with Funnel refusal and port-conflict prompts, RU/EN Direct Tailscale Settings panel, and 0 ms `<meta>` Direct boot with `#/pair` shell in Switchboard Web.

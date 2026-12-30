@@ -90,6 +90,54 @@ public struct DirectHTTPRequest: Equatable, Sendable {
 
     /// Still percent-encoded.
     public var path: String { String(target.prefix { $0 != "?" }) }
+
+    /// What a client sends. The caller sets `Host`; the length of a body is added here.
+    public func serialized() -> Data {
+        var text = "\(method) \(target) HTTP/1.1\r\n"
+        for field in headers.fields { text += "\(field.name): \(field.value)\r\n" }
+        if !body.isEmpty || !["GET", "HEAD"].contains(method), headers["Content-Length"] == nil { text += "Content-Length: \(body.count)\r\n" }
+        return Data((text + "\r\n").utf8) + body
+    }
+}
+
+/// The part of a message before its body, the same for requests and responses.
+private enum DirectHTTPHead {
+    /// Removes a complete head from the buffer, or returns nil when more bytes are needed.
+    static func take(from buffer: inout Data) throws -> (startLine: String, headers: DirectHTTPHeaders)? {
+        let window = buffer.prefix(DirectHTTPLimits.maxHeaderBytes)
+        guard let end = window.firstRange(of: Data("\r\n\r\n".utf8)) else {
+            if buffer.count >= DirectHTTPLimits.maxHeaderBytes { throw DirectHTTPError.headersTooLarge }
+            return nil
+        }
+        let data = Data(buffer[buffer.startIndex..<end.lowerBound])
+        buffer = Data(buffer[end.upperBound...])
+        guard let text = String(data: data, encoding: .utf8) else { throw DirectHTTPError.malformed }
+        var lines = text.components(separatedBy: "\r\n")
+        // A lone CR or LF inside a line is what another parser could read as a line end.
+        guard lines.allSatisfy({ line in !line.utf8.contains { $0 == 0x0D || $0 == 0x0A } }) else { throw DirectHTTPError.malformed }
+        let startLine = lines.removeFirst()
+        var headers = DirectHTTPHeaders()
+        for line in lines {
+            guard let colon = line.firstIndex(of: ":") else { throw DirectHTTPError.malformed }
+            try headers.add(String(line[..<colon]), line[line.index(after: colon)...].trimmingCharacters(in: CharacterSet(charactersIn: " \t")))
+        }
+        return (startLine, headers)
+    }
+
+    /// Two readers must never disagree about where the body ends. Nil without a `Content-Length`.
+    static func bodyLength(_ headers: DirectHTTPHeaders, limit: Int) throws -> Int? {
+        let lengths = headers.values("Content-Length")
+        guard headers.values("Transfer-Encoding").isEmpty else {
+            throw lengths.isEmpty ? DirectHTTPError.unsupportedTransferEncoding : DirectHTTPError.malformed
+        }
+        guard let text = lengths.first else { return nil }
+        guard lengths.count == 1, !text.isEmpty, text.utf8.allSatisfy({ (UInt8(ascii: "0")...UInt8(ascii: "9")).contains($0) }) else {
+            throw DirectHTTPError.malformed
+        }
+        // More digits than an Int holds are too many bytes, not a malformed number.
+        guard let length = Int(text), length <= limit else { throw DirectHTTPError.bodyTooLarge }
+        return length
+    }
 }
 
 public struct DirectHTTPRequestParser: Sendable {
@@ -103,13 +151,8 @@ public struct DirectHTTPRequestParser: Sendable {
     /// The next complete request, or nil when more bytes are needed. After an error the parser must not be used again.
     public mutating func next() throws -> DirectHTTPRequest? {
         if head == nil {
-            let window = buffer.prefix(DirectHTTPLimits.maxHeaderBytes)
-            guard let end = window.firstRange(of: Data("\r\n\r\n".utf8)) else {
-                if buffer.count >= DirectHTTPLimits.maxHeaderBytes { throw DirectHTTPError.headersTooLarge }
-                return nil
-            }
-            head = try Self.parseHead(Data(buffer[buffer.startIndex..<end.lowerBound]))
-            buffer = Data(buffer[end.upperBound...])
+            guard let (line, headers) = try DirectHTTPHead.take(from: &buffer) else { return nil }
+            head = try Self.parse(line, headers)
         }
         guard let (parsed, length) = head, buffer.count >= length else { return nil }
         var request = parsed
@@ -125,40 +168,65 @@ public struct DirectHTTPRequestParser: Sendable {
         return buffer
     }
 
-    private static func parseHead(_ data: Data) throws -> (DirectHTTPRequest, Int) {
-        guard let text = String(data: data, encoding: .utf8) else { throw DirectHTTPError.malformed }
-        var lines = text.components(separatedBy: "\r\n")
-        // A lone CR or LF inside a line is what another parser could read as a line end.
-        guard lines.allSatisfy({ line in !line.utf8.contains { $0 == 0x0D || $0 == 0x0A } }) else { throw DirectHTTPError.malformed }
-        let parts = lines.removeFirst().split(separator: " ", omittingEmptySubsequences: false).map(String.init)
+    private static func parse(_ line: String, _ headers: DirectHTTPHeaders) throws -> (DirectHTTPRequest, Int) {
+        let parts = line.split(separator: " ", omittingEmptySubsequences: false).map(String.init)
         guard parts.count == 3, DirectHTTPHeaders.isToken(parts[0]), parts[1].hasPrefix("/"),
               parts[1].utf8.allSatisfy({ (0x21...0x7E).contains($0) }) else { throw DirectHTTPError.malformed }
         guard parts[2] == "HTTP/1.1" else {
             throw parts[2].hasPrefix("HTTP/") ? DirectHTTPError.unsupportedVersion : DirectHTTPError.malformed
         }
-        var headers = DirectHTTPHeaders()
-        for line in lines {
-            guard let colon = line.firstIndex(of: ":") else { throw DirectHTTPError.malformed }
-            try headers.add(String(line[..<colon]), line[line.index(after: colon)...].trimmingCharacters(in: CharacterSet(charactersIn: " \t")))
-        }
         guard headers.values("Host").count == 1 else { throw DirectHTTPError.malformed }
-        let request = DirectHTTPRequest(method: parts[0], target: parts[1], headers: headers, body: Data())
-        return (request, try bodyLength(headers, path: request.path))
+        let request = DirectHTTPRequest(method: parts[0], target: parts[1], headers: headers)
+        return (request, try DirectHTTPHead.bodyLength(headers, limit: DirectHTTPLimits.maxBody(path: request.path)) ?? 0)
+    }
+}
+
+/// The client side: answers to `GET`, `POST` and `DELETE` requests and to a WebSocket upgrade.
+public struct DirectHTTPResponseParser: Sendable {
+    private var buffer = Data()
+    private var head: (response: DirectHTTPResponse, bodyLength: Int)?
+    private var isUpgraded = false
+
+    public init() {}
+
+    public mutating func append(_ data: Data) { buffer.append(data) }
+
+    /// The next complete response, or nil when more bytes are needed. After a 101 there is none: the rest are WebSocket frames.
+    /// After an error the parser must not be used again.
+    public mutating func next() throws -> DirectHTTPResponse? {
+        guard !isUpgraded else { return nil }
+        if head == nil {
+            guard let (line, headers) = try DirectHTTPHead.take(from: &buffer) else { return nil }
+            head = try Self.parse(line, headers)
+        }
+        guard let (parsed, length) = head, buffer.count >= length else { return nil }
+        var response = parsed
+        response.body = Data(buffer.prefix(length))
+        buffer = Data(buffer.dropFirst(length))
+        head = nil
+        isUpgraded = response.status == 101
+        return response
     }
 
-    /// Two readers must never disagree about where the body ends.
-    private static func bodyLength(_ headers: DirectHTTPHeaders, path: String) throws -> Int {
-        let lengths = headers.values("Content-Length")
-        guard headers.values("Transfer-Encoding").isEmpty else {
-            throw lengths.isEmpty ? DirectHTTPError.unsupportedTransferEncoding : DirectHTTPError.malformed
-        }
-        guard let text = lengths.first else { return 0 }
-        guard lengths.count == 1, !text.isEmpty, text.utf8.allSatisfy({ (UInt8(ascii: "0")...UInt8(ascii: "9")).contains($0) }) else {
-            throw DirectHTTPError.malformed
-        }
-        // More digits than an Int holds are too many bytes, not a malformed number.
-        guard let length = Int(text), length <= DirectHTTPLimits.maxBody(path: path) else { throw DirectHTTPError.bodyTooLarge }
-        return length
+    /// Bytes after the last response: after a 101 they are WebSocket frames.
+    public mutating func takeRemaining() -> Data {
+        defer { buffer = Data() }
+        return buffer
+    }
+
+    private static func parse(_ line: String, _ headers: DirectHTTPHeaders) throws -> (DirectHTTPResponse, Int) {
+        // The reason may be empty or contain spaces.
+        let parts = line.split(separator: " ", maxSplits: 2, omittingEmptySubsequences: false)
+        guard parts.count >= 2, parts[0].hasPrefix("HTTP/") else { throw DirectHTTPError.malformed }
+        guard parts[0] == "HTTP/1.1" else { throw DirectHTTPError.unsupportedVersion }
+        guard parts[1].utf8.count == 3, let status = Int(parts[1]), (100...599).contains(status) else { throw DirectHTTPError.malformed }
+        var response = try DirectHTTPResponse(status: status)
+        response.headers = headers
+        // RFC 9112: these never have a body, whatever the headers say.
+        if status < 200 || status == 204 || status == 304 { return (response, 0) }
+        // The server always sends a length; without one the end of a cut connection would look like the end of the body.
+        guard let length = try DirectHTTPHead.bodyLength(headers, limit: DirectHTTPLimits.maxAttachmentBodyBytes) else { throw DirectHTTPError.malformed }
+        return (response, length)
     }
 }
 
@@ -199,6 +267,7 @@ public struct DirectHTTPResponse: Equatable, Sendable {
         case 416: "Range Not Satisfiable"
         case 421: "Misdirected Request"
         case 426: "Upgrade Required"
+        case 429: "Too Many Requests"
         case 431: "Request Header Fields Too Large"
         case 500: "Internal Server Error"
         case 501: "Not Implemented"
