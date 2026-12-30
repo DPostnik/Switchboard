@@ -82,10 +82,14 @@ export function useAttachments(key: string, capabilities: AttachmentCapabilities
   const numbersRef = useRef(numbers)
   numbersRef.current = numbers
 
+  // A callback captured before a chat switch still writes its own chat's draft, but not the view of the new chat.
+  const keyRef = useRef(key)
+  keyRef.current = key
+
   const writeBundle = useCallback((next: DraftBundle) => {
     if (next.photos.length === 0 && !next.original && next.texts.length === 0) attachmentDrafts.delete(key)
     else attachmentDrafts.set(key, next)
-    setState({ key, bundle: next })
+    if (keyRef.current === key) setState({ key, bundle: next })
   }, [key])
 
   useEffect(() => {
@@ -318,12 +322,12 @@ export function useAttachments(key: string, capabilities: AttachmentCapabilities
     const sentIds = new Set(sentPhotos.map((photo) => photo.id))
     const remainingPhotos = current.photos.filter((item) => !sentIds.has(item.photo.id))
     const remainingOriginal = current.original === sentOriginal ? null : current.original
-    if (remainingOriginal === null) setPercent(null)
+    if (remainingOriginal === null && keyRef.current === key) setPercent(null)
     writeBundle({ photos: remainingPhotos, original: remainingOriginal, texts: current.texts.filter((item) => !sentTexts.includes(item)) })
   }
 
   const upload: AttachmentUpload | undefined = canOriginal && bundle.original
-    ? { file: bundle.original, anyFile: canAnyFile, progress: (fraction: number) => setPercent(Math.round(fraction * 100)) }
+    ? { file: bundle.original, anyFile: canAnyFile, progress: (fraction: number) => { if (keyRef.current === key) setPercent(Math.round(fraction * 100)) } }
     : undefined
 
   const photos = bundle.photos.map((item) => item.photo)

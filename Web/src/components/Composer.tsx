@@ -1,6 +1,6 @@
 import { memo, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type RefObject } from 'react'
 import { language } from '../i18n'
-import { s } from '../i18n/strings'
+import { s, type StringKey } from '../i18n/strings'
 import { archiveChatPrefix, commands, compactChatPrefix, coordinatorAgentPrefix, defaultModelPrefix, limits, utf8Length } from '../protocol/commands'
 import { uiActions, UIElementID } from '../telemetry/uiActions'
 import { appendDictatedText } from '../protocol/dictation'
@@ -355,12 +355,6 @@ export function Composer({ engine, state, device, chat, onOpen, onNewChat }: {
     base: { owner: string; device: string; project: string }
   } | null>(null)
 
-  if (isWorktreeMissing(chat)) {
-    return <WorktreeMissingRecovery key={key} engine={engine} state={state} device={device} chat={chat} pasted={attachments.pastedBlocks}
-      onSent={() => attachments.clearSent([], null, attachments.pastedTexts.filter((item) => item.block !== null))} onOpen={onOpen} />
-  }
-  if (chat.readOnly) return <div className="banner neutral"><Icon name="lock" /><span>{s('readOnly')}</span></div>
-
   const blocked = engine.isBlocked(key)
   const macOnline = state.macs.has(device.id.toLowerCase())
   const voiceActiveHere = state.voice.key === key
@@ -385,23 +379,55 @@ export function Composer({ engine, state, device, chat, onOpen, onNewChat }: {
     key, draft, attachments, blocked, hasContent, tooLong, voiceActiveHere, primary, chat, state, base,
   }
 
+  if (isWorktreeMissing(chat)) {
+    return <WorktreeMissingRecovery key={key} engine={engine} state={state} device={device} chat={chat} pasted={attachments.pastedBlocks}
+      onSent={() => attachments.clearSent([], null, attachments.pastedTexts.filter((item) => item.block !== null))} onOpen={onOpen} />
+  }
+  const settingsAlert = settingsSync.error && (
+    <div role="alert" className="composer-status bad">
+      <span className="ellipsis">{s(settingsSync.error)}</span>
+      <button type="button" className="icon-button small" onClick={settingsSync.clearError} aria-label={s('dismiss')} title={s('dismiss')}>
+        <Icon name="close" size={12} />
+      </button>
+    </div>
+  )
+  if (chat.readOnly) {
+    return (
+      <>
+        {settingsAlert}
+        <div className="banner neutral"><Icon name="lock" /><span>{s('readOnly')}</span></div>
+      </>
+    )
+  }
+
   const submit = async (action: Action) => {
     if (blocked || settingsSync.waitingToSend || attachments.loading || !hasContent || tooLong || voiceActiveHere) return
     if (!(await settingsSync.waitForPending())) return
     // Re-read the latest draft, attachments and chat state after waiting for Mac confirmation.
     const latest = latestSubmitRef.current
-    if (!latest || latest.key !== key || latest.blocked || latest.attachments.loading || !latest.hasContent || latest.tooLong
-      || latest.voiceActiveHere || latest.chat.readOnly || isWorktreeMissing(latest.chat)) return
+    if (!latest || latest.key !== key) {
+      settingsSync.reportError('settingsSendSwitchedChat')
+      return
+    }
+    const text = latest.draft
+    const latestBody = withPastedTexts(text, latest.attachments.pastedBlocks)
+    if (latest.tooLong || utf8Length(latestBody) > limits.textBytes) {
+      settingsSync.reportError('settingsSendTooLong')
+      return
+    }
     const effectiveAction: Action | null = latest.chat.running
       ? (action === 'interrupt' && latest.chat.canInterrupt && Boolean(latest.chat.turn) ? 'interrupt' : latest.primary)
       : 'send'
-    if (!effectiveAction) return
-    const text = latest.draft
-    const latestBody = withPastedTexts(text, latest.attachments.pastedBlocks)
-    if (utf8Length(latestBody) > limits.textBytes) return
+    if (latest.blocked || latest.attachments.loading || !latest.hasContent || latest.voiceActiveHere
+      || latest.chat.readOnly || isWorktreeMissing(latest.chat) || !effectiveAction) {
+      settingsSync.reportError('settingsSendAborted')
+      return
+    }
     const sentPhotos = latest.attachments.photos
     const sentOriginal = latest.attachments.original
     const sentTexts = latest.attachments.pastedTexts
+    // Another chat may be open when the message is confirmed.
+    const clearSentForChat = latest.attachments.clearSent
     const latestChat = latest.chat
     const latestBase = latest.base
     // The Mac refuses a plain message while an earlier one is on its way; its queue takes both in order.
@@ -445,8 +471,8 @@ export function Composer({ engine, state, device, chat, onOpen, onNewChat }: {
       // Text typed meanwhile stays.
       storeDraft((current) => (current === text ? '' : current))
       writeSentDraft(key, null)
-      latestSubmitRef.current?.attachments.clearSent(sentPhotos, sentOriginal, sentTexts)
-      if (sentOriginal) refreshDelivery()
+      clearSentForChat(sentPhotos, sentOriginal, sentTexts)
+      if (sentOriginal && latestSubmitRef.current?.key === key) refreshDelivery()
     } else if (!shown()) writeSentDraft(key, null)
   }
   // Without a turn the Mac stops the coding worker or cross-review that runs.
@@ -490,14 +516,7 @@ export function Composer({ engine, state, device, chat, onOpen, onNewChat }: {
           {s(settingsSync.waitingToSend ? 'settingsApplyingBeforeSend' : 'settingsApplying')}
         </div>
       )}
-      {settingsSync.error && (
-        <div role="alert" className="composer-status bad">
-          <span className="ellipsis">{s(settingsSync.error)}</span>
-          <button type="button" className="icon-button small" onClick={settingsSync.clearError} aria-label={s('dismiss')} title={s('dismiss')}>
-            <Icon name="close" size={12} />
-          </button>
-        </div>
-      )}
+      {settingsAlert}
       <ControlStatus engine={engine} state={state} device={device} column={compactColumn} label={s('compactContext')} />
       <ControlStatus engine={engine} state={state} device={device} column={defaultColumn} label={s('defaultModel')} />
       {coordinatorHome && <ControlStatus engine={engine} state={state} device={device} column={coordinatorAgentPrefix + coordinatorHome.id.toLowerCase()} label={s('coordinatorAgent')} />}
@@ -661,7 +680,8 @@ function useChatSettingsSync(engine: EngineLike, state: EngineState, deviceID: s
     applyPatch: useCallback((patch: Partial<RemoteChatOptions>) => {
       entry.applyPatch(patch, chatRef.current.settings, chatRef.current.project)
     }, [entry]),
-    waitForPending: useCallback(() => entry.waitForPending(), [entry]),
+    waitForPending: useCallback(() => entry.waitForPending(chatRef.current.settings), [entry]),
+    reportError: useCallback((error: StringKey) => entry.reportError(error), [entry]),
   }
 }
 

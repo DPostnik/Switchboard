@@ -2,7 +2,7 @@ import type { StringKey } from '../i18n/strings'
 import { commands } from '../protocol/commands'
 import { chatKey } from '../protocol/receipts'
 import { sameAddOnSet } from '../protocol/snapshot'
-import type { RemoteChat, RemoteChatOptions, RemoteChatSettings } from '../protocol/types'
+import type { RemoteChat, RemoteChatOptions, RemoteChatSettings, RemoteCommand } from '../protocol/types'
 import type { EngineState } from '../sync/engine'
 import type { EngineLike } from './engineLike'
 import { latestOwnCommand } from './selectors'
@@ -34,11 +34,25 @@ export function optionsMatch(actual: RemoteChatOptions | undefined, target: Remo
   return true
 }
 
+/** A `configure` command omits effort and add-ons it does not change, so they come from the snapshot. */
+function commandTarget(options: RemoteChatOptions, current: RemoteChatOptions | undefined): RemoteChatOptions {
+  return {
+    ...options,
+    effort: options.effort ?? (current?.model === options.model ? current.effort : null),
+    addOns: options.addOns ?? current?.addOns,
+  }
+}
+
 /** Per-chat controller that survives chat switches, serializes and coalesces `configure` requests against fresh
- *  snapshots, gates outgoing messages until Mac confirmation, and keeps rejection/failure feedback visible. */
+ *  snapshots, gates outgoing messages until Mac confirmation, and keeps a failed selection for the next send. */
 export class ChatSettingsEntry {
   private active: ActiveConfigure | null = null
   private queued: RemoteChatOptions | null = null
+  /** The selection of a failed configure; the next send tries it again. */
+  private desiredTarget: RemoteChatOptions | null = null
+  private failedTarget: RemoteChatOptions | null = null
+  /** Commands no longer waited for. Only a new edit or send waits again for one that is still pending. */
+  private releasedCommandIDs = new Set<string>()
   private localError: StringKey | null = null
   private dismissedCommandIDs = new Set<string>()
   private waiters: Array<(ok: boolean) => void> = []
@@ -102,13 +116,76 @@ export class ChatSettingsEntry {
     return command
   }
 
+  /** A configure the Mac has not finished that this entry does not track, e.g. sent before a page reload. */
+  private untrackedPending(state: EngineState, includeReleased = false): RemoteCommand | undefined {
+    if (this.active) return undefined
+    return state.commands.find((command) => command.kind === 'configure' && command.chat === this.chatID
+      && command.device.toLowerCase() === this.deviceID.toLowerCase()
+      && (command.status === 'pending' || command.status === 'claimed') && command.settings
+      && (includeReleased || !this.releasedCommandIDs.has(command.id)))
+  }
+
+  private adoptPending(state: EngineState, fresh: RemoteChatSettings | null | undefined, includeReleased = false): void {
+    const command = this.untrackedPending(state, includeReleased)
+    if (!command?.settings) return
+    const target = commandTarget(command.settings.options, fresh?.options)
+    const ownRetry = this.releasedCommandIDs.has(command.id)
+      || (this.failedTarget !== null && optionsMatch(target, this.failedTarget))
+    // After this entry's own command the chips still show the selection made since; another client's change replaces it.
+    const selected = ownRetry ? this.desiredTarget ?? fresh?.options : undefined
+    this.queued = selected && !optionsMatch(target, selected) ? selected : null
+    this.desiredTarget = null
+    if (this.localError === 'settingsUncertain' || this.localError === 'settingsSendFailed') this.localError = null
+    this.active = { id: command.id, target, baseOptions: command.settings.expected ?? fresh?.options ?? target, confirmed: false }
+    this.startPendingTimer()
+    this.ensureEngineSubscription()
+    this.notify()
+  }
+
+  /** Drops the kept selection once the Mac shows it. */
+  private settleDesired(state: EngineState, fresh: RemoteChatSettings | null | undefined): void {
+    if (!this.desiredTarget || !optionsMatch(fresh?.options, this.desiredTarget)) return
+    this.desiredTarget = null
+    if (this.localError === 'settingsUncertain') this.localError = null
+    const failed = this.latestFailedCommand(state)
+    if (failed?.status === 'uncertain') this.dismissedCommandIDs.add(failed.id)
+    this.notify()
+  }
+
+  /** Ends the active configure without success, keeping the selection for the next send. */
+  private fail(error: StringKey, propSettings?: RemoteChatSettings | null): void {
+    const current = this.active
+    if (!current) return
+    this.clearTimers()
+    this.desiredTarget = this.queued ?? current.target
+    this.failedTarget = current.target
+    if (current.id) this.releasedCommandIDs.add(current.id)
+    this.active = null
+    this.queued = null
+    this.localError = this.waiters.length > 0 ? 'settingsFailedNotSent' : error
+    const state = this.engine.getState()
+    this.settleDesired(state, this.currentSettings(state, propSettings))
+    this.dropEngineSubscriptionIfIdle()
+    this.resolveWaiters(false)
+    this.notify()
+  }
+
+  private startPendingTimer(): void {
+    this.clearTimers()
+    this.pendingTimer = setTimeout(() => {
+      if (this.active && !this.active.confirmed) this.fail('settingsUncertain')
+    }, configurePendingTimeoutMs)
+  }
+
   getView(state: EngineState, chat: RemoteChat): ChatSettingsSyncView {
+    const adopted = this.untrackedPending(state)?.settings?.options
     const failed = this.latestFailedCommand(state)
     const error: StringKey | null = this.localError
       ?? (failed ? (failed.status === 'rejected' ? 'settingsRejected' : 'settingsUncertain') : null)
-    const busy = this.active !== null && (!this.active.confirmed || this.queued !== null)
+    const busy = adopted !== undefined || (this.active !== null && (!this.active.confirmed || this.queued !== null))
     return {
-      effectiveOptions: this.queued ?? this.active?.target ?? chat.settings?.options,
+      effectiveOptions: this.queued ?? this.active?.target ?? (adopted && commandTarget(adopted, chat.settings?.options))
+        ?? this.desiredTarget ?? chat.settings?.options,
       busy,
       waitingToSend: this.waiters.length > 0,
       error,
@@ -122,33 +199,60 @@ export class ChatSettingsEntry {
     this.notify()
   }
 
+  /** Shows an error of this chat, also after switching to another chat and back. */
+  reportError(key: StringKey): void {
+    this.localError = key
+    this.notify()
+  }
+
   applyPatch(patch: Partial<RemoteChatOptions>, currentSettings: RemoteChatSettings | null | undefined, projectID: string): void {
     if (!currentSettings) return
     this.projectID = projectID
     this.localError = null
-    const failed = this.latestFailedCommand(this.engine.getState())
+    const state = this.engine.getState()
+    const failed = this.latestFailedCommand(state)
     if (failed) this.dismissedCommandIDs.add(failed.id)
+    this.adoptPending(state, currentSettings, true)
 
-    const baseOptions = this.queued ?? this.active?.target ?? currentSettings.options
+    const baseOptions = this.queued ?? this.active?.target ?? this.desiredTarget ?? currentSettings.options
     const nextTarget: RemoteChatOptions = { ...baseOptions, ...patch }
     if (this.active) {
       this.queued = nextTarget
       this.ensureEngineSubscription()
       if (this.active.confirmed) {
-        this.reconcile(this.engine.getState(), currentSettings)
+        this.reconcile(state, currentSettings)
       } else {
         this.notify()
       }
       return
     }
     if (optionsMatch(currentSettings.options, nextTarget)) {
+      this.desiredTarget = null
       this.notify()
       return
     }
     this.dispatchConfigure(nextTarget, currentSettings)
   }
 
-  waitForPending(): Promise<boolean> {
+  waitForPending(propSettings?: RemoteChatSettings | null): Promise<boolean> {
+    const state = this.engine.getState()
+    const fresh = this.currentSettings(state, propSettings)
+    if (this.localError) {
+      this.localError = null
+      this.notify()
+    }
+    this.settleDesired(state, fresh)
+    this.adoptPending(state, fresh, true)
+    this.reconcile(state, propSettings)
+    if (!this.active && this.desiredTarget) {
+      if (!fresh?.canEdit) {
+        this.reportError('settingsFailedNotSent')
+        return Promise.resolve(false)
+      }
+      const failed = this.latestFailedCommand(state)
+      if (failed) this.dismissedCommandIDs.add(failed.id)
+      this.dispatchConfigure(this.desiredTarget, fresh)
+    }
     if (!this.active && !this.queued) return Promise.resolve(true)
     if (this.active?.confirmed && !this.queued) return Promise.resolve(true)
     return new Promise<boolean>((resolve) => {
@@ -158,58 +262,38 @@ export class ChatSettingsEntry {
   }
 
   private dispatchConfigure(target: RemoteChatOptions, currentSettings: RemoteChatSettings): void {
-    this.clearTimers()
-    this.active = { id: null, target, baseOptions: currentSettings.options, confirmed: false }
+    const started: ActiveConfigure = { id: null, target, baseOptions: currentSettings.options, confirmed: false }
+    this.active = started
+    this.desiredTarget = null
     this.localError = null
     this.ensureEngineSubscription()
-    this.pendingTimer = setTimeout(() => {
-      if (!this.active || this.active.confirmed) return
-      const hadWaiters = this.waiters.length > 0
-      this.clearTimers()
-      this.active = null
-      this.queued = null
-      this.localError = hadWaiters ? 'settingsFailedNotSent' : 'settingsUncertain'
-      this.dropEngineSubscriptionIfIdle()
-      this.resolveWaiters(false)
-      this.notify()
-    }, configurePendingTimeoutMs)
+    this.startPendingTimer()
     this.notify()
 
     const base = { owner: this.engine.owner, device: this.deviceID, project: this.projectID }
     void this.engine.perform(() => commands.configure(base, this.chatID, target, currentSettings)).then((command) => {
-      if (!this.active || this.active.id !== null) return
+      if (this.active !== started) return
       if (!command) {
-        const hadWaiters = this.waiters.length > 0
-        this.clearTimers()
-        this.active = null
-        this.queued = null
-        this.localError = hadWaiters ? 'settingsFailedNotSent' : 'settingsSendFailed'
-        this.dropEngineSubscriptionIfIdle()
-        this.resolveWaiters(false)
-        this.notify()
+        this.fail('settingsSendFailed')
         return
       }
-      this.active = { ...this.active, id: command.id }
+      this.active = { ...started, id: command.id }
       this.reconcile(this.engine.getState())
       this.notify()
     })
   }
 
   reconcile(state: EngineState, propSettings?: RemoteChatSettings | null): void {
+    const freshSettings = this.currentSettings(state, propSettings)
+    this.settleDesired(state, freshSettings)
+    this.adoptPending(state, freshSettings)
     const current = this.active
     if (!current || !current.id) return
     const command = state.commands.find((item) => item.id === current.id)
     if (!command || command.status === 'pending' || command.status === 'claimed') return
 
     if (command.status === 'rejected' || command.status === 'uncertain') {
-      const hadWaiters = this.waiters.length > 0
-      this.clearTimers()
-      this.active = null
-      this.queued = null
-      this.localError = hadWaiters ? 'settingsFailedNotSent' : null
-      this.dropEngineSubscriptionIfIdle()
-      this.resolveWaiters(false)
-      this.notify()
+      this.fail(command.status === 'rejected' ? 'settingsRejected' : 'settingsUncertain', propSettings)
       return
     }
 
@@ -219,12 +303,12 @@ export class ChatSettingsEntry {
         // The Mac already persisted the change before reporting `submitted`, so waiting sends can proceed.
         this.resolveWaiters(true)
       }
-      const freshSettings = this.currentSettings(state, propSettings)
       const snapshotMatchesTarget = Boolean(freshSettings && optionsMatch(freshSettings.options, current.target))
       const snapshotMovedPastBase = Boolean(freshSettings && !optionsMatch(freshSettings.options, current.baseOptions))
 
       if (snapshotMatchesTarget || snapshotMovedPastBase) {
         if (this.snapshotTimer) { clearTimeout(this.snapshotTimer); this.snapshotTimer = null }
+        this.releasedCommandIDs.add(current.id)
         const nextQueued = this.queued
         this.queued = null
         if (nextQueued && freshSettings && !optionsMatch(freshSettings.options, nextQueued)) {
@@ -241,20 +325,7 @@ export class ChatSettingsEntry {
       if (!current.confirmed) {
         this.active = { ...current, confirmed: true }
         this.snapshotTimer = setTimeout(() => {
-          if (!this.active || !this.active.confirmed) return
-          const hadQueued = this.queued !== null
-          const hadWaiters = this.waiters.length > 0
-          this.clearTimers()
-          this.active = null
-          this.queued = null
-          if (hadQueued) {
-            this.localError = hadWaiters ? 'settingsFailedNotSent' : 'settingsUncertain'
-            this.resolveWaiters(false)
-          } else {
-            this.resolveWaiters(true)
-          }
-          this.dropEngineSubscriptionIfIdle()
-          this.notify()
+          if (this.active?.confirmed) this.fail('settingsUncertain')
         }, configureSnapshotTimeoutMs)
         this.notify()
       }

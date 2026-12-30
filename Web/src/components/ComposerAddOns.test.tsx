@@ -5,11 +5,20 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { setLanguage } from '../i18n'
 import { s } from '../i18n/strings'
+import { limits } from '../protocol/commands'
+import { chatKey } from '../protocol/receipts'
 import type { RemoteAddOnOption, RemoteChat, RemoteCommand, RemoteDevice, RemoteProject } from '../protocol/types'
 import { Engine } from '../sync/engine'
-import { configureSnapshotTimeoutMs } from './chatSettingsSync'
+import { configurePendingTimeoutMs, configureSnapshotTimeoutMs } from './chatSettingsSync'
 import { Composer } from './Composer'
 import { NewChatForm } from './NewChatForm'
+import { readDraft } from './storage'
+import { attachedToDraft } from './useAttachments'
+
+vi.mock('../protocol/photos', async (original) => ({
+  ...await original<typeof import('../protocol/photos')>(),
+  preparePhoto: async () => ({ id: crypto.randomUUID(), data: 'AAAA' }),
+}))
 
 const owner = '11111111-1111-4111-8111-111111111111'
 const deviceID = '22222222-2222-4222-8222-222222222222'
@@ -429,12 +438,15 @@ describe('Composer and NewChatForm connector add-ons', () => {
     await act(async () => { dismissButton.click() })
     expect(container.querySelector('[role="alert"]')).toBeNull()
 
+    // The rejected role stays selected.
+    expect(roleTrigger.textContent).toContain('Operator')
+
     // 2. Submit failure (perform returns null) shows settingsSendFailed alert instead of silent drop.
     vi.spyOn(engine, 'perform').mockResolvedValueOnce(null)
     await act(async () => { roleTrigger.click() })
-    const operatorAgain = [...document.body.querySelectorAll<HTMLButtonElement>('button[role="menuitemradio"]')]
-      .find((item) => item.textContent?.includes('Operator'))!
-    await act(async () => { operatorAgain.click() })
+    const chromeCheckbox = [...document.body.querySelectorAll<HTMLButtonElement>('button[role="menuitemcheckbox"]')]
+      .find((item) => item.textContent?.includes(s('handoffAddOnUserChrome')))!
+    await act(async () => { chromeCheckbox.click() })
     expect(container.querySelector('[role="alert"]')?.textContent).toContain(s('settingsSendFailed'))
   })
 
@@ -648,5 +660,250 @@ describe('Composer and NewChatForm connector add-ons', () => {
     expect(submitted).toHaveLength(2)
     expect(submitted[1].kind).toBe('send')
     expect(submitted[1].text).toBe('First part + second part')
+  })
+
+  describe('kept selections and deferred sends', () => {
+    /** One device with editable chats; `show` renders one of them with the current engine state. */
+    async function mount(chats: RemoteChat[], submitted: RemoteCommand[] = []) {
+      const makeDevice = (): RemoteDevice => ({
+        id: deviceID, owner, name: 'Mac', seen: '', revision: 1, projects: [projectA],
+        snapshot: { version: 1, projects: [makeProject(projectA, 'Alpha')], chats: [...chats] },
+      })
+      const engine = makeEngine(makeDevice(), submitted)
+      Object.assign(engine.api, { devices: async () => [makeDevice()] })
+      let shown = chats[0].id
+      const show = async (id = shown) => {
+        shown = id
+        const chat = chats.find((item) => item.id === id)!
+        await act(async () => {
+          root.render(<Composer engine={engine} state={engine.getState()} device={makeDevice()} chat={chat} onOpen={() => {}} />)
+        })
+      }
+      const sync = async () => {
+        await act(() => (engine as unknown as { synchronize(): Promise<void> }).synchronize())
+        await show()
+      }
+      await sync()
+      return {
+        engine, submitted, show, sync,
+        setChat: (id: string, change: (chat: RemoteChat) => RemoteChat) => {
+          chats = chats.map((item) => (item.id === id ? change(item) : item))
+        },
+        setStatus: (index: number, status: string) => { submitted[index] = { ...submitted[index], status } },
+      }
+    }
+    const roleTrigger = () => container.querySelector<HTMLButtonElement>('button[aria-haspopup="menu"]')!
+    const pick = async (kind: 'menuitemradio' | 'menuitemcheckbox', label: string) => {
+      await act(async () => { roleTrigger().click() })
+      await act(async () => {
+        [...document.body.querySelectorAll<HTMLButtonElement>(`button[role="${kind}"]`)]
+          .find((item) => item.textContent?.includes(label))!.click()
+      })
+    }
+    const pickOperator = () => pick('menuitemradio', 'Operator')
+    const field = () => container.querySelector<HTMLTextAreaElement>('textarea.composer-input')!
+    const type = async (value: string) => {
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(field(), value)
+        field().dispatchEvent(new Event('input', { bubbles: true }))
+      })
+    }
+    const send = async () => {
+      await act(async () => { container.querySelector<HTMLButtonElement>('button[aria-label="Send"]')!.click() })
+    }
+    const alertText = () => container.querySelector('[role="alert"]')?.textContent ?? ''
+    const operatorOptions = (chat: RemoteChat): RemoteChat => ({
+      ...chat, settings: { ...chat.settings!, options: { ...chat.settings!.options, role: 'operator', access: 'fullAccess' } },
+    })
+    const pendingOperator = (status = 'pending'): RemoteCommand => ({
+      id: '99999999-9999-4999-8999-999999999999', owner, device: deviceID, project: projectA, chat: 'chat-1',
+      kind: 'configure', text: '', status,
+      settings: {
+        options: { model: 'gpt-5', role: 'operator', access: 'fullAccess' },
+        expected: { model: 'gpt-5' }, expectedProjectAccess: 'standard',
+      },
+    })
+
+    it('keeps the draft and alerts in the original chat when another chat opens during the wait', async () => {
+      const view = await mount([makeChat(), { ...makeChat(), id: 'chat-2' }])
+      await pickOperator()
+      await type('For the first chat')
+      await send()
+      await view.show('chat-2')
+      view.setStatus(0, 'submitted')
+      await view.sync()
+
+      expect(view.submitted).toHaveLength(1)
+      expect(alertText()).toBe('')
+      await view.show('chat-1')
+      expect(alertText()).toContain(s('settingsSendSwitchedChat'))
+      expect(field().value).toBe('For the first chat')
+    })
+
+    it.each([
+      ['read-only', (chat: RemoteChat): RemoteChat => ({ ...chat, readOnly: true })],
+      ['busy without a queue', (chat: RemoteChat): RemoteChat => ({ ...chat, running: true })],
+    ])('alerts when the chat becomes %s during the wait', async (_name, change) => {
+      const view = await mount([makeChat()])
+      await pickOperator()
+      await type('Not sent')
+      await send()
+      view.setChat('chat-1', change)
+      await view.sync()
+      view.setStatus(0, 'submitted')
+      await view.sync()
+
+      expect(view.submitted).toHaveLength(1)
+      expect(alertText()).toContain(s('settingsSendAborted'))
+      expect(readDraft(chatKey(deviceID, 'chat-1'))).toBe('Not sent')
+    })
+
+    it.each([
+      ['blocked', 'settingsSendAborted'],
+      ['empty', 'settingsSendAborted'],
+      ['too long', 'settingsSendTooLong'],
+    ] as const)('alerts when the message becomes %s during the wait', async (name, error) => {
+      const view = await mount([makeChat()])
+      await pickOperator()
+      await type('Text')
+      await send()
+      if (name === 'blocked') vi.spyOn(view.engine, 'isBlocked').mockReturnValue(true)
+      else await type(name === 'empty' ? '' : 'x'.repeat(limits.textBytes + 1))
+      await view.show()
+      view.setStatus(0, 'submitted')
+      await view.sync()
+
+      expect(view.submitted).toHaveLength(1)
+      expect([...container.querySelectorAll('[role="alert"]')].map((item) => item.textContent)).toContain(s(error))
+    })
+
+    it('clears the sent photo of the original chat and keeps the photo of the chat opened meanwhile', async () => {
+      const photoChat = { ...makeChat(), supportsPhotos: true }
+      const view = await mount([{ ...photoChat, id: 'photo-1' }, { ...photoChat, id: 'photo-2' }])
+      const attach = async () => {
+        const picker = container.querySelector<HTMLInputElement>('input[type="file"]')!
+        Object.defineProperty(picker, 'files', { configurable: true, value: [new File(['x'], 'a.jpg', { type: 'image/jpeg' })] })
+        await act(async () => { picker.dispatchEvent(new Event('change', { bubbles: true })) })
+      }
+      const attached = (id: string) => attachedToDraft(chatKey(deviceID, id)).photos
+      await attach()
+      await type('With a photo')
+      let confirm!: () => void
+      vi.spyOn(view.engine, 'perform').mockImplementationOnce((make) => {
+        const command = make(owner)
+        return new Promise((resolve) => { confirm = () => resolve(command) })
+      })
+      await send()
+
+      await view.show('photo-2')
+      await attach()
+      expect([attached('photo-1'), attached('photo-2')]).toEqual([1, 1])
+      await act(async () => { confirm() })
+      expect([attached('photo-1'), attached('photo-2')]).toEqual([0, 1])
+      expect(container.querySelectorAll('.composer img')).toHaveLength(1)
+      await view.show('photo-1')
+      expect(container.querySelectorAll('.composer img')).toHaveLength(0)
+      expect(field().value).toBe('')
+    })
+
+    it.each(['pending', 'claimed'])('waits for a %s configure sent before a page reload', async (status) => {
+      const view = await mount([makeChat(['mail'])], [pendingOperator(status)])
+      expect(container.textContent).toContain(s('settingsApplying'))
+      expect(roleTrigger().textContent).toContain('Operator')
+
+      await type('After the reload')
+      await send()
+      expect(view.submitted).toHaveLength(1)
+      expect(container.textContent).toContain(s('settingsApplyingBeforeSend'))
+
+      view.setStatus(0, 'submitted')
+      view.setChat('chat-1', operatorOptions)
+      await view.sync()
+      expect(view.submitted.map((item) => item.kind)).toEqual(['configure', 'send'])
+      expect(container.textContent).not.toContain(s('settingsApplying'))
+    })
+
+    it('waits again for a timed out configure that is still pending instead of sending a second one', async () => {
+      vi.useFakeTimers()
+      try {
+        const view = await mount([makeChat()], [pendingOperator()])
+        await act(async () => { vi.advanceTimersByTime(configurePendingTimeoutMs + 100) })
+        expect(alertText()).toContain(s('settingsUncertain'))
+        expect(container.textContent).not.toContain(s('settingsApplying'))
+        expect(roleTrigger().textContent).toContain('Operator')
+
+        await type('Later')
+        await send()
+        expect(view.submitted).toHaveLength(1)
+        expect(container.textContent).toContain(s('settingsApplyingBeforeSend'))
+        view.setStatus(0, 'submitted')
+        await view.sync()
+        expect(view.submitted.map((item) => item.kind)).toEqual(['configure', 'send'])
+      } finally {
+        vi.useRealTimers()
+      }
+    })
+
+    it('keeps the selection and alerts when the snapshot never shows a submitted change', async () => {
+      vi.useFakeTimers()
+      try {
+        const view = await mount([makeChat()])
+        await pickOperator()
+        view.setStatus(0, 'submitted')
+        await view.sync()
+        await act(async () => { vi.advanceTimersByTime(configureSnapshotTimeoutMs + 100) })
+        expect(alertText()).toContain(s('settingsUncertain'))
+        expect(roleTrigger().textContent).toContain('Operator')
+
+        // The late snapshot settles both the selection and the alert.
+        view.setChat('chat-1', operatorOptions)
+        await view.sync()
+        expect(alertText()).toBe('')
+        await type('Go')
+        await send()
+        expect(view.submitted.map((item) => item.kind)).toEqual(['configure', 'send'])
+      } finally {
+        vi.useRealTimers()
+      }
+    })
+
+    it('retries a rejected selection against fresh settings before the next send', async () => {
+      const view = await mount([makeChat()])
+      await pickOperator()
+      view.setStatus(0, 'rejected')
+      view.setChat('chat-1', () => makeChat(['mail']))
+      await view.sync()
+      expect(roleTrigger().textContent).toContain('Operator')
+
+      await type('Use the new role')
+      await send()
+      expect(view.submitted.map((item) => item.kind)).toEqual(['configure', 'configure'])
+      expect(view.submitted[1].settings?.options.role).toBe('operator')
+      expect(field().value).toBe('Use the new role')
+
+      view.setStatus(1, 'submitted')
+      view.setChat('chat-1', operatorOptions)
+      await view.sync()
+      expect(view.submitted.map((item) => item.kind)).toEqual(['configure', 'configure', 'send'])
+      expect(alertText()).toBe('')
+    })
+
+    it('does not send while a kept selection cannot be applied, and forgets it once reverted', async () => {
+      const view = await mount([makeChat()])
+      await pickOperator()
+      view.setStatus(0, 'rejected')
+      view.setChat('chat-1', (chat) => ({ ...chat, settings: { ...chat.settings!, canEdit: false } }))
+      await view.sync()
+      await type('Text')
+      await send()
+      expect(view.submitted).toHaveLength(1)
+      expect(alertText()).toContain(s('settingsFailedNotSent'))
+
+      view.setChat('chat-1', (chat) => ({ ...chat, settings: { ...chat.settings!, canEdit: true } }))
+      await view.sync()
+      await pick('menuitemradio', 'Developer')
+      await send()
+      expect(view.submitted.map((item) => item.kind)).toEqual(['configure', 'send'])
+    })
   })
 })
