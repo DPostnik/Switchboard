@@ -273,6 +273,10 @@ public struct RemoteProject: Codable, Identifiable, Sendable, Equatable {
     public var turnProgressAutoSummary: Bool?
     /// The error and warning the Mac's window shows now, on the first shared project; nil when none or on older hosts.
     public var hostNotices: RemoteHostNotices?
+    /// Whether the Mac can run routines now, on the first shared project. Nil on older hosts.
+    public var scheduler: RemoteSchedulerState?
+    /// Every routine of the project, at most `RemoteRoutine.projectLimit`. Nil on older hosts, which publish only `overview.routines`.
+    public var routines: [RemoteRoutine]?
     /// Repeated crashes of a macOS service, on the first shared project; nil when none, after the web dismissed it, or on older hosts.
     public var hostHealthAlert: RemoteHostHealthAlert?
     /// IDs of the access sets that are on in the project. Nil on older hosts.
@@ -305,6 +309,210 @@ public struct RemoteHostNotices: Codable, Sendable, Equatable {
     public static func clip(_ text: String?) -> String? {
         guard let text, !text.isEmpty else { return nil }
         return String(CodingWorkerRedaction.redact(text).prefix(textLimit))
+    }
+}
+/// Whether the Mac's scheduler works. Routine commands other than stopping an active run need `ready`.
+public struct RemoteSchedulerState: Codable, Sendable, Equatable {
+    public enum ErrorKind: String, Sendable {
+        /// Another app instance owns the schedules.
+        case lockBusy = "lock_busy"
+        /// The schedules could not be read or written.
+        case storage
+        /// Switchboard is quitting.
+        case stopping
+        /// The schedules are not loaded yet.
+        case starting
+        public init(_ error: Error) { self = error is JobStoreLockBusy ? .lockBusy : .storage }
+    }
+    public var ready: Bool
+    /// `ErrorKind` raw value; nil when ready. Clients must accept values they do not know.
+    public var errorKind: String?
+    /// The Mac's own text for `lock_busy` and `storage`.
+    public var error: String?
+    public init(ready: Bool, errorKind: ErrorKind? = nil, error: String? = nil) {
+        self.ready = ready
+        if !ready { self.errorKind = (errorKind ?? .starting).rawValue; self.error = RemoteHostNotices.clip(error) }
+    }
+}
+/// One scheduled job in the snapshot. Its instructions and history come on demand (`RemoteRoutineDetail`).
+public struct RemoteRoutine: Codable, Identifiable, Sendable, Equatable {
+    public static let projectLimit = 200
+    public static let nameLimit = 120
+    /// `ManagedJob.id`.
+    public var id: String
+    public var name: String
+    public var enabled: Bool
+    /// It has no schedule and starts only by hand.
+    public var manual: Bool?
+    /// RRULE of a recurring job, or the ISO 8601 time of a one-time job.
+    public var scheduleRule: String?
+    public var scheduleOnce: String?
+    public var timeZone: String
+    /// ISO 8601; nil when it is paused or manual.
+    public var next: String?
+    /// The active, waiting or latest run: its `JobRunStatus`, when it ended or started, and its ID for `stop_job_run` and `check_job_quota`.
+    public var status: String?
+    public var at: String?
+    public var runID: String?
+    /// The chat of the latest run that still has one.
+    public var chat: String?
+    /// The Mac can bring `chat` back when the snapshot does not list it.
+    public var canRestoreChat: Bool?
+    /// `RoutineRunIndex.Blocker` case name: why it cannot start now.
+    public var blocker: String?
+    /// ISO 8601, for a run that waits for quota. The reset is nil when the Mac does not know it.
+    public var quotaResetAt: String?
+    public var quotaNextCheckAt: String?
+    public var quotaChecking: Bool?
+    public var keepsChatsFromAutoArchive: Bool?
+    public init(job: ManagedJob, run: JobRun?, chat: String? = nil, canRestoreChat: Bool? = nil, blocker: String? = nil,
+                quotaChecking: Bool = false, formatDate: (Date) -> String) {
+        id = job.id.uuidString.lowercased(); name = String(job.name.prefix(Self.nameLimit)); enabled = job.enabled
+        manual = job.isManual ? true : nil
+        scheduleRule = job.schedule.once != nil || job.schedule.rule.isEmpty ? nil : job.schedule.rule
+        scheduleOnce = job.schedule.once.map(formatDate); timeZone = job.schedule.timeZone
+        next = job.isManual || !job.enabled ? nil : job.nextRun.map(formatDate)
+        status = run?.status.rawValue; at = run.map { formatDate($0.finished ?? $0.started) }; runID = run?.id.uuidString.lowercased()
+        self.chat = chat; self.canRestoreChat = canRestoreChat; self.blocker = blocker
+        if run?.status == .waitingForQuota {
+            quotaResetAt = run?.quotaWait?.resetAt.map(formatDate); quotaNextCheckAt = run?.quotaWait.map { formatDate($0.nextCheckAt) }
+            if quotaChecking { self.quotaChecking = true }
+        }
+        if job.keepsChatsFromAutoArchive { keepsChatsFromAutoArchive = true }
+    }
+}
+/// On-demand instructions, settings and run history of one routine (`kind: "routine_detail"`). It never goes to the cloud
+/// database. Texts are redacted before they are cut: a cut secret no longer matches its pattern.
+public struct RemoteRoutineDetail: Codable, Sendable, Equatable {
+    /// The web client drops a longer live payload (`maxLiveJSONBytes`).
+    public static let maxEncodedBytes = 48_000
+    public static let promptBytes = 32 * 1024
+    public static let outputBytes = 8 * 1024
+    public static let runLimit = 50
+    /// One run, or consecutive checks that found nothing new.
+    public struct RunEntry: Codable, Identifiable, Sendable, Equatable {
+        /// `JobRun.id`; for joined checks, of the newest one.
+        public var id: String
+        /// `JobRunStatus` raw value.
+        public var status: String
+        /// ISO 8601.
+        public var started: String
+        public var finished: String?
+        /// How many checks the entry joins and when the oldest one started; nil for a run.
+        public var skippedCount: Int?
+        public var skippedSince: String?
+        public var chat: String?
+        public var canRestoreChat: Bool?
+        public var output: String?
+        public var outputTruncated: Bool?
+        /// Later occurrences that joined this run's wait for quota.
+        public var coalescedOccurrences: Int?
+        public init(run: JobRun, chat: String? = nil, canRestoreChat: Bool? = nil, formatDate: (Date) -> String) {
+            id = run.id.uuidString.lowercased(); status = run.status.rawValue
+            started = formatDate(run.started); finished = run.finished.map(formatDate)
+            self.chat = chat; self.canRestoreChat = canRestoreChat
+            if !run.output.isEmpty {
+                let text = CodingWorkerRedaction.redact(run.output)
+                output = RemoteRoutineDetail.clip(text, bytes: RemoteRoutineDetail.outputBytes)
+                if output != text { outputTruncated = true }
+            }
+            coalescedOccurrences = run.quotaWait?.coalescedOccurrences.flatMap { $0 > 0 ? $0 : nil }
+        }
+        /// Newest first; nil when empty.
+        public init?(skipped runs: [JobRun], formatDate: (Date) -> String) {
+            guard let newest = runs.first, let oldest = runs.last else { return nil }
+            self.init(run: newest, formatDate: formatDate)
+            skippedCount = runs.count; skippedSince = formatDate(oldest.started)
+        }
+    }
+    public var project: String
+    public var job: String
+    /// The project has no such routine.
+    public var notFound: Bool?
+    /// `JobEngine` raw value and its product name.
+    public var engine: String?
+    public var engineTitle: String?
+    public var model: String?
+    public var effort: String?
+    /// The role a run gets now, and whether the agent can only audit it.
+    public var roleID: String?
+    public var roleTitle: String?
+    public var roleAudit: Bool?
+    public var prompt: String?
+    public var promptTruncated: Bool?
+    public var hasPrecondition: Bool?
+    public var preconditionCommand: String?
+    /// The site whose Chrome sign-in a run may import, or `ChromeSessionImportPolicy.anySite`.
+    public var browserSessionImport: String?
+    public var keepsChatsFromAutoArchive: Bool?
+    public var allowsRemoteConnectors: Bool?
+    /// Newest first, at most `runLimit`.
+    public var runs: [RunEntry]
+    /// Runs the Mac keeps for this routine, each joined check counted.
+    public var totalRuns: Int
+    /// `runs` leaves out older entries.
+    public var hasMoreRuns: Bool?
+
+    public init(project: String, job: String) {
+        self.project = project; self.job = job; notFound = true; runs = []; totalRuns = 0
+    }
+    /// `runs` holds at most `runLimit` entries; `hasMoreRuns` says that there are older ones.
+    public init(project: String, job: ManagedJob, role: AgentRole?, roleAudit: Bool, runs: [RunEntry], totalRuns: Int, hasMoreRuns: Bool) {
+        self.project = project; self.job = job.id.uuidString.lowercased()
+        engine = job.engine.rawValue; engineTitle = job.engine.title
+        model = job.model.isEmpty ? nil : job.model; effort = job.effort.isEmpty ? nil : job.effort
+        roleID = role?.id; roleTitle = role?.title; self.roleAudit = roleAudit ? true : nil
+        let text = CodingWorkerRedaction.redact(job.prompt)
+        prompt = Self.clip(text, bytes: Self.promptBytes)
+        if prompt != text { promptTruncated = true }
+        if let precondition = job.precondition, !precondition.isEmpty {
+            hasPrecondition = true; preconditionCommand = CodingWorkerRedaction.redact(precondition.command)
+        }
+        browserSessionImport = job.browserSessionImport?.site
+        keepsChatsFromAutoArchive = job.keepsChatsFromAutoArchive ? true : nil
+        allowsRemoteConnectors = job.allowsRemoteConnectors ? true : nil
+        self.runs = Array(runs.prefix(Self.runLimit)); self.totalRuns = totalRuns
+        self.hasMoreRuns = hasMoreRuns || runs.count > Self.runLimit ? true : nil
+    }
+    static func clip(_ text: String, bytes: Int) -> String {
+        guard text.utf8.count > bytes else { return text }
+        var end = text.utf8.index(text.startIndex, offsetBy: bytes)
+        while end.samePosition(in: text.unicodeScalars) == nil { end = text.utf8.index(before: end) }
+        return String(text[..<end])
+    }
+    /// Cuts long outputs, then older runs, then the instructions until the rest fits one live packet.
+    public func encodedJSON() -> String {
+        var detail = self
+        repeat {
+            if let json = RemoteTurnHistory.encoded(detail, limit: Self.maxEncodedBytes) { return json }
+        } while detail.shrink()
+        return RemoteTurnHistory.encoded(Self(project: "", job: ""), limit: Self.maxEncodedBytes) ?? "{}"
+    }
+    private mutating func shrink() -> Bool {
+        let longest = runs.map { $0.output?.utf8.count ?? 0 }.max() ?? 0
+        if longest > 512 {
+            let limit = max(512, longest / 2)
+            for index in runs.indices where (runs[index].output?.utf8.count ?? 0) > limit {
+                runs[index].output = runs[index].output.map { Self.clip($0, bytes: limit) }
+                runs[index].outputTruncated = true
+            }
+            return true
+        }
+        if runs.count > 10 {
+            runs.removeLast(min(5, runs.count - 10)); hasMoreRuns = true
+            return true
+        }
+        if let text = prompt, text.utf8.count > 512 {
+            prompt = Self.clip(text, bytes: text.utf8.count * 3 / 4); promptTruncated = true
+            return true
+        }
+        if let command = preconditionCommand, command.utf8.count > 512 {
+            preconditionCommand = Self.clip(command, bytes: command.utf8.count / 2) + "…"
+            return true
+        }
+        guard !runs.isEmpty else { return false }
+        runs.removeLast(); hasMoreRuns = true
+        return true
     }
 }
 /// Mirrors `HostHealthAlert`. The client writes its own localized text.
@@ -3574,6 +3782,14 @@ public struct RemoteCommand: Codable, Identifiable, Sendable {
             case RemoteControl.dismissHostNotice:
                 guard let notice = control.input, [RemoteControl.errorNotice, RemoteControl.warningNotice].contains(notice),
                       chat == RemoteControl.dismissHostNoticePrefix + project.lowercased() else { throw RemoteFailure.invalidCommand }
+            case RemoteControl.toggleJob:
+                guard control.enabled != nil else { throw RemoteFailure.invalidCommand }
+                try requireID(control.job, prefix: RemoteControl.jobTogglePrefix)
+            case RemoteControl.deleteJob:
+                try requireID(control.job, prefix: RemoteControl.jobDeletePrefix)
+            case RemoteControl.stopJobRun, RemoteControl.checkJobQuota:
+                guard control.job.flatMap(UUID.init(uuidString:)) != nil else { throw RemoteFailure.invalidCommand }
+                try requireID(control.request, prefix: control.action == RemoteControl.stopJobRun ? RemoteControl.jobStopPrefix : RemoteControl.jobQuotaPrefix)
             case RemoteControl.dismissHostHealthAlert:
                 guard control.digest?.isEmpty == false, chat == RemoteControl.dismissHostHealthAlertPrefix + project.lowercased() else { throw RemoteFailure.invalidCommand }
             default: break
@@ -3599,6 +3815,9 @@ public struct RemoteCommand: Codable, Identifiable, Sendable {
     }
     private func requireChat(_ control: RemoteControl, prefix: String) throws {
         guard let target = control.chat, !target.isEmpty, chat == prefix + target else { throw RemoteFailure.invalidCommand }
+    }
+    private func requireID(_ value: String?, prefix: String) throws {
+        guard let id = value.flatMap(UUID.init(uuidString:)), chat == prefix + id.uuidString.lowercased() else { throw RemoteFailure.invalidCommand }
     }
     /// Where the web composer placed photo N (from 1) inside the text.
     private static let photoMarker = try? NSRegularExpression(pattern: #"\[((?:Фото|Image) #?(\d+))\]"#)
@@ -3699,6 +3918,23 @@ public struct RemoteControl: Codable, Sendable, Equatable {
     public static let maxUIActionsPerBatch = 50
     public static let runJob = "run_job"
     public static let jobChatPrefix = "job:"
+    // Each routine action has its own chat column, so an uncertain `run_job` cannot hold back a stop or a pause.
+    /// Turns the schedule of `job` on or off (`enabled`).
+    public static let toggleJob = "toggle_job"
+    /// Synthetic chat column prefix (`job-toggle:<jobID>`).
+    public static let jobTogglePrefix = "job-toggle:"
+    /// Stops the run `request` of `job`, or cancels its wait for quota.
+    public static let stopJobRun = "stop_job_run"
+    /// Synthetic chat column prefix (`job-stop:<runID>`).
+    public static let jobStopPrefix = "job-stop:"
+    /// Checks the quota for the waiting run `request` of `job` now; the run goes on when there is some.
+    public static let checkJobQuota = "check_job_quota"
+    /// Synthetic chat column prefix (`job-quota:<runID>`).
+    public static let jobQuotaPrefix = "job-quota:"
+    /// Deletes `job` with its run history; chats of its runs stay.
+    public static let deleteJob = "delete_job"
+    /// Synthetic chat column prefix (`job-delete:<jobID>`).
+    public static let jobDeletePrefix = "job-delete:"
     public static let cardAction = "card_action"
     /// The user checked an unconfirmed card action, or takes back one that has not started.
     public static let unlockCard = "unlock_card"
@@ -3855,7 +4091,7 @@ public struct RemoteControl: Codable, Sendable, Equatable {
     public var cardAction: String?
     public var digest: String?
     public var input: String?
-    /// `OverviewActionRecord.id`.
+    /// `OverviewActionRecord.id`, or `JobRun.id` for `stop_job_run` and `check_job_quota`.
     public var request: String?
     /// `AutonomyBacklogWorkItem.itemKey`.
     public var itemKey: String?
@@ -3908,7 +4144,7 @@ public struct RemoteControl: Codable, Sendable, Equatable {
     public var model: String?
     public var effort: String?
     public var projectOnly: Bool?
-    /// New state for `set_turn_progress_auto_summary`.
+    /// New state for `set_turn_progress_auto_summary` and `toggle_job`.
     public var enabled: Bool?
     public init(action: String, job: String? = nil, card: String? = nil, cardAction: String? = nil, digest: String? = nil, input: String? = nil, request: String? = nil, itemKey: String? = nil, chat: String? = nil, typing: Bool? = nil, disabled: Bool? = nil, resolved: Bool? = nil, events: [RemoteUIActionEvent]? = nil, eventID: String? = nil, answers: [Int]? = nil, proposalID: String? = nil, hidden: Bool? = nil, backupConfig: RemoteBackupConfig? = nil, confirmed: Bool? = nil, bodyLoaded: Bool? = nil, model: String? = nil, effort: String? = nil, projectOnly: Bool? = nil, enabled: Bool? = nil, interaction: String? = nil, formAnswers: [String: String]? = nil) {
         self.interaction = interaction

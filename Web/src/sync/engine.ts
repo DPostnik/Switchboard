@@ -31,7 +31,7 @@ import { parseInvalidation, type MacRestart } from '../protocol/realtime'
 import { changedChats, mergeFetched, pruneReadCompletions, replaceDevice } from '../protocol/snapshot'
 import { SupabaseTransport } from '../protocol/supabaseTransport'
 import type { LinkFailure, RemoteTransport } from '../protocol/transport'
-import type { LoadedInteraction, RemoteApprovalDetail, RemoteArchiveChatDetail, RemoteArchiveList, RemoteBacklogDetail, RemoteChat, RemoteChatHistoryPage, RemoteCommand, RemoteDevice, RemoteInteraction, RemoteInteractionDetail, RemoteOverviewCardBody, RemoteProjectChatsPage, RemoteQueuedMessageDetail, RemoteQueueList, RemoteSkillsList, RemoteTurnDetail, RemoteTurnDetailSection, RemoteWorkDetail, RemoteWorkDetailTarget, WebMessage } from '../protocol/types'
+import type { LoadedInteraction, RemoteApprovalDetail, RemoteArchiveChatDetail, RemoteArchiveList, RemoteBacklogDetail, RemoteChat, RemoteChatHistoryPage, RemoteCommand, RemoteDevice, RemoteInteraction, RemoteInteractionDetail, RemoteOverviewCardBody, RemoteProjectChatsPage, RemoteQueuedMessageDetail, RemoteQueueList, RemoteRoutineDetail, RemoteSkillsList, RemoteTurnDetail, RemoteTurnDetailSection, RemoteWorkDetail, RemoteWorkDetailTarget, WebMessage } from '../protocol/types'
 import { isDirectMode } from '../direct'
 import { dismissChatTurnNotifications } from '../pwa'
 import { DictationCapture, DictationCaptureError } from './dictationCapture'
@@ -361,6 +361,7 @@ export class Engine {
   private projectChatsWaiters = new Map<string, DetailWaiter<RemoteProjectChatsPage>>()
   private backlogDetailWaiters = new Map<string, DetailWaiter<RemoteBacklogDetail>>()
   private cardBodyWaiters = new Map<string, DetailWaiter<RemoteOverviewCardBody>>()
+  private routineDetailWaiters = new Map<string, DetailWaiter<RemoteRoutineDetail>>()
   private chatHistoryWaiters = new Map<string, DetailWaiter<RemoteChatHistoryPage>>()
   private turnDetailWaiters = new Map<string, DetailWaiter<RemoteTurnDetail>>()
   private skillsCache = new Map<string, { until: number; list: Promise<RemoteSkillsList> }>()
@@ -1235,7 +1236,7 @@ export class Engine {
 
   private rejectDetailWaiters(reason: string): void {
     this.skillsCache.clear()
-    for (const waiters of [this.workDetailWaiters, this.queueDetailWaiters, this.approvalDetailWaiters, this.interactionDetailWaiters, this.queueListWaiters, this.skillsWaiters, this.archiveListWaiters, this.archiveChatWaiters, this.projectChatsWaiters, this.backlogDetailWaiters, this.cardBodyWaiters, this.chatHistoryWaiters, this.turnDetailWaiters]) {
+    for (const waiters of [this.workDetailWaiters, this.queueDetailWaiters, this.approvalDetailWaiters, this.interactionDetailWaiters, this.queueListWaiters, this.skillsWaiters, this.archiveListWaiters, this.archiveChatWaiters, this.projectChatsWaiters, this.backlogDetailWaiters, this.cardBodyWaiters, this.routineDetailWaiters, this.chatHistoryWaiters, this.turnDetailWaiters]) {
       for (const waiter of waiters.values()) {
         clearTimeout(waiter.timer)
         waiter.reject(new Error(reason))
@@ -1339,6 +1340,11 @@ export class Engine {
     return this.requestDetail(this.cardBodyWaiters, device, { kind: 'overview_card_body', project, card, digest })
   }
 
+  /** Requests the instructions, settings and run history of one routine. */
+  loadRoutineDetail(device: string, project: string, job: string): Promise<RemoteRoutineDetail> {
+    return this.requestDetail(this.routineDetailWaiters, device, { kind: 'routine_detail', project, job })
+  }
+
   /** Requests messages of a listed chat; `before` is the cursor of the page after the wanted one, and without it come the latest. */
   fetchChatHistory(device: string, chat: string, before?: string | null): Promise<RemoteChatHistoryPage> {
     return this.requestDetail(this.chatHistoryWaiters, device, { kind: 'chat_history', chat, ...(before ? { before } : {}) })
@@ -1394,6 +1400,7 @@ export class Engine {
     if (packet.kind === 'project_chats') return this.settleDetail(this.projectChatsWaiters, packet)
     if (packet.kind === 'backlog_detail') return this.settleDetail(this.backlogDetailWaiters, packet)
     if (packet.kind === 'overview_card_body') return this.settleDetail(this.cardBodyWaiters, packet)
+    if (packet.kind === 'routine_detail') return this.settleDetail(this.routineDetailWaiters, packet)
     if (packet.kind === 'queue_detail') return this.settleDetail(this.queueDetailWaiters, packet)
     if (packet.kind === 'approval_detail') return this.settleDetail(this.approvalDetailWaiters, packet)
     if (packet.kind === 'interaction_detail') return this.settleDetail(this.interactionDetailWaiters, packet)

@@ -122,6 +122,10 @@ export interface RemoteProject {
   turnProgressAutoSummary?: boolean | null
   /** What the Mac's window reports outside the chats, on the first shared project; absent when nothing or on older hosts. */
   hostNotices?: RemoteHostNotices | null
+  /** Whether the Mac can run routines now, on the first shared project; absent on older hosts. */
+  scheduler?: RemoteSchedulerState | null
+  /** Every routine of the project; absent on older hosts, which publish only `overview.routines`. */
+  routines?: RemoteRoutine[] | null
   /** Repeated crashes of a macOS service, on the first shared project; absent when none, after a dismissal or on older hosts. */
   hostHealthAlert?: RemoteHostHealthAlert | null
   /** IDs of the access sets that are on in the project; absent on older hosts. */
@@ -130,6 +134,92 @@ export interface RemoteProject {
   narrowerProjectRoles?: string[] | null
   /** Every access set the Mac knows, on the first shared project; absent on older hosts. */
   accessPresetCatalog?: RemoteAccessPresetOption[] | null
+}
+
+/** Routine commands other than stopping an active run need `ready`. */
+export interface RemoteSchedulerState {
+  ready: boolean
+  /** `lock_busy`, `storage`, `stopping` or `starting`; newer hosts can send others. */
+  errorKind?: string | null
+  /** The Mac's own text for `lock_busy` and `storage`. */
+  error?: string | null
+}
+
+/** One scheduled job. Its instructions and history come on demand (`RemoteRoutineDetail`). */
+export interface RemoteRoutine {
+  id: string
+  name: string
+  enabled: boolean
+  /** It has no schedule and starts only by hand. */
+  manual?: boolean | null
+  /** RRULE of a recurring job, or the ISO 8601 time of a one-time job. */
+  scheduleRule?: string | null
+  scheduleOnce?: string | null
+  timeZone: string
+  /** Absent when it is paused or manual. */
+  next?: string | null
+  /** The active, waiting or latest run: its `JobRunStatus`, when it ended or started, and its ID. */
+  status?: string | null
+  at?: string | null
+  runID?: string | null
+  /** The chat of the latest run that still has one. */
+  chat?: string | null
+  canRestoreChat?: boolean | null
+  /** Why it cannot start now: `running`, `quota`, `scheduler` or `limit`. */
+  blocker?: string | null
+  /** For a run that waits for quota; the reset is absent when the Mac does not know it. */
+  quotaResetAt?: string | null
+  quotaNextCheckAt?: string | null
+  quotaChecking?: boolean | null
+  keepsChatsFromAutoArchive?: boolean | null
+}
+
+/** One run, or consecutive checks that found nothing new. */
+export interface RemoteRoutineRun {
+  /** For joined checks, of the newest one. */
+  id: string
+  status: string
+  started: string
+  finished?: string | null
+  /** How many checks the entry joins and when the oldest one started; absent for a run. */
+  skippedCount?: number | null
+  skippedSince?: string | null
+  chat?: string | null
+  canRestoreChat?: boolean | null
+  output?: string | null
+  outputTruncated?: boolean | null
+  /** Later occurrences that joined this run's wait for quota. */
+  coalescedOccurrences?: number | null
+}
+
+/** Instructions, settings and run history of one routine, loaded from the Mac on demand (`routine_detail`). */
+export interface RemoteRoutineDetail {
+  project: string
+  job: string
+  /** The project has no such routine. */
+  notFound?: boolean | null
+  engine?: string | null
+  engineTitle?: string | null
+  model?: string | null
+  effort?: string | null
+  /** The role a run gets now, and whether the agent can only audit it. */
+  roleID?: string | null
+  roleTitle?: string | null
+  roleAudit?: boolean | null
+  prompt?: string | null
+  promptTruncated?: boolean | null
+  hasPrecondition?: boolean | null
+  preconditionCommand?: string | null
+  /** The site whose Chrome sign-in a run may import; `*` is any site. */
+  browserSessionImport?: string | null
+  keepsChatsFromAutoArchive?: boolean | null
+  allowsRemoteConnectors?: boolean | null
+  /** Newest first. */
+  runs: RemoteRoutineRun[]
+  /** Runs the Mac keeps for this routine, each joined check counted. */
+  totalRuns: number
+  /** `runs` leaves out older entries. */
+  hasMoreRuns?: boolean | null
 }
 
 export interface RemoteAccessPresetOption {

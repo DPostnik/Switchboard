@@ -1002,6 +1002,7 @@ enum DirectRemoteSystemEvent: Equatable, Sendable {
         case "chat_history": await MobileRemoteHost.chatHistoryAnswer(packet, model: model, projects: projects)
         case "turn_detail": await MobileRemoteHost.turnDetailAnswer(packet, model: model, projects: projects)
         case "project_chats": MobileRemoteHost.projectChatsAnswer(packet, model: model, projects: projects)
+        case "routine_detail": MobileRemoteHost.routineDetailAnswer(packet, model: model, projects: projects)
         case "backlog_detail", "overview_card_body": await MobileRemoteHost.overviewDetailAnswer(packet, model: model, projects: projects)
         default: nil
         }

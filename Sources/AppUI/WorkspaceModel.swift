@@ -401,6 +401,11 @@ struct ChatRunState: Equatable {
         get { jobsStore.schedulerReady }
         set { jobsStore.replaceSchedulerReady(newValue) }
     }
+    /// Stops scheduling after `error`, shows it, and keeps it for the web client.
+    func failScheduler(_ error: Error) {
+        jobsStore.failScheduler(error)
+        self.error = error.localizedDescription
+    }
     let jobStore: JobStore
     var attention: AttentionLedger {
         get { attentionState.attention }

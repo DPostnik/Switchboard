@@ -65,6 +65,11 @@ describe('routing', () => {
     expect(hashOf({ kind: 'chat', id: 'abc 123' })).toBe('#/chat/abc%20123')
   })
 
+  it('keeps the list of routines and one routine apart', () => {
+    for (const view of [{ kind: 'routines' }, { kind: 'routines', id: '5b1f2c1e-0000-4000-8000-000000000001' }] as const) expect(parseHash(hashOf(view))).toEqual(view)
+    expect(hashOf({ kind: 'routines', id: 'j-1' })).toBe('#/routines/j-1')
+  })
+
   it('keeps the archive list and one archived chat apart', () => {
     for (const view of [{ kind: 'archive' }, { kind: 'archive', id: 'web:a/b' }] as const) expect(parseHash(hashOf(view))).toEqual(view)
     expect(hashOf({ kind: 'archive', id: 'web:a/b' })).toBe('#/archive/web%3Aa%2Fb')

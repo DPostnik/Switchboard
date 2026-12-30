@@ -1024,7 +1024,7 @@ func aChatLinkOpensOnlyAnExistingChat(prefix: String, fromOverview: Bool) async 
     #expect(model.overviewAttention.map(\.headline.title) == ["Renew the token."] && model.attention.resolved.first?.resolvedAutomatically == true)
 }
 
-@Test @MainActor func theWebClientGetsTheSamePageAndMayRunOnlyListedRoutines() async throws {
+@Test @MainActor func theWebClientGetsTheSamePageAndRunsRoutinesOnlyInTheirOwnProject() async throws {
     let fixture = try OverviewFixture(), model = fixture.model, center = model.projectOverviews
     defer { try? FileManager.default.removeItem(at: fixture.root) }
     model.schedulerReady = true
@@ -1058,8 +1058,9 @@ func aChatLinkOpensOnlyAnExistingChat(prefix: String, fromOverview: Bool) async 
         change(&command)
         return try await model.executeRemote(command)
     }
-    await #expect(throws: RemoteFailure.self) { try await run(hidden.id, in: fixture.project) }
-    await #expect(throws: RemoteFailure.self) { try await run(foreign.id, in: fixture.other) }
+    // The Routines page lists every routine, also one that Overview hides.
+    #expect(snapshot.projects.map { $0.routines?.map(\.name) } == [["Morning search", "Example cleanup"], ["Morning search"]])
+    await #expect(throws: RemoteFailure.self) { try await run(foreign.id, in: fixture.project) }
     await #expect(throws: RemoteFailure.self) { try await run(listed.id, in: fixture.other) }
     await #expect(throws: RemoteFailure.self) { try await run(listed.id, in: fixture.project) { $0.chat = "job:" + hidden.id.uuidString.lowercased() } }
     await #expect(throws: RemoteFailure.self) { try await run(listed.id, in: fixture.project) { $0.text = #"{"action":"delete_job"}"# } }

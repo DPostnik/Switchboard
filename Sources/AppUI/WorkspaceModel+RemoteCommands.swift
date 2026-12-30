@@ -79,21 +79,71 @@ extension RemoteCommand {
         }
         return info.efforts.isEmpty || info.efforts.contains(preferred) ? preferred : info.defaultEffort
     }
+    /// The routine a command names, which must belong to the command's shared project.
+    private func remoteJob(_ command: RemoteCommand, _ control: RemoteControl) async throws -> ManagedJob {
+        await ensureSchedulerReady()
+        guard state.remoteProjectIDs.contains(command.project), let id = control.job.flatMap(UUID.init(uuidString:)),
+              let job = jobLedger.jobs.first(where: { $0.id == id && $0.projectID?.uuidString == command.project }) else { throw RemoteFailure.invalidCommand }
+        return job
+    }
+    private func remoteJobRun(_ command: RemoteCommand, _ control: RemoteControl) async throws -> JobRun {
+        let job = try await remoteJob(command, control)
+        guard let id = control.request.flatMap(UUID.init(uuidString:)),
+              let run = jobLedger.runs.first(where: { $0.id == id && $0.jobID == job.id }) else { throw RemoteFailure.invalidCommand }
+        return run
+    }
+    /// A job that runs or is about to run keeps its settings.
+    private func canRemoteChangeJob(_ id: UUID) -> Bool {
+        schedulerReady && !schedulerStopping && !scheduledQuota.launching.contains(id)
+            && !jobLedger.runs.contains { $0.jobID == id && $0.status.active }
+    }
     /// App actions outside chats. Each one checks its own object; an unknown action is rejected.
     private func runRemoteControl(_ command: RemoteCommand) async throws -> String {
         let control = try command.control()
         switch control.action {
         case RemoteControl.runJob:
-            await ensureSchedulerReady()
-            // The routines the page shows: a visible project with the Overview module, without the hidden jobs.
-            guard let id = control.job.flatMap(UUID.init(uuidString:)), command.chat == RemoteControl.jobChatPrefix + id.uuidString.lowercased(),
-                  let project = overviewModuleProjects.first(where: { $0.id.uuidString == command.project }),
-                  let job = overviewJobs(of: project.id, projectOverviews.snapshots[project.id]?.overview).first(where: { $0.id == id }),
+            let job = try await remoteJob(command, control), id = job.id
+            // Reserved here, not in the task: a second command must not pass these checks before the task runs.
+            guard command.chat == RemoteControl.jobChatPrefix + id.uuidString.lowercased(),
                   RoutineRunIndex(runs: jobLedger.runs, selectedJobID: nil).runBlocker(job, schedulerReady: schedulerReady) == nil,
-                  !scheduledQuota.launching.contains(id) else { throw RemoteFailure.invalidCommand }
+                  reserveJobLaunch(id) else { throw RemoteFailure.invalidCommand }
             AppLog.remote.notice("Remote client starts scheduled job \(id.uuidString, privacy: .public)")
-            // `launchJob` returns when the run ends; the routines block reports the run itself.
-            Task { await launchJob(id) }
+            // Admission can take seconds; the project's routines report the run itself.
+            Task { await launchReservedJob(id) }
+            return "submitted"
+        case RemoteControl.toggleJob:
+            var job = try await remoteJob(command, control)
+            guard let enabled = control.enabled, !job.isManual, canRemoteChangeJob(job.id) else { throw RemoteFailure.invalidCommand }
+            guard job.enabled != enabled else { return "submitted" }
+            job.enabled = enabled
+            // Saving pauses a one-time job whose time has passed and drops a wait for quota, so check first.
+            guard (try? job.validate()) != nil, !enabled || (try? job.schedule.next(after: Date())) != nil else { throw RemoteFailure.invalidCommand }
+            guard await saveJob(job) else { throw RemoteFailure.uncertain }
+            return "submitted"
+        case RemoteControl.deleteJob:
+            let id = try await remoteJob(command, control).id
+            guard canRemoteChangeJob(id) else { throw RemoteFailure.invalidCommand }
+            AppLog.remote.notice("Remote client deletes scheduled job \(id.uuidString, privacy: .public)")
+            await deleteJob(id)
+            guard !jobLedger.jobs.contains(where: { $0.id == id }) else { throw RemoteFailure.uncertain }
+            return "submitted"
+        case RemoteControl.stopJobRun:
+            let run = try await remoteJobRun(command, control)
+            if run.status.active {
+                // An agent can take seconds to stop; the routine reports the run's end.
+                Task { await stopJob(run) }
+                return "submitted"
+            }
+            guard run.status == .waitingForQuota, schedulerReady else { throw RemoteFailure.invalidCommand }
+            await stopJob(run)
+            guard jobLedger.runs.first(where: { $0.id == run.id })?.status.blocksDuplicate != true else { throw RemoteFailure.uncertain }
+            return "submitted"
+        case RemoteControl.checkJobQuota:
+            let run = try await remoteJobRun(command, control)
+            guard run.status == .waitingForQuota, schedulerReady, !schedulerStopping,
+                  !scheduledQuota.checking.contains(run.id), !scheduledQuota.cleanup.contains(run.id) else { throw RemoteFailure.invalidCommand }
+            // It returns when the resumed run ends.
+            Task { await checkScheduledQuotaWait(run.id, manual: true) }
             return "submitted"
         case RemoteControl.cardAction:
             guard let card = control.card, let action = control.cardAction, let digest = control.digest,

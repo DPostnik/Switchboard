@@ -203,6 +203,26 @@ describe('details of the Overview', () => {
   })
 })
 
+describe('details of a routine', () => {
+  const target = { device, project: '44444444-4444-4444-8444-444444444444', phone: '33333333-3333-4333-8333-333333333333', req: 'r1' }
+  const packet = (value: unknown, fields: object = {}) => parseLivePacket({ ...target, kind: 'routine_detail', job: 'j', data: JSON.stringify(value), ...fields })
+  const empty = { project: target.project, job: 'j', runs: [], totalRuns: 0 }
+
+  it('parses the settings and the runs, and drops broken rows and fields', () => {
+    const run = { id: 'r-1', status: 'skipped', started: '2026-12-30T10:00:00Z', skippedCount: 3, skippedSince: '2026-12-29T10:00:00Z' }
+    const detail = { ...empty, engineTitle: 'Codex', roleAudit: true, prompt: 'Text', browserSessionImport: '*', runs: [run], totalRuns: 3, hasMoreRuns: true }
+    expect(packet({ ...detail, model: 5, runs: [{ ...run, chat: 1 }, null, { id: 'x' }] })).toEqual({ kind: 'routine_detail', ...target, detail })
+    expect(packet({ ...empty, notFound: true })).toEqual({ kind: 'routine_detail', ...target, detail: { ...empty, notFound: true } })
+  })
+
+  it('refuses malformed details', () => {
+    for (const bad of [{ data: '{bad' }, { data: 'null' }, { data: '{}' }, { project: 'p' }, { phone: 'p' }, { req: '' }, { device: 'd' }, { data: 'x'.repeat(200_000) }]) {
+      expect(packet(empty, bad)).toBeNull()
+    }
+    expect(packet({ ...empty, runs: undefined })).toBeNull()
+  })
+})
+
 describe('chat history and turn details', () => {
   const target = { device, chat: 'c', phone: '33333333-3333-4333-8333-333333333333', req: 'r1' }
   const history = { ...target, kind: 'chat_history' }

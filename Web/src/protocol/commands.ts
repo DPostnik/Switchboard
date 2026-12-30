@@ -122,6 +122,12 @@ export const attentionResolvePrefix = 'attention-resolve:'
 export const attentionChatPrefix = 'attention:'
 /** Synthetic chat column of a `control` command about a scheduled job. */
 export const jobChatPrefix = 'job:'
+/** Synthetic chat columns of the other routine actions, before a job ID (`toggle_job`, `delete_job`) or a run ID (`stop_job_run`,
+ *  `check_job_quota`). They are separate, so an uncertain `run_job` cannot hold back a stop or a pause. */
+export const jobTogglePrefix = 'job-toggle:'
+export const jobStopPrefix = 'job-stop:'
+export const jobQuotaPrefix = 'job-quota:'
+export const jobDeletePrefix = 'job-delete:'
 /** Synthetic chat column of a `control` command about a project card, followed by the card's digest. */
 export const cardChatPrefix = 'card:'
 /** Synthetic chat column of a `control` command cancelling an auto-ready light item, followed by its item key. */
@@ -178,6 +184,11 @@ const chatControlPrefixes = new Map([
   ['compact_chat', compactChatPrefix], ['stop_cross_review', stopCrossReviewPrefix], ['retry_stuck_turn', retryStuckTurnPrefix],
   ['limit_resume', limitResumePrefix], ['stop_background_task', stopBackgroundTaskPrefix], ['stop_coding_worker', stopCodingWorkerPrefix],
   ['answer_interaction', interactionAnswerPrefix],
+])
+/** Actions on a routine: the prefix of the chat column, and the field whose ID follows it. */
+const jobControls = new Map<string, { prefix: string; id: 'job' | 'request' }>([
+  ['toggle_job', { prefix: jobTogglePrefix, id: 'job' }], ['delete_job', { prefix: jobDeletePrefix, id: 'job' }],
+  ['stop_job_run', { prefix: jobStopPrefix, id: 'request' }], ['check_job_quota', { prefix: jobQuotaPrefix, id: 'request' }],
 ])
 const projectControlPrefixes = new Map([
   ['set_turn_progress_auto_summary', turnProgressAutoPrefix], ['dismiss_host_notice', hostNoticeDismissPrefix], ['dismiss_host_health_alert', hostHealthDismissPrefix],
@@ -443,6 +454,26 @@ export const commands = {
   runJob(base: Base, job: string): RemoteCommand {
     const id = job.toLowerCase()
     return make(base, jobChatPrefix + id, 'control', { text: JSON.stringify({ action: 'run_job', job: id }) })
+  },
+  /** Turns the schedule of a routine on or off. */
+  toggleJob(base: Base, job: string, enabled: boolean): RemoteCommand {
+    const id = job.toLowerCase()
+    return make(base, jobTogglePrefix + id, 'control', { text: JSON.stringify({ action: 'toggle_job', job: id, enabled }) })
+  },
+  /** Stops an active run of a routine, or cancels its wait for quota. */
+  stopJobRun(base: Base, job: string, run: string): RemoteCommand {
+    const request = run.toLowerCase()
+    return make(base, jobStopPrefix + request, 'control', { text: JSON.stringify({ action: 'stop_job_run', job: job.toLowerCase(), request }) })
+  },
+  /** Checks the quota for a waiting run now; the run goes on when there is some. */
+  checkJobQuota(base: Base, job: string, run: string): RemoteCommand {
+    const request = run.toLowerCase()
+    return make(base, jobQuotaPrefix + request, 'control', { text: JSON.stringify({ action: 'check_job_quota', job: job.toLowerCase(), request }) })
+  },
+  /** Deletes a routine with its run history; the chats of its runs stay. */
+  deleteJob(base: Base, job: string): RemoteCommand {
+    const id = job.toLowerCase()
+    return make(base, jobDeletePrefix + id, 'control', { text: JSON.stringify({ action: 'delete_job', job: id }) })
   },
   /** One click on a project card. The Mac refuses it when the card no longer has this digest.
    *  `bodyLoaded`: the page showed the whole body of this digest from `fetchOverviewCardBody`. */
@@ -799,9 +830,9 @@ export function validateCommand(command: RemoteCommand): void {
     if (total > limits.answersTotalBytes) fail('answers size')
   } else if (answers != null) fail('answers')
   if (kind === 'control') {
-    let action: unknown, input: unknown, chat: unknown, proposalID: unknown, hidden: unknown, backupConfig: unknown, confirmed: unknown, model: unknown, effort: unknown, projectOnly: unknown, digest: unknown, enabled: unknown, cardAction: unknown, interaction: unknown, formAnswers: unknown
+    let action: unknown, input: unknown, chat: unknown, proposalID: unknown, hidden: unknown, backupConfig: unknown, confirmed: unknown, model: unknown, effort: unknown, projectOnly: unknown, digest: unknown, enabled: unknown, cardAction: unknown, interaction: unknown, formAnswers: unknown, job: unknown, request: unknown
     try {
-      ({ action, input, chat, proposalID, hidden, backupConfig, confirmed, model, effort, projectOnly, digest, enabled, cardAction, interaction, answers: formAnswers } = (JSON.parse(text) as Record<string, unknown> | null) ?? {})
+      ({ action, input, chat, proposalID, hidden, backupConfig, confirmed, model, effort, projectOnly, digest, enabled, cardAction, interaction, answers: formAnswers, job, request } = (JSON.parse(text) as Record<string, unknown> | null) ?? {})
     } catch {
       fail('control json')
     }
@@ -835,6 +866,12 @@ export function validateCommand(command: RemoteCommand): void {
       || typeof input !== 'string' || input === '' || utf8Length(input) > limits.narrowingValueBytes || asciiControlPattern.test(input))) fail('narrow project access')
     if (action === 'dismiss_host_notice' && ((input !== 'error' && input !== 'warning') || (digest !== undefined && typeof digest !== 'string'))) fail('host notice')
     if (action === 'dismiss_host_health_alert' && (typeof digest !== 'string' || digest === '')) fail('host health')
+    const jobControl = jobControls.get(action)
+    if (jobControl) {
+      const id = jobControl.id === 'job' ? job : request
+      if (typeof job !== 'string' || !isUUID(job) || typeof id !== 'string' || !isUUID(id) || command.chat !== jobControl.prefix + id.toLowerCase()) fail('job control')
+      if (action === 'toggle_job' && typeof enabled !== 'boolean') fail('toggle job')
+    }
     if (action === 'delete_chat' && confirmed !== true) fail('unconfirmed delete')
     if (action === 'refresh_account_limits') {
       const validTarget = input === undefined || (typeof input === 'string' && /^[a-z0-9._-]{1,64}$/i.test(input))

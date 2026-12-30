@@ -980,8 +980,8 @@ import UniformTypeIdentifiers
             receiveHistoryRequest(packet)
             return
         }
-        if packet["kind"] == "project_chats" {
-            receiveProjectChatsRequest(packet)
+        if packet["kind"] == "project_chats" || packet["kind"] == "routine_detail" {
+            receiveProjectRequest(packet)
             return
         }
         if packet["kind"] == "backlog_detail" || packet["kind"] == "overview_card_body" {
@@ -1191,13 +1191,14 @@ import UniformTypeIdentifiers
         answer["step"] = step
         return answer
     }
-    /// Sends a page of one project's active chats to the web client that lists them all. It is not stored in the cloud.
-    private func receiveProjectChatsRequest(_ packet: [String: String]) {
+    /// Sends a page of one project's active chats, or one of its routines, to the web client that shows them. Neither is stored in the cloud.
+    private func receiveProjectRequest(_ packet: [String: String]) {
         guard let realtime, realtime.canSendPackets, packet["device"]?.lowercased() == device.lowercased(),
               let phone = packet["phone"], UUID(uuidString: phone) != nil,
-              let req = packet["req"], !req.isEmpty, req.count <= 64,
-              let model, let answer = Self.projectChatsAnswer(packet, model: model, projects: projects) else { return }
-        let reply = ["kind": "project_chats", "device": device, "phone": phone, "req": req].merging(answer) { own, _ in own }
+              let req = packet["req"], !req.isEmpty, req.count <= 64, let kind = packet["kind"], let model,
+              let answer = kind == "routine_detail" ? Self.routineDetailAnswer(packet, model: model, projects: projects)
+                : Self.projectChatsAnswer(packet, model: model, projects: projects) else { return }
+        let reply = ["kind": kind, "device": device, "phone": phone, "req": req].merging(answer) { own, _ in own }
         Task { try? await realtime.sendLive(reply) }
     }
     /// The request's project and `data`; nil for an invalid request.
@@ -1205,6 +1206,14 @@ import UniformTypeIdentifiers
         guard let requested = packet["project"], let project = UUID(uuidString: requested), projects.contains(project.uuidString),
               let offset = Int(packet["offset"] ?? "0"), offset >= 0 else { return nil }
         return ["project": requested, "data": model.remoteProjectChats(projectID: project, offset: offset, projects: projects).encodedJSON()]
+    }
+    /// The request's own fields and `data`; nil for an invalid request and for a project that is not shared.
+    static func routineDetailAnswer(_ packet: [String: String], model: WorkspaceModel, projects: Set<String>) -> [String: String]? {
+        guard let requested = packet["project"], let project = UUID(uuidString: requested), projects.contains(project.uuidString),
+              model.project(project)?.isRemoved == false,
+              let requestedJob = packet["job"], let job = UUID(uuidString: requestedJob) else { return nil }
+        return ["project": requested, "job": requestedJob,
+                "data": model.remoteRoutineDetail(project: project, job: job, projects: projects).encodedJSON()]
     }
     /// Sends the source of a backlog decision, or the body of a project card that did not fit into the snapshot. Neither is stored in the cloud.
     private func receiveOverviewDetailRequest(_ packet: [String: String]) {

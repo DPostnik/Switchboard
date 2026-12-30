@@ -233,6 +233,28 @@ describe('command validation mirrors RemoteCommand.validate()', () => {
     invalid({ ...command, turn: 'turn-1' })
   })
 
+  it('builds the other routine actions, each in its own chat column', () => {
+    const job = '5b1f2c1e-0000-4000-8000-000000000001', run = '6b1f2c1e-0000-4000-8000-000000000002'
+    const built = [
+      commands.toggleJob(base, job.toUpperCase(), false), commands.deleteJob(base, job.toUpperCase()),
+      commands.stopJobRun(base, job.toUpperCase(), run.toUpperCase()), commands.checkJobQuota(base, job.toUpperCase(), run.toUpperCase()),
+    ]
+    expect(built.map(({ kind, chat, text }) => [kind, chat, JSON.parse(text)])).toEqual([
+      ['control', 'job-toggle:' + job, { action: 'toggle_job', job, enabled: false }],
+      ['control', 'job-delete:' + job, { action: 'delete_job', job }],
+      ['control', 'job-stop:' + run, { action: 'stop_job_run', job, request: run }],
+      ['control', 'job-quota:' + run, { action: 'check_job_quota', job, request: run }],
+    ])
+    for (const command of built) {
+      validateCommand(command)
+      const control = JSON.parse(command.text) as Record<string, unknown>
+      invalid({ ...command, chat: 'job:' + job })
+      invalid({ ...command, text: JSON.stringify({ ...control, job: 'no' }) })
+      if (control.request) invalid({ ...command, text: JSON.stringify({ ...control, request: undefined }) })
+    }
+    invalid({ ...built[0]!, text: JSON.stringify({ action: 'toggle_job', job }) })
+  })
+
   it('builds a card action with the card version the user saw', () => {
     const digest = 'a'.repeat(64)
     const send = commands.cardAction(base, 'R-0172', digest, 'send_reply', 'Hello')

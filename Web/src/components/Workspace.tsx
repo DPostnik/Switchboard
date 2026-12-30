@@ -23,6 +23,7 @@ import { OverviewPage } from './OverviewPage'
 import { NewChatForm } from './NewChatForm'
 import { ensureRootHistoryEntry, navigateDesktop, navigateToView, parseHash, startDesktopHistory, syncDesktopHistory, type HistoryStack, type View } from './routing'
 import { ProjectSettingsPage } from './ProjectSettingsPage'
+import { RoutinesPage } from './RoutinesPage'
 import { SearchForm } from './SearchForm'
 import { SettingsPage } from './SettingsPage'
 import { Sidebar } from './Sidebar'
@@ -287,6 +288,8 @@ export function WorkspaceShell({ engine, lang, theme, onToggleLanguage, onSignOu
               ? UIElementID.screenSettings
               : view.kind === 'archive'
                 ? UIElementID.screenArchive
+                : view.kind === 'routines'
+                  ? UIElementID.screenJobs
                 : UIElementID.screenOverviewProjects
     uiActions.recordScreenView(screen, {
       project: telemetryProjectID,
@@ -312,6 +315,7 @@ export function WorkspaceShell({ engine, lang, theme, onToggleLanguage, onSignOu
     chooseProject(id)
   }, [chooseProject, draftProject?.id, view.kind])
   const openChat = useCallback((id: string) => setView({ kind: 'chat', id }), [setView])
+  const openRoutines = useCallback((id?: string) => setView({ kind: 'routines', id }), [setView])
   const openNewChat = useCallback((project: string) => {
     chooseProject(project)
     setDraftStart((value) => value + 1)
@@ -341,8 +345,9 @@ export function WorkspaceShell({ engine, lang, theme, onToggleLanguage, onSignOu
   else if (view.kind === 'limits') main = <LimitsPage engine={engine} device={device} online={state.macs.has(device.id.toLowerCase())} />
   else if (view.kind === 'project-settings') main = <ProjectSettingsPage key={device.id} engine={engine} device={device} projectID={view.id} online={state.macs.has(device.id.toLowerCase())} onOpenProject={openProjectSettings} />
   else if (view.kind === 'archive') main = <WithEngineState key="archive" engine={engine} isEqual={samePageState}>{(full) => <ArchivePage key={device.id} engine={engine} state={full} device={device} chatID={view.id} onOpen={openChat} onShow={(id) => setView({ kind: 'archive', id })} />}</WithEngineState>
+  else if (view.kind === 'routines') main = <WithEngineState key="routines" engine={engine} isEqual={samePageState}>{(full) => <RoutinesPage key={device.id} engine={engine} state={full} device={device} routineID={view.id} onOpen={openChat} onShow={openRoutines} />}</WithEngineState>
   else if (view.kind === 'chat') main = <ChatView key={device.id + '|' + view.id} engine={engine} device={device} chatID={view.id} covered={narrow && drawerOpen} onOpen={openChat} onNewChat={openNewChat} />
-  else main = <WithEngineState key="overview" engine={engine} isEqual={sameOverviewState}>{(full) => <OverviewPage key={device.id} engine={engine} state={full} device={device} covered={narrow && drawerOpen} onOpen={openChat} onNewChat={openNewChat} />}</WithEngineState>
+  else main = <WithEngineState key="overview" engine={engine} isEqual={sameOverviewState}>{(full) => <OverviewPage key={device.id} engine={engine} state={full} device={device} covered={narrow && drawerOpen} onOpen={openChat} onNewChat={openNewChat} onRoutines={openRoutines} />}</WithEngineState>
 
   const canBack = stack !== null && stack.current > stack.first
   const canForward = stack !== null && stack.current < stack.top

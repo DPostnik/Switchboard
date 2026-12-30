@@ -158,6 +158,9 @@ enum OverviewTab: Hashable { case home, category(OverviewCategory) }
 @MainActor @Observable final class JobsStore {
     private(set) var jobLedger = JobLedger()
     private(set) var schedulerReady = false
+    /// Why the scheduler stopped; both are nil while it is ready and before its first start.
+    private(set) var schedulerError: String?
+    private(set) var schedulerErrorKind: RemoteSchedulerState.ErrorKind?
     private(set) var selectedScheduledJobID: String?
     private(set) var showingJobs = false
     @ObservationIgnored let changes = PassthroughSubject<Void, Never>()
@@ -171,8 +174,19 @@ enum OverviewTab: Hashable { case home, category(OverviewCategory) }
     func replaceSchedulerReady(_ value: Bool) {
         guard schedulerReady != value else { return }
         schedulerReady = value
+        if value { schedulerError = nil; schedulerErrorKind = nil }
         changed("schedulerReady")
     }
+
+    func failScheduler(_ error: Error) {
+        let message = error.localizedDescription, kind = RemoteSchedulerState.ErrorKind(error)
+        guard schedulerReady || schedulerError != message || schedulerErrorKind != kind else { return }
+        schedulerReady = false; schedulerError = message; schedulerErrorKind = kind
+        changed("schedulerError")
+    }
+
+    /// `ScheduledQuotaState.checking` is not observable, so its owner reports the change.
+    func noteQuotaChecking() { changed("quotaChecking") }
 
     func replaceSelectedScheduledJobID(_ value: String?) {
         guard selectedScheduledJobID != value else { return }

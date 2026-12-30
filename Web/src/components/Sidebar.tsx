@@ -363,6 +363,10 @@ export const Sidebar = memo(function Sidebar({ engine, state: stateProp, device,
       )}
       {adding && <AddProjectDialog onClose={() => setAdding(false)} onAdded={(id) => { if (id) onSelectProject(id) }} />}
       <div className="sidebar-footer">
+        <button type="button" className={'icon-button' + (view.kind === 'routines' ? ' active' : '')} disabled={!device}
+          aria-label={s('routines')} title={s('routines')} aria-current={view.kind === 'routines' ? 'page' : undefined} onClick={() => { uiActions.record({ element: UIElementID.navJobs, action: 'click', category: 'navigation' }); onView({ kind: 'routines' }) }}>
+          <Icon name="repeat" size={18} />
+        </button>
         <button type="button" className={'icon-button' + (view.kind === 'archive' ? ' active' : '')} disabled={!device}
           aria-label={s('archive')} title={s('archive')} aria-current={view.kind === 'archive' ? 'page' : undefined} onClick={() => { uiActions.record({ element: UIElementID.navArchive, action: 'click', category: 'navigation' }); onView({ kind: 'archive' }) }}>
           <Icon name="archive" size={18} />

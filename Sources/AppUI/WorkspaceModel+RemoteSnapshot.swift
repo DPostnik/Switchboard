@@ -481,6 +481,7 @@ struct RemoteChatCacheKey: Equatable {
                 project.turnProgressAutoSummary = TurnProgress.isAutoSummaryEnabled
                 project.accessPresetCatalog = AccessPresetCatalog.all.map { RemoteAccessPresetOption(id: $0.id, name: $0.title) }
                 project.hostNotices = RemoteHostNotices(error: error, warning: warning)
+                project.scheduler = remoteSchedulerState
                 if let alert = hostHealthAlert, alert.eventID != dismissedHostHealthEventID {
                     project.hostHealthAlert = RemoteHostHealthAlert(alert, formatDate: Self.remoteTimestampFormatter.string(from:))
                 }
@@ -507,6 +508,7 @@ struct RemoteChatCacheKey: Equatable {
             if !backlogItems.isEmpty { project.backlogItems = Array(backlogItems.prefix(RemoteBacklogItem.projectLimit)) }
             if backlogItems.count > RemoteBacklogItem.projectLimit { project.backlogItemsOmitted = backlogItems.count - RemoteBacklogItem.projectLimit }
             if selectedProject.hasOverviewModule, !selectedProject.isHidden { project.overview = remoteOverview(selectedProject, runIndex) }
+            project.routines = remoteRoutines(selectedProject.id, runIndex, shared: projects)
             if selectedProject.isHidden { project.hidden = true }
             if selectedProject.id == coordinatorHome { project.canStartCoordinator = true }
             if ChatDirectory.supportsVerifyBuild(projectPath: selectedProject.path) { project.supportsVerifyBuild = true }
@@ -733,6 +735,39 @@ struct RemoteChatCacheKey: Equatable {
             result[project, default: []].append(item)
         }
         return result
+    }
+    var remoteSchedulerState: RemoteSchedulerState {
+        RemoteSchedulerState(ready: schedulerReady && !schedulerStopping, errorKind: schedulerStopping ? .stopping : jobsStore.schedulerErrorKind,
+                             error: schedulerStopping ? nil : jobsStore.schedulerError)
+    }
+    /// Every routine of the project, also those that its Overview hides.
+    private func remoteRoutines(_ project: UUID, _ index: RoutineRunIndex, shared: Set<String>) -> [RemoteRoutine] {
+        jobLedger.jobs.lazy.filter { $0.projectID == project }.prefix(RemoteRoutine.projectLimit).map { job in
+            let run = index.shownRun(of: job.id), chat = remoteChatID(latestRunChat(of: job.id)?.id, shared: shared).flatMap(self.chat)
+            return RemoteRoutine(job: job, run: run, chat: chat?.id, canRestoreChat: chat.flatMap { remoteCanRestore($0, in: project) },
+                                 blocker: index.runBlocker(job, schedulerReady: schedulerReady)?.rawValue,
+                                 quotaChecking: run.map { scheduledQuota.checking.contains($0.id) } == true,
+                                 formatDate: Self.remoteTimestampFormatter.string(from:))
+        }
+    }
+    /// Instructions and run history of one routine, for the web client that opens it.
+    func remoteRoutineDetail(project id: UUID, job jobID: UUID, projects: Set<String>) -> RemoteRoutineDetail {
+        guard let project = project(id), let job = jobLedger.jobs.first(where: { $0.id == jobID && $0.projectID == id }) else {
+            return RemoteRoutineDetail(project: id.uuidString, job: jobID.uuidString.lowercased())
+        }
+        let format = Self.remoteTimestampFormatter.string(from:), index = RoutineRunIndex(runs: jobLedger.runs, selectedJobID: jobID)
+        let entries = index.groupedEntries.prefix(RemoteRoutineDetail.runLimit).compactMap { entry -> RemoteRoutineDetail.RunEntry? in
+            switch entry {
+            case .skipped(let runs): return .init(skipped: runs, formatDate: format)
+            case .run(let run):
+                let chat = remoteChatID(run.threadID ?? state.chats.first { $0.scheduledRecord == run.id }?.id, shared: projects).flatMap(self.chat)
+                return .init(run: run, chat: chat?.id, canRestoreChat: chat.flatMap { remoteCanRestore($0, in: id) }, formatDate: format)
+            }
+        }
+        let role = job.role(project: project, catalog: roleCatalog)
+        return RemoteRoutineDetail(project: id.uuidString, job: job, role: role,
+                                   roleAudit: runningProfile(role.profile, agent: connection(for: job.engine)).audit, runs: entries,
+                                   totalRuns: index.selectedRuns.count, hasMoreRuns: index.groupedEntries.count > entries.count)
     }
     func remoteOverview(_ project: Project, _ index: RoutineRunIndex) -> RemoteOverview {
         let snapshot = projectOverviews.snapshots[project.id]

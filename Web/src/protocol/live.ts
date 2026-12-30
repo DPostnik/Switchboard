@@ -3,7 +3,7 @@
 // the text (`at`, in UTF-16 units) and its `run`; a newer run repeats a message from the start or begins the next one.
 import { isUUID } from './commands'
 import type { TranscriptMessage } from './messages'
-import type { RemoteApprovalDetail, RemoteArchiveChat, RemoteArchiveChatDetail, RemoteArchiveList, RemoteBackgroundTask, RemoteBacklogDetail, RemoteChat, RemoteChatHistoryPage, RemoteCodingWorker, RemoteCompactionMarker, RemoteInteractionDetail, RemoteMessage, RemoteOverviewCardBody, RemoteProjectChatsPage, RemoteQueuedMessage, RemoteQueuedMessageDetail, RemoteQueueList, RemoteSidebarChat, RemoteSkillItem, RemoteSkillsList, RemoteSubagent, RemoteTurnActionStep, RemoteTurnDetail, RemoteTurnDetailSection, RemoteTurnSummary, RemoteWorkDetail, RemoteWorkDetailTarget, WebMessage } from './types'
+import type { RemoteApprovalDetail, RemoteArchiveChat, RemoteArchiveChatDetail, RemoteArchiveList, RemoteBackgroundTask, RemoteBacklogDetail, RemoteChat, RemoteChatHistoryPage, RemoteCodingWorker, RemoteCompactionMarker, RemoteInteractionDetail, RemoteMessage, RemoteOverviewCardBody, RemoteProjectChatsPage, RemoteQueuedMessage, RemoteQueuedMessageDetail, RemoteQueueList, RemoteRoutineDetail, RemoteRoutineRun, RemoteSidebarChat, RemoteSkillItem, RemoteSkillsList, RemoteSubagent, RemoteTurnActionStep, RemoteTurnDetail, RemoteTurnDetailSection, RemoteTurnSummary, RemoteWorkDetail, RemoteWorkDetailTarget, WebMessage } from './types'
 
 interface LivePart {
   at: number
@@ -134,6 +134,15 @@ export interface LiveOverviewCardBodyPacket {
   detail: RemoteOverviewCardBody
 }
 
+export interface LiveRoutineDetailPacket {
+  kind: 'routine_detail'
+  device: string
+  project: string
+  phone: string
+  req: string
+  detail: RemoteRoutineDetail
+}
+
 export interface LiveChatHistoryPacket {
   kind: 'chat_history'
   device: string
@@ -180,6 +189,7 @@ export type LivePacket =
   | LiveProjectChatsPacket
   | LiveBacklogDetailPacket
   | LiveOverviewCardBodyPacket
+  | LiveRoutineDetailPacket
   | LiveChatHistoryPacket
   | LiveTurnDetailPacket
   | LiveHostStatusPacket
@@ -349,6 +359,36 @@ function pick<Checks extends Record<string, (value: unknown) => boolean>>(source
   }
 }
 
+function parseRoutineDetail({ device, project, phone, req, data }: Fields): LiveRoutineDetailPacket | null {
+  if (typeof device !== 'string' || !isUUID(device) || typeof project !== 'string' || !isUUID(project)) return null
+  if (typeof phone !== 'string' || !isUUID(phone) || !isText(req) || req.length > 64) return null
+  if (typeof data !== 'string' || data.length > maxLiveJSONBytes) return null
+  try {
+    const value = JSON.parse(data) as Fields | null
+    if (!value || typeof value !== 'object' || typeof value.project !== 'string' || typeof value.job !== 'string' || !Array.isArray(value.runs)) return null
+    const runs = rows(value.runs).flatMap((row): RemoteRoutineRun[] => (isText(row.id) && isText(row.status) && isText(row.started)
+      ? [{
+          id: row.id, status: row.status, started: row.started,
+          ...pick(row, {
+            finished: isText, skippedCount: isCount, skippedSince: isText, chat: isText, canRestoreChat: isTrue, output: isText, outputTruncated: isTrue, coalescedOccurrences: isCount,
+          }),
+        }] : []))
+    return {
+      kind: 'routine_detail', device: device.toLowerCase(), project, phone: phone.toLowerCase(), req,
+      detail: {
+        project: value.project, job: value.job, runs, totalRuns: isCount(value.totalRuns) ? value.totalRuns : runs.length,
+        ...pick(value, {
+          notFound: isTrue, engine: isText, engineTitle: isText, model: isText, effort: isText, roleID: isText, roleTitle: isText, roleAudit: isTrue,
+          prompt: isText, promptTruncated: isTrue, hasPrecondition: isTrue, preconditionCommand: isText, browserSessionImport: isText,
+          keepsChatsFromAutoArchive: isTrue, allowsRemoteConnectors: isTrue, hasMoreRuns: isTrue,
+        }),
+      },
+    }
+  } catch {
+    return null
+  }
+}
+
 const outcomeChecks = { status: isText, exitCode: isInteger, failed: isTrue, seconds: isCount, locations: texts }
 
 function parseHistory(kind: 'chat_history' | 'turn_detail', payload: Fields): LiveChatHistoryPacket | LiveTurnDetailPacket | null {
@@ -453,6 +493,7 @@ export function parseLivePacket(payload: unknown): LivePacket | null {
   if (fields.kind === 'project_chats') return parseProjectChats(fields)
   if (fields.kind === 'archive_list' || fields.kind === 'archive_chat') return parseArchive(fields.kind, fields)
   if (fields.kind === 'backlog_detail' || fields.kind === 'overview_card_body') return parseOverviewDetail(fields.kind, fields)
+  if (fields.kind === 'routine_detail') return parseRoutineDetail(fields)
   if (fields.kind === 'chat_history' || fields.kind === 'turn_detail') return parseHistory(fields.kind, fields)
   if (fields.kind === 'approval_detail' || fields.kind === 'interaction_detail' || fields.kind === 'queue_list') return parseChatDetail(fields.kind, fields)
   const { device, chat, kind, text, message, run, at, done, turn, tool, data, phone, req, target, id } = payload as Record<string, unknown>

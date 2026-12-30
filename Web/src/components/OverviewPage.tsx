@@ -18,6 +18,7 @@ import type { EngineLike } from './engineLike'
 import { HandoffCard, useOpenLaunchedChat } from './HandoffCard'
 import { HandoffPlanCard } from './HandoffPlanCard'
 import { Icon } from './Icon'
+import { blockerTexts, deviceRoutines, routineTone, runStatusTexts } from './RoutinesPage'
 import { AutonomyBanners, autoReadyStateTexts, BacklogActions, BacklogItemCard, backlogMeta, backlogReadinessKey, backlogReadinessText, categoryTitles, CategoryTile, dateText, formatMeta, ItemCard, kindTitle, ProjectCardForm, reasonText, recommendationText, recommendedAnswers, SiteLink, toneText, VerificationTrainStrip, waitingItemText, type AutonomyBannerEntry, type CardProps, type OverviewItem, type Progress } from './OverviewCards'
 import { findCoordinatorHome, NewConversationButton, NewCoordinatorView, useCoordinatorStart } from './NewCoordinatorView'
 import { QuickMessage } from './QuickMessage'
@@ -35,6 +36,8 @@ interface Props {
   onOpen: (chatID: string) => void
   /** Opens the new chat of a project; its draft may already have a text. */
   onNewChat?: (projectID: string) => void
+  /** Opens the Routines page, at one routine with its ID. */
+  onRoutines?: (id?: string) => void
 }
 
 const projectKey = 'switchboard.overviewProject'
@@ -49,7 +52,7 @@ type ChatEntry = { chat: RemoteChat; state: RemoteChatState; project: RemoteProj
 
 /** The landing page: tiles, then the cards of one tile, then a review one card at a time. Beside it is the Overview coordinator's
  *  chat, or the chat of the card the user is at; in a narrow window the coordinator is behind a switch and chats open in full. */
-export function OverviewPage({ engine, state, device, covered = false, onOpen, onNewChat }: Props) {
+export function OverviewPage({ engine, state, device, covered = false, onOpen, onNewChat, onRoutines }: Props) {
   const [selectedID, setSelectedID] = useState(() => stored(projectKey))
   const [page, setPage] = useState<{ category: OverviewCategory; project?: string } | null>(null)
   const [listPage, setListPage] = useState(0)
@@ -131,6 +134,11 @@ export function OverviewPage({ engine, state, device, covered = false, onOpen, o
   // The launched card leaves the page before the new chat is on the list.
   const onLaunch = useOpenLaunchedChat(device, show)
 
+  const routineCount = useMemo(() => deviceRoutines(device).length, [device])
+  const showRoutines = (id?: string) => {
+    uiActions.record({ element: UIElementID.navJobs, action: 'click', category: 'navigation', project: projectID, target: id })
+    onRoutines?.(id)
+  }
   const openPage = (category: OverviewCategory, owner?: string) => {
     uiActions.record({ element: UIElementID.overviewCategoryOpen, action: 'open', category: 'navigation', project: owner ?? projectID, target: category })
     uiActions.recordScreenView(needsUser(category) ? UIElementID.screenOverviewNeedsYou : UIElementID.screenOverviewProjects, {
@@ -696,6 +704,11 @@ export function OverviewPage({ engine, state, device, covered = false, onOpen, o
                       )}
                     </Section>
                   )}
+                  {!project && onRoutines && routineCount > 0 && (
+                    <button type="button" className="overview-routines-link" onClick={() => showRoutines()}>
+                      <Icon name="repeat" size={14} /><span>{s('routines')}</span><span className="attention-count">{routineCount}</span><Icon name="chevronRight" size={14} />
+                    </button>
+                  )}
                   {project?.overview && (
                     <>
                       {project.overview.metrics && <Metrics metrics={project.overview.metrics} />}
@@ -704,7 +717,7 @@ export function OverviewPage({ engine, state, device, covered = false, onOpen, o
                           <ul className="overview-block overview-events">{project.overview.events!.map((event) => <EventRow key={event.id} event={event} />)}</ul>
                         </Section>
                       )}
-                      <Section title={s('routines')}>
+                      <Section title={s('routines')} action={onRoutines && <button type="button" className="button text small" onClick={() => showRoutines()}>{s('allRoutines')}</button>}>
                         <div className="overview-block overview-routines">
                           {project.overview.routines.length === 0 && <p className="attention-lead">{s('noRoutines')}</p>}
                           {project.overview.routines.map((routine) => {
@@ -712,6 +725,7 @@ export function OverviewPage({ engine, state, device, covered = false, onOpen, o
                             return (
                               <div key={routine.id}>
                                 <RoutineRow routine={routine} online={online} start={progressOf(chat)} submitted={commandOf(chat)?.status === 'submitted'}
+                                  onShow={onRoutines && (() => showRoutines(routine.id))}
                                   blocked={engine.isBlocked(chatKey(device.id, chat))}
                                   onRun={() => {
                                     uiActions.record({ element: UIElementID.jobRunNow, action: 'click', category: 'job', project: project.id, target: routine.id })
@@ -796,12 +810,13 @@ function Calm({ title, text }: { title: string; text?: string }) {
   )
 }
 
-function Section({ title, count, children }: { title: string; count?: number; children: ReactNode }) {
+function Section({ title, count, action, children }: { title: string; count?: number; action?: ReactNode; children: ReactNode }) {
   return (
     <section className="attention-section">
       <div className="attention-section-head">
         <h2>{title}</h2>
         {count !== undefined && <span className="attention-count">{count}</span>}
+        {action}
       </div>
       {children}
     </section>
@@ -840,29 +855,29 @@ function EventRow({ event }: { event: RemoteOverviewEvent }) {
   )
 }
 
-function RoutineRow({ routine, online, start, submitted, blocked, onRun, children }: {
+function RoutineRow({ routine, online, start, submitted, blocked, onShow, onRun, children }: {
   routine: RemoteOverviewRoutine
   online: boolean
   start: Progress
   /** The Mac took the command; the published run follows. */
   submitted: boolean
   blocked: boolean
+  onShow?: () => void
   onRun: () => void
   children: ReactNode
 }) {
   const status = routine.status
   const at = dateText(routine.at)
   const next = dateText(routine.next)
-  const running = status === 'starting' || status === 'running'
-  const tone = running ? 'ok' : status === 'waitingForQuota' || status === 'uncertain' ? 'attention'
-    : status === 'failed' || status === 'blocked' ? 'bad' : routine.enabled ? 'ok' : 'off'
   // A command to an offline Mac would wait and start the routine at an unexpected time.
   const blocker = !online ? s('macOffline') : routine.blocker ? s(blockerTexts[routine.blocker] ?? 'routineBlocked') : null
   return (
     <div className="overview-routine">
-      <span className={'dot ' + tone} aria-hidden="true" />
+      <span className={'dot ' + routineTone(routine)} aria-hidden="true" />
       <div className="attention-waiting-body">
-        <span className="attention-waiting-title"><span className="ellipsis">{routine.name}</span></span>
+        <span className="attention-waiting-title">{onShow
+          ? <button type="button" className="overview-routine-name ellipsis" onClick={onShow}>{routine.name}</button>
+          : <span className="ellipsis">{routine.name}</span>}</span>
         <span className="overview-summary">
           {[status ? s(runStatusTexts[status] ?? 'runStatusUnknown') : s('noRunsYet'), at,
             routine.manual ? s('routineManual') : !routine.enabled ? s('routinePaused') : next ? t(`следующий: ${next}`, `next: ${next}`) : s('routineNoNext'),
@@ -880,12 +895,6 @@ function RoutineRow({ routine, online, start, submitted, blocked, onRun, childre
     </div>
   )
 }
-
-const runStatusTexts: Record<string, StringKey> = {
-  starting: 'runStarting', running: 'runRunning', waitingForQuota: 'runWaitingForQuota', completed: 'runCompleted', failed: 'chatFailed',
-  interrupted: 'runInterrupted', uncertain: 'runUncertain', blocked: 'runBlocked', skipped: 'runSkipped',
-}
-const blockerTexts: Record<string, StringKey> = { running: 'routineRunning', quota: 'routineQuota', scheduler: 'routineScheduler', limit: 'routineLimit' }
 
 /** What the user should know about a project's data itself. */
 function overviewNotices(overview: RemoteOverview, now: number): string[] {

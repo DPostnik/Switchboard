@@ -16,7 +16,9 @@ export const environmentId = '22222222-2222-4222-8222-222222222222'
 export const chatId = '44444444-4444-4444-8444-444444444444'
 export const bridgeId = 'AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA'
 export const pairingCode = 'ABCDEFGH'
-const projectId = '33333333-3333-4333-8333-333333333333'
+/** The run that `run_job` starts. */
+export const runningRunId = '77777777-7777-4777-8777-777777777777'
+export const projectId = '33333333-3333-4333-8333-333333333333'
 const cookie = 'sb_direct_session=cookie-secret'
 const originToken = 'origin-secret'
 
@@ -80,6 +82,15 @@ export class FakeDirectServer {
   /** What the signature check says about a link to a page. */
   areHTMLLinksExpired = false
   signedInSockets = 0
+  /** `RemoteProject.scheduler` and `.routines`; an older Mac sends neither. */
+  scheduler: { ready: boolean; errorKind?: string; error?: string } | undefined
+  routines: Array<Record<string, unknown> & { id: string }> | undefined
+  /** The answers to `routine_detail`, by routine. */
+  routineDetails: Record<string, Record<string, unknown>> = {}
+  /** The server fails after it got a command, so the page cannot know whether the command was stored. */
+  areCommandsUncertain = false
+  private revision = 1
+  private readonly commandRows: Array<Record<string, unknown>> = []
   private readonly sockets = new Set<Duplex>()
   private readonly signedIn = new Set<Duplex>()
   private readonly server: Server = createServer((request, response) => void this.handle(request, response))
@@ -104,6 +115,33 @@ export class FakeDirectServer {
   /** Sends the servers and the ports of the bridge to every tab. */
   publish(): void {
     for (const socket of this.signedIn) this.publishTo(socket)
+  }
+
+  /** Tells every tab that the snapshot changed. */
+  changed(): void {
+    this.revision += 1
+    for (const socket of this.signedIn) send(socket, { type: 'changed', payload: { entity: 'device', id: environmentId, device: environmentId, revision: this.revision } })
+  }
+
+  /** What `runRemoteControl` does with a routine. */
+  private applyRoutineCommand(text: string): void {
+    const { action, job, enabled } = JSON.parse(text) as { action: string; job?: string; enabled?: boolean }
+    const routine = this.routines?.find(({ id }) => id === job)
+    if (!routine) return
+    if (action === 'run_job') Object.assign(routine, { status: 'running', runID: runningRunId, at: modifiedAt, blocker: 'running' })
+    if (action === 'toggle_job') Object.assign(routine, { enabled })
+    if (action === 'stop_job_run') Object.assign(routine, { status: 'interrupted', blocker: undefined, quotaNextCheckAt: undefined })
+    if (action === 'check_job_quota') Object.assign(routine, { quotaChecking: true })
+    if (action === 'delete_job') this.routines = this.routines?.filter((value) => value !== routine)
+    this.changed()
+  }
+
+  /** The answer to a `live` request of the page. */
+  private answerLive(socket: Duplex, payload: Record<string, string>): void {
+    const { kind, device, project, phone, req, job } = payload
+    if (kind !== 'routine_detail') return
+    const detail = { project, job, runs: [], totalRuns: 0, ...(this.routineDetails[job!] ?? { notFound: true }) }
+    send(socket, { type: 'live', payload: { kind, device, project, phone, req, job, data: JSON.stringify(detail) } })
   }
 
   private publishTo(socket: Duplex): void {
@@ -150,6 +188,7 @@ export class FakeDirectServer {
     const path = relativePath(url.searchParams.get('path') ?? '')
     const refusal = refusals[path]
     if (refusal && url.pathname.startsWith(`/api/v1/chats/${chatId}/`)) return json({ errorCode: refusal }, 403)
+    if (request.method === 'GET' && url.pathname.startsWith('/api/v1/commands/')) return json(this.commandRows.find(({ id }) => id === url.pathname.split('/').at(-1)) ?? null)
     switch (`${request.method} ${url.pathname}`) {
       case `GET /api/v1/chats/${chatId}/diff`: return json(diff)
       case `GET /api/v1/chats/${chatId}/files`: {
@@ -170,9 +209,16 @@ export class FakeDirectServer {
       case 'GET /api/v1/snapshot':
         return json({ device: this.device(), sshHost: 'studio.example.ts.net', sshUser: 'me', projects: { [projectId]: { projectRoot: '/work/app' } }, chats: { [chatId]: { cwd: '/work/app' } } })
       case 'GET /api/v1/changes': return json(null)
-      case 'GET /api/v1/commands': return json([])
+      case 'GET /api/v1/commands': return json(this.commandRows)
       case 'GET /api/v1/chats/activity': return json({})
-      case 'POST /api/v1/commands': return json({}, 201)
+      case 'POST /api/v1/commands': {
+        if (this.areCommandsUncertain) return json({ errorCode: 'internal' }, 500)
+        const command = JSON.parse(body) as Record<string, unknown>
+        json({}, 201)
+        if (command.kind !== 'control' || !String(command.chat).startsWith('job')) return
+        this.commandRows.unshift({ ...command, status: 'submitted' })
+        return this.applyRoutineCommand(String(command.text))
+      }
       case 'POST /api/v1/bridge/link':
         this.bridgeState = 'bridge_online'
         this.bridges = this.bridges.map((bridge) => ({ ...bridge, isLinked: true }))
@@ -208,10 +254,10 @@ export class FakeDirectServer {
 
   private device() {
     return {
-      id: environmentId, owner: `direct:${environmentId}`, name: 'Mac Studio', seen: new Date().toISOString(), revision: 1, projects: [projectId],
+      id: environmentId, owner: `direct:${environmentId}`, name: 'Mac Studio', seen: new Date().toISOString(), revision: this.revision, projects: [projectId],
       snapshot: {
         version: 1,
-        projects: [{ id: projectId, name: 'app', canCreateChat: true, canUseWeb: true }],
+        projects: [{ id: projectId, name: 'app', canCreateChat: true, canUseWeb: true, scheduler: this.scheduler, routines: this.routines }],
         chats: [{
           id: chatId, project: projectId, title: 'A chat with quite a long title about the new landing page', running: false, approvals: [],
           messages: [{ id: 'm1', role: 'user', text: 'Start the app' }, { id: 'm2', role: 'assistant', text: this.answer }],
@@ -249,7 +295,12 @@ export class FakeDirectServer {
           socket.end()
           return
         }
-        if (frame.opcode !== 1 || this.signedIn.has(socket)) continue
+        if (frame.opcode !== 1) continue
+        if (this.signedIn.has(socket)) {
+          const { type, payload } = JSON.parse(frame.text) as { type?: string; payload?: Record<string, string> }
+          if (type === 'live' && payload) this.answerLive(socket, payload)
+          continue
+        }
         const hello = JSON.parse(frame.text) as { type?: string; originToken?: string }
         if (hello.type !== 'hello' || hello.originToken !== originToken) {
           socket.end(Buffer.from([0x88, 2, 4001 >> 8, 4001 & 255]))

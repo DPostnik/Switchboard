@@ -125,12 +125,12 @@ import AppCore
                     do {
                         self.jobLedger = try await self.jobStore.updateQuotaWait(run.id, resetAt: wait.resetAt,
                             nextCheckAt: wait.nextCheckAt, output: current.output + "\n" + note, countCheck: false)
-                    } catch { self.schedulerReady = false; self.error = error.localizedDescription }
+                    } catch { self.failScheduler(error) }
                 }
             }
             return true
         } catch {
-            schedulerReady = false; self.error = error.localizedDescription
+            failScheduler(error)
             return false
         }
     }
@@ -144,7 +144,8 @@ import AppCore
     func checkScheduledQuotaWait(_ id: UUID, now: Date = Date(), manual: Bool = false) async {
         guard schedulerReady, !schedulerStopping, !scheduledQuota.cleanup.contains(id),
               scheduledQuota.checking.insert(id).inserted else { return }
-        defer { scheduledQuota.checking.remove(id) }
+        jobsStore.noteQuotaChecking()
+        defer { scheduledQuota.checking.remove(id); jobsStore.noteQuotaChecking() }
         guard let run = jobLedger.runs.first(where: { $0.id == id && $0.status == .waitingForQuota }), let wait = run.quotaWait else { return }
         guard let agent = connection(for: run.engine) else { return }
         guard scheduledAgentReady(agent) else { return }
@@ -208,7 +209,7 @@ import AppCore
                     jobTasks[id] = nil
                 } else { await executeClaimedJob(job, run: claimed) }
             }
-        } catch { schedulerReady = false; self.error = error.localizedDescription }
+        } catch { failScheduler(error) }
     }
 
     func cancelScheduledQuota(in thread: String) async {

@@ -2,8 +2,8 @@
 import { createServer } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import type { Page } from '@playwright/test'
-import { bridgeId, chatId, FakeDirectServer, longFile, pairingCode } from './fakeDirectServer.ts'
-import { captureScreen, collectErrors, chatRoute, expect, expectNoOverflowX, openPreview, test as base } from './helpers.ts'
+import { bridgeId, chatId, FakeDirectServer, longFile, pairingCode, runningRunId } from './fakeDirectServer.ts'
+import { captureScreen, collectErrors, chatRoute, expect, expectNoOverflowX, openPreview, openSidebar, test as base } from './helpers.ts'
 
 const test = base.extend<{ mac: FakeDirectServer; origin: string }>({
   mac: async ({}, use) => { await use(new FakeDirectServer()) },
@@ -365,4 +365,199 @@ test('shows nothing of this without Direct mode', async ({ page }) => {
   await openPreview(page, '#/settings')
   await expect(page.getByRole('heading', { name: 'Settings' })).toBeVisible()
   await expect(page.getByText(/Tailscale|Bridge|remote\.autoForwardPorts/)).toHaveCount(0)
+})
+
+const routineId = (index: number) => `5b1f2c1e-0000-4000-8000-00000000000${index}`
+const waitingRunId = '88888888-8888-4888-8888-888888888888'
+const longName = 'Check replies in every mailbox and calendar of the project'
+
+/** Three routines: one that can run, one that waits for quota and a paused one. */
+function addRoutines(mac: FakeDirectServer): void {
+  const schedule = { scheduleRule: 'FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR;BYHOUR=9;BYMINUTE=0', timeZone: 'Europe/Warsaw' }
+  mac.scheduler = { ready: true }
+  mac.routines = [
+    { id: routineId(1), name: 'Morning search', enabled: true, ...schedule, next: '2026-12-31T08:00:00Z', status: 'failed', at: '2026-12-30T08:01:00Z', runID: 'r-1' },
+    { id: routineId(2), name: longName, enabled: true, ...schedule, status: 'waitingForQuota', at: '2026-12-30T08:01:00Z', runID: waitingRunId, blocker: 'quota', quotaNextCheckAt: '2026-12-30T12:00:00Z' },
+    { id: routineId(3), name: 'Weekly report', enabled: false, scheduleRule: 'FREQ=MONTHLY;BYMONTHDAY=1;BYHOUR=9;BYMINUTE=0;BYSETPOS=-1;WKST=MO', timeZone: 'UTC' },
+  ]
+  mac.routineDetails = {
+    [routineId(1)]: {
+      engineTitle: 'Claude Code', model: 'opus', effort: 'high', roleTitle: 'Reader', roleAudit: true, hasPrecondition: true, preconditionCommand: './check', browserSessionImport: 'example.com',
+      prompt: `Find news.\n${'/a/long/path'.repeat(30)}`, totalRuns: 8,
+      runs: [
+        { id: 'r-1', status: 'failed', started: '2026-12-30T08:00:00Z', finished: '2026-12-30T08:01:00Z', output: `No access to ${'x'.repeat(300)}` },
+        { id: 'r-2', status: 'skipped', started: '2026-12-29T08:00:00Z', skippedCount: 6, skippedSince: '2026-12-22T08:00:00Z' },
+        { id: 'r-3', status: 'completed', started: '2026-12-21T08:00:00Z', finished: '2026-12-21T08:04:05Z', chat: chatId },
+      ],
+    },
+    [routineId(2)]: { engineTitle: 'Codex', runs: [{ id: waitingRunId, status: 'waitingForQuota', started: '2026-12-30T08:00:00Z', coalescedOccurrences: 2 }], totalRuns: 1 },
+    [routineId(3)]: { engineTitle: 'Codex', prompt: 'Write the report.' },
+  }
+}
+
+const isNarrow = (page: Page) => page.viewportSize()!.width < 900
+const routineRow = (page: Page, name: string) => page.locator('.routine-row').filter({ hasText: name })
+const routineCommands = (mac: FakeDirectServer) => mac.calls('/api/v1/commands')
+  .filter(({ chat }) => String(chat).startsWith('job')).map(({ chat, text }) => [chat, JSON.parse(String(text)) as unknown])
+
+async function openRoutines(page: Page, origin: string): Promise<void> {
+  await pair(page, origin)
+  await openSidebar(page)
+  await page.locator('#sidebar').getByRole('button', { name: 'Routines', exact: true }).click()
+  await expect(page.getByRole('heading', { name: 'Routines', exact: true })).toBeVisible()
+  await expect(routineRow(page, 'Morning search')).toBeVisible()
+}
+
+async function backToList(page: Page): Promise<void> {
+  if (isNarrow(page)) await page.getByRole('button', { name: 'Back to routines' }).click()
+  await expect(page.locator('.routines-list')).toBeVisible()
+}
+
+/** Nothing on the page is cut off at its side. */
+async function expectRoutinesFit(page: Page): Promise<void> {
+  await expectNoOverflowX(page)
+  expect(await page.evaluate(() => [...document.querySelectorAll('.routines-body, .routines-list, .routines-detail, .routine-detail, .routine-text > pre')]
+    .filter((element) => element.scrollWidth > element.clientWidth + 1).map((element) => element.className))).toEqual([])
+}
+
+test('routines: filters the list and loads one with its history', async ({ page, mac, origin }, testInfo) => {
+  addRoutines(mac)
+  await openRoutines(page, origin)
+  await expect(routineRow(page, 'Morning search')).toContainText('app · Weekdays at 09:00')
+  await expect(page.locator('.routine-row')).toHaveCount(3)
+  await expectRoutinesFit(page)
+  await captureScreen(page, testInfo, 'routines-list')
+  await page.goto(origin + '/#/overview')
+  await page.locator('.overview-routines-link').click()
+  await page.getByRole('button', { name: 'Paused 1' }).click()
+  await expect(page.locator('.routine-row')).toHaveCount(1)
+  await page.getByRole('button', { name: 'Active 2' }).click()
+  await expect(page.locator('.routine-row')).toHaveCount(2)
+  await page.getByRole('button', { name: 'All 3' }).click()
+
+  await routineRow(page, 'Morning search').click()
+  expect(new URL(page.url()).hash).toBe('#/routines/' + routineId(1))
+  await expect(page.locator('.routines-list')).toHaveCount(isNarrow(page) ? 0 : 1)
+  await expect(page.locator('.routine-badges')).toContainText('Reader · audit')
+  await expect(page.locator('.routine-output pre')).toBeVisible()
+  await expect(page.getByText('This run stopped before a chat was created.')).toBeVisible()
+  await expect(page.getByText('Checks: 6')).toBeVisible()
+  await page.locator('.routine-prompt summary').click()
+  await expect(page.locator('.routine-prompt pre')).toContainText('Find news.')
+  await expectRoutinesFit(page)
+  await captureScreen(page, testInfo, 'routines-detail')
+  await page.getByRole('button', { name: 'Open chat' }).click()
+  await expect(page.locator('.composer-input')).toBeVisible()
+})
+
+test('routines: runs, stops, pauses and deletes one', async ({ page, mac, origin }, testInfo) => {
+  addRoutines(mac)
+  await openRoutines(page, origin)
+  await routineRow(page, 'Morning search').click()
+  const detail = page.locator('.routines-detail'), schedule = detail.getByRole('switch', { name: 'Routine schedule' })
+  await detail.getByRole('button', { name: 'Run now' }).click()
+  await expect(detail.locator('.routine-head')).toContainText('Running')
+  await expect(detail.getByRole('button', { name: 'Run now' })).toBeDisabled()
+  await expect(schedule).toBeDisabled()
+  await expect(detail.getByRole('button', { name: 'Delete routine' })).toBeDisabled()
+  await detail.getByRole('button', { name: 'Stop', exact: true }).click()
+  await expect(detail.locator('.routine-head')).toContainText('Stopped')
+  await schedule.click()
+  await expect(schedule).toHaveAttribute('aria-checked', 'false')
+  await schedule.click()
+  await expect(schedule).toHaveAttribute('aria-checked', 'true')
+
+  await detail.getByRole('button', { name: 'Delete routine' }).click()
+  const dialog = page.getByRole('dialog', { name: 'Delete this routine?' })
+  await expect(dialog).toContainText('Morning search')
+  await captureScreen(page, testInfo, 'routines-delete')
+  await dialog.getByRole('button', { name: 'Cancel' }).click()
+  await expect(dialog).toHaveCount(0)
+  const job = routineId(1)
+  const sent = [
+    ['job:' + job, { action: 'run_job', job }],
+    ['job-stop:' + runningRunId, { action: 'stop_job_run', job, request: runningRunId }],
+    ['job-toggle:' + job, { action: 'toggle_job', job, enabled: false }],
+    ['job-toggle:' + job, { action: 'toggle_job', job, enabled: true }],
+  ]
+  expect(routineCommands(mac)).toEqual(sent)
+  await detail.getByRole('button', { name: 'Delete routine' }).click()
+  await dialog.getByRole('button', { name: 'Delete', exact: true }).click()
+  await expect(dialog).toHaveCount(0)
+  await expect(page.locator('.routines-list')).toBeVisible()
+  await expect(routineRow(page, 'Morning search')).toHaveCount(0)
+  expect(routineCommands(mac)).toEqual([...sent, ['job-delete:' + job, { action: 'delete_job', job }]])
+})
+
+test('routines: checks the quota and cancels the wait', async ({ page, mac, origin }, testInfo) => {
+  addRoutines(mac)
+  await openRoutines(page, origin)
+  await routineRow(page, longName).click()
+  const card = page.getByRole('region', { name: 'Waiting for quota reset' })
+  await expect(card).toContainText('Quota reset time is unknown')
+  await expect(card).toContainText('Next check: Dec 30')
+  await expect(card).toContainText('Later occurrences coalesced: 2')
+  await expectRoutinesFit(page)
+  await captureScreen(page, testInfo, 'routines-quota')
+  await card.getByRole('button', { name: 'Check quota' }).click()
+  await expect(card.getByRole('button', { name: 'Checking quota…' })).toBeDisabled()
+  await card.getByRole('button', { name: 'Cancel wait' }).click()
+  await expect(card).toHaveCount(0)
+  const job = routineId(2), request = waitingRunId
+  expect(routineCommands(mac)).toEqual([
+    ['job-quota:' + request, { action: 'check_job_quota', job, request }], ['job-stop:' + request, { action: 'stop_job_run', job, request }],
+  ])
+})
+
+test('routines: says what to do when the scheduler does not work, in Russian too', async ({ page, mac, origin }, testInfo) => {
+  addRoutines(mac)
+  mac.scheduler = { ready: false, errorKind: 'storage', error: 'The file “scheduled-jobs.json” could not be opened.' }
+  await openRoutines(page, origin)
+  const banner = page.locator('.scheduler-banner')
+  await expect(banner).toContainText('Could not read or save the schedules')
+  await expect(banner).toContainText('scheduled-jobs.json')
+  await routineRow(page, 'Morning search').click()
+  await expect(page.getByRole('button', { name: 'Run now' })).toBeDisabled()
+  await expectRoutinesFit(page)
+  await backToList(page)
+
+  mac.scheduler = { ready: false, errorKind: 'lock_busy', error: 'Busy' }
+  mac.changed()
+  await expect(banner).toContainText('Another copy of Switchboard manages the schedules')
+  await page.goto(origin + '/#/settings')
+  await page.getByRole('button', { name: 'Русский' }).click()
+  await page.goto(origin + '/#/routines/' + routineId(1))
+  await expect(banner).toContainText('Закрой другую копию на Mac')
+  await expect(page.locator('.routine-summary')).toContainText('По будням в 09:00')
+  await expect(page.getByText('История запусков')).toBeVisible()
+  await expectRoutinesFit(page)
+  await captureScreen(page, testInfo, 'routines-scheduler-ru')
+})
+
+/** The browser itself reports the failed request in the console. */
+const failedCommandTest = test.extend({
+  noErrors: async ({ page }, use) => {
+    const errors = collectErrors(page)
+    await use()
+    expect(errors.filter((error) => !/Failed to load resource.*500/.test(error)), 'console and page errors').toEqual([])
+  },
+})
+
+failedCommandTest('routines: never starts one twice when the outcome is unknown', async ({ page, mac, origin }, testInfo) => {
+  addRoutines(mac)
+  mac.areCommandsUncertain = true
+  await openRoutines(page, origin)
+  await routineRow(page, 'Morning search').click()
+  const start = page.getByRole('button', { name: 'Run now' }), check = page.getByRole('button', { name: 'Check', exact: true })
+  await start.click()
+  await expect(check).toBeVisible()
+  await expect(start).toBeDisabled()
+  await expectRoutinesFit(page)
+  await captureScreen(page, testInfo, 'routines-uncertain')
+  mac.areCommandsUncertain = false
+  await page.reload()
+  // The page may have found out by now that the queue has no such command. Only the user sends it again.
+  await expect(check.or(page.getByRole('button', { name: 'Send again' }))).toBeVisible()
+  await expect(start).toBeDisabled()
+  expect(routineCommands(mac)).toHaveLength(1)
 })

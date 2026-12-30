@@ -75,6 +75,7 @@ export const UIElementID = {
   screenLimits: 'limits',
   screenSettings: 'settings',
   screenArchive: 'archive',
+  screenJobs: 'jobs',
 
   // Navigation
   navScreenView: 'nav.screen_view',
@@ -85,6 +86,7 @@ export const UIElementID = {
   navLimits: 'nav.limits',
   navSettings: 'nav.settings',
   navArchive: 'nav.archive',
+  navJobs: 'nav.jobs',
   navOverviewTabProjects: 'overview.tab.projects',
   navOverviewTabNeedsYou: 'overview.tab.needs_you',
   navOverviewProject: 'overview.project.open',
@@ -117,6 +119,10 @@ export const UIElementID = {
   autonomyDecisionsDiscuss: 'autonomy.decisions.discuss',
   autonomyDecisionsClose: 'autonomy.decisions.close',
   jobRunNow: 'job.run_now',
+  jobToggle: 'job.toggle',
+  jobStop: 'job.stop',
+  jobQuotaCheck: 'job.quota.check',
+  jobDelete: 'job.delete',
 
   // Handoff proposals & plans
   handoffLaunch: 'handoff.launch',

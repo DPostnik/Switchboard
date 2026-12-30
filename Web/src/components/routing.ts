@@ -3,6 +3,8 @@ export type View = { kind: 'none' } | { kind: 'chat'; id: string } | { kind: 'ne
   | { kind: 'project-settings'; id: string }
   /** The list of archived chats, or one of them with an `id`. */
   | { kind: 'archive'; id?: string }
+  /** The list of routines, or one of them with an `id`. */
+  | { kind: 'routines'; id?: string }
 
 export interface HistoryLike {
   readonly state: unknown
@@ -36,7 +38,8 @@ export function parseHash(hash: string): View {
   if (hash === '#/limits') return { kind: 'limits' }
   if (hash === '#/settings') return { kind: 'settings' }
   if (hash === '#/archive') return { kind: 'archive' }
-  for (const kind of ['chat', 'archive', 'project-settings'] as const) {
+  if (hash === '#/routines') return { kind: 'routines' }
+  for (const kind of ['chat', 'archive', 'routines', 'project-settings'] as const) {
     const prefix = `#/${kind}/`
     if (!hash.startsWith(prefix)) continue
     try {
@@ -59,6 +62,7 @@ export function hashOf(view: View): string {
     case 'settings': return '#/settings'
     case 'project-settings': return '#/project-settings/' + encodeURIComponent(view.id)
     case 'archive': return view.id ? '#/archive/' + encodeURIComponent(view.id) : '#/archive'
+    case 'routines': return view.id ? '#/routines/' + encodeURIComponent(view.id) : '#/routines'
     default: return ''
   }
 }

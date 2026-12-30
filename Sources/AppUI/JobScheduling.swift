@@ -26,7 +26,7 @@ import AppCore
                 }
             }
         }
-        catch { schedulerReady = false; self.error = error.localizedDescription; return }
+        catch { failScheduler(error); return }
         await reconcileQuotaAttention()
         startScheduleControlWatcher()
         schedulerTask = Task { [weak self] in
@@ -49,6 +49,7 @@ import AppCore
                 jobLedger = try await jobStore.load(); schedulerReady = true
                 AppLog.lifecycle.notice("Scheduler recovered after an error")
             } catch {
+                jobsStore.failScheduler(error)
                 AppLog.lifecycle.error("Scheduler recovery failed: \(error.localizedDescription, privacy: .public)")
             }
             return
@@ -93,9 +94,17 @@ import AppCore
     }
     func launchJob(_ id: UUID, manual: Bool = true, now: Date = Date()) async {
         await ensureSchedulerReady()
-        guard schedulerReady, !schedulerStopping, scheduledQuota.launching.insert(id).inserted else { return }
+        guard reserveJobLaunch(id) else { return }
+        await launchReservedJob(id, manual: manual, now: now)
+    }
+    /// Marks the job as launching; only one caller gets `true`, and it must call `launchReservedJob`. A caller that launches
+    /// in a new task reserves before it: otherwise a second request passes the same checks and starts the job again after a short run.
+    func reserveJobLaunch(_ id: UUID) -> Bool {
+        schedulerReady && !schedulerStopping && scheduledQuota.launching.insert(id).inserted
+    }
+    func launchReservedJob(_ id: UUID, manual: Bool = true, now: Date = Date()) async {
         defer { scheduledQuota.launching.remove(id) }
-        guard let job = jobLedger.jobs.first(where: { $0.id == id }) else { return }
+        guard schedulerReady, !schedulerStopping, let job = jobLedger.jobs.first(where: { $0.id == id }) else { return }
         if manual {
             recordUIAction(elementID: UIElementID.jobRunNow, action: .click, category: .job,
                            projectID: job.projectID, targetID: id.uuidString.lowercased())
@@ -129,7 +138,7 @@ import AppCore
             guard let (claimedJob, run) = try await jobStore.claim(id, manual: manual, now: now, accountID: snapshot.accountID) else { return }
             jobLedger = try await jobStore.load()
             await executeClaimedJob(claimedJob, run: run)
-        } catch { self.error = error.localizedDescription; schedulerReady = false }
+        } catch { failScheduler(error) }
     }
     func executeClaimedJob(_ savedJob: ManagedJob, run: JobRun) async {
         var resolvedJob = savedJob
@@ -147,7 +156,7 @@ import AppCore
         do {
             jobLedger = try await jobStore.bindExecution(run.id, model: job.model,
                 permissions: permissions)
-        } catch { schedulerReady = false; self.error = error.localizedDescription; return }
+        } catch { failScheduler(error); return }
         jobTasks[run.id] = Task { [weak self] in
             guard let self else { return }
             defer {
@@ -233,7 +242,7 @@ import AppCore
     func finishJob(_ id: UUID, status: JobRunStatus, output: String = "", turnReported: Bool = false, failure: String? = nil) async {
         let wasActive = jobLedger.runs.first { $0.id == id }?.status.blocksDuplicate == true
         do { jobLedger = try await jobStore.finish(id, status: status, output: output); jobExecutors.removeValue(forKey: id) }
-        catch { schedulerReady = false; self.error = error.localizedDescription }
+        catch { failScheduler(error) }
         await reconcileQuotaAttention()
         if wasActive {
             await finishScheduledRecord(id, status: status, output: output)
@@ -369,7 +378,7 @@ import AppCore
                         let job = try ScheduleControl.created(input, project: ScheduleProject(id: project.id, path: project.path))
                         do { self.jobLedger = try await self.jobStore.insertCreated(job) }
                         catch {
-                            if error is ScheduleControlUncertain { self.schedulerReady = false }
+                            if error is ScheduleControlUncertain { self.jobsStore.failScheduler(error) }
                             throw error
                         }
                         return self.jobLedger.jobs
@@ -379,7 +388,7 @@ import AppCore
                           FileManager.default.fileExists(atPath: project.path) else { throw ScheduleControl.invalid }
                     do { self.jobLedger = try await self.jobStore.save(job, expected: request.expected) }
                     catch {
-                        if error is ScheduleControlUncertain { self.schedulerReady = false }
+                        if error is ScheduleControlUncertain { self.jobsStore.failScheduler(error) }
                         throw error
                     }
                     return self.jobLedger.jobs

@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Switchboard Web: add the Routines page from the sidebar and Overview for all projects, with All/Active/Paused filters, schedule rules, on-demand instructions and run history (including collapsed skipped checks and failure reasons for runs without a chat), Run now with duplicate-start protection, On/Pause, Stop, Delete with confirmation, quota-wait check/cancel controls, and actionable scheduler error messages.
+
 - Semantic memory: use a multilingual model, so Russian chats are searchable by meaning (the model downloads once and existing indexes rebuild themselves), fix indexing that hung forever on groups with many chats, and show how many fragments are processed.
 
 - Switchboard Web (Direct Tailscale): open project file links in chat messages (absolute, `file://`, and project-relative paths with optional line numbers) directly — rendered Markdown and formatted JSON/text in a single-file viewer, PDF in a new browser tab, Word/Office files as named downloads, and HTML pages with neighbouring CSS/scripts/images in a sandboxed opaque-origin tab (`CSP sandbox` without `allow-same-origin`, `connect-src 'none'`, 300 s folder-scoped HMAC URL); copy file paths from chat links and the viewer; and show full-resolution original images in the lightbox over Direct.

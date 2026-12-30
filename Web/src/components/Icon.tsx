@@ -4,7 +4,7 @@ export type IconName =
   | 'signOut' | 'copy' | 'check' | 'sparkle' | 'lock' | 'lockOpen' | 'desktop' | 'bubbles' | 'warning' | 'diamond'
   | 'hourglass' | 'close' | 'arrowDown' | 'tray' | 'cpu' | 'person' | 'phone' | 'interrupt'
   | 'sun' | 'moon' | 'paperclip' | 'audio' | 'image' | 'download' | 'external' | 'pencil' | 'pin' | 'bell' | 'bellOff' | 'link' | 'mic' | 'refresh' | 'calendar' | 'play' | 'document' | 'more' | 'gear' | 'terminal' | 'chart'
-  | 'archive' | 'trash' | 'branch' | 'clock' | 'pause' | 'question'
+  | 'repeat' | 'archive' | 'trash' | 'branch' | 'clock' | 'pause' | 'question'
   | 'code' | 'diff' | 'checklist' | 'circle' | 'circleHalf' | 'checkCircle' | 'minusCircle' | 'xCircle'
 
 const paths: Record<IconName, string> = {
@@ -58,6 +58,7 @@ const paths: Record<IconName, string> = {
   more: 'M3.5 8h.01M8 8h.01M12.5 8h.01',
   terminal: 'M2.2 3.2h11.6a1 1 0 0 1 1 1v7.6a1 1 0 0 1-1 1H2.2a1 1 0 0 1-1-1V4.2a1 1 0 0 1 1-1ZM4.5 6.3 6.8 8 4.5 9.7M8.2 9.8h3.2',
   chart: 'M2.5 13.5V9.5h2.6v4H2.5ZM6.7 13.5V6h2.6v7.5H6.7ZM10.9 13.5V2.5h2.6v11h-2.6Z',
+  repeat: 'M2.6 7.4V6.2a2 2 0 0 1 2-2h8.6M10.8 1.8l2.4 2.4-2.4 2.4M13.4 8.6v1.2a2 2 0 0 1-2 2H2.8M5.2 14.2l-2.4-2.4 2.4-2.4',
   archive: 'M2.3 2.8h11.4a.8.8 0 0 1 .8.8v1.9a.8.8 0 0 1-.8.8H2.3a.8.8 0 0 1-.8-.8V3.6a.8.8 0 0 1 .8-.8ZM2.8 6.3v5.9a1 1 0 0 0 1 1h8.4a1 1 0 0 0 1-1V6.3M6.4 8.8h3.2',
   trash: 'M2.5 4.2h11M6 4.2V2.8a.8.8 0 0 1 .8-.8h2.4a.8.8 0 0 1 .8.8v1.4M3.9 4.2l.6 8.9a1 1 0 0 0 1 .9h5a1 1 0 0 0 1-.9l.6-8.9M6.7 7v4.2M9.3 7v4.2',
   branch: 'M4.5 5.4v5.2M4.5 5.4a1.7 1.7 0 1 0 0-3.4 1.7 1.7 0 0 0 0 3.4ZM4.5 14a1.7 1.7 0 1 0 0-3.4 1.7 1.7 0 0 0 0 3.4ZM11.5 6.4a1.7 1.7 0 1 0 0-3.4 1.7 1.7 0 0 0 0 3.4ZM11.5 6.4c0 2.6-2.4 3-7 3.4',

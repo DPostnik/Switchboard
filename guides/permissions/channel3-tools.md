@@ -394,8 +394,9 @@ Transport and formatting flags (excluded from functional gate checks): `--chat`,
     one message per click with fresh untrusted-data marker, sequential turns; archived handler's
     browser profile passes to next handler only when Chrome is closed.
   - Web Overview (`RemoteOverview.swift`, `runRemoteControl`): publishes visible enabled projects
-    (`<= 48 KB` each) as data; owner `control` commands: `run_job` (stored job only, no custom
-    prompt/role/options), `card_action` (same checks, refuses Mac-only or truncated-text actions),
+    (`<= 48 KB` each) as data; owner `control` commands: `run_job` (stored job of any shared project, no custom
+    prompt/role/options), `toggle_job`, `stop_job_run`, `check_job_quota` and `delete_job` (2026-12-30: stored jobs of the
+    command's project; they change no prompt, role or access), `card_action` (same checks, refuses Mac-only or truncated-text actions),
     `unlock_card`, `cancel_auto_ready` (cancels one active auto-ready `light` item in a shared project), `presence_heartbeat` (records remote focus/typing presence in `UserActivityClock` and fresh draft timestamp when typing), `set_idle_takeover_opt_out` (toggles per-chat `disableIdleTakeover` in a shared project), `backlog_action` (2026-12-28,
     `WorkspaceModel+RemoteBacklog.swift`: only an action the published card offers, in its own project and with the
     current card digest; refuses a stale, missing or busy card and an unanswered question with options, and never

@@ -280,6 +280,14 @@ public struct JobLedger: Codable, Equatable, Sendable {
     }
 }
 
+/// Another process holds the schedules' lock, so this one must not run them.
+public struct JobStoreLockBusy: LocalizedError, Sendable {
+    public init() {}
+    public var errorDescription: String? {
+        L10n.text("Расписания уже обслуживает другое окно приложения.", "Another app instance already owns the schedules.")
+    }
+}
+
 /// Single process owner plus write-before-dispatch ledger. A failed write never authorizes execution.
 public actor JobStore {
     /// Completed (terminal) runs kept inline in `scheduled-jobs.json`; older ones archive to `scheduled-jobs-archive.jsonl` (Decision #3).
@@ -309,7 +317,7 @@ public actor JobStore {
         let fd = open(file.path + ".lock", O_CREAT | O_RDWR | O_CLOEXEC, 0o600)
         guard fd >= 0 else { throw ClientFailure(L10n.text("Не удалось открыть расписания", "Could not open schedules")) }
         guard flock(fd, LOCK_EX | LOCK_NB) == 0 else {
-            close(fd); throw ClientFailure(L10n.text("Расписания уже обслуживает другое окно приложения.", "Another app instance already owns the schedules."))
+            close(fd); throw JobStoreLockBusy()
         }
         lock = fd
         do {
