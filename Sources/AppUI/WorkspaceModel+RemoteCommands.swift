@@ -1123,7 +1123,8 @@ extension RemoteCommand {
             let selectedModelID: String
             let defaultEffortForModel: String
             let requestedEffort = change.options.effort
-            if change.options.model == chat.model, requestedEffort == nil {
+            let currentEffort = chat.effort.flatMap { $0.isEmpty ? nil : $0 }
+            if change.options.model == chat.model, requestedEffort == nil || requestedEffort == currentEffort {
                 selectedModelID = chat.model
                 defaultEffortForModel = chat.effort ?? ""
             } else if traits(conn).contains(.catalogModels) {

@@ -1,14 +1,15 @@
 import { memo, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type RefObject } from 'react'
 import { language } from '../i18n'
-import { s, type StringKey } from '../i18n/strings'
+import { s } from '../i18n/strings'
 import { archiveChatPrefix, commands, compactChatPrefix, coordinatorAgentPrefix, defaultModelPrefix, limits, utf8Length } from '../protocol/commands'
 import { uiActions, UIElementID } from '../telemetry/uiActions'
 import { appendDictatedText } from '../protocol/dictation'
 import { displayPastedTexts, expandPastedTexts, withPastedTexts } from '../protocol/pastedText'
 import { chatKey, creationKey } from '../protocol/receipts'
 import { deliveryPhase, isMessageCommand } from '../protocol/outgoing'
-import { agentTitle, chatModels, chatRoles, findCoordinatorHome, findProject, newChatModels, newChatRoles, sameAddOnSet, toggleAddOn } from '../protocol/snapshot'
-import type { RemoteChat, RemoteChatOptions, RemoteChatSettings, RemoteCommand, RemoteDevice, RemoteProject } from '../protocol/types'
+import { agentTitle, chatModels, chatRoles, findCoordinatorHome, findProject, newChatModels, newChatRoles, toggleAddOn } from '../protocol/snapshot'
+import type { RemoteChat, RemoteChatOptions, RemoteCommand, RemoteDevice, RemoteProject } from '../protocol/types'
+import { getChatSettingsEntry } from './chatSettingsSync'
 import type { EngineState, VoiceState } from '../sync/engine'
 import { AttachmentBar } from './AttachmentBar'
 import { ChoiceMenu, ModelMenu, RoleMenu, addOnIcon, addOnTitle, effortLabel } from './ComposerMenus'
@@ -340,6 +341,19 @@ export function Composer({ engine, state, device, chat, onOpen, onNewChat }: {
   }, [key])
   useAutosize(input, draft)
   const settingsSync = useChatSettingsSync(engine, state, device.id, chat)
+  const latestSubmitRef = useRef<{
+    key: string
+    draft: string
+    attachments: typeof attachments
+    blocked: boolean
+    hasContent: boolean
+    tooLong: boolean
+    voiceActiveHere: boolean
+    primary: Action | null
+    chat: RemoteChat
+    state: EngineState
+    base: { owner: string; device: string; project: string }
+  } | null>(null)
 
   if (isWorktreeMissing(chat)) {
     return <WorktreeMissingRecovery key={key} engine={engine} state={state} device={device} chat={chat} pasted={attachments.pastedBlocks}
@@ -367,36 +381,52 @@ export function Composer({ engine, state, device, chat, onOpen, onNewChat }: {
   const defaultColumn = defaultModelPrefix + chat.project.toLowerCase()
   const coordinatorHome = chat.coordinator ? findCoordinatorHome(device) : undefined
 
+  latestSubmitRef.current = {
+    key, draft, attachments, blocked, hasContent, tooLong, voiceActiveHere, primary, chat, state, base,
+  }
+
   const submit = async (action: Action) => {
-    const text = draft
     if (blocked || settingsSync.waitingToSend || attachments.loading || !hasContent || tooLong || voiceActiveHere) return
     if (!(await settingsSync.waitForPending())) return
-    const sentPhotos = attachments.photos
-    const sentOriginal = attachments.original
-    const sentTexts = attachments.pastedTexts
+    // Re-read the latest draft, attachments and chat state after waiting for Mac confirmation.
+    const latest = latestSubmitRef.current
+    if (!latest || latest.key !== key || latest.blocked || latest.attachments.loading || !latest.hasContent || latest.tooLong
+      || latest.voiceActiveHere || latest.chat.readOnly || isWorktreeMissing(latest.chat)) return
+    const effectiveAction: Action | null = latest.chat.running
+      ? (action === 'interrupt' && latest.chat.canInterrupt && Boolean(latest.chat.turn) ? 'interrupt' : latest.primary)
+      : 'send'
+    if (!effectiveAction) return
+    const text = latest.draft
+    const latestBody = withPastedTexts(text, latest.attachments.pastedBlocks)
+    if (utf8Length(latestBody) > limits.textBytes) return
+    const sentPhotos = latest.attachments.photos
+    const sentOriginal = latest.attachments.original
+    const sentTexts = latest.attachments.pastedTexts
+    const latestChat = latest.chat
+    const latestBase = latest.base
     // The Mac refuses a plain message while an earlier one is on its way; its queue takes both in order.
-    const waiting = chat.canQueue === true
-      && chatOutgoing(state, key).some((item) => ['pending', 'claimed', 'submitted'].includes(deliveryPhase(item, state)))
+    const waiting = latestChat.canQueue === true
+      && chatOutgoing(latest.state, key).some((item) => ['pending', 'claimed', 'submitted'].includes(deliveryPhase(item, latest.state)))
     let built: RemoteCommand | undefined
     const performed = engine.perform(() => {
       const build = () => {
-        switch (action) {
+        switch (effectiveAction) {
           case 'queue':
-            uiActions.record({ element: UIElementID.chatQueue, action: 'submit', category: 'chat', project: chat.project, chat: chat.id })
-            return commands.queue(base, chat.id, body)
+            uiActions.record({ element: UIElementID.chatQueue, action: 'submit', category: 'chat', project: latestChat.project, chat: latestChat.id })
+            return commands.queue(latestBase, latestChat.id, latestBody)
           case 'interrupt':
-            uiActions.record({ element: UIElementID.chatInterrupt, action: 'submit', category: 'chat', friction: 'turn_interrupted', project: chat.project, chat: chat.id })
-            return commands.interrupt(base, chat.id, chat.turn ?? '', body)
+            uiActions.record({ element: UIElementID.chatInterrupt, action: 'submit', category: 'chat', friction: 'turn_interrupted', project: latestChat.project, chat: latestChat.id })
+            return commands.interrupt(latestBase, latestChat.id, latestChat.turn ?? '', latestBody)
           default:
-            uiActions.record({ element: waiting ? UIElementID.chatQueue : UIElementID.chatSend, action: 'submit', category: 'chat', project: chat.project, chat: chat.id })
-            return waiting ? commands.queue(base, chat.id, body) : commands.send(base, chat.id, body, chat.turn)
+            uiActions.record({ element: waiting ? UIElementID.chatQueue : UIElementID.chatSend, action: 'submit', category: 'chat', project: latestChat.project, chat: latestChat.id })
+            return waiting ? commands.queue(latestBase, latestChat.id, latestBody) : commands.send(latestBase, latestChat.id, latestBody, latestChat.turn)
         }
       }
       const value = build()
       if (sentPhotos.length) value.photos = sentPhotos
       built = value
       return value
-    }, attachments.upload)
+    }, latest.attachments.upload)
     // From here the chat shows the message with its delivery. The draft stays until the cloud confirms the message.
     // A resumed upload changes the command's ID before the message is shown, so the ID is read each time.
     const shown = () => engine.getState().outgoing.some((item) => item.command.id === built?.id)
@@ -415,7 +445,7 @@ export function Composer({ engine, state, device, chat, onOpen, onNewChat }: {
       // Text typed meanwhile stays.
       storeDraft((current) => (current === text ? '' : current))
       writeSentDraft(key, null)
-      attachments.clearSent(sentPhotos, sentOriginal, sentTexts)
+      latestSubmitRef.current?.attachments.clearSent(sentPhotos, sentOriginal, sentTexts)
       if (sentOriginal) refreshDelivery()
     } else if (!shown()) writeSentDraft(key, null)
   }
@@ -611,171 +641,27 @@ function CoordinatorAgentChip({ engine, device, chat, home, disabled }: { engine
 
 const showVerifyBuildUI = false // shortcut: hidden per user decision 2026-12-29 (screen 6 #3); keep code
 
-const configureWaitTimeoutMs = 20_000
-
-interface ActiveConfigure {
-  id: string | null
-  target: RemoteChatOptions
-  confirmed: boolean
-}
-
-function optionsMatch(actual: RemoteChatOptions | undefined, target: RemoteChatOptions): boolean {
-  if (!actual) return false
-  if (actual.model !== target.model) return false
-  if ((actual.role ?? null) !== (target.role ?? null)) return false
-  if ((actual.access ?? null) !== (target.access ?? null)) return false
-  if (target.effort != null && (actual.effort ?? null) !== target.effort) return false
-  if (target.addOns != null && !sameAddOnSet(actual.addOns ?? [], target.addOns)) return false
-  return true
-}
-
-/** Serializes chat role, add-on and model `configure` commands so consecutive clicks coalesce instead of racing against
- *  a stale `expected` snapshot, gates outgoing messages until the Mac confirms the change, and surfaces failures clearly. */
 function useChatSettingsSync(engine: EngineLike, state: EngineState, deviceID: string, chat: RemoteChat) {
-  const key = chatKey(deviceID, chat.id)
-  const [active, setActive] = useState<ActiveConfigure | null>(null)
-  const [queued, setQueued] = useState<RemoteChatOptions | null>(null)
-  const [error, setError] = useState<StringKey | null>(null)
-  const [waitingToSend, setWaitingToSend] = useState(false)
-
-  const keyRef = useRef(key)
-  const activeRef = useRef<ActiveConfigure | null>(null)
-  const queuedRef = useRef<RemoteChatOptions | null>(null)
-  const waitersRef = useRef<Array<(ok: boolean) => void>>([])
-  const settingsRef = useRef<RemoteChatSettings | null | undefined>(chat.settings)
+  const entry = getChatSettingsEntry(engine, deviceID, chat.project, chat.id)
+  const [, bump] = useState(0)
   const chatRef = useRef(chat)
-  settingsRef.current = chat.settings
+  const stateRef = useRef(state)
   chatRef.current = chat
+  stateRef.current = state
 
-  const resolveWaiters = useCallback((ok: boolean) => {
-    const pending = waitersRef.current.splice(0)
-    if (pending.length > 0) setWaitingToSend(false)
-    for (const resolve of pending) resolve(ok)
-  }, [])
-
-  const clearPending = useCallback(() => {
-    activeRef.current = null
-    queuedRef.current = null
-    setActive(null)
-    setQueued(null)
-  }, [])
-
+  useEffect(() => entry.subscribe(() => bump((count) => count + 1)), [entry])
   useEffect(() => {
-    keyRef.current = key
-    clearPending()
-    setError(null)
-    resolveWaiters(false)
-    return () => {
-      resolveWaiters(false)
-    }
-  }, [key, clearPending, resolveWaiters])
+    entry.reconcile(state, chat.settings)
+  }, [entry, state, state.commands, chat.settings])
 
-  const dispatchConfigure = useCallback((target: RemoteChatOptions, currentSettings: RemoteChatSettings) => {
-    const currentChat = chatRef.current
-    const currentKey = keyRef.current
-    const nextActive: ActiveConfigure = { id: null, target, confirmed: false }
-    activeRef.current = nextActive
-    setActive(nextActive)
-    setError(null)
-    const base = { owner: engine.owner, device: deviceID, project: currentChat.project }
-    void engine.perform(() => commands.configure(base, currentChat.id, target, currentSettings)).then((command) => {
-      if (keyRef.current !== currentKey) return
-      if (!command) {
-        clearPending()
-        setError(waitersRef.current.length > 0 ? 'settingsFailedNotSent' : 'settingsSendFailed')
-        resolveWaiters(false)
-        return
-      }
-      const updated: ActiveConfigure = { id: command.id, target, confirmed: false }
-      activeRef.current = updated
-      setActive(updated)
-    })
-  }, [engine, deviceID, clearPending, resolveWaiters])
-
-  useEffect(() => {
-    const current = activeRef.current
-    if (!current || !current.id) return
-    const command = state.commands.find((item) => item.id === current.id)
-    if (!command || command.status === 'pending' || command.status === 'claimed') return
-
-    if (command.status === 'rejected' || command.status === 'uncertain') {
-      const hadWaiters = waitersRef.current.length > 0
-      clearPending()
-      setError(hadWaiters ? 'settingsFailedNotSent' : command.status === 'rejected' ? 'settingsRejected' : 'settingsUncertain')
-      resolveWaiters(false)
-      return
-    }
-
-    if (command.status === 'submitted') {
-      const nextQueued = queuedRef.current
-      if (!nextQueued || optionsMatch(current.target, nextQueued)) {
-        clearPending()
-        resolveWaiters(true)
-        return
-      }
-      const freshSettings = settingsRef.current
-      if (freshSettings && optionsMatch(freshSettings.options, current.target)) {
-        queuedRef.current = null
-        setQueued(null)
-        if (optionsMatch(freshSettings.options, nextQueued)) {
-          clearPending()
-          resolveWaiters(true)
-        } else {
-          dispatchConfigure(nextQueued, freshSettings)
-        }
-      } else if (!current.confirmed) {
-        const confirmed: ActiveConfigure = { ...current, confirmed: true }
-        activeRef.current = confirmed
-        setActive(confirmed)
-      }
-    }
-  }, [active, state.commands, chat.settings, clearPending, dispatchConfigure, resolveWaiters])
-
-  const applyPatch = useCallback((patch: Partial<RemoteChatOptions>) => {
-    const currentSettings = settingsRef.current
-    if (!currentSettings) return
-    setError(null)
-    const baseOptions = queuedRef.current ?? activeRef.current?.target ?? currentSettings.options
-    const nextTarget: RemoteChatOptions = { ...baseOptions, ...patch }
-    if (activeRef.current) {
-      queuedRef.current = nextTarget
-      setQueued(nextTarget)
-      return
-    }
-    if (optionsMatch(currentSettings.options, nextTarget)) return
-    dispatchConfigure(nextTarget, currentSettings)
-  }, [dispatchConfigure])
-
-  const waitForPending = useCallback((): Promise<boolean> => {
-    if (!activeRef.current && !queuedRef.current) return Promise.resolve(true)
-    setWaitingToSend(true)
-    return new Promise<boolean>((resolve) => {
-      let settled = false
-      const finish = (ok: boolean) => {
-        if (settled) return
-        settled = true
-        clearTimeout(timer)
-        resolve(ok)
-      }
-      const timer = setTimeout(() => {
-        const idx = waitersRef.current.indexOf(finish)
-        if (idx >= 0) waitersRef.current.splice(idx, 1)
-        if (waitersRef.current.length === 0) setWaitingToSend(false)
-        setError('settingsFailedNotSent')
-        finish(false)
-      }, configureWaitTimeoutMs)
-      waitersRef.current.push(finish)
-    })
-  }, [])
-
+  const view = entry.getView(state, chat)
   return {
-    effectiveOptions: queued ?? active?.target ?? chat.settings?.options,
-    busy: active !== null || queued !== null,
-    waitingToSend,
-    error,
-    clearError: useCallback(() => setError(null), []),
-    applyPatch,
-    waitForPending,
+    ...view,
+    clearError: useCallback(() => entry.clearError(stateRef.current), [entry]),
+    applyPatch: useCallback((patch: Partial<RemoteChatOptions>) => {
+      entry.applyPatch(patch, chatRef.current.settings, chatRef.current.project)
+    }, [entry]),
+    waitForPending: useCallback(() => entry.waitForPending(), [entry]),
   }
 }
 

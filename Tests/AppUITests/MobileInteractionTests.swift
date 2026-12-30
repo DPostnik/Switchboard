@@ -548,14 +548,21 @@ private func interaction(_ kind: AgentInteraction.Kind) -> AgentInteraction {
         change = settings.options; change.addOns = []
         #expect(try await model.executeRemote(.configure(owner: owner, device: device, project: project.id.uuidString, chat: "t", options: change, expected: settings)) == "submitted")
         #expect(model.state.chats.first?.roleAddOns == [])
-        // Changing only role or add-ons still succeeds when the chat's current model is outside the selectable catalog.
+        // Changing only role or add-ons still succeeds when the chat's current model is outside the selectable catalog,
+        // including when the chat carries an explicit unchanged effort. Changing to another unlisted model still fails closed.
         let originalModel = model.state.chats[0].model
+        let originalEffort = model.state.chats[0].effort
         model.state.chats[0].model = "legacy-unlisted-model"
+        model.state.chats[0].effort = "high"
         settings = try #require(await model.remoteSnapshot(projects: [project.id.uuidString]).chats.first?.settings)
         change = settings.options; change.role = AgentRoleID.fullOperator; change.access = .fullAccess; change.addOns = [RoleAddOn.userChrome.rawValue]
         #expect(try await model.executeRemote(.configure(owner: owner, device: device, project: project.id.uuidString, chat: "t", options: change, expected: settings)) == "submitted")
         #expect(model.state.chats.first?.roleID == AgentRoleID.fullOperator && model.state.chats.first?.roleAddOns == [RoleAddOn.userChrome.rawValue])
+        settings = try #require(await model.remoteSnapshot(projects: [project.id.uuidString]).chats.first?.settings)
+        var badModelChange = settings.options; badModelChange.model = "another-unlisted-model"
+        await #expect(throws: RemoteFailure.self) { try await model.executeRemote(.configure(owner: owner, device: device, project: project.id.uuidString, chat: "t", options: badModelChange, expected: settings)) }
         model.state.chats[0].model = originalModel
+        model.state.chats[0].effort = originalEffort
         model.state.chats[0].roleID = nil
         model.state.chats[0].accessMode = nil
         model.state.chats[0].inheritsProjectAccess = true
