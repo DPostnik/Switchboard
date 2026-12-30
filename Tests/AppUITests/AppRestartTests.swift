@@ -4,6 +4,7 @@ import Testing
 import TestSupport
 import AgentContract
 import AppCore
+import AppTranscript
 @testable import AppUI
 
 @Test @MainActor func restartRequestsCoalesceAndCanBeCancelled() {
@@ -429,6 +430,53 @@ import AppCore
 }
 
 @MainActor struct AppRestartTests {
+    @Test(.tags(.critical)) func theHostStartsOnceWithoutAWindow() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = AppStore(file: root.appendingPathComponent("state.sqlite")), project = Project(path: root.path)
+        var state = SavedState()
+        state.projects = [project]
+        try await store.save(state)
+        let model = WorkspaceModel(agents: [], store: store, capabilityLedger: CapabilityLedger(file: root.appendingPathComponent("ledger.sqlite")),
+                                   summaryResources: nil, summaryHome: root, jobStore: JobStore(file: root.appendingPathComponent("jobs.json")))
+        let delegate = AppDelegate()
+        delegate.startHostIfNeeded()
+        #expect(!delegate.hostStarted, "Nothing to start without a model")
+        delegate.model = model
+
+        // The links are shared by all tests: they are checked and put back before the first suspension.
+        let openChat = TranscriptLinks.openChat, openTurnChanges = TranscriptLinks.openTurnChanges
+        let showMainWindow = TurnChangesWindow.showMainWindow, openImage = TranscriptImagePaths.openImage
+        let projectFolders = EditorLauncher.projectFolders
+        TranscriptLinks.openChat = nil; TranscriptLinks.openTurnChanges = nil
+        TurnChangesWindow.showMainWindow = nil; TranscriptImagePaths.openImage = nil
+        delegate.startHostIfNeeded()
+        #expect(delegate.hostStarted && delegate.openMainWindow == nil)
+        #expect(TranscriptLinks.openChat != nil && TranscriptLinks.openTurnChanges != nil)
+        #expect(TurnChangesWindow.showMainWindow != nil && TranscriptImagePaths.openImage != nil)
+        model.state.projects = [project]
+        #expect(EditorLauncher.projectFolders() == [project.path])
+        TranscriptLinks.openChat = openChat; TranscriptLinks.openTurnChanges = openTurnChanges
+        TurnChangesWindow.showMainWindow = showMainWindow; TranscriptImagePaths.openImage = openImage
+        EditorLauncher.projectFolders = projectFolders
+
+        #expect(model.requestAutonomousWatchdogRestart != nil && model.registerRestartContinuation != nil)
+        model.mobileRemote.requestRestart?()
+        #expect(delegate.restart.requested)
+        model.verificationObserver.onCancelPendingRestart?()
+        #expect(!delegate.restart.requested)
+
+        for _ in 0..<1000 where model.isBootstrapping { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(!model.isBootstrapping && model.state.projects.map(\.id) == [project.id])
+        // A second call neither wires nor loads again.
+        model.registerRestartContinuation = nil
+        delegate.startHostIfNeeded()
+        #expect(model.registerRestartContinuation == nil && !model.isBootstrapping)
+        await model.awaitBootReadiness()
+        await model.launchConnectTask?.value
+        await model.shutdown()
+    }
+
     @Test(.tags(.critical)) func aHungInitiatorTurnIsInterruptedOnceAndTheRestartFollows() async throws {
         let fixture = try await RestartDeadlockFixture(), model = fixture.model
         await fixture.startTurn()

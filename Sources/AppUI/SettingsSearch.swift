@@ -291,15 +291,6 @@ enum AppSettingsCatalog {
                 keywords: ["окно", "window", "экран", "screen", "монитор", "monitor", "display", "дисплей"]
             ),
             .init(
-                id: "general.sleep",
-                target: .init(tab: .general, anchor: "general.sleep"),
-                title: L10n.text("Сон Mac", "Mac sleep"),
-                subtitle: L10n.text("Не давать Mac засыпать, пока работают агенты (от сети и от батареи)", "Keep Mac awake while agents run (on power or battery)"),
-                location: general,
-                icon: "bolt.circle",
-                keywords: ["сон", "sleep", "awake", "засыпать", "питание", "power", "батарея", "battery", "keepawake"]
-            ),
-            .init(
                 id: "notifications.macos",
                 target: .init(tab: .notifications, anchor: "notifications.macos"),
                 title: L10n.text("Уведомления macOS", "macOS notifications"),

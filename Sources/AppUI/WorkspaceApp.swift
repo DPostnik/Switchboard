@@ -18,12 +18,51 @@ import UserNotifications
         restart.start(delegate: self)
         nightlyTestsObserver = NightlyTestsReport.observe()
         Perf.start()
+        startHostIfNeeded()
+    }
+    private(set) var hostStarted = false
+    private var bootTask: Task<Void, Never>?
+    /// Wires the model to the app and boots it once. Runs at launch, not from a window: the host also works without one.
+    func startHostIfNeeded() {
+        guard !hostStarted, let model else { return }
+        hostStarted = true
+        let visibleWindows = NSApplication.shared.windows.filter(\.isVisible).count
+        AppLog.lifecycle.notice("Host startup triggered from app lifecycle (visibleWindows: \(visibleWindows, privacy: .public))")
+        model.verificationObserver.onCancelPendingRestart = { [weak self] in self?.restart.cancel() }
+        model.restartRequested = restart.requested
+        model.requestAutonomousWatchdogRestart = { [weak self] in self?.restart.enqueueAutonomousRestart($0) ?? false }
+        model.registerRestartContinuation = { [weak self, weak model] chatID in
+            guard let model else { return }
+            self?.restart.registerContinuation(chatID: chatID, chats: model.state.chats)
+        }
+        model.mobileRemote.requestRestart = { [weak self] in self?.restart.enqueueRestart() }
+        TranscriptFlushTriggers.install(model)
+        MemoryPressureRelief.install(model)
+        TranscriptLinks.openChat = { [weak model] id in model?.openChatLink(id) }
+        TranscriptLinks.openTurnChanges = { [weak model] chatID, changes, file in
+            if let model { TurnChangesWindow.show(changes, chatID: chatID, model: model, file: file) }
+        }
+        TurnChangesWindow.showMainWindow = { [weak self] in self?.showMainWindow() }
+        TranscriptImagePaths.openImage = { ImageViewerState.shared.show($0, gallery: $1) }
+        EditorLauncher.projectFolders = { [weak model] in
+            guard let model else { return [] }
+            return model.state.projects.map(\.path) + model.state.chats.compactMap { $0.worktree?.workingDirectory }
+        }
+        // The socket path is fixed: outside the app (tests) this would take the socket of the running app.
+        if Bundle.main.bundleURL.pathExtension == "app" {
+            FringeLinkServer.start(model: model, showMainWindow: { [weak self] in self?.showMainWindow() })
+        }
+        bootTask = Task { await model.boot() }
     }
     private var nightlyTestsObserver: NSObjectProtocol?
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        if !flag { showMainWindow(); return false }
-        return true
+        guard !flag, openMainWindow != nil || NSApplication.shared.windows.contains(where: { $0.canBecomeMain }) else {
+            // After a launch without a window only SwiftUI can create the first one.
+            return true
+        }
+        showMainWindow()
+        return false
     }
     func showMainWindow() {
         NSApplication.shared.activate(ignoringOtherApps: true)
@@ -149,6 +188,7 @@ import UserNotifications
         AppLog.lifecycle.notice("Quit cancelled: \(reason, privacy: .public)")
     }
     func applicationWillTerminate(_ notification: Notification) {
+        bootTask?.cancel()
         DirectRemoteHost.shutdownOnTerminate()
         keepAwake.stop()
     }
@@ -196,7 +236,9 @@ struct WorkspaceApp: App {
                 AppThemeStore.shared.setIncreasedContrast(NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast)
             }
         }
-        _model = State(initialValue: WorkspaceModel())
+        let model = WorkspaceModel()
+        _model = State(initialValue: model)
+        delegate.model = model
     }
 
     var body: some Scene {
@@ -204,6 +246,7 @@ struct WorkspaceApp: App {
             MainWindowContent(model: model, menu: model.menu, delegate: delegate)
         }
         .defaultSize(width: 1120, height: 760)
+        .launchWindowBehavior(suppressed: CommandLine.arguments.contains("--no-window"))
         .commands {
             CommandGroup(before: .appTermination) {
                 RestartMenu(restart: delegate.restart)
@@ -238,8 +281,18 @@ struct WorkspaceApp: App {
             }
         }
         Settings {
-            SettingsContent(model: model, menu: model.menu, keepAwake: delegate.keepAwake)
+            SettingsContent(model: model, menu: model.menu)
         }
+    }
+}
+
+private extension Scene {
+    /// `--no-window` starts the host without its main window. macOS 14 cannot suppress it and always opens the window.
+    func launchWindowBehavior(suppressed: Bool) -> some Scene {
+        if #available(macOS 15.0, *) {
+            return defaultLaunchBehavior(suppressed ? .suppressed : .automatic)
+        }
+        return self
     }
 }
 
@@ -267,31 +320,6 @@ private struct MainWindowContent: View {
             .background(AppWindowBackground())
             .background(MainWindowPlacer())
             .modifier(MainWindowOpener(delegate: delegate))
-            .task {
-                delegate.model = model
-                model.verificationObserver.onCancelPendingRestart = { [weak delegate] in delegate?.restart.cancel() }
-                model.restartRequested = delegate.restart.requested
-                model.requestAutonomousWatchdogRestart = { [weak delegate] in delegate?.restart.enqueueAutonomousRestart($0) ?? false }
-                model.registerRestartContinuation = { [weak delegate, weak model] chatID in
-                    guard let model else { return }
-                    delegate?.restart.registerContinuation(chatID: chatID, chats: model.state.chats)
-                }
-                model.mobileRemote.requestRestart = { [weak delegate] in delegate?.restart.enqueueRestart() }
-                TranscriptFlushTriggers.install(model)
-                MemoryPressureRelief.install(model)
-                TranscriptLinks.openChat = { [weak model] id in model?.openChatLink(id) }
-                TranscriptLinks.openTurnChanges = { [weak model] chatID, changes, file in
-                    if let model { TurnChangesWindow.show(changes, chatID: chatID, model: model, file: file) }
-                }
-                TurnChangesWindow.showMainWindow = { [weak delegate] in delegate?.showMainWindow() }
-                TranscriptImagePaths.openImage = { ImageViewerState.shared.show($0, gallery: $1) }
-                EditorLauncher.projectFolders = { [weak model] in
-                    guard let model else { return [] }
-                    return model.state.projects.map(\.path) + model.state.chats.compactMap { $0.worktree?.workingDirectory }
-                }
-                FringeLinkServer.start(model: model, showMainWindow: { [weak delegate] in delegate?.showMainWindow() })
-                await model.boot()
-            }
     }
 }
 
@@ -330,7 +358,6 @@ private struct SettingsWindowBridge: NSViewRepresentable {
 private struct SettingsContent: View {
     let model: WorkspaceModel
     @ObservedObject var menu: AppMenuState
-    let keepAwake: KeepAwake
     @Environment(\.dismiss) private var dismiss
     @State private var windowRef = SettingsWindowRef()
 
@@ -347,7 +374,7 @@ private struct SettingsContent: View {
             if !menu.ready {
                 StartupLoadingView()
             } else {
-                SettingsView(model: model, keepAwake: keepAwake, onClose: closeSettings)
+                SettingsView(model: model, onClose: closeSettings)
             }
         }
             .buttonStyle(PointerButtonStyle(base: .automatic))

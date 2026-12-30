@@ -5,6 +5,10 @@ from pathlib import Path
 import subprocess
 import tempfile
 root = Path(__file__).resolve().parents[1]
+# Supabase records only the prefix as the version, so a duplicate would never be applied.
+versions = [path.name.split('_', 1)[0] for path in (root/'supabase/migrations').glob('*.sql')]
+duplicates = sorted({version for version in versions if versions.count(version) > 1})
+assert versions and not duplicates, f'Duplicate migration versions: {duplicates}'
 bindir = Path(os.environ.get('SWITCHBOARD_POSTGRES_BIN', '/opt/homebrew/opt/postgresql@17/bin'))
 if not (bindir/'initdb').exists():
     raise SystemExit('Set SWITCHBOARD_POSTGRES_BIN to a PostgreSQL bin directory.')
@@ -368,6 +372,28 @@ with tempfile.TemporaryDirectory(prefix='context-remote-db-', dir='/tmp') as dir
         rejects(owner + attachment('download', 'text/html'))
         assert sql(owner + 'select public.remote_video_version();').endswith('1')
         rejects('set role anon; select public.remote_video_version();')
+        # Any file, only as an upload of at most 128 MiB. Applied twice: a repeated migration must not fail.
+        rejects(owner + attachment('upload', 'application/octet-stream'))
+        for _ in range(2): sql((root/'supabase/migrations/202612300001_remote_any_file.sql').read_text())
+        sql(owner + attachment('upload', 'application/octet-stream', 134217728))
+        rejects(owner + attachment('upload', 'application/octet-stream', 134217729))
+        rejects(owner + attachment('download', 'application/octet-stream'))
+        for direction, media in [('upload', 'audio/mp4'), ('download', 'video/mp4')]: sql(owner + attachment(direction, media))
+        assert sql(owner + 'select public.remote_attachment_version();').endswith('2')
+        rejects('set role anon; select public.remote_attachment_version();')
+        # Message times: an older Mac omits them, and a negative duration is not stored.
+        sql(owner + put('web:old', [{'id': 'before', 'seq': 0, 'role': 'user', 'text': 'before the migration'}]))
+        for _ in range(2): sql((root/'supabase/migrations/202612300002_remote_web_timestamps.sql').read_text())
+        def times(message):
+            return sql(owner + f"select at = '2026-12-30T10:00:00Z', at is null, duration from public.remote_web_messages where id='{message}';").splitlines()[-1]
+        assert times('before') == '|t|'
+        stamp = '2026-12-30T10:00:00Z'
+        sql(owner + put('web:times', [{'id': 'timed', 'seq': 0, 'role': 'assistant', 'text': 'a', 'at': stamp, 'duration': 42},
+                                      {'id': 'nulls', 'seq': 1, 'role': 'assistant', 'text': 'b', 'at': None, 'duration': None},
+                                      {'id': 'omitted', 'seq': 2, 'role': 'user', 'text': 'c'},
+                                      {'id': 'negative', 'seq': 3, 'role': 'assistant', 'text': 'd', 'at': stamp, 'duration': -1}]))
+        assert [times(name) for name in ['timed', 'nulls', 'omitted', 'negative']] == ['t|f|42', '|t|', '|t|', 't|f|']
+        print('PASS: any-file uploads (128 MiB limit, no downloads, version gate) and message times (null, omitted and negative values), each migration applied twice')
         sql(owner + 'delete from public.remote_devices;')
         # Overview: `control` commands and a project list that travels only when it changed. Rows written before the
         # migration, an older Mac (always sends the list) and an older web client (reads the whole list) keep working.

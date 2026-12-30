@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Switchboard starts its host services at launch without waiting for the main window (`--no-window` launches without one on macOS 15 and later), always restores remote access that was left on, and always keeps the Mac awake on external power; the launch toggles and the sleep setting are gone.
+
 - Add Direct Tailscale Web dev-server strip (`DevServersStrip` with `<=3` pills, `+N` overflow, fallback conflict tooltips, `cap_queued`, 1-click browser link, offline Bridge setup/SCP/`ssh -L` fallback, and version mismatch states), synchronous mapped `localhost` preview links, Bridge-relayed Terminal and Remote-SSH editor actions (VS Code/Cursor/Zed) with 3 s timeout fallback links, and Direct Tailscale settings with Chromium & WebKit E2E coverage.
 
 - Add MacBook Bridge SSH terminal launcher (zero-AppleScript per-terminal launch, fish-safe base64 remote `cd`, Bridge-managed `known_hosts`, and coded SSH preflight), safe `switchboard://` URL routing with pair confirmation, and multi-browser Bridge relay (`/api/v1/bridge/link`, `/api/v1/bridge/open` with 3 s ack, `/api/v1/bridge/download`, and scoped `bridge.tunnels` forwarding).

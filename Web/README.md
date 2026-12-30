@@ -107,3 +107,13 @@ WebM, up to 40 MiB). The Mac publishes a poster frame and an opaque ID for a
 video that a message links to, under the same folder rules as local images. The
 browser requests the bytes when the user opens the video. Without this migration
 or **Accept original files**, video links stay plain text.
+
+### Any file and message timestamps
+
+Apply both `20261230` migrations in this order. Each one can be applied again.
+
+- `202612300001_remote_any_file.sql` (after `202612290001_remote_video.sql`): clients can upload any file to the
+  Mac as `application/octet-stream`, up to 128 MiB. Downloads keep the audio, image and video types. Without it,
+  `remote_attachment_version()` stays 1 and clients offer only the audio and image types.
+- `202612300002_remote_web_timestamps.sql` (after `202611100001_remote_web_images.sql`): messages store their time
+  (`at`) and the duration of a reply (`duration`). Older Macs omit both, and the values stay empty.

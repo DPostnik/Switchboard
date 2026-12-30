@@ -30,9 +30,6 @@ struct DirectRemoteSettingsView: View {
                     if host.needsRevokeAll { revokeAllButton }
                 }
             }
-            Toggle(L10n.text("Включать при запуске приложения", "Turn on when the app launches"),
-                   isOn: Binding(get: { host.autoEnable }, set: { host.autoEnable = $0 }))
-                .toggleStyle(.switch).pointingHandCursor()
             portPicker
             if host.isEnabled { Divider(); pairing }
             if !host.sessions.isEmpty { Divider(); devices }

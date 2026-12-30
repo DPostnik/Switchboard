@@ -113,9 +113,8 @@ enum DirectRemoteSystemEvent: Equatable, Sendable {
 
     /// Optional fields, so a file of another version still loads.
     private struct Config: Codable {
-        /// nil until the user enables Direct Tailscale for the first time.
-        var autoEnable: Bool?
-        /// False after the user turned it off: a restart of the app must not open access again.
+        /// nil until the user enables Direct Tailscale for the first time, false after they turned it off:
+        /// a restart of the app must not open access then.
         var active: Bool?
         var httpsPort: Int?
         var sshHostOverride: String?
@@ -135,10 +134,6 @@ enum DirectRemoteSystemEvent: Equatable, Sendable {
     @Published private var discoveredSSHHost = ""
     @Published private var config: Config
 
-    var autoEnable: Bool {
-        get { config.autoEnable ?? false }
-        set { config.autoEnable = newValue; saveConfig() }
-    }
     /// nil: 443, and an occupied 443 is a conflict for the user to resolve.
     var httpsPort: Int? { config.httpsPort }
     var sshHostOverride: String {
@@ -202,14 +197,13 @@ enum DirectRemoteSystemEvent: Equatable, Sendable {
     /// Called once from app boot, so tests and background model instances never listen. Does not wait for Tailscale.
     func restoreOnLaunch(model: WorkspaceModel) {
         self.model = model
-        guard autoEnable, config.active == true, !isEnabled else { return }
+        guard config.active == true, !isEnabled else { return }
         begin()
     }
 
     /// Returns when the first start settled.
     func enable() async {
         guard !isEnabled else { return }
-        config.autoEnable = config.autoEnable ?? true
         config.active = true
         saveConfig()
         await begin().value
@@ -942,6 +936,7 @@ enum DirectRemoteSystemEvent: Equatable, Sendable {
         guard let host = target.host, let user = target.user else { return nil }
         return DirectSSHTarget(host: host, user: user, hostPublicKey: target.hostPublicKey)
     }
+
     private func sendRestart(to connections: Set<UUID>?) {
         send(DirectEventsPacket(type: DirectEventsPacket.restart, payload: ["device": device, "status": restart?.rawValue ?? "none"]), connections)
     }

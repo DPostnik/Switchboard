@@ -10,7 +10,7 @@ import AppCore
     private var observers: [(NotificationCenter, NSObjectProtocol)] = []
     private var chatChanges: AnyCancellable?
 
-    /// Replaces the previous triggers (the main window's task runs again after the window is reopened).
+    /// Replaces the previous triggers.
     static func install(_ model: WorkspaceModel) {
         current?.stop()
         current = TranscriptFlushTriggers(model: model)

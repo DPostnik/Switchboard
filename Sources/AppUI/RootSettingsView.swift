@@ -28,7 +28,6 @@ struct SettingsView: View {
     }
 
     @ObservedObject var model: WorkspaceModel
-    let keepAwake: KeepAwake
     var onClose: () -> Void = {}
     @ObservedObject private var browserApply = BrowserSettingApply.shared
     @AppStorage(AppLanguage.preferenceKey) private var selectedLanguage = L10n.language.rawValue
@@ -190,9 +189,6 @@ struct SettingsView: View {
             AppSettingsCard(L10n.text("Окно и Mac", "Window & Mac")) {
                 MainWindowScreenSettings()
                     .settingsAnchor("general.window", highlighted: highlightedAnchor, cornerRadius: 8)
-                Divider()
-                KeepAwakeSettings(controller: keepAwake)
-                    .settingsAnchor("general.sleep", highlighted: highlightedAnchor, cornerRadius: 8)
             }
         }
     }

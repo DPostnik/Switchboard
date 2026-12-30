@@ -10,7 +10,7 @@ import AppTranscript
     private static var current: MemoryPressureRelief?
     private let source: DispatchSourceMemoryPressure
 
-    /// Replaces the previous handler (the main window's task runs again after the window is reopened).
+    /// Replaces the previous handler.
     static func install(_ model: WorkspaceModel) {
         current?.source.cancel()
         current = MemoryPressureRelief(model: model)

@@ -1778,12 +1778,13 @@ private final class BlockingPublishProtocol: URLProtocol, @unchecked Sendable {
 }
 
 /// A host whose saved configuration has access turned on (or off), with a scripted client.
-@MainActor private func problemHost(_ folder: URL, active: Bool = true,
+@MainActor private func problemHost(_ folder: URL, active: Bool = true, extra: [String: Any] = [:],
                                     makeClient: @escaping (String, String) throws -> RemoteAPI) throws -> MobileRemoteHost {
     try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
     let config = folder.appendingPathComponent("remote.json")
-    try JSONSerialization.data(withJSONObject: ["url": "https://example.invalid", "key": "sb_publishable_fixture",
-                                                "device": UUID().uuidString.lowercased(), "active": active] as [String: Any]).write(to: config)
+    let values: [String: Any] = ["url": "https://example.invalid", "key": "sb_publishable_fixture",
+                                 "device": UUID().uuidString.lowercased(), "active": active]
+    try JSONSerialization.data(withJSONObject: values.merging(extra) { $1 }).write(to: config)
     return MobileRemoteHost(setupFile: folder.appendingPathComponent("setup.json"), configFile: config, makeClient: makeClient)
 }
 private func storedClient(_ session: Data?) throws -> RemoteAPI {
@@ -1853,6 +1854,24 @@ private func storedClient(_ session: Data?) throws -> RemoteAPI {
     let off = try problemHost(folder.appendingPathComponent("off"), active: false) { _, _ in try storedClient(nil) }
     await off.enable(model: model)
     #expect(off.startupFailed && off.needsReauth && !off.showsProblemIndicator)
+}
+
+@Test @MainActor func remoteAccessLeftOnIsRestoredWhateverTheLegacyLaunchSetting() async throws {
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let model = WorkspaceModel(store: AppStore(file: folder.appendingPathComponent("metadata.sqlite")), summaryResources: nil)
+    func attempts(_ name: String, active: Bool, extra: [String: Any]) async throws -> Int {
+        var count = 0
+        let host = try problemHost(folder.appendingPathComponent(name), active: active, extra: extra) { _, _ in
+            count += 1
+            return try storedClient(nil)
+        }
+        await host.restoreOnLaunch(model: model)
+        return count
+    }
+    #expect(try await attempts("on", active: true, extra: ["autoEnable": false]) == 1)
+    #expect(try await attempts("off", active: false, extra: ["autoEnable": true]) == 0)
+    #expect(try await attempts("unconfigured", active: true, extra: ["autoEnable": true, "url": "", "key": ""]) == 0)
 }
 
 @Test @MainActor func remoteFailureLogSummaryCarriesOnlyCodesAndTypes() {

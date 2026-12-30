@@ -224,20 +224,25 @@ import Testing
         await rig.host.disable()
     }
 
-    @Test func turningOffHoldsAfterARestartOfTheApp() async {
+    @Test func turningOffHoldsAfterARestartOfTheApp() async throws {
         let rig = Rig(), model = WorkspaceModel()
-        #expect(!rig.host.autoEnable)
         rig.host.restoreOnLaunch(model: model)
         #expect(!rig.host.isEnabled, "Off until the user turns it on")
         await rig.host.enable()
         await rig.host.disable()
+        // The launch setting of older versions no longer counts.
+        let file = rig.folder.appendingPathComponent("config.json")
+        var saved = try #require(try JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any])
+        #expect(saved["active"] as? Bool == true)
+        saved["autoEnable"] = false
+        try JSONSerialization.data(withJSONObject: saved).write(to: file)
         let next = rig.makeHost()
         next.restoreOnLaunch(model: model)
         #expect(next.isEnabled)
         await next.turnOff()
         let last = rig.makeHost()
         last.restoreOnLaunch(model: model)
-        #expect(last.autoEnable && !last.isEnabled)
+        #expect(!last.isEnabled)
     }
 
     @Test func pairingCodesFollowTheServerAndRevocationErrorsAreShown() async throws {

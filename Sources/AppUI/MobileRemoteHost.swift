@@ -23,7 +23,6 @@ import UniformTypeIdentifiers
     private var attachmentSchemaVersion = 0
     private var attachmentsReady: Bool { attachmentSchemaVersion > 0 }
     private var projects: Set<String> { model?.state.remoteProjectIDs ?? [] }
-    @Published var autoEnable = true { didSet { if autoEnable != oldValue { saveConfig() } } }
     /// Without a phone around, model changes reach the cloud at most once per `quietIntervalMinutes`; a phone that
     /// appears (or a command it sends) opens an active window with the usual one-second cadence.
     @Published var quietPublishing = true { didSet { if quietPublishing != oldValue { saveConfig() } } }
@@ -243,7 +242,7 @@ import UniformTypeIdentifiers
     private struct Config: Codable {
         var url: String; var key: String; var device: String
         var attachmentsEnabled: Bool?
-        var autoEnable: Bool?; var active: Bool?
+        var active: Bool?
         var quietPublishing: Bool?; var quietIntervalMinutes: Int?
         var pushEnabled: Bool?; var pushDetail: Bool?; var pushOnlyAway: Bool?
     }
@@ -256,7 +255,7 @@ import UniformTypeIdentifiers
         if let data = try? Data(contentsOf: configFile), let config = try? JSONDecoder().decode(Config.self, from: data) {
             url = config.url; key = config.key; device = config.device
             attachmentsEnabled = config.attachmentsEnabled ?? false
-            autoEnable = config.autoEnable ?? true; active = config.active ?? true
+            active = config.active ?? true
             pushEnabled = config.pushEnabled ?? false; pushDetail = config.pushDetail ?? false
             pushOnlyAway = config.pushOnlyAway ?? true
             push.detail = pushDetail; push.onlyAway = pushOnlyAway
@@ -272,7 +271,7 @@ import UniformTypeIdentifiers
         } catch { fail(error.localizedDescription) }
     }
     private func currentConfig() -> Config {
-        Config(url: url, key: key, device: device, attachmentsEnabled: attachmentsEnabled, autoEnable: autoEnable, active: active,
+        Config(url: url, key: key, device: device, attachmentsEnabled: attachmentsEnabled, active: active,
                quietPublishing: quietPublishing, quietIntervalMinutes: quietIntervalMinutes,
                pushEnabled: pushEnabled, pushDetail: pushDetail, pushOnlyAway: pushOnlyAway)
     }
@@ -281,12 +280,12 @@ import UniformTypeIdentifiers
     }
     // Called once from app boot, so tests and background model instances never connect.
     func restoreOnLaunch(model: WorkspaceModel) async {
-        guard autoEnable, active, !url.isEmpty, !key.isEmpty else { return }
+        guard active, !url.isEmpty, !key.isEmpty else { return }
         await enable(model: model)
         scheduleRestoreRetry(model: model)
     }
     private var shouldRetryRestore: Bool {
-        !enabled && !needsReauth && autoEnable && active && startupFailureIsTransient
+        !enabled && !needsReauth && active && startupFailureIsTransient
     }
     private func scheduleRestoreRetry(model: WorkspaceModel) {
         guard shouldRetryRestore else { return }
@@ -1488,8 +1487,6 @@ struct MobileRemoteSettings: View {
             }
             Text(L10n.text("В вебе видны все проекты, скрытые - отдельным списком.", "The web shows every project; hidden ones are in a separate list."))
                 .font(.ui(.caption)).foregroundStyle(.secondary)
-            Toggle(L10n.text("Включать доступ при запуске приложения", "Enable access when the app launches"), isOn: $host.autoEnable)
-                .toggleStyle(.switch).pointingHandCursor()
             Toggle(L10n.text("Редкие обновления, пока телефон не используется", "Infrequent updates while the phone is not in use"), isOn: $host.quietPublishing)
                 .toggleStyle(.switch).pointingHandCursor()
             if host.quietPublishing {
