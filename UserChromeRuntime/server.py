@@ -32,6 +32,11 @@ RUNTIME_REVISION = 9
 # Extension feature revision (hello `revision`, absent before 2). Arguments newer than the connected
 # extension are refused with a reload hint before dispatch instead of failing inside it.
 EXTENSION_REVISION = 6
+# A coordinator that does not report `extensionRevision` in its status checks arguments up to this revision only.
+UNREPORTED_EXTENSION_REVISION = 5
+EXTENSION_UPDATE_REQUIRED = ('extension_update_required: this call was not sent. The Chrome components are older than Switchboard. Ask the user to '
+                             'click Update components in Switchboard Settings > Browser > My Chrome if it is shown, then to reload the '
+                             'Switchboard extension at chrome://extensions.')
 REVISION_2_ACTIONS = {'double_click', 'triple_click', 'right_click', 'scroll_to', 'set_value'}
 MAX_FRAME = 900000
 INLINE_UPLOAD_BYTES = 512000
@@ -373,7 +378,7 @@ class Coordinator:
             for key, info in self.links.items():
                 if key not in self.state['profiles']:
                     profiles.append({'id': key, 'name': info['profileName'], 'profileId': key, 'profileName': info['profileName'], 'paired': False, 'connected': True})
-            return {'version': VERSION, 'runtimeRevision': RUNTIME_REVISION, 'shuttingDown': self.shutting_down, 'enabled': self.state['enabled'], 'profiles': profiles,
+            return {'version': VERSION, 'runtimeRevision': RUNTIME_REVISION, 'extensionRevision': EXTENSION_REVISION, 'shuttingDown': self.shutting_down, 'enabled': self.state['enabled'], 'profiles': profiles,
                     'selectedProfileId': self.state.get('selectedProfileId'), 'leaseCount': len(self.state['leases'])}
 
     def list_leases(self):
@@ -585,7 +590,7 @@ class Coordinator:
             info = self.links.get(profile)
             require(info and info['paired'], self.disconnected_message(profile))
             require(info.get('revision', 1) >= required_revision(operation, params),
-                    'extension_update_required: reinstall the extension from Switchboard Settings, Browser, My Chrome, then reload it in chrome://extensions')
+                    EXTENSION_UPDATE_REQUIRED)
             lease_id = request.get('leaseId') or params.get('leaseId')
             if operation in ('open', 'select'):
                 lease_id = str(uuid.uuid4())
@@ -627,7 +632,7 @@ class Coordinator:
                     require(total <= MAX_UPLOAD_BYTES, 'upload_too_large')
                     raw_files.append((path.name, mimetypes.guess_type(path.name)[0] or 'application/octet-stream', data))
                 require(info.get('revision', 1) >= required_revision(operation, params, total),
-                        'extension_update_required: reinstall the extension from Switchboard Settings, Browser, My Chrome, then reload it in chrome://extensions')
+                        EXTENSION_UPDATE_REQUIRED)
                 params = {key: value for key, value in params.items() if key != 'paths'}
                 if total <= INLINE_UPLOAD_BYTES:
                     params['files'] = [{'name': name, 'mimeType': mime, 'base64': base64.b64encode(data).decode()}
@@ -1024,6 +1029,15 @@ def call(root, request):
             if response.get('error'):
                 raise Rejected(response['error']['code'])
             return response['result']
+
+
+def require_current_coordinator(root, operation, params):
+    """The coordinator runs from the copy installed in Settings and can be older than this adapter. An older one passes
+    arguments it does not know to the extension, which ignores them."""
+    needed = required_revision(operation, params)
+    if needed > UNREPORTED_EXTENSION_REVISION:
+        checked = call(root, {'type': 'status'}).get('extensionRevision', UNREPORTED_EXTENSION_REVISION)
+        require(checked >= needed, EXTENSION_UPDATE_REQUIRED)
 
 
 def native(args):
@@ -1464,6 +1478,7 @@ def mcp(args):
                         forward_params = {k: v for k, v in raw_params.items() if k not in FIND_FILTER_KEYS}
                     else:
                         forward_params = raw_params
+                    require_current_coordinator(args.state_dir, operation, forward_params)
                     value = call(args.state_dir, {'type': 'execute', 'id': action_id,
                         'operation': operation, 'params': forward_params, 'leaseId': arguments.get('leaseId'),
                         'chatId': args.chat_id, 'profileId': args.profile_id, 'capability': capability})

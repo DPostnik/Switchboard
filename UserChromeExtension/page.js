@@ -710,11 +710,26 @@ export function readComboboxOptions(args) {
   return {options, optionsCount: visibleOptions.length};
 }
 
-// Resolve a file input directly behind a ref (the input itself, its label, or a unique nested input).
+// Remember the file input that the page itself clicks. Chrome sends no fileChooserOpened event when it blocks the
+// picker, but the click event still reaches the window for an input in the document.
+export function watchFileInput(args) {
+  const watch = globalThis.__switchboard_file_input_watch_v1__ = {input: null};
+  const onClick = event => {
+    const el = event.composedPath()[0];
+    if (el?.tagName === 'INPUT' && el.type === 'file') watch.input = el;
+  };
+  addEventListener('click', onClick, true);
+  setTimeout(() => removeEventListener('click', onClick, true), args.durationMs);
+  return {watching: true};
+}
+
+// Resolve a file input directly behind a ref (the input itself, its label, or a unique nested input),
+// or with `clicked` the input recorded by watchFileInput.
 export function resolveFileInput(args) {
   const state = globalThis.__switchboard_page_v1__;
   if (!state || state.token !== args.documentToken) throw new Error('stale_document');
-  const el = state.refs.get(args.ref)?.deref();
+  const el = args.clicked ? globalThis.__switchboard_file_input_watch_v1__?.input : state.refs.get(args.ref)?.deref();
+  if (args.clicked && !el?.isConnected) return {direct: false};
   if (!el?.isConnected) throw new Error('stale_ref');
   if (el.matches('input[type="password"],input[type="hidden"]') ||
       /password|one-time-code|cc-/.test(el.getAttribute('autocomplete') || '')) throw new Error('sensitive_input');

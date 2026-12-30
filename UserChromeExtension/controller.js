@@ -1,4 +1,4 @@
-import {observePage, pageInfo, resolveElement, resolveFileInput, inspectPoint, inspectFocus, selectOption, domClick, domType, domKey, domScroll, isObscured, editContent, setFieldValue, insertFieldText, readComboboxOptions, stageUploadChunk, installUpload, installUploadNode, renderTabOverlay} from './page.js';
+import {observePage, pageInfo, resolveElement, resolveFileInput, watchFileInput, inspectPoint, inspectFocus, selectOption, domClick, domType, domKey, domScroll, isObscured, editContent, setFieldValue, insertFieldText, readComboboxOptions, stageUploadChunk, installUpload, installUploadNode, renderTabOverlay} from './page.js';
 
 export const HOST = 'local.daniil.switchboard.browser';
 export const VERSION = 1;
@@ -791,6 +791,18 @@ export class Controller {
       });
     } catch { /* Detached or navigated context already cleared the staging map. */ }
   }
+  async uploadToInput(lease, live, world, p, payload, input, method) {
+    if (!input.multiple && payload.fileCount !== 1) throw fail('single_file_required');
+    const arg = await this.prepareUploadArg(lease, live, world.contextId, payload);
+    try {
+      const uploaded = await this.evaluate(lease, live, world.contextId, installUpload, {
+        ref: input.ref, documentToken: p.documentToken, ...arg
+      });
+      return {...uploaded, method, observationRequired: true};
+    } finally {
+      if (arg.stageId) await this.clearUploadStage(lease, world.contextId, arg.stageId);
+    }
+  }
   async uploadFiles(lease, live, world, tab, p) {
     const payload = this.takeUploadPayload(lease, p);
     const byPoint = p.x !== undefined;
@@ -798,18 +810,7 @@ export class Controller {
       const direct = await this.evaluate(lease, live, world.contextId, resolveFileInput, {
         ref: p.ref, documentToken: p.documentToken
       });
-      if (direct.direct) {
-        if (!direct.multiple && payload.fileCount !== 1) throw fail('single_file_required');
-        const arg = await this.prepareUploadArg(lease, live, world.contextId, payload);
-        try {
-          const uploaded = await this.evaluate(lease, live, world.contextId, installUpload, {
-            ref: direct.ref, documentToken: p.documentToken, ...arg
-          });
-          return {...uploaded, method: 'direct', observationRequired: true};
-        } finally {
-          if (arg.stageId) await this.clearUploadStage(lease, world.contextId, arg.stageId);
-        }
-      }
+      if (direct.direct) return this.uploadToInput(lease, live, world, p, payload, direct, 'direct');
     }
     // No direct file field behind the target (a button that opens a hidden or detached input, or x,y):
     // intercept Chrome's file chooser, click the target, and attach the approved bytes to the opened input.
@@ -829,6 +830,7 @@ export class Controller {
     if (byPoint && classified.classified === false && !tab.active) {
       throw fail('active_tab_required', 'active_tab_required: cross-origin iframe coordinates cannot be clicked while the tab is in the background');
     }
+    await this.evaluate(lease, live, world.contextId, watchFileInput, {durationMs: this.fileChooserTimeoutMs});
     let resolveChooser;
     const chooserPromise = new Promise(resolve => { resolveChooser = resolve; });
     this.fileChooserWaiters.set(lease.tabId, resolveChooser);
@@ -868,6 +870,10 @@ export class Controller {
     if (dialogOpened) return {dialogPending: true, observationRequired: true};
     this.assertLive(live, lease);
     if (!chooser) {
+      const clicked = await this.evaluate(lease, live, world.contextId, resolveFileInput, {
+        clicked: true, documentToken: p.documentToken
+      });
+      if (clicked.direct) return this.uploadToInput(lease, live, world, p, payload, clicked, 'clicked_input');
       throw fail('no_file_chooser_opened', 'no_file_chooser_opened: the click was sent, but no file chooser opened; nothing was uploaded. Read the page again and target the upload button or file field.');
     }
     if (!Number.isInteger(chooser.backendNodeId)) {

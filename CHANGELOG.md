@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- My Chrome (`switchboard_user_chrome`): return `extension_update_required` with update steps instead of silently ignoring new arguments when the installed Chrome components are outdated, and attach uploads to the file field the page clicked when Chrome opens no file chooser (extension 1.5.9).
+
 - Fix & Merge with Agent now imports quarantined autonomous run changes onto a local branch in the main project checkout and launches the repair chat there so `origin`, `.build/verification`, and `request_app_restart` work end-to-end.
 
 - User Chrome extension and runtime (revision 6): enable CDP focus emulation (`Emulation.setFocusEmulationEnabled`) and active page lifecycle (`Page.setWebLifecycleState`) on attached tabs, report `visibilityState` in page observations, and expose opt-in `open({active: true})` and `read`/`screenshot({activate: true})` in `switchboard_user_chrome` for sites and video pages that stall in background tabs.

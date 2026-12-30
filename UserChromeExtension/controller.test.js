@@ -857,6 +857,26 @@ test('upload intercepts the file chooser when targeting an upload button or scre
   assert.equal(byCoords.method, 'chooser');
 });
 
+test('upload without a file chooser attaches the files to the input the page clicked', async () => {
+  const controller = await paired(mockChrome(), {fileChooserTimeoutMs: 25});
+  await select(controller);
+  const file = [{name: 'notes.md', mimeType: 'text/markdown', base64: 'IyBI'}];
+  const order = [];
+  let installed = null;
+  controller.chrome.page.watchFileInput = () => { order.push('watch'); return {watching: true}; };
+  controller.chrome.page.domClick = () => { order.push('click'); return {}; };
+  controller.chrome.page.resolveFileInput = args => args.clicked ? {direct: true, ref: 'ref_77', multiple: false} : {direct: false};
+  controller.chrome.page.installUpload = args => { installed = args; return {uploaded: 1, names: ['notes.md']}; };
+  const result = await controller.dispatch(request(controller, 'upload', {ref: 'ref_5', files: file, ...observed}, {leaseId: 'lease1'}));
+  assert.equal(result.method, 'clicked_input');
+  assert.equal(installed.ref, 'ref_77');
+  assert.deepEqual(order, ['watch', 'click']);
+  await assert.rejects(
+    controller.dispatch(request(controller, 'upload', {ref: 'ref_5', files: [...file, ...file], ...observed}, {leaseId: 'lease1'})),
+    /single_file_required/
+  );
+});
+
 test('upload disables chooser interception when no picker opens or when picker lacks backendNodeId', async () => {
   const controller = await paired(mockChrome(), {fileChooserTimeoutMs: 25});
   await select(controller);

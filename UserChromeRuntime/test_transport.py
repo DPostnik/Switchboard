@@ -1074,6 +1074,21 @@ class Transport(unittest.TestCase):
         _, res = self.execute_fake(batch_req, {'performed': 'batch', 'completed': 1, 'total': 1})
         self.assertEqual(res['result']['completed'], 1)
 
+    def test_adapter_refuses_arguments_an_older_coordinator_does_not_check(self):
+        active = {'url': 'https://example.test', 'active': True}
+        current = self.coordinator.status()
+        self.assertEqual(current['extensionRevision'], server.EXTENSION_REVISION)
+        older = {key: value for key, value in current.items() if key != 'extensionRevision'}
+        with unittest.mock.patch.object(server, 'call', return_value=older) as call:
+            with self.assertRaisesRegex(server.Rejected, 'extension_update_required'):
+                server.require_current_coordinator('/unused', 'open', active)
+            call.assert_called_once_with('/unused', {'type': 'status'})
+            call.reset_mock()
+            server.require_current_coordinator('/unused', 'open', {'url': 'https://example.test'})
+            call.assert_not_called()
+        with unittest.mock.patch.object(server, 'call', return_value=current):
+            server.require_current_coordinator('/unused', 'open', active)
+
     def test_background_tab_activation_schema_and_revision_6_gate(self):
         self.assertEqual(server.EXTENSION_REVISION, 6)
         open_schema = server.tool_schema('open')['inputSchema']['properties']['params']['properties']
@@ -1243,7 +1258,7 @@ class MigrationAndShaping(unittest.TestCase):
                     {'name': 'switchboard_user_chrome_list', 'arguments': {'actionId': 'list-1'}},
                     {'name': 'switchboard_user_chrome_list', 'arguments': {'actionId': 123}},
                     {'name': 'switchboard_user_chrome_list', 'arguments': {'actionId': True}},
-                    {'name': 'switchboard_user_chrome_read', 'arguments': {'leaseId': 'l1', 'params': {'mode': 'controls', 'maxTextChars': 999, 'maxControls': 50.0, 'waitSeconds': 1, 'activate': True}}},
+                    {'name': 'switchboard_user_chrome_read', 'arguments': {'leaseId': 'l1', 'params': {'mode': 'controls', 'maxTextChars': 999, 'maxControls': 50.0, 'waitSeconds': 1}}},
                     {'name': 'switchboard_user_chrome_read', 'arguments': {'leaseId': 'l1', 'params': {'mode': 'controls', 'maxControls': True}}},
                     {'name': 'switchboard_user_chrome_read', 'arguments': {'leaseId': 'l1', 'params': {'mode': 'controls', 'maxControls': 50.5}}},
                     {'name': 'switchboard_user_chrome_read', 'arguments': {'leaseId': 'l1', 'params': {'mode': 'bogus'}}},
@@ -1262,7 +1277,7 @@ class MigrationAndShaping(unittest.TestCase):
                 # mode=controls ignores maxTextChars, accepts 50.0, strips shaping keys, and sets controlsOnly.
                 self.assertFalse(r1[4]['result'].get('isError', False))
                 forwarded = json.loads(r1[4]['result']['content'][0]['text'])
-                self.assertEqual(forwarded['params'], {'waitSeconds': 1, 'activate': True, 'controlsOnly': True})
+                self.assertEqual(forwarded['params'], {'waitSeconds': 1, 'controlsOnly': True})
                 # bool, non-integer float, invalid mode rejected with invalid_params.
                 self.assertEqual(r1[5]['result']['content'][0]['text'], 'invalid_params')
                 self.assertEqual(r1[6]['result']['content'][0]['text'], 'invalid_params')

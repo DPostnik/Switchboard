@@ -152,7 +152,9 @@ active (`active_tab_required`).
   intercepts Chrome's file chooser (`Page.setInterceptFileChooserDialog`), clicks
   the target, resolves the opened input's `backendNodeId` (`DOM.resolveNode`) in
   the frame's isolated world, injects the bytes via `DataTransfer`, and always
-  disables interception in `finally`. `window.showOpenFilePicker()` pickers
+  disables interception in `finally`. If Chrome opens no chooser but the page
+  clicked a file input in the document, it sets the files on that input
+  (`method: clicked_input`). `window.showOpenFilePicker()` pickers
   without a `backendNodeId` fail closed (`file_chooser_unsupported`); OS file
   pickers remain outside the contract.
 - `release`: `{close?:false}`. Detaches, revokes ownership, and preserves the tab.

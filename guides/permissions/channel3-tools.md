@@ -431,11 +431,13 @@ Transport and formatting flags (excluded from functional gate checks): `--chat`,
   (`browser_close` `closeBrowser=true`, 2026-12-29): intent stored first, one request, refused while
   another task of the chat works there. At the browser limit an open may quit another chat's Chrome
   only if its idle quit is already scheduled and all its tabs are blank.
-- **`switchboard_user_chrome` (ext rev 5 / runtime rev 8):** per-chat tab leases, visual indicators,
+- **`switchboard_user_chrome` (ext rev 6 / runtime rev 9):** per-chat tab leases, visual indicators,
   sensitive-field blocks, chunked project-local `upload` (`O_NOFOLLOW`, `<= 15 MiB`), per-chat
   `actionId` (`act_<32hex>`), `observationRequired` fence after `unknown` outcomes, `controlsOnly`
   (up to 800 controls), inline combobox options, typed ref-only `batch` (1–15 steps, fail-fast
-  without replay). Shared RU/EN guidance in `BrowserGuidance.userChrome` +
+  without replay). The MCP adapter runs from the app bundle, the coordinator from the copy installed in
+  Settings: the adapter refuses arguments that an older coordinator does not check
+  (`extension_update_required`). Shared RU/EN guidance in `BrowserGuidance.userChrome` +
   `BrowserGuidance.browserPriorityRule`.
 - **`switchboard_mail` (`MailRuntime/server.py`):** `Switchboard.Mail.v1` in Keychain, owner-only
   `0600` socket + per-chat capability file; silent reads; `mail_draft`/`mail_send` (`--allow-writes`)
