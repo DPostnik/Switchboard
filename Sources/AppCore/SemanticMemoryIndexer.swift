@@ -57,7 +57,23 @@ public actor SemanticMemoryIndexer {
     }
 
     public typealias LoadProbe = @Sendable () async -> SemanticMemoryLoadSnapshot
-    public typealias ProcessRunner = @Sendable (_ executable: String, _ arguments: [String], _ environment: [String: String]) async throws -> (exitCode: Int32, stderr: String)
+    /// `onOutput` receives standard error while the process runs.
+    public typealias ProcessRunner = @Sendable (_ executable: String, _ arguments: [String], _ environment: [String: String],
+                                                _ onOutput: @escaping @Sendable (String) -> Void) async throws -> (exitCode: Int32, stderr: String)
+
+    /// Text fragments of one scope that `funes` has embedded in the current run.
+    public struct Progress: Equatable, Sendable {
+        public let embedded: Int
+        public let total: Int
+
+        /// The last `text: embedded 512/1281` report in a piece of `funes index` output.
+        public init?(output: String) {
+            guard let match = output.matches(of: #/text: embedded (\d+)\/(\d+)\s/#).last,
+                  let embedded = Int(match.1), let total = Int(match.2), total > 0 else { return nil }
+            self.embedded = embedded
+            self.total = total
+        }
+    }
 
     private let paths: SemanticMemoryPaths
     private let loadProbe: LoadProbe
@@ -84,8 +100,7 @@ public actor SemanticMemoryIndexer {
         } else {
             binaryInstalled = fm.isExecutableFile(atPath: paths.binaryURL.path)
         }
-        let hubDir = paths.hfHomeURL.appendingPathComponent("hub", isDirectory: true)
-        let modelsReady = (try? fm.contentsOfDirectory(atPath: hubDir.path))?.contains(where: { $0.hasPrefix("models--") }) == true
+        let modelsReady = paths.modelsReady
         let scopeCount = ((try? fm.contentsOfDirectory(atPath: paths.scopesRootURL.path)) ?? []).filter { name in
             paths.hasIndex(directoryName: name)
         }.count
@@ -124,7 +139,9 @@ public actor SemanticMemoryIndexer {
     }
 
     /// Runs a single-flight background `funes index <exportsDir>` for one isolated scope.
-    public func indexScope(directoryName: String, bypassLoadCheck: Bool = false) async -> IndexOutcome {
+    /// `funes` stores every embedded batch, so a run after an interruption continues where that one stopped.
+    public func indexScope(directoryName: String, bypassLoadCheck: Bool = false,
+                           onProgress: @escaping @Sendable (Progress) -> Void = { _ in }) async -> IndexOutcome {
         guard !isIndexing else { return .skippedAlreadyRunning }
         let fm = FileManager.default
         guard fm.isExecutableFile(atPath: paths.binaryURL.path) else { return .skippedNotInstalled }
@@ -141,22 +158,27 @@ public actor SemanticMemoryIndexer {
         defer { isIndexing = false }
 
         let marker = paths.pendingIndexMarker(directoryName: directoryName)
+        // An interrupted first run leaves a partial index, which only the marker tells from a finished one.
+        if !fm.fileExists(atPath: marker.path) { try? Data(UUID().uuidString.utf8).write(to: marker, options: .atomic) }
         let coveredExport = try? Data(contentsOf: marker)
         let homeDir = paths.funesHome(directoryName: directoryName)
         try? fm.createDirectory(at: homeDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         let env = Self.offlineEnvironment(funesHome: homeDir, hfHome: paths.hfHomeURL)
-        let args = ["-n", "15", "/usr/sbin/taskpolicy", "-b", paths.binaryURL.path, "index", exportsDir.path]
+        let args = ["-n", "15", "/usr/sbin/taskpolicy", "-b", paths.binaryURL.path, "index", "--multilingual", "--yes", exportsDir.path]
         do {
-            let result = try await runner("/usr/bin/nice", args, env)
+            let result = try await runner("/usr/bin/nice", args, env) { output in
+                if let progress = Progress(output: output) { onProgress(progress) }
+            }
             if result.exitCode == 0 {
                 lastIndexedAt = Date()
                 // An export written during the run replaced the marker and still needs its own run.
                 if let coveredExport, (try? Data(contentsOf: marker)) == coveredExport {
                     try? fm.removeItem(at: marker)
                 }
+                try? fm.removeItem(at: paths.englishFunesHome(directoryName: directoryName))
                 return .indexed(scopeDirectory: directoryName)
             }
-            return .failed(result.stderr.trimmingCharacters(in: .whitespacesAndNewlines))
+            return .failed(String(result.stderr.trimmingCharacters(in: .whitespacesAndNewlines).suffix(400)))
         } catch {
             return .failed(error.localizedDescription)
         }
@@ -171,7 +193,7 @@ public actor SemanticMemoryIndexer {
                                           "The Funes installer script is missing from this app build."))
         }
         let args = ["-I", "-B", script.path, "--root", paths.root.path]
-        let result = try await runner(SwitchboardMCPServers.pythonExecutable, args, ProcessInfo.processInfo.environment)
+        let result = try await runner(SwitchboardMCPServers.pythonExecutable, args, ProcessInfo.processInfo.environment) { _ in }
         if result.exitCode != 0 {
             let detail = result.stderr.trimmingCharacters(in: .whitespacesAndNewlines)
             throw ClientFailure(detail.isEmpty
@@ -189,7 +211,10 @@ public actor SemanticMemoryIndexer {
         return SemanticMemoryLoadSnapshot(heavyTasks: 0, liveCPUPercent: cpuPercent)
     }
 
-    public static func defaultProcessRunner(executable: String, arguments: [String], environment: [String: String]) async throws -> (exitCode: Int32, stderr: String) {
+    /// Reads standard error while the process runs: `funes` prints a line per chat, and a full pipe would block it for good.
+    /// Returns the last 16 KB of it.
+    public static func defaultProcessRunner(executable: String, arguments: [String], environment: [String: String],
+                                            onOutput: @escaping @Sendable (String) -> Void) async throws -> (exitCode: Int32, stderr: String) {
         try await withCheckedThrowingContinuation { continuation in
             let process = Process()
             process.executableURL = URL(fileURLWithPath: executable)
@@ -198,15 +223,21 @@ public actor SemanticMemoryIndexer {
             let errPipe = Pipe()
             process.standardOutput = FileHandle.nullDevice
             process.standardError = errPipe
-            process.terminationHandler = { proc in
-                let data = errPipe.fileHandleForReading.readDataToEndOfFile()
-                let text = String(decoding: data, as: UTF8.self)
-                continuation.resume(returning: (proc.terminationStatus, text))
-            }
             do {
                 try process.run()
             } catch {
                 continuation.resume(throwing: error)
+                return
+            }
+            DispatchQueue.global(qos: .utility).async {
+                var tail = Data()
+                while case let chunk = errPipe.fileHandleForReading.availableData, !chunk.isEmpty {
+                    onOutput(String(decoding: chunk, as: UTF8.self))
+                    tail.append(chunk)
+                    if tail.count > 16_384 { tail = Data(tail.suffix(16_384)) }
+                }
+                process.waitUntilExit()
+                continuation.resume(returning: (process.terminationStatus, String(decoding: tail, as: UTF8.self)))
             }
         }
     }

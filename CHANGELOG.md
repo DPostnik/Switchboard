@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Semantic memory: use a multilingual model, so Russian chats are searchable by meaning (the model downloads once and existing indexes rebuild themselves), fix indexing that hung forever on groups with many chats, and show how many fragments are processed.
+
 - Switchboard Web (Direct Tailscale): open project file links in chat messages (absolute, `file://`, and project-relative paths with optional line numbers) directly — rendered Markdown and formatted JSON/text in a single-file viewer, PDF in a new browser tab, Word/Office files as named downloads, and HTML pages with neighbouring CSS/scripts/images in a sandboxed opaque-origin tab (`CSP sandbox` without `allow-same-origin`, `connect-src 'none'`, 300 s folder-scoped HMAC URL); copy file paths from chat links and the viewer; and show full-resolution original images in the lightbox over Direct.
 
 - Fix semantic memory never indexing while any chat was working: chat activity no longer restarts the wait, and each pass reads only the chats that changed instead of every transcript.

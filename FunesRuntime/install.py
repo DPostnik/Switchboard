@@ -67,11 +67,13 @@ def verify_binary(root, lock=None):
     return exe
 
 
-def has_cached_models(root):
+def has_cached_models(root, lock=None):
+    models = (lock or load_lock())["models"]
     hub = hf_home_path(root) / "hub"
-    if not hub.is_dir():
-        return False
-    return any(entry.name.startswith("models--") for entry in hub.iterdir())
+    return all(
+        any((hub / ("models--" + models[role].replace("/", "--")) / "snapshots").glob("*/model.safetensors"))
+        for role in ("embedder", "reranker")
+    )
 
 
 def download_binary(root, lock=None, local_source=None):
@@ -122,10 +124,10 @@ def download_binary(root, lock=None, local_source=None):
     return exe
 
 
-def warm_models(root, exe):
+def warm_models(root, exe, lock=None):
     hf_home = hf_home_path(root)
     hf_home.mkdir(parents=True, exist_ok=True, mode=0o700)
-    if has_cached_models(root):
+    if has_cached_models(root, lock):
         return
     with tempfile.TemporaryDirectory(dir=str(root)) as tmp_dir:
         tmp = Path(tmp_dir)
@@ -155,7 +157,7 @@ def warm_models(root, exe):
         env["RAYON_NUM_THREADS"] = "2"
         env["OMP_NUM_THREADS"] = "2"
         env.pop("HF_HUB_OFFLINE", None)
-        idx = subprocess.run([str(exe), "index", str(sample)], env=env, capture_output=True, text=True, timeout=600)
+        idx = subprocess.run([str(exe), "index", "--multilingual", "--yes", str(sample)], env=env, capture_output=True, text=True, timeout=600)
         if idx.returncode != 0:
             raise RuntimeError("funes model warmup index failed: " + (idx.stderr or idx.stdout).strip()[:400])
         rec = subprocess.run([str(exe), "recall", "warmup", "-k", "1"], env=env, capture_output=True, text=True, timeout=300)
@@ -175,23 +177,23 @@ def main():
     lock = load_lock(args.lock)
     if args.verify:
         exe = verify_binary(root, lock)
-        models_ok = has_cached_models(root)
+        models_ok = args.skip_models or has_cached_models(root, lock)
         print(json.dumps({
             "installed": True,
             "version": lock["version"],
             "binary": str(exe),
             "modelsReady": models_ok,
         }))
-        return 0 if (models_ok or args.skip_models) else 2
+        return 0 if models_ok else 2
     root.mkdir(parents=True, exist_ok=True, mode=0o700)
     exe = download_binary(root, lock, local_source=args.binary_source)
     if not args.skip_models:
-        warm_models(root, exe)
+        warm_models(root, exe, lock)
     print(json.dumps({
         "installed": True,
         "version": lock["version"],
         "binary": str(exe),
-        "modelsReady": has_cached_models(root),
+        "modelsReady": not args.skip_models and has_cached_models(root, lock),
     }))
     return 0
 

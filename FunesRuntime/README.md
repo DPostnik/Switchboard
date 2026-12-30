@@ -6,13 +6,18 @@ Apache-2.0) by version, URL, and SHA-256 checksum.
 Nothing is downloaded at build time or on app launch. When the user opts into Semantic Memory in
 Switchboard Settings, `install.py` downloads the pinned binary once into
 `~/Library/Application Support/Switchboard/funes/bin/funes`, verifies its SHA-256 and `--version`,
-and warms the local embedding/reranker model weights once into
+and warms the multilingual embedding model and the reranker (`models` in the lock file) once into
 `~/Library/Application Support/Switchboard/funes/hf-cache/`.
 
 After opt-in installation, all indexing (`funes index`) and MCP queries (`server.py` -> `funes mcp`)
 run strictly offline (`HF_HUB_OFFLINE=1`, `DO_NOT_TRACK=1`, `FUNES_NO_TELEMETRY=1`,
 `HF_HUB_DISABLE_IMPLICIT_TOKEN=1`) and are physically isolated per scope directory under
-`~/Library/Application Support/Switchboard/funes/scopes/<scope>/home/`.
+`~/Library/Application Support/Switchboard/funes/scopes/<scope>/home-multilingual/`. An index keeps the
+embedding model it was created with, so a model change needs a new directory name; the app removes the old
+English-only `home/` after the first full multilingual run.
+
+Always read the standard error of `funes index` while it runs: it prints a line per session, and a full pipe
+blocks it. A killed run keeps its embedded batches, and the next run continues from them.
 
 `server.py` exposes the Channel 3 read-only MCP server `switchboard_memory` behind the external
 sandbox relay (`SandboxRuntime/mcp_host.py`). It blocks the `memory` override parameter so an agent

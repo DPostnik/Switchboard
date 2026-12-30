@@ -146,7 +146,24 @@ public struct SemanticMemoryPaths: Sendable, Equatable {
         scopesRootURL.appendingPathComponent(directoryName, isDirectory: true)
     }
 
+    /// The models `funes index --multilingual` and `funes recall` load; `runtime.lock.json` lists the same ones.
+    public static let requiredModels = ["intfloat/multilingual-e5-small", "Alibaba-NLP/gte-reranker-modernbert-base"]
+
+    public var modelsReady: Bool {
+        Self.requiredModels.allSatisfy { model in
+            let snapshots = hfHomeURL.appendingPathComponent("hub/models--\(model.replacingOccurrences(of: "/", with: "--"))/snapshots")
+            let revisions = (try? FileManager.default.contentsOfDirectory(at: snapshots, includingPropertiesForKeys: nil)) ?? []
+            return revisions.contains { FileManager.default.fileExists(atPath: $0.appendingPathComponent("model.safetensors").path) }
+        }
+    }
+
+    /// An index keeps the embedding model it was created with, so another model needs another directory.
     public func funesHome(directoryName: String) -> URL {
+        scopeRoot(directoryName: directoryName).appendingPathComponent("home-multilingual", isDirectory: true)
+    }
+
+    /// The index of the English-only model used until 2026-12-30.
+    public func englishFunesHome(directoryName: String) -> URL {
         scopeRoot(directoryName: directoryName).appendingPathComponent("home", isDirectory: true)
     }
 

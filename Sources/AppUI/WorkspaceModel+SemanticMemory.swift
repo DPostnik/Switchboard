@@ -203,6 +203,10 @@ import AgentContract
             finishSemanticMemorySync(retryAfter: nil)
             return
         }
+        guard await installMissingSemanticMemoryModels() else {
+            finishSemanticMemorySync(retryAfter: nil)
+            return
+        }
         semanticMemoryStatus.state = .indexing
         semanticMemoryStatus.message = nil
         var deferred = false
@@ -210,7 +214,9 @@ import AgentContract
         var lastError: String?
         for scope in scopesToIndex {
             guard !Task.isCancelled, state.isSemanticMemoryEnabled else { break }
-            let outcome = await semanticMemoryIndexer.indexScope(directoryName: scope, bypassLoadCheck: bypassLoadCheck)
+            let outcome = await semanticMemoryIndexer.indexScope(directoryName: scope, bypassLoadCheck: bypassLoadCheck) { progress in
+                Task { @MainActor [weak self] in self?.semanticMemoryProgressed(scope: scope, progress) }
+            }
             AppLog.lifecycle.notice("Semantic memory index of \(scope, privacy: .public): \(String(describing: outcome), privacy: .public)")
             switch outcome {
             case .deferredBusy:
@@ -236,6 +242,32 @@ import AgentContract
         }
         semanticMemoryStatus = status
         finishSemanticMemorySync(retryAfter: retry ? 300 : nil)
+    }
+
+    /// The user's switch covers the download: an install made for the earlier English model lacks the current one.
+    private func installMissingSemanticMemoryModels() async -> Bool {
+        let paths = semanticMemoryPaths
+        guard !paths.modelsReady, FileManager.default.isExecutableFile(atPath: paths.binaryURL.path) else { return true }
+        semanticMemoryStatus.state = .installing
+        semanticMemoryStatus.message = nil
+        do {
+            try await semanticMemoryIndexer.installRuntime(resources: Bundle.main.resourceURL)
+            AppLog.lifecycle.notice("Semantic memory models installed")
+            return true
+        } catch {
+            AppLog.lifecycle.error("Semantic memory model install failed: \(error.localizedDescription, privacy: .public)")
+            semanticMemoryStatus.state = .error
+            semanticMemoryStatus.message = error.localizedDescription
+            return false
+        }
+    }
+
+    private func semanticMemoryProgressed(scope: String, _ progress: SemanticMemoryIndexer.Progress) {
+        guard semanticMemoryStatus.state == .indexing else { return }
+        semanticMemoryStatus.message = L10n.text(
+            "Группа \(scope): обработано \(progress.embedded) из \(progress.total) фрагментов",
+            "Group \(scope): \(progress.embedded) of \(progress.total) fragments processed")
+        AppLog.lifecycle.notice("Semantic memory index of \(scope, privacy: .public): \(progress.embedded, privacy: .public)/\(progress.total, privacy: .public)")
     }
 
     private func finishSemanticMemorySync(retryAfter: Double?) {

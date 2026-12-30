@@ -10,7 +10,8 @@
     }
   },
   "models": {
-    "embedder": "BAAI/bge-small-en-v1.5",
+    "embedder": "intfloat/multilingual-e5-small",
+    "reranker": "Alibaba-NLP/gte-reranker-modernbert-base",
     "note": "Downloaded once on user opt-in into ~/Library/Application Support/Switchboard/funes/hf-cache; strictly offline (HF_HUB_OFFLINE=1) thereafter."
   }
 }

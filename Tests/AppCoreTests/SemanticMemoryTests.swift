@@ -187,7 +187,7 @@ struct SemanticMemoryTests {
         let busyIndexer = SemanticMemoryIndexer(
             paths: paths,
             loadProbe: { SemanticMemoryLoadSnapshot(heavyTasks: 1, liveCPUPercent: 10) },
-            runner: { _, _, _ in (0, "") }
+            runner: { _, _, _, _ in (0, "") }
         )
         let deferred = await busyIndexer.indexScope(directoryName: "personal")
         #expect(deferred == .deferredBusy)
@@ -203,7 +203,7 @@ struct SemanticMemoryTests {
         let idleIndexer = SemanticMemoryIndexer(
             paths: paths,
             loadProbe: { SemanticMemoryLoadSnapshot(heavyTasks: 0, liveCPUPercent: 12) },
-            runner: { exe, args, env in
+            runner: { exe, args, env, _ in
                 await capture.record(exe, args, env)
                 return (0, "")
             }
@@ -213,7 +213,7 @@ struct SemanticMemoryTests {
         #expect(await capture.exe == "/usr/bin/nice")
         let recordedArgs = await capture.args
         #expect(recordedArgs.contains("/usr/sbin/taskpolicy"))
-        #expect(recordedArgs.contains("index"))
+        #expect(recordedArgs.suffix(4) == ["index", "--multilingual", "--yes", exportsDir.path])
         let recordedEnv = await capture.env
         #expect(recordedEnv["HF_HUB_OFFLINE"] == "1")
         #expect(recordedEnv["DO_NOT_TRACK"] == "1")
@@ -244,7 +244,7 @@ struct SemanticMemoryTests {
 
         // Enabled before the install: the chat is exported, but nothing can index it.
         #expect(try SemanticMemoryExporter.sync(sources: [first], paths: paths).pendingScopes == ["personal"])
-        let notInstalled = SemanticMemoryIndexer(paths: paths, loadProbe: idle, runner: { _, _, _ in (0, "") })
+        let notInstalled = SemanticMemoryIndexer(paths: paths, loadProbe: idle, runner: { _, _, _, _ in (0, "") })
         #expect(await notInstalled.indexScope(directoryName: "personal") == .skippedNotInstalled)
 
         try fm.createDirectory(at: paths.binaryURL.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -255,9 +255,9 @@ struct SemanticMemoryTests {
 
         // Busy and failed runs keep the unchanged chat pending.
         let busy = SemanticMemoryIndexer(paths: paths, loadProbe: { SemanticMemoryLoadSnapshot(heavyTasks: 1, liveCPUPercent: 1) },
-                                         runner: { _, _, _ in (0, "") })
+                                         runner: { _, _, _, _ in (0, "") })
         #expect(await busy.indexScope(directoryName: "personal") == .deferredBusy)
-        let failing = SemanticMemoryIndexer(paths: paths, loadProbe: idle, runner: { _, _, _ in (1, "boom") })
+        let failing = SemanticMemoryIndexer(paths: paths, loadProbe: idle, runner: { _, _, _, _ in (1, "boom") })
         #expect(await failing.indexScope(directoryName: "personal") == .failed("boom"))
         let retried = try SemanticMemoryExporter.sync(sources: [first], paths: paths)
         #expect(retried.exportedChats == 0)
@@ -265,16 +265,50 @@ struct SemanticMemoryTests {
 
         // An export that lands during a successful run stays pending for the next one.
         let second = try source("second")
-        let overlapping = SemanticMemoryIndexer(paths: paths, loadProbe: idle, runner: { _, _, _ in
+        let overlapping = SemanticMemoryIndexer(paths: paths, loadProbe: idle, runner: { _, _, _, _ in
             _ = try SemanticMemoryExporter.sync(sources: [second], paths: paths)
             return (0, "")
         })
         #expect(await overlapping.indexScope(directoryName: "personal") == .indexed(scopeDirectory: "personal"))
         #expect(try SemanticMemoryExporter.sync(sources: [second], paths: paths).pendingScopes == ["personal"])
 
-        let ok = SemanticMemoryIndexer(paths: paths, loadProbe: idle, runner: { _, _, _ in (0, "") })
+        let ok = SemanticMemoryIndexer(paths: paths, loadProbe: idle, runner: { _, _, _, _ in (0, "") })
         #expect(await ok.indexScope(directoryName: "personal") == .indexed(scopeDirectory: "personal"))
         #expect(try SemanticMemoryExporter.sync(sources: [second], paths: paths).pendingScopes.isEmpty)
+    }
+
+    @Test("Required models match the runtime lock and an English-only cache is not ready")
+    func requiredModels() throws {
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let lock = try #require(JSONSerialization.jsonObject(
+            with: Data(contentsOf: root.appendingPathComponent("FunesRuntime/runtime.lock.json"))) as? [String: Any])
+        let models = try #require(lock["models"] as? [String: String])
+        #expect(SemanticMemoryPaths.requiredModels == [models["embedder"], models["reranker"]])
+
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("funes-models-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: tmp) }
+        let paths = SemanticMemoryPaths(appDataRoot: tmp)
+        func cache(_ model: String) throws {
+            let snapshot = paths.hfHomeURL.appendingPathComponent("hub/models--\(model.replacingOccurrences(of: "/", with: "--"))/snapshots/rev")
+            try FileManager.default.createDirectory(at: snapshot, withIntermediateDirectories: true)
+            try Data().write(to: snapshot.appendingPathComponent("model.safetensors"))
+        }
+        try cache("BAAI/bge-small-en-v1.5")
+        try cache(SemanticMemoryPaths.requiredModels[1])
+        #expect(!paths.modelsReady)
+        try cache(SemanticMemoryPaths.requiredModels[0])
+        #expect(paths.modelsReady)
+    }
+
+    @Test("The process runner reads long output while the process runs", .timeLimit(.minutes(1)))
+    func runnerDrainsOutput() async throws {
+        let script = "i=0; while [ $i -lt 4000 ]; do echo \"[$i/4000] sb-session - 1 new of 1 chunks\" >&2; i=$((i+1)); done; echo 'text: embedded 7/9  (1/s)' >&2; exit 3"
+        let result = try await SemanticMemoryIndexer.defaultProcessRunner(
+            executable: "/bin/sh", arguments: ["-c", script], environment: [:]) { _ in }
+        #expect(result.exitCode == 3)
+        #expect(result.stderr.utf8.count <= 16_384)
+        let progress = try #require(SemanticMemoryIndexer.Progress(output: result.stderr))
+        #expect(progress.embedded == 7 && progress.total == 9)
     }
 
     @Test("SwitchboardMCPServers wires switchboard_memory across Claude, Codex, and ACP and reserves name")
