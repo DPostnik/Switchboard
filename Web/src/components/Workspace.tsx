@@ -2,6 +2,7 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { t, tx, type Language } from '../i18n'
 import { s } from '../i18n/strings'
+import type { RemoteTransport } from '../protocol/transport'
 import { useWebPush, type WebPushController } from '../protocol/webPush'
 import { outgoingStorageKey } from '../protocol/outgoing'
 import { attentionBadgeCount, syncAppBadge, usePwaUpdate } from '../pwa'
@@ -33,39 +34,61 @@ import { uiActions, UIElementID } from '../telemetry/uiActions'
 
 export type { View }
 
-interface Props {
-  client: SupabaseClient
+interface ScreenProps {
   owner: string
   lang: Language
   theme: ThemeController
   onToggleLanguage: () => void
 }
 
-/** The signed-in workspace: one sync engine for the tab. */
-export function Workspace({ client, owner, lang, theme, onToggleLanguage }: Props) {
-  const engine = useMemo(() => new Engine(client, owner), [client, owner])
-  const push = useWebPush(client, lang)
+function useRunningEngine(source: SupabaseClient | RemoteTransport, owner: string): Engine {
+  const engine = useMemo(() => new Engine(source, owner), [source, owner])
   useEffect(() => {
     engine.start()
     return () => engine.stop()
   }, [engine])
+  return engine
+}
 
-  const signOut = async () => {
-    engine.stop()
-    try {
-      localStorage.removeItem(outgoingStorageKey(owner))
-    } catch {
-      // Nothing was stored in private mode.
-    }
-    clearDrafts()
-    syncAppBadge(0)
-    await purgeTranscriptCache('sign-out')
-    await push.unsubscribeOnSignOut()
-    // Only this browser's session: the default global scope would also sign out the Mac and the iPhone,
-    // which share the owner account.
-    await client.auth.signOut({ scope: 'local' })
+/** Stops the engine and removes what this browser keeps of the workspace. */
+async function forgetWorkspace(engine: Engine): Promise<void> {
+  engine.stop()
+  try {
+    localStorage.removeItem(outgoingStorageKey(engine.owner))
+  } catch {
+    // Nothing was stored in private mode.
   }
-  return <WorkspaceShell engine={engine} lang={lang} theme={theme} onToggleLanguage={onToggleLanguage} onSignOut={signOut} push={push} />
+  clearDrafts()
+  syncAppBadge(0)
+  await purgeTranscriptCache('sign-out')
+}
+
+/** The signed-in workspace: one sync engine for the tab. */
+export function Workspace({ client, owner, ...screen }: ScreenProps & { client: SupabaseClient }) {
+  const engine = useRunningEngine(client, owner)
+  const push = useWebPush(client, screen.lang)
+  const signOut = async () => {
+    await forgetWorkspace(engine)
+    await push.unsubscribeOnSignOut()
+    await engine.api.signOut()
+  }
+  return <WorkspaceShell engine={engine} onSignOut={signOut} push={push} {...screen} />
+}
+
+/** The same workspace on a page the Mac serves itself. Web Push needs the cloud, so its settings are left out. */
+export function DirectWorkspace({ transport, owner, updateAvailable, onSignedOut, ...screen }: ScreenProps & {
+  transport: RemoteTransport
+  /** The Mac serves a newer build of this page. */
+  updateAvailable: boolean
+  onSignedOut: () => void
+}) {
+  const engine = useRunningEngine(transport, owner)
+  const signOut = async () => {
+    await forgetWorkspace(engine)
+    await transport.signOut()
+    onSignedOut()
+  }
+  return <WorkspaceShell engine={engine} onSignOut={signOut} directUpdate={updateAvailable} {...screen} />
 }
 
 /** Large phones in landscape are wider than the drawer layout but still have an on-screen keyboard. */
@@ -78,10 +101,12 @@ interface ShellProps {
   onToggleLanguage: () => void
   onSignOut: () => void
   push?: WebPushController
+  /** Direct mode has no service worker that would find a new build. */
+  directUpdate?: boolean
 }
 
 /** Sidebar and content, as in the Mac app's main window. */
-export function WorkspaceShell({ engine, lang, theme, onToggleLanguage, onSignOut, push }: ShellProps) {
+export function WorkspaceShell({ engine, lang, theme, onToggleLanguage, onSignOut, push, directUpdate = false }: ShellProps) {
   const state = useEngineSelector(engine, (s) => ({
     synced: s.synced,
     connection: s.connection,
@@ -325,6 +350,18 @@ export function WorkspaceShell({ engine, lang, theme, onToggleLanguage, onSignOu
                 <button type="button" className="icon-button" onClick={pwaUpdate.dismissUpdate} aria-label={s('dismiss')} title={s('dismiss')}>
                   <Icon name="close" size={14} />
                 </button>
+              </div>
+            </div>
+          )}
+          {directUpdate && (
+            <div className="banner neutral" role="status">
+              <Icon name="sparkle" />
+              <div className="banner-body">
+                <strong>{s('updateAvailableTitle')}</strong>
+                <span>{s('directUpdateText')}</span>
+              </div>
+              <div className="banner-actions">
+                <button type="button" className="button primary" onClick={() => window.location.reload()}>{s('updateReload')}</button>
               </div>
             </div>
           )}

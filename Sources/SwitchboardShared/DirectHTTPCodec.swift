@@ -185,6 +185,7 @@ public struct DirectHTTPResponse: Equatable, Sendable {
         switch status {
         case 101: "Switching Protocols"
         case 200: "OK"
+        case 201: "Created"
         case 204: "No Content"
         case 206: "Partial Content"
         case 400: "Bad Request"
@@ -192,6 +193,7 @@ public struct DirectHTTPResponse: Equatable, Sendable {
         case 403: "Forbidden"
         case 404: "Not Found"
         case 405: "Method Not Allowed"
+        case 409: "Conflict"
         case 413: "Payload Too Large"
         case 415: "Unsupported Media Type"
         case 416: "Range Not Satisfiable"

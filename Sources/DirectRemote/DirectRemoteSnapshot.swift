@@ -1,0 +1,121 @@
+import AppCore
+import Foundation
+import SwitchboardShared
+
+public struct DirectProjectMeta: Codable, Equatable, Sendable {
+    public var projectRoot: String
+    public init(projectRoot: String) { self.projectRoot = projectRoot }
+}
+
+public struct DirectChatMeta: Codable, Equatable, Sendable {
+    public var cwd: String
+    public init(cwd: String) { self.cwd = cwd }
+}
+
+/// The answer of `GET /api/v1/snapshot`. Host paths and SSH data stay in this wrapper: `RemoteSnapshot` also goes to the cloud.
+public struct DirectRemoteEnvelope: Codable, Sendable {
+    public var device: RemoteDevice
+    public var sshHost: String?
+    public var sshUser: String?
+    public var sshHostPublicKey: String?
+    /// By project ID.
+    public var projects: [String: DirectProjectMeta]
+    /// By chat ID.
+    public var chats: [String: DirectChatMeta]
+
+    public init(device: RemoteDevice, sshHost: String?, sshUser: String?, sshHostPublicKey: String?,
+                projects: [String: DirectProjectMeta], chats: [String: DirectChatMeta]) {
+        self.device = device; self.sshHost = sshHost; self.sshUser = sshUser; self.sshHostPublicKey = sshHostPublicKey
+        self.projects = projects; self.chats = chats
+    }
+}
+
+/// The answer of `GET /api/v1/changes`, the sending side of `RemoteSnapshotDelta`.
+public struct DirectSnapshotDelta: Encodable, Sendable {
+    /// Its snapshot has no chats.
+    public var device: RemoteDevice
+    public var chats: [RemoteChat]
+    /// Every chat of the snapshot, in order.
+    public var order: [String]
+}
+
+/// The current snapshot with the revision of the last change of each chat.
+public struct DirectSnapshotHistory: Sendable {
+    public private(set) var snapshot: RemoteSnapshot?
+    public private(set) var revision: Int64
+    private var chatRevisions: [String: Int64] = [:]
+
+    /// Revisions start at the current time in milliseconds, so they keep growing when the app restarts.
+    public init(start: Int64 = Int64(Date().timeIntervalSince1970 * 1000)) { revision = start }
+
+    /// False when nothing changed.
+    public mutating func record(_ next: RemoteSnapshot) -> Bool {
+        guard next != snapshot else { return false }
+        let old = Dictionary((snapshot?.chats ?? []).map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        revision += 1
+        var revisions: [String: Int64] = [:]
+        for chat in next.chats { revisions[chat.id] = old[chat.id] == chat ? chatRevisions[chat.id] : revision }
+        chatRevisions = revisions
+        snapshot = next
+        return true
+    }
+
+    /// What a client with revision `since` misses; every chat when it comes from an earlier run of the app.
+    /// Nil when it has the latest revision, or one this server never gave: then it needs the full snapshot.
+    public func delta(since: Int64, device id: String, owner: String) -> DirectSnapshotDelta? {
+        guard let snapshot, since < revision else { return nil }
+        var device = RemoteDevice(id: id, owner: owner, snapshot: RemoteSnapshot(projects: snapshot.projects, chats: []))
+        device.revision = revision
+        return DirectSnapshotDelta(device: device, chats: snapshot.chats.filter { (chatRevisions[$0.id] ?? revision) > since }, order: snapshot.chats.map(\.id))
+    }
+}
+
+/// `?mode=index` of a chat's messages.
+public struct DirectMessageStub: Codable, Equatable, Sendable {
+    public var id: String
+    public var updated: String?
+    public init(id: String, updated: String?) { self.id = id; self.updated = updated }
+}
+
+/// `?mode=probe` of a chat's messages.
+public struct DirectMessagesProbe: Codable, Equatable, Sendable {
+    public var count: Int
+    public var maxUpdated: String?
+    public init(count: Int, maxUpdated: String?) { self.count = count; self.maxUpdated = maxUpdated }
+}
+
+// MARK: backend
+
+public enum DirectCommandReceipt: Sendable {
+    /// Stored; it runs after the answer, and a `changed` event reports the result.
+    case accepted(RemoteCommand)
+    case duplicate
+    case invalid
+}
+
+/// One open `/api/v1/events` connection of a browser: a tab.
+public struct DirectEventsPeer: Hashable, Sendable {
+    public let session: UUID
+    public let connection: UUID
+    public init(session: UUID, connection: UUID) { self.session = session; self.connection = connection }
+}
+
+/// The app behind the server. Every call comes from a client whose credentials the server has checked.
+public protocol DirectRemoteBackend: Sendable {
+    func snapshot() async -> DirectRemoteEnvelope?
+    func changes(since: Int64) async -> DirectSnapshotDelta?
+    /// The latest commands, newest first.
+    func commands() async -> [RemoteCommand]
+    func command(_ id: String) async -> RemoteCommand?
+    func submit(_ command: RemoteCommand) async throws -> DirectCommandReceipt
+    /// Nil for a chat that is not shared.
+    func messages(chat: String) async -> [RemoteWebMessage]?
+    /// Chat ID -> ISO date of its last activity.
+    func activity() async -> [String: String]
+    /// The archived original of an image or video in this chat.
+    func original(chat: String, image: String) async -> URL?
+    func connected(_ peer: DirectEventsPeer) async
+    func disconnected(_ peer: DirectEventsPeer) async
+    /// Packets of one peer arrive in order; the next one waits until this returns.
+    func receive(_ packet: DirectEventsPacket, from peer: DirectEventsPeer) async
+}

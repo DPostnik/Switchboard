@@ -11,8 +11,9 @@ import App from './App'
 import {
   clearDirectCredentials, connectDirectEvents, detectDirectEnvironment, DIRECT_META_NAME, DIRECT_ORIGIN_TOKEN_HEADER, DIRECT_ORIGIN_TOKEN_KEY,
   DIRECT_PROTOCOL_VERSION, DIRECT_SESSION_ID_KEY, fetchDirectBootstrap, formatPairingCode, isDirectMode, isValidPairingCode, normalizePairingCode,
-  pairDirectBrowser, probeDevDirectEnvironment, readDirectCredentials, storeDirectCredentials, unpairDirectSession, type DirectSocket,
+  pairDirectBrowser, probeDevDirectEnvironment, readDirectCredentials, storeDirectCredentials, unpairDirectSession,
 } from './direct'
+import { FakeSocket, helloAck, stubDirectPage } from './directFixtures'
 import { setLanguage } from './i18n'
 import { s } from './i18n/strings'
 import { detectInitialPushStatus } from './protocol/webPush'
@@ -23,36 +24,17 @@ const supabase = vi.hoisted(() => ({ getSupabaseClient: vi.fn(() => null) }))
 vi.mock('./supabase', () => ({ configProblem: 'missing', getSupabaseClient: supabase.getSupabaseClient }))
 
 const repoRoot = resolve(__dirname, '../..')
-const environmentId = 'env-1'
+const environmentId = '22222222-2222-4222-8222-222222222222'
 const pairAnswer = { environmentId, protocolVersion: 1, sessionId: 'S-1', originToken: 'token-1' }
-const bootstrapAnswer = { environmentId, protocolVersion: 1, webBuildId: 'abcdef0123456789', directOwner: 'direct:env-1', bridgeState: 'bridge_offline' }
+const bootstrapAnswer = { environmentId, protocolVersion: 1, webBuildId: 'abcdef0123456789', directOwner: 'direct:' + environmentId, bridgeState: 'bridge_offline' }
 
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } })
 const answering = (answer: () => Response) => vi.fn<typeof fetch>(async () => answer())
 const offline = vi.fn<typeof fetch>(async () => { throw new TypeError('offline') })
 
-function addMeta(content = environmentId): void {
-  const meta = document.createElement('meta')
-  meta.name = DIRECT_META_NAME
-  meta.content = content
-  document.head.append(meta)
-}
+const addMeta = (content = environmentId) => stubDirectPage(content)
 
-class FakeSocket implements DirectSocket {
-  static all: FakeSocket[] = []
-  onopen: DirectSocket['onopen'] = null
-  onmessage: DirectSocket['onmessage'] = null
-  onclose: DirectSocket['onclose'] = null
-  sent: string[] = []
-  close = vi.fn()
-  constructor(readonly url: string) { FakeSocket.all.push(this) }
-  send(data: unknown): void { this.sent.push(String(data)) }
-  open(): void { this.onopen?.call(this as unknown as WebSocket, new Event('open')) }
-  receive(data: string): void { this.onmessage?.call(this as unknown as WebSocket, new MessageEvent('message', { data })) }
-  end(code: number): void { this.onclose?.call(this as unknown as WebSocket, { code } as CloseEvent) }
-  static get last(): FakeSocket { return FakeSocket.all.at(-1)! }
-}
-const ack = JSON.stringify({ type: 'hello_ack', environmentId, protocolVersion: 1 })
+const ack = helloAck(environmentId)
 
 beforeEach(() => {
   localStorage.clear()
@@ -100,7 +82,7 @@ describe('Direct mode detection', () => {
     const register = vi.fn().mockResolvedValue(undefined)
     expect(detectInitialPushStatus()).toBe('off')
     addMeta()
-    expect(detectInitialPushStatus()).toBe('unsupported')
+    expect(detectInitialPushStatus()).toBe('unsupported_direct')
     registerServiceWorker({ register }, undefined, 'complete')
     expect(register).not.toHaveBeenCalled()
   })
@@ -216,6 +198,13 @@ describe('App in Direct mode without VITE_SUPABASE_*', () => {
   const text = () => container.textContent ?? ''
   const mount = () => act(async () => root.render(<App />))
   const press = (label: string) => act(async () => [...container.querySelectorAll('button')].find((button) => button.textContent === label)!.click())
+  /** Signs the socket in and lets the first synchronization finish. */
+  const connect = () => act(async () => {
+    FakeSocket.last.open()
+    FakeSocket.last.receive(ack)
+    await vi.waitFor(() => expect(vi.mocked(fetch).mock.calls.map(([path]) => path)).toContain('/api/v1/chats/activity'))
+    await new Promise((resolve) => setTimeout(resolve, 20))
+  })
   const pair = async (code: string) => {
     await act(async () => {
       const field = container.querySelector<HTMLInputElement>('input[name="pair-code"]')!
@@ -229,7 +218,14 @@ describe('App in Direct mode without VITE_SUPABASE_*', () => {
     ;(globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true
     addMeta()
     window.location.hash = ''
-    answers = { '/api/v1/pair': () => json(pairAnswer), '/api/v1/bootstrap': () => json(bootstrapAnswer), '/api/v1/sessions/S-1': () => new Response(null, { status: 204 }) }
+    const device = {
+      id: environmentId, owner: 'direct:' + environmentId, name: 'Mac Studio', seen: '2026-12-30T10:00:00Z', revision: 5, projects: [],
+      snapshot: { version: 1, projects: [], chats: [] },
+    }
+    answers = {
+      '/api/v1/snapshot': () => json({ device, projects: {}, chats: {} }), '/api/v1/commands': () => json([]), '/api/v1/chats/activity': () => json({}),
+      '/api/v1/pair': () => json(pairAnswer), '/api/v1/bootstrap': () => json(bootstrapAnswer), '/api/v1/sessions/S-1': () => new Response(null, { status: 204 }),
+    }
     vi.stubGlobal('fetch', vi.fn(async (path: string) => answers[path]!()))
     vi.stubGlobal('WebSocket', FakeSocket)
     container = document.createElement('div')
@@ -262,11 +258,9 @@ describe('App in Direct mode without VITE_SUPABASE_*', () => {
     await pair('abcdefgh')
     expect(readDirectCredentials()?.originToken).toBe('token-1')
     expect(window.location.hash).toBe('')
-    expect(text()).toContain(environmentId)
-    expect(text()).toContain(s('directBridgeOffline'))
-    expect(text()).toContain(s('directEventsConnecting'))
-    await act(async () => { FakeSocket.last.open(); FakeSocket.last.receive(ack) })
-    expect(text()).toContain(s('directEventsConnected'))
+    expect(text()).not.toContain(s('directPairTitle'))
+    await connect()
+    expect(text()).toContain('Mac Studio')
 
     await act(async () => { FakeSocket.last.end(4001) })
     expect(text()).toContain(s('directPairTitle'))
@@ -313,6 +307,30 @@ describe('App in Direct mode without VITE_SUPABASE_*', () => {
     expect(text()).toContain(s('directPairTitle'))
   })
 
+  it('shows a restart at once, and offers a reload in both languages when the Mac returns with a new build', async () => {
+    const reload = vi.spyOn(window.location, 'reload').mockImplementation(() => {})
+    storeDirectCredentials('S-1', 'token-1')
+    await mount()
+    await connect()
+    expect(text()).not.toContain(s('appRestarting'))
+    await act(async () => { FakeSocket.last.end(1012) })
+    expect(text()).toContain(s('appRestarting'))
+    expect(text()).not.toContain(s('updateAvailableTitle'))
+
+    answers['/api/v1/bootstrap'] = () => json({ ...bootstrapAnswer, webBuildId: 'new-build' })
+    await act(() => vi.waitFor(() => expect(FakeSocket.all).toHaveLength(2), { timeout: 3000 }))
+    await connect()
+    expect(text()).not.toContain(s('appRestarting'))
+    expect(text()).toContain('The Mac now serves a new build')
+    await act(async () => { window.location.hash = '#/settings'; window.dispatchEvent(new Event('hashchange')) })
+    await press('Русский')
+    expect(text()).toContain('Mac уже отдаёт новую сборку')
+    await press(s('updateReload'))
+    expect(reload).toHaveBeenCalledOnce()
+    expect(supabase.getSupabaseClient).not.toHaveBeenCalled()
+    reload.mockRestore()
+  })
+
   it('offers a retry while the Mac is unreachable, and signs out', async () => {
     storeDirectCredentials('S-1', 'token-1')
     answers['/api/v1/bootstrap'] = () => json({ errorCode: 'internal_error' }, 500)
@@ -320,11 +338,19 @@ describe('App in Direct mode without VITE_SUPABASE_*', () => {
     expect(text()).toContain(s('directUnreachable'))
     answers['/api/v1/bootstrap'] = () => json(bootstrapAnswer)
     await press(s('retryQueue'))
-    expect(text()).toContain(s('directConnectedTitle'))
+    expect(text()).toContain(s('waitingForData'))
+
+    localStorage.setItem('switchboard.newChatDrafts', '{"a":"b"}')
+    await act(async () => { window.location.hash = '#/settings'; window.dispatchEvent(new Event('hashchange')) })
+    expect(text()).toContain(s('signOutHint'))
+    expect(text()).toContain('a new code from the Mac')
+    expect(text()).not.toContain(s('settingsNotifications'))
     await press(s('signOut'))
-    expect(text()).toContain(s('directPairTitle'))
+    await act(() => vi.waitFor(() => expect(text()).toContain(s('directPairTitle'))))
+    expect(localStorage.getItem('switchboard.newChatDrafts')).toBeNull()
+    expect(vi.mocked(fetch)).toHaveBeenCalledWith('/api/v1/sessions/S-1', expect.objectContaining({ method: 'DELETE' }))
     expect(readDirectCredentials()).toBeNull()
-    expect(FakeSocket.last.close).toHaveBeenCalled()
+    expect(FakeSocket.last.closed).toBe(true)
   })
 })
 

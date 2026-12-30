@@ -8,7 +8,8 @@ import { isStandaloneDisplay } from '../pwa'
 
 const subscriptionIdKey = 'switchboard.webPush.id'
 
-export type WebPushStatus = 'unsupported' | 'installRequired' | 'denied' | 'off' | 'busy' | 'on'
+/** `unsupported_direct`: the Mac serves the page itself, and Web Push needs the cloud. */
+export type WebPushStatus = 'unsupported' | 'unsupported_direct' | 'installRequired' | 'denied' | 'off' | 'busy' | 'on'
 
 export interface WebPushController {
   status: WebPushStatus
@@ -44,7 +45,7 @@ export function isIOSNonStandalone(
 
 export function detectInitialPushStatus(): WebPushStatus {
   if (typeof window === 'undefined' || typeof navigator === 'undefined') return 'unsupported'
-  if (isDirectMode()) return 'unsupported'
+  if (isDirectMode()) return 'unsupported_direct'
   if (isIOSNonStandalone()) return 'installRequired'
   if (!('serviceWorker' in navigator) || !('PushManager' in window) || !('Notification' in window)) return 'unsupported'
   if (Notification.permission === 'denied') return 'denied'
@@ -193,8 +194,8 @@ export function useWebPush(client: SupabaseClient, lang: Language): WebPushContr
       setNotice('pushInstallRequired')
       return
     }
-    if (initial === 'unsupported') {
-      setStatus('unsupported')
+    if (initial === 'unsupported' || initial === 'unsupported_direct') {
+      setStatus(initial)
       setNotice('pushUnsupported')
       return
     }

@@ -2130,7 +2130,7 @@ describe('Engine skills of the composer', () => {
       const state = engine.getState()
       Object.assign(engine, {
         voiceSubscribed: true,
-        voiceChannel: { send: async ({ payload }: { payload: Record<string, string> }) => { requests.push(payload); return 'ok' } },
+        api: { sendLive: async (payload: Record<string, string>) => { requests.push(payload) } },
         state: { ...state, macs: new Map([[DEVICE, null]]) },
       })
       const skills = [{ name: 'plan', invocation: '/plan ', description: '', origin: 'user' }]
@@ -2169,7 +2169,7 @@ describe('Engine archive requests', () => {
     const requests: Record<string, string>[] = []
     Object.assign(engine, {
       voiceSubscribed: true,
-      voiceChannel: { send: async ({ payload }: { payload: Record<string, string> }) => { requests.push(payload); return 'ok' } },
+      api: { sendLive: async (payload: Record<string, string>) => { requests.push(payload) } },
       state: { ...engine.getState(), macs: new Map([[DEVICE, null]]) },
     })
     const receive = (request: Record<string, string>, detail: object) => (engine as unknown as { receiveLive(payload: unknown): void })
@@ -2198,7 +2198,7 @@ describe('Engine chat history and turn details', () => {
     const requests: Record<string, string>[] = []
     Object.assign(engine, {
       voiceSubscribed: true,
-      voiceChannel: { send: async ({ payload }: { payload: Record<string, string> }) => { requests.push(payload); return 'ok' } },
+      api: { sendLive: async (payload: Record<string, string>) => { requests.push(payload) } },
       state: { ...engine.getState(), macs: new Map(online ? [[DEVICE, null]] : []) },
     })
     const receive = (request: Record<string, string>, detail: object) => (engine as unknown as { receiveLive(payload: unknown): void })

@@ -10,9 +10,11 @@ export const DIRECT_ORIGIN_TOKEN_KEY = 'switchboard.direct.originToken'
 export const DIRECT_SESSION_ID_KEY = 'switchboard.direct.sessionId'
 
 const unauthorizedClose = 4001
+const serviceRestartClose = 1012
 const reconnectBaseMs = 1000
 const reconnectMaxMs = 30_000
 const unpairTimeoutMs = 5000
+export const directRequestTimeoutMs = 20_000
 
 type Fetch = typeof fetch
 
@@ -20,7 +22,7 @@ type Fetch = typeof fetch
 
 /** The environment id from the tag the Mac adds to `index.html`, or `null` on the cloud site. */
 export function detectDirectEnvironment(doc: Document | undefined = typeof document !== 'undefined' ? document : undefined): string | null {
-  return doc?.querySelector(`meta[name="${DIRECT_META_NAME}"]`)?.getAttribute('content')?.trim() || null
+  return doc?.querySelector?.(`meta[name="${DIRECT_META_NAME}"]`)?.getAttribute('content')?.trim() || null
 }
 
 export function isDirectMode(doc?: Document): boolean {
@@ -146,7 +148,7 @@ export async function fetchDirectBootstrap(fetchFn: Fetch = fetch): Promise<Dire
   const credentials = readDirectCredentials()
   if (!credentials) return { status: 'unauthenticated' }
   try {
-    const response = await directFetch('/api/v1/bootstrap', {}, fetchFn)
+    const response = await directFetch('/api/v1/bootstrap', { signal: AbortSignal.timeout(directRequestTimeoutMs) }, fetchFn)
     if (response.status === 401) {
       clearDirectCredentials(credentials.originToken)
       return { status: 'unauthenticated' }
@@ -190,27 +192,46 @@ export interface DirectEventsOptions {
   /** Called with `reconnecting` after every lost or failed connection. */
   onStatus: (status: DirectEventsStatus) => void
   onRevoked: () => void
+  /** The Mac app restarts; `onStatus` follows. */
+  onServiceRestart?: () => void
+  /** Every message after the sign-in, unchecked. */
+  onPacket?: (type: unknown, payload: unknown) => void
   wsFactory?: (url: string) => DirectSocket
 }
 
-export function connectDirectEvents({ originToken, onStatus, onRevoked, wsFactory = (url) => new WebSocket(url) }: DirectEventsOptions): { close: () => void } {
+export interface DirectEventsConnection {
+  /** False when the connection is not signed in, and nothing was sent. */
+  send: (type: 'live' | 'voice', payload: Record<string, string>) => boolean
+  close: () => void
+}
+
+export function connectDirectEvents({ originToken, onStatus, onRevoked, onServiceRestart, onPacket, wsFactory = (url) => new WebSocket(url) }: DirectEventsOptions): DirectEventsConnection {
   const url = new URL('/api/v1/events', window.location.href)
   url.protocol = url.protocol === 'http:' ? 'ws:' : 'wss:'
   let socket: DirectSocket
   let timer: ReturnType<typeof setTimeout> | undefined
   let failures = 0
   let stopped = false
+  let signedIn = false
 
   const open = () => {
     socket = wsFactory(url.href)
     socket.onopen = () => socket.send(JSON.stringify({ type: 'hello', originToken }))
     socket.onmessage = (event) => {
-      if (stopped || messageType(event.data) !== 'hello_ack') return
+      if (stopped) return
+      const message = parseMessage(event.data)
+      if (signedIn) {
+        onPacket?.(message?.type, message?.payload)
+        return
+      }
+      if (message?.type !== 'hello_ack') return
+      signedIn = true
       failures = 0
       onStatus('connected')
     }
     socket.onclose = (event) => {
       if (stopped) return
+      signedIn = false
       if (event.code === unauthorizedClose) {
         stopped = true
         clearDirectCredentials(originToken)
@@ -219,6 +240,7 @@ export function connectDirectEvents({ originToken, onStatus, onRevoked, wsFactor
       }
       timer = setTimeout(open, Math.min(reconnectBaseMs * 2 ** failures, reconnectMaxMs))
       failures += 1
+      if (event.code === serviceRestartClose) onServiceRestart?.()
       onStatus('reconnecting')
     }
   }
@@ -226,8 +248,14 @@ export function connectDirectEvents({ originToken, onStatus, onRevoked, wsFactor
   open()
 
   return {
+    send(type, payload) {
+      if (!signedIn) return false
+      socket.send(JSON.stringify({ type, payload }))
+      return true
+    },
     close() {
       stopped = true
+      signedIn = false
       clearTimeout(timer)
       socket.close()
     },
@@ -248,10 +276,10 @@ async function readObject(response: Response): Promise<Record<string, unknown> |
   return asObject(await response.json())
 }
 
-function messageType(data: unknown): unknown {
+function parseMessage(data: unknown): Record<string, unknown> | null {
   try {
-    return asObject(JSON.parse(String(data)))?.type
+    return asObject(JSON.parse(String(data)))
   } catch {
-    return undefined
+    return null
   }
 }

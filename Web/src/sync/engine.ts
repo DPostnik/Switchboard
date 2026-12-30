@@ -1,15 +1,14 @@
 // Connection, synchronization and command delivery of one signed-in tab, mirroring MobileModel.swift.
 // Order on every (re)connect: subscribe first, then read, so no change between the two is lost.
-import type { RealtimeChannel, SupabaseClient } from '@supabase/supabase-js'
+import type { SupabaseClient } from '@supabase/supabase-js'
 import type { Bilingual } from '../i18n'
-import { fetchOriginal, prepareUpload, uploadAttachment, type AttachmentUpload } from '../protocol/attachment'
-import { RemoteAPI, RemoteError } from '../protocol/api'
+import { prepareUpload, type AttachmentUpload } from '../protocol/attachment'
+import { RemoteError } from '../protocol/api'
 import { commands, createsChat, newCommandID, queueRemovePrefix, validateCommand } from '../protocol/commands'
 import {
   MAX_VOICE_BASE64_LENGTH,
   MAX_VOICE_SEQUENCE,
   bytesToBase64,
-  dictationChannelName,
   parseVoicePacket,
 } from '../protocol/dictation'
 import { applyLiveText, clearLiveTexts, emptyLive, hasLiveGap, parseLivePacket, settleLive, type LiveChat } from '../protocol/live'
@@ -28,9 +27,12 @@ import {
   trackOutgoing,
   type Outgoing,
 } from '../protocol/outgoing'
-import { channelName, parseInvalidation, presenceRole, presentMacs, type MacRestart } from '../protocol/realtime'
+import { parseInvalidation, type MacRestart } from '../protocol/realtime'
 import { changedChats, mergeFetched, pruneReadCompletions, replaceDevice } from '../protocol/snapshot'
+import { SupabaseTransport } from '../protocol/supabaseTransport'
+import type { RemoteTransport } from '../protocol/transport'
 import type { RemoteArchiveChatDetail, RemoteArchiveList, RemoteBacklogDetail, RemoteChat, RemoteChatHistoryPage, RemoteCommand, RemoteDevice, RemoteOverviewCardBody, RemoteProjectChatsPage, RemoteQueuedMessageDetail, RemoteSkillsList, RemoteTurnDetail, RemoteTurnDetailSection, RemoteWorkDetail, WebMessage } from '../protocol/types'
+import { isDirectMode } from '../direct'
 import { dismissChatTurnNotifications } from '../pwa'
 import { DictationCapture, DictationCaptureError } from './dictationCapture'
 import { describeError } from './errors'
@@ -286,15 +288,12 @@ export function settledOutgoing(state: EngineState): readonly Outgoing[] {
 }
 
 export class Engine {
-  readonly api: RemoteAPI
+  readonly api: RemoteTransport
   readonly owner: string
-  private readonly client: SupabaseClient
   private readonly tab = newCommandID()
   private readonly receiptStorage: string
   private state: EngineState
   private listeners = new Set<() => void>()
-  private channel: RealtimeChannel | null = null
-  private voiceChannel: RealtimeChannel | null = null
   private voiceSubscribed = false
   private voiceSession: ActiveVoiceSession | null = null
   /** The realtime channel itself: a successful read over HTTP says nothing about it. */
@@ -358,10 +357,9 @@ export class Engine {
   private stopped = true
   private cleanup: (() => void)[] = []
 
-  constructor(client: SupabaseClient, owner: string) {
-    this.client = client
+  constructor(source: SupabaseClient | RemoteTransport, owner: string) {
     this.owner = owner
-    this.api = new RemoteAPI(client)
+    this.api = 'checkSchema' in source ? source : new SupabaseTransport(source, owner)
     this.receiptStorage = 'switchboard.receipts.' + owner.toLowerCase()
     let stored: string | null = null
     let sent: string | null = null
@@ -564,14 +562,9 @@ export class Engine {
   }
 
   private removeChannels(): void {
-    const channel = this.channel
-    this.channel = null
-    if (channel) void this.client.removeChannel(channel)
     this.cancelVoice(undefined, undefined, false)
-    const voiceChannel = this.voiceChannel
-    this.voiceChannel = null
     this.voiceSubscribed = false
-    if (voiceChannel) void this.client.removeChannel(voiceChannel)
+    this.api.unsubscribe()
   }
 
   // MARK: Connection check
@@ -652,7 +645,7 @@ export class Engine {
     this.removeChannels()
     this.set({ connection: 'connecting', macs: new Map() })
     try {
-      await this.client.realtime.disconnect()
+      await this.api.disconnect()
     } catch {
       // The next subscription opens a socket if none is left.
     }
@@ -670,81 +663,56 @@ export class Engine {
       this.resolveReplicationReady = resolve
     })
     this.set({ connection: navigator.onLine === false ? 'offline' : 'connecting' })
-    try {
-      // Private channels authorize with the session token.
-      await this.client.realtime.setAuth()
-    } catch {
-      // supabase-js sets the token again on the next auth event.
-    }
-    if (ticket !== this.generation || this.stopped) return
-    const channel = this.client.channel(channelName(this.owner), {
-      config: {
-        private: true,
-        // replication_ready: the server reports when database broadcasts flow, before the first read.
-        broadcast: { ack: false, self: false, replication_ready: true } as { ack: boolean; self: boolean },
-        presence: { key: presenceRole + ':' + this.tab, enabled: true },
-      },
-    })
-    this.channel = channel
-    channel.on('broadcast', { event: 'changed' }, (message: { payload?: unknown }) => this.invalidated(message.payload))
-    channel.on('presence', { event: 'sync' }, () => {
-      const macs = presentMacs(channel.presenceState() as Record<string, unknown[]>)
-      const previous = this.state.macs
-      if (macs.size !== previous.size || [...macs].some(([id, restart]) => previous.get(id) !== restart)) this.set({ macs })
-      this.advanceCheck()
-      const result = this.state.checkResult
-      if (result?.outcome === 'unreachable' && macs.has(result.device)) this.setCheckResult(null)
-      // A Mac that just started knows neither this tab's chat nor an earlier failure.
-      if (this.watched && macs.has(this.watched.device) && !previous.has(this.watched.device)) this.restartLive()
-      if (this.voiceSession && !macs.has(this.voiceSession.device)) {
-        this.cancelVoice(this.voiceSession.key, { ru: 'Mac вышел из сети.', en: 'The Mac went offline.' }, false)
-      }
-    })
-    channel.on('system', {}, (payload: Record<string, unknown>) => {
-      if (payload?.extension === 'system' && payload?.status === 'ok') {
+    await this.api.subscribe(this.tab, {
+      changed: (payload) => this.invalidated(payload),
+      live: (payload) => this.receiveLive(payload),
+      voice: (payload) => this.receiveVoice(payload),
+      presence: (macs) => this.presenceChanged(macs),
+      ready: () => {
         this.replicationReady = true
         this.resolveReplicationReady?.()
         this.resolveReplicationReady = null
-      }
-    })
-    channel.subscribe((status, error) => {
-      if (ticket !== this.generation || this.stopped) return
-      if (status === 'SUBSCRIBED') {
-        this.channelState = 'subscribed'
-        void this.subscribed(ticket)
-      } else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') {
-        this.channelState = 'disconnected'
-        this.work.cancel()
-        this.tracked = false
-        const message = (error as Error | undefined)?.message ?? ''
-        const unauthorized = /unauthori[sz]ed|permission|denied|jwt/i.test(message)
-        this.set({ connection: navigator.onLine === false ? 'offline' : unauthorized ? 'failed' : 'retrying', macs: new Map() })
-      } else if (status === 'CLOSED') {
-        this.channelState = 'disconnected'
-        this.tracked = false
-        this.set({ connection: 'retrying', macs: new Map() })
-        this.scheduleReconnect()
-      }
-    })
-
-    const voiceChannel = this.client.channel(dictationChannelName(this.owner), {
-      config: {
-        private: true,
-        broadcast: { ack: false, self: false },
+      },
+      status: (status, error) => {
+        if (ticket !== this.generation || this.stopped) return
+        if (status === 'subscribed') {
+          this.channelState = 'subscribed'
+          void this.subscribed(ticket)
+        } else if (status === 'failed') {
+          this.channelState = 'disconnected'
+          this.work.cancel()
+          this.tracked = false
+          const unauthorized = /unauthori[sz]ed|permission|denied|jwt/i.test(error?.message ?? '')
+          this.set({ connection: navigator.onLine === false ? 'offline' : unauthorized ? 'failed' : 'retrying', macs: new Map() })
+        } else {
+          this.channelState = 'disconnected'
+          this.tracked = false
+          this.set({ connection: 'retrying', macs: new Map() })
+          this.scheduleReconnect()
+        }
+      },
+      liveStatus: (status) => {
+        if (ticket !== this.generation || this.stopped) return
+        this.voiceSubscribed = status === 'subscribed'
+        this.restartLive()
+        if (status === 'lost' && this.voiceSession) {
+          this.cancelVoice(undefined, { ru: 'Канал диктовки отключён.', en: 'Dictation channel disconnected.' }, false)
+        }
       },
     })
-    this.voiceChannel = voiceChannel
-    this.voiceSubscribed = false
-    voiceChannel.on('broadcast', { event: 'voice' }, (message: { payload?: unknown }) => this.receiveVoice(message.payload))
-    voiceChannel.on('broadcast', { event: 'live' }, (message: { payload?: unknown }) => this.receiveLive(message.payload))
-    voiceChannel.subscribe((status) => {
-      if (ticket !== this.generation || this.stopped) return
-      this.voiceSubscribed = status === 'SUBSCRIBED'
-      this.restartLive()
-      if ((status === 'CHANNEL_ERROR' || status === 'TIMED_OUT' || status === 'CLOSED') && this.voiceSession) {
-        this.cancelVoice(undefined, { ru: 'Канал диктовки отключён.', en: 'Dictation channel disconnected.' }, false)
-      }
-    })
+  }
+
+  private presenceChanged(macs: Map<string, MacRestart | null>): void {
+    const previous = this.state.macs
+    if (macs.size !== previous.size || [...macs].some(([id, restart]) => previous.get(id) !== restart)) this.set({ macs })
+    this.advanceCheck()
+    const result = this.state.checkResult
+    if (result?.outcome === 'unreachable' && macs.has(result.device)) this.setCheckResult(null)
+    // A Mac that just started knows neither this tab's chat nor an earlier failure.
+    if (this.watched && macs.has(this.watched.device) && !previous.has(this.watched.device)) this.restartLive()
+    if (this.voiceSession && !macs.has(this.voiceSession.device)) {
+      this.cancelVoice(this.voiceSession.key, { ru: 'Mac вышел из сети.', en: 'The Mac went offline.' }, false)
+    }
   }
 
   private scheduleReconnect(): void {
@@ -783,14 +751,12 @@ export class Engine {
   }
 
   private async track(on: boolean): Promise<void> {
-    const channel = this.channel
     const live = on && this.voiceSubscribed && !this.liveFailed
-    if (!channel || (on === this.tracked && live === this.trackedLive)) return
+    if (!this.api.isSubscribed || (on === this.tracked && live === this.trackedLive)) return
     this.tracked = on
     this.trackedLive = live
     try {
-      if (on) await channel.track({ role: presenceRole, device: this.tab, ...(live ? { live: '1' } : {}) })
-      else await channel.untrack()
+      await this.api.setPresence(on, live)
     } catch {
       this.tracked = !on
     }
@@ -868,12 +834,10 @@ export class Engine {
   private async handleUnauthorized(): Promise<void> {
     haltTranscriptCacheWrites()
     try {
-      const { data } = await this.client.auth.getSession()
-      if (!data.session) {
-        await purgeTranscriptCache('401-no-session')
-      }
-    } catch {
-      // Keep writes halted; do not purge when session state is unknown.
+      await this.api.owner()
+    } catch (error) {
+      // Writes stay halted; nothing is purged when the session state is unknown.
+      if (error instanceof RemoteError && error.kind === 'signedOut') await purgeTranscriptCache('401-no-session')
     }
   }
 
@@ -922,7 +886,7 @@ export class Engine {
 
   private async synchronize(): Promise<void> {
     const ticket = this.generation
-    if (this.state.connection !== 'connected') await this.api.checkRealtimeSchema()
+    if (this.state.connection !== 'connected') await this.api.checkSchema()
     const fetched = await this.api.devices()
     const [commandLists, webChatResults] = await Promise.all([
       Promise.all(fetched.map((device) => this.api.commands(device.id))),
@@ -1180,10 +1144,9 @@ export class Engine {
 
   private sendWatch(): void {
     this.clearLiveTimers()
-    const channel = this.voiceChannel
-    if (!channel || !this.voiceSubscribed || document.visibilityState === 'hidden') return
+    if (!this.voiceSubscribed || document.visibilityState === 'hidden') return
     const { device, chat } = this.watched ?? { device: '', chat: '' }
-    void channel.send({ type: 'broadcast', event: 'live', payload: { kind: 'watch', phone: this.tab, device, chat } }).catch(() => {})
+    void this.api.sendLive({ kind: 'watch', phone: this.tab, device, chat }).catch(() => {})
     if (this.liveFailed || !this.watched || !this.state.macs.has(device)) return
     this.liveTimer = setTimeout(() => {
       this.liveUnanswered += 1
@@ -1309,9 +1272,8 @@ export class Engine {
   }
 
   private requestDetail<Detail>(waiters: Map<string, DetailWaiter<Detail>>, device: string, request: Record<string, string>): Promise<Detail> {
-    const channel = this.voiceChannel
     const deviceID = device.toLowerCase()
-    if (!channel || !this.voiceSubscribed || !this.state.macs.has(deviceID)) {
+    if (!this.voiceSubscribed || !this.state.macs.has(deviceID)) {
       return Promise.reject(new Error('mac_offline'))
     }
     const req = newCommandID()
@@ -1321,11 +1283,7 @@ export class Engine {
         reject(new Error('timeout'))
       }, 6000)
       waiters.set(req, { resolve, reject, timer })
-      void channel.send({
-        type: 'broadcast',
-        event: 'live',
-        payload: { ...request, phone: this.tab, device: deviceID, req },
-      }).catch((error) => {
+      void this.api.sendLive({ ...request, phone: this.tab, device: deviceID, req }).catch((error) => {
         const waiter = waiters.get(req)
         if (!waiter) return
         clearTimeout(waiter.timer)
@@ -1914,25 +1872,15 @@ export class Engine {
     }
   }
 
-  /** Builds, validates and submits one command; `key` is its chat or creation key (see `receiptKey`). */
-  async latestUpload(device: string, chat: string): Promise<string | null> {
-    const row = await this.api.client.from('remote_attachments').select('command_id,state,expires_at')
-      .eq('device', device).eq('chat', chat).eq('direction', 'upload').order('expires_at', { ascending: false }).limit(1).maybeSingle()
-    if (row.error) throw row.error
-    if (!row.data) return null
-    if (row.data.state !== 'received' && Date.parse(row.data.expires_at) <= Date.now()) return 'expired'
-    if (row.data.state === 'ready') {
-      const queued = await this.api.command(row.data.command_id)
-      if (!queued) return 'uploading'
-      if (['rejected', 'uncertain'].includes(queued.status)) return 'failed'
-    }
-    return row.data.state
+  latestUpload(device: string, chat: string): Promise<string | null> {
+    return this.api.latestUpload(device, chat)
   }
 
   async downloadOriginal(device: string, project: string, chat: string, id: string): Promise<Blob> {
-    const command = await this.perform(owner => commands.original({ owner, device, project }, chat, id))
+    const make = (owner: string) => commands.original({ owner, device, project }, chat, id)
+    const command = this.api.servesOriginals ? make(this.owner) : await this.perform(make)
     if (!command) throw Error()
-    return fetchOriginal(this.api.client, command, id)
+    return this.api.fetchOriginal(command, id)
   }
 
   /** Best-effort telemetry delivery: validates and submits without blocking receipts or UI state churn. */
@@ -1948,6 +1896,7 @@ export class Engine {
     }
   }
 
+  /** Builds, validates and submits one command; `key` is its chat or creation key (see `receiptKey`). */
   async perform(make: (owner: string) => RemoteCommand, upload?: AttachmentUpload): Promise<RemoteCommand | null> {
     let key: string | null = null
     let id = ''
@@ -1959,7 +1908,7 @@ export class Engine {
       const prepared = upload ? await prepareUpload(command, upload) : undefined
       id = command.id
       if (isMessageCommand(command)) this.set({ outgoing: trackOutgoing(this.state.outgoing, command, this.transcript(command.device, command.chat)) })
-      const uploaded = upload ? await uploadAttachment(this.api.client, command, upload, undefined, prepared) : undefined
+      const uploaded = upload ? await this.api.uploadAttachment(command, upload, undefined, prepared) : undefined
       validateCommand(command)
       await this.submit(command, uploaded)
       const removed = command.kind === 'queue' && command.text.startsWith(queueRemovePrefix) ? command.text.slice(queueRemovePrefix.length) : null
@@ -2056,11 +2005,10 @@ export class Engine {
   }
 
   private async sendVoicePacket(packet: Record<string, string>): Promise<void> {
-    if (!this.voiceChannel || !this.voiceSubscribed) {
+    if (!this.voiceSubscribed) {
       throw new Error('Dictation channel is not connected.')
     }
-    const status = await this.voiceChannel.send({ type: 'broadcast', event: 'voice', payload: packet })
-    if (status !== 'ok') throw new Error('Dictation broadcast failed.')
+    await this.api.sendVoice(packet)
   }
 
   cancelVoice(onlyKey?: string, error?: Bilingual, notify = true): void {
@@ -2072,12 +2020,8 @@ export class Engine {
     session.timer = null
     session.queue.length = 0
     session.capture.stop()
-    if (notify && session.startSent && this.voiceChannel && this.voiceSubscribed) {
-      void this.voiceChannel.send({
-        type: 'broadcast',
-        event: 'voice',
-        payload: { device: session.device, chat: session.chat, id: session.id, kind: 'cancel' },
-      }).catch(() => {})
+    if (notify && session.startSent && this.voiceSubscribed) {
+      void this.api.sendVoice({ device: session.device, chat: session.chat, id: session.id, kind: 'cancel' }).catch(() => {})
     }
     if (error) this.setChatError(session.key, error)
     this.set({ voice: idleVoice })
@@ -2103,8 +2047,11 @@ export class Engine {
       return
     }
     if (active || !this.state.macs.has(device)) return
-    if (!this.voiceChannel || !this.voiceSubscribed) {
-      this.setChatError(key, {
+    if (!this.voiceSubscribed) {
+      this.setChatError(key, isDirectMode() ? {
+        ru: 'Диктовка недоступна. Проверь соединение с Mac.',
+        en: 'Dictation is unavailable. Check the connection to the Mac.',
+      } : {
         ru: 'Диктовка недоступна. Проверь соединение и миграцию Supabase.',
         en: 'Dictation is unavailable. Check the connection and Supabase migration.',
       })

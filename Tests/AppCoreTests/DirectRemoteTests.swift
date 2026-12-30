@@ -597,6 +597,189 @@ import TestSupport
         #expect(try await last.event() == .close(1001))
     }
 
+    // MARK: content
+
+    private actor FakeBackend: DirectRemoteBackend {
+        let device = UUID().uuidString.lowercased(), project = UUID().uuidString
+        let original: URL?
+        private(set) var stored: [RemoteCommand] = []
+        private(set) var events: [String] = []
+        init(original: URL? = nil) { self.original = original }
+
+        func snapshot() -> DirectRemoteEnvelope? {
+            DirectRemoteEnvelope(device: RemoteDevice(id: device, owner: "o", snapshot: RemoteSnapshot(projects: [], chats: [])), sshHost: "studio", sshUser: "me",
+                                 sshHostPublicKey: nil, projects: [project: DirectProjectMeta(projectRoot: "/p")], chats: ["c": DirectChatMeta(cwd: "/p/w")])
+        }
+        func changes(since: Int64) -> DirectSnapshotDelta? {
+            var history = DirectSnapshotHistory(start: 4)
+            _ = history.record(RemoteSnapshot(projects: [], chats: []))
+            return history.delta(since: since, device: device, owner: "o")
+        }
+        func commands() -> [RemoteCommand] { stored.reversed() }
+        func command(_ id: String) -> RemoteCommand? { stored.first { $0.id == id } }
+        func submit(_ command: RemoteCommand) -> DirectCommandReceipt {
+            guard (try? command.validate()) != nil else { return .invalid }
+            guard !stored.contains(where: { $0.id == command.id }) else { return .duplicate }
+            stored.append(command)
+            return .accepted(command)
+        }
+        func messages(chat: String) -> [RemoteWebMessage]? {
+            guard chat == "web:a/b" else { return nil }
+            return (1...3).map { number in
+                var message = RemoteWebMessage(id: "m\(number)", seq: number, role: "user", fullText: "text")
+                message.updated = "2026-12-30T10:00:0\(number).000Z"
+                return message
+            }
+        }
+        func activity() -> [String: String] { ["c": "2026-12-30T10:00:00Z"] }
+        func original(chat: String, image: String) -> URL? { chat == "web:a/b" && image == "x.png" ? original : nil }
+        func connected(_ peer: DirectEventsPeer) { events.append("connected") }
+        func disconnected(_ peer: DirectEventsPeer) { events.append("disconnected") }
+        func receive(_ packet: DirectEventsPacket, from peer: DirectEventsPeer) { events.append(packet.type + ":" + (packet.payload["kind"] ?? "")); last = peer }
+        private(set) var last: DirectEventsPeer?
+    }
+
+    @Test(.tags(.critical)) func contentNeedsBothSecrets() async throws {
+        let rig = try await rig(), web = try await rig.pairedWeb(), client = try rig.client(), id = UUID().uuidString
+        await rig.server.setBackend(FakeBackend())
+        let endpoints = [("GET", "/api/v1/snapshot"), ("GET", "/api/v1/changes?since=1"), ("GET", "/api/v1/commands"), ("GET", "/api/v1/commands/\(id)"),
+                         ("POST", "/api/v1/commands"), ("GET", "/api/v1/chats/activity"), ("GET", "/api/v1/chats/web%3Aa%2Fb/messages"),
+                         ("POST", "/api/v1/attachments/\(id)/chunks/0"), ("POST", "/api/v1/attachments/\(id)/commit"), ("GET", "/api/v1/attachments/\(id)/token")]
+        for (method, path) in endpoints {
+            for headers in [[], [web.cookie], [web.origin]] {
+                #expect(try await client.request(method, path, headers).status == 401, "\(method) \(path)")
+            }
+        }
+        #expect(try await client.request("GET", "/api/v1/attachments-signed?id=\(id)", [web.cookie, web.origin]).status == 401)
+        #expect(try await client.request("GET", "/api/v1/unknown", [web.cookie, web.origin]).status == 404)
+        await rig.server.setBackend(nil)
+        #expect(try await client.request("GET", "/api/v1/snapshot", [web.cookie, web.origin]).status == 503)
+        await rig.server.stop()
+    }
+
+    @Test func contentRoutesAnswerLikeTheCloud() async throws {
+        let rig = try await rig(), web = try await rig.pairedWeb(), client = try rig.client(), backend = FakeBackend()
+        await rig.server.setBackend(backend)
+        let auth = [web.cookie, web.origin]
+        func get(_ path: String) async throws -> Client.Response { try await client.request("GET", "/api/v1/" + path, auth) }
+        let envelope = try await get("snapshot").decoded(DirectRemoteEnvelope.self)
+        #expect(envelope.chats["c"]?.cwd == "/p/w" && envelope.projects.values.first?.projectRoot == "/p" && envelope.sshHost == "studio")
+        #expect(try await get("changes?since=4").decoded(RemoteSnapshotDelta.self).device.revision == 5)
+        #expect(try await String(decoding: get("changes?since=5").body, as: UTF8.self) == "null")
+        #expect(try await get("changes?since=x").status == 400)
+        #expect(try await get("chats/activity").decoded([String: String].self) == ["c": "2026-12-30T10:00:00Z"])
+
+        let command = RemoteCommand(owner: "o", device: backend.device, project: backend.project, chat: "c", kind: "send", text: "Привет"), body = try JSONEncoder().encode(command)
+        #expect(try await get("commands/\(command.id)").status == 404)
+        #expect(try await client.request("POST", "/api/v1/commands", auth, body: body).status == 201)
+        #expect(try await client.request("POST", "/api/v1/commands", auth, body: body).status == 409)
+        #expect(try await client.request("POST", "/api/v1/commands", auth, body: Data("{}".utf8)).status == 400)
+        #expect(try await get("commands/\(command.id)").decoded(RemoteCommand.self).text == "Привет")
+        #expect(try await get("commands").decoded([RemoteCommand].self).map(\.id) == [command.id])
+        #expect(try await client.request("DELETE", "/api/v1/commands", auth).status == 405)
+
+        let chat = "chats/web%3Aa%2Fb/messages"
+        func ids(_ query: String) async throws -> [String] { try await get(chat + query).decoded([RemoteWebMessage].self).map(\.id) }
+        #expect(try await ids("") == ["m1", "m2", "m3"])
+        #expect(try await ids("?since=2026-12-30T10:00:02Z") == ["m2", "m3"])
+        #expect(try await ids("?ids=m1,m3") == ["m1", "m3"])
+        #expect(try await get(chat + "?mode=index").decoded([DirectMessageStub].self).last == DirectMessageStub(id: "m3", updated: "2026-12-30T10:00:03.000Z"))
+        #expect(try await get(chat + "?mode=probe").decoded(DirectMessagesProbe.self) == DirectMessagesProbe(count: 3, maxUpdated: "2026-12-30T10:00:03.000Z"))
+        #expect(try await get(chat + "?since=yesterday").status == 400)
+        #expect(try await get("chats/other/messages").status == 404)
+        await rig.server.stop()
+    }
+
+    @Test func snapshotRevisionsNameTheChangedChats() {
+        func chat(_ id: String, _ title: String) -> RemoteChat { RemoteChat(id: id, project: "p", title: title, running: false, messages: [], approvals: [], turn: nil) }
+        var history = DirectSnapshotHistory(start: 10)
+        #expect(history.delta(since: 0, device: "d", owner: "o") == nil)
+        let snapshots = [[chat("a", "1"), chat("b", "1")], [chat("a", "1"), chat("b", "1")], [chat("b", "2"), chat("a", "1")]]
+        let changed = snapshots.map { history.record(RemoteSnapshot(projects: [], chats: $0)) }
+        #expect(changed == [true, false, true])
+        let delta = history.delta(since: 11, device: "d", owner: "o")
+        #expect(delta?.chats.map(\.id) == ["b"] && delta?.order == ["b", "a"] && delta?.device.revision == 12)
+        #expect(delta?.device.snapshot.chats.isEmpty == true)
+        #expect(history.delta(since: 3, device: "d", owner: "o")?.chats.count == 2, "A client of an earlier run gets every chat")
+        #expect(history.delta(since: 12, device: "d", owner: "o") == nil)
+    }
+
+    @Test(.tags(.critical)) func uploadsAreCheckedAndServedByShortLinks() async throws {
+        let folder = try temporaryFolder(), clock = Clock()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let auth = DirectRemoteAuth(storage: Vault().storage), uploads = DirectAttachmentsHandler(root: folder.appendingPathComponent("uploads"), now: { clock.now })
+        let server = DirectRemoteServer(auth: auth, webDist: DirectWebDist(root: folder), attachments: uploads, lifecycle: DirectRemoteLifecycle())
+        let port = try await server.start(), client = try Client(port)
+        await server.setPublicOrigin(Self.origin)
+        let picture = folder.appendingPathComponent("x.png")
+        try Data("original".utf8).write(to: picture)
+        await server.setBackend(FakeBackend(original: picture))
+        let web = try await auth.pairWeb(code: await auth.mintPairingCode().code, deviceName: "Safari")
+        let headers = [("Cookie", "sb_direct_session=\(web.sessionToken)"), (DirectRemoteProtocol.originTokenHeader, web.originToken)]
+        let id = UUID(), base = "/api/v1/attachments/\(id.uuidString)"
+        func post(_ path: String, _ body: Data) async throws -> Int { try await client.request("POST", base + path, headers, body: body).status }
+
+        let size = RemoteAttachmentManifest.chunkSize, content = Data(repeating: 7, count: size) + Data("tail".utf8)
+        func commit(_ name: String? = nil, hash: String? = nil, count: Int? = nil) throws -> Data {
+            try JSONEncoder().encode(DirectAttachmentCommit(filename: name, mediaType: RemoteAttachmentManifest.anyFileType, byteCount: count ?? content.count, sha256: hash ?? DirectHMAC.sha256Hex(content)))
+        }
+        #expect(try await post("/commit", commit("a.bin")) == 400, "no chunks")
+        #expect(try await post("/chunks/name", Data("отчёт.bin".utf8)) == 204)
+        #expect(try await post("/chunks/0", Data("wrong".utf8)) == 204)
+        #expect(try await post("/chunks/0", content.prefix(size)) == 204, "The same index replaces its bytes")
+        #expect(try await post("/commit", commit()) == 400, "The last chunk is missing")
+        #expect(try await post("/chunks/1", content.suffix(4)) == 204)
+        for index in ["-1", "32", "01", "x", "..%2Fx"] { #expect(try await post("/chunks/" + index, Data([1])) == 400, "\(index)") }
+        #expect(try await post("/commit", commit(hash: String(repeating: "0", count: 64))) == 400)
+        #expect(try await post("/commit", commit("../escape")) == 400)
+        await #expect(throws: RemoteFailure.self) { try await uploads.deliver(id, to: folder) }
+        #expect(try await post("/commit", commit()) == 200)
+        #expect(try await post("/commit", commit()) == 200, "A repeated commit is the same upload")
+        #expect(try await post("/commit", commit("other.bin")) == 409)
+        #expect(try await uploads.deliver(id, to: folder).sha256 == DirectHMAC.sha256Hex(content))
+        #expect(try Data(contentsOf: folder.appendingPathComponent(id.uuidString.lowercased() + "/отчёт.bin")) == content)
+
+        func link(_ path: String) async throws -> String { try await client.request("GET", path, headers).decoded(DirectAttachmentToken.self).url }
+        let url = try await link(base + "/token"), part = try await client.request("GET", url, [("Range", "bytes=\(size)-")])
+        #expect(part.status == 206 && part.body == Data("tail".utf8) && part.headers["x-content-type-options"] == "nosniff")
+        #expect(part.headers["content-security-policy"] == "default-src 'none'" && part.headers["content-disposition"] == "attachment")
+        #expect(try await client.request("GET", url).body == content)
+        let original = try await link("/api/v1/attachments/x.png/token?chat=web%3Aa%2Fb"), image = try await client.request("GET", original)
+        #expect(image.headers["content-type"] == "image/png" && image.body == Data("original".utf8))
+        #expect(try await link("/api/v1/attachments/any/token?chat=web%3Aa%2Fb&image=x.png").contains("id=x%2Epng"))
+        #expect(try await client.request("GET", "/api/v1/attachments/x.png/token?chat=other", headers).status == 404)
+        #expect(try await client.request("GET", original.replacingOccurrences(of: "id=x", with: "id=y")).status == 401)
+        clock.advance(61)
+        #expect(try await client.request("GET", url).status == 401, "expired")
+        let last = try await link(base + "/token")
+        _ = try await auth.revokeSession(web.sessionId)
+        #expect(try await client.request("GET", last).status == 401, "The session ended")
+        await server.stop()
+    }
+
+    @Test(.tags(.critical)) func packetsReachTheBackendAndOnlyTheirTab() async throws {
+        let rig = try await rig(), web = try await rig.pairedWeb(), backend = FakeBackend(), first = try rig.client(), second = try rig.client()
+        await rig.server.setBackend(backend)
+        for client in [first, second] {
+            _ = try await client.upgrade([web.cookie, Self.browserOrigin])
+            try client.hello(web.originToken)
+            guard case .text = try await client.event() else { Issue.record("no hello_ack"); return }
+        }
+        for (type, kind) in [("live", "watch"), ("changed", "x"), ("voice", "start")] {
+            first.sendFrame(.text, try JSONEncoder().encode(DirectEventsPacket(type: type, payload: ["kind": kind])))
+        }
+        #expect(await eventually { await backend.events == ["connected", "connected", "live:watch", "voice:start"] })
+        let peer = try #require(await backend.last)
+        #expect(peer.session == web.id)
+        rig.server.send(DirectEventsPacket(type: "live", payload: ["a": "1"]), to: [peer.connection])
+        rig.server.send(DirectEventsPacket(type: "changed", payload: ["b": "2"]), to: nil)
+        #expect(try await first.event() == .text(#"{"payload":{"a":"1"},"type":"live"}"#))
+        for client in [first, second] { #expect(try await client.event() == .text(#"{"payload":{"b":"2"},"type":"changed"}"#)) }
+        first.connection.cancel()
+        #expect(await eventually { await backend.events.last == "disconnected" })
+        await rig.server.stop()
+    }
+
     @Test func badRequestsGetAnAnswerAndAClosedConnection() async throws {
         let rig = try await rig()
         for (text, status) in [("GET / HTTP/1.1\r\nHost: h\r\nX: " + String(repeating: "a", count: 17_000), 431),

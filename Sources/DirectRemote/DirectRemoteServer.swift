@@ -32,17 +32,23 @@ public actor DirectRemoteServer {
     private let webDist: DirectWebDist
     private let timing: Timing
     private let hub = DirectEventsHub()
+    private let attachments: DirectAttachmentsHandler
     private var publicOrigin: String?
+    private var backend: (any DirectRemoteBackend)?
 
     /// `lifecycle` closes the server when the app quits.
-    public init(auth: DirectRemoteAuth, webDist: DirectWebDist = DirectWebDist(), timing: Timing = Timing(), lifecycle: DirectRemoteLifecycle = .shared) {
-        self.auth = auth; self.webDist = webDist; self.timing = timing
+    public init(auth: DirectRemoteAuth, webDist: DirectWebDist = DirectWebDist(), attachments: DirectAttachmentsHandler = DirectAttachmentsHandler(),
+                timing: Timing = Timing(), lifecycle: DirectRemoteLifecycle = .shared) {
+        self.auth = auth; self.webDist = webDist; self.attachments = attachments; self.timing = timing
         lifecycle.onShutdown { [hub] in hub.shutdown() }
     }
 
     /// `DirectServeEndpoint.origin`. Until it is set, and for any other `Host`, the API answers 421: a request relayed through
     /// another host name must not verify.
     public func setPublicOrigin(_ origin: String?) { publicOrigin = origin }
+
+    /// The app's content. Without it the content routes answer 503.
+    public func setBackend(_ backend: (any DirectRemoteBackend)?) { self.backend = backend }
 
     /// Listens on `127.0.0.1` and returns the port.
     public func start() async throws -> UInt16 {
@@ -80,6 +86,12 @@ public actor DirectRemoteServer {
     /// Sends to every signed-in client.
     public nonisolated func broadcast(_ message: some Encodable & Sendable) throws {
         hub.broadcast(String(decoding: try DirectRemoteProtocol.encoder().encode(message), as: UTF8.self))
+    }
+
+    /// Sends to these tabs, or with nil to every signed-in browser. Packets leave in call order.
+    public nonisolated func send(_ packet: DirectEventsPacket, to connections: Set<UUID>?) {
+        guard let data = try? DirectRemoteProtocol.encoder().encode(packet) else { return }
+        hub.sendToBrowsers(String(decoding: data, as: UTF8.self), connections: connections)
     }
 
     // MARK: connections
@@ -165,9 +177,86 @@ public actor DirectRemoteServer {
         case let path where path.hasPrefix(Self.sessionsPrefix):
             guard request.method == "DELETE" else { return Self.methodNotAllowed("DELETE") }
             return try await deleteSession(request)
+        case DirectAttachmentsHandler.signedPath:
+            guard request.method == "GET" else { return Self.methodNotAllowed("GET") }
+            return try await attachments.signed(request, query: Self.query(request), auth: auth, backend: backend)
         default:
-            return Self.failure(404, "not_found")
+            return try await content(request)
         }
+    }
+
+    // MARK: content
+
+    private func content(_ request: DirectHTTPRequest) async throws -> DirectHTTPResponse {
+        // Split before decoding: a chat ID may contain an encoded slash.
+        let parts = request.path.dropFirst("/api/v1/".count).split(separator: "/", omittingEmptySubsequences: false).map { String($0).removingPercentEncoding ?? "" }
+        guard request.path.hasPrefix("/api/v1/"), !parts.contains("") else { return Self.failure(404, "not_found") }
+        let query = Self.query(request), isGet = request.method == "GET"
+        if parts[0] == "attachments", parts.count > 2 {
+            let path = Array(parts.dropFirst()), isToken = path.count == 2 && path[1] == "token"
+            guard request.method == (isToken ? "GET" : "POST") else { return Self.methodNotAllowed(isToken ? "GET" : "POST") }
+            let session = try await webSession(request)
+            return isToken ? try await attachments.token(id: path[0], query: query, session: session.id, backend: backend)
+                : try await attachments.upload(request, path: path)
+        }
+        let isSubmit = parts == ["commands"] && request.method == "POST"
+        switch (parts[0], parts.count) {
+        case ("snapshot", 1), ("changes", 1), ("commands", 2), ("chats", 2) where parts[1] == "activity", ("chats", 3) where parts[2] == "messages":
+            guard isGet else { return Self.methodNotAllowed("GET") }
+        case ("commands", 1):
+            guard isGet || isSubmit else { return Self.methodNotAllowed("GET, POST") }
+        default: return Self.failure(404, "not_found")
+        }
+        _ = try await webSession(request)
+        guard let backend else { return Self.failure(503, "unavailable") }
+        switch parts[0] {
+        case "snapshot":
+            guard let envelope = await backend.snapshot() else { return Self.failure(503, "unavailable") }
+            return try Self.json(envelope)
+        case "changes":
+            guard let since = query["since"].flatMap(Int64.init) else { return Self.failure(400, "bad_request") }
+            return try Self.json(await backend.changes(since: since))
+        case "commands":
+            if isSubmit { return try await submit(request, to: backend) }
+            guard parts.count == 2 else { return try Self.json(await backend.commands()) }
+            guard let command = await backend.command(parts[1]) else { return Self.failure(404, "not_found") }
+            return try Self.json(command)
+        default:
+            return parts.count == 2 ? try Self.json(await backend.activity()) : try await messages(of: parts[1], query, from: backend)
+        }
+    }
+
+    private func submit(_ request: DirectHTTPRequest, to backend: any DirectRemoteBackend) async throws -> DirectHTTPResponse {
+        guard let command = try? DirectRemoteProtocol.decoder().decode(RemoteCommand.self, from: request.body) else { return Self.failure(400, "invalid_command") }
+        switch try await backend.submit(command) {
+        case .accepted(let stored):
+            var response = try Self.json(stored)
+            response.status = 201
+            return response
+        case .duplicate: return Self.failure(409, "duplicate")
+        case .invalid: return Self.failure(400, "invalid_command")
+        }
+    }
+
+    private func messages(of chat: String, _ query: [String: String], from backend: any DirectRemoteBackend) async throws -> DirectHTTPResponse {
+        guard ["index", "probe", nil].contains(query["mode"]) else { return Self.failure(400, "bad_request") }
+        var since: String?
+        if let text = query["since"] {
+            guard let date = DirectTimestamp.date(text) else { return Self.failure(400, "bad_request") }
+            since = DirectTimestamp.string(date)
+        }
+        guard var messages = await backend.messages(chat: chat) else { return Self.failure(404, "not_found") }
+        if query["mode"] == "probe" { return try Self.json(DirectMessagesProbe(count: messages.count, maxUpdated: messages.compactMap(\.updated).max())) }
+        if query["mode"] == "index" { return try Self.json(messages.map { DirectMessageStub(id: $0.id, updated: $0.updated) }) }
+        if let ids = query["ids"].map({ Set($0.split(separator: ",").map(String.init)) }) { messages.removeAll { !ids.contains($0.id) } }
+        // Equal timestamps compare as text; the client gets the last ones again rather than miss a message of the same moment.
+        if let since { messages.removeAll { ($0.updated ?? since) < since } }
+        return try Self.json(messages)
+    }
+
+    private static func query(_ request: DirectHTTPRequest) -> [String: String] {
+        let items = URLComponents(string: request.target)?.queryItems ?? []
+        return Dictionary(items.compactMap { item in item.value.map { (item.name, $0) } }, uniquingKeysWith: { first, _ in first })
     }
 
     private func webSession(_ request: DirectHTTPRequest) async throws -> DirectWebSession {
@@ -271,6 +360,7 @@ public actor DirectRemoteServer {
         }
         defer { helloTimer?.cancel(); pings.cancel() }
         await readEvents(socket, early: early)
+        if let peer = socket.peer { await backend?.disconnected(peer) }
     }
 
     private nonisolated func readEvents(_ socket: DirectEventsSocket, early: Data) async {
@@ -293,8 +383,14 @@ public actor DirectRemoteServer {
                             break
                         }
                         try await signIn(socket)
+                        if let peer = socket.peer { await backend?.connected(peer) }
                     case .binary where !socket.isSignedIn: socket.close(DirectWSCloseCode.unauthorized)
-                    case .text, .binary: break // No client messages in protocol version 1.
+                    case .text(let text):
+                        // Bridges have no messages in protocol version 1.
+                        guard let peer = socket.peer, let packet = try? DirectRemoteProtocol.decoder().decode(DirectEventsPacket.self, from: Data(text.utf8)),
+                              [DirectEventsPacket.live, DirectEventsPacket.voice].contains(packet.type) else { break }
+                        await backend?.receive(packet, from: peer)
+                    case .binary: break
                     }
                 }
                 if socket.isClosing { await socket.connection.drain(for: timing.closeGrace); return }
@@ -325,7 +421,7 @@ public actor DirectRemoteServer {
         return "https://" + (host.hasSuffix(":443") ? String(host.dropLast(4)) : host)
     }
 
-    private static func json(_ value: some Encodable) throws -> DirectHTTPResponse {
+    static func json(_ value: some Encodable) throws -> DirectHTTPResponse {
         try DirectHTTPResponse(status: 200, headers: jsonHeaders, body: DirectRemoteProtocol.encoder().encode(value))
     }
     private static var jsonHeaders: KeyValuePairs<String, String> {
@@ -342,6 +438,13 @@ public actor DirectRemoteServer {
         try? response.headers.add("Allow", allowed)
         return response
     }
+}
+
+/// The `updated` field of messages: UTC with milliseconds, so equal lengths compare as text.
+public enum DirectTimestamp {
+    private static let style = Date.ISO8601FormatStyle(includingFractionalSeconds: true)
+    public static func string(_ date: Date) -> String { date.formatted(style) }
+    public static func date(_ text: String) -> Date? { (try? style.parse(text)) ?? (try? Date.ISO8601FormatStyle().parse(text)) }
 }
 
 // MARK: sockets
@@ -361,8 +464,17 @@ private extension NWConnection {
         }
     }
 
-    /// `isLast` ends our direction of the stream; the peer can still send.
+    /// `isLast` ends our direction of the stream; the peer can still send. The timeout holds for each part, so a large file may take longer.
     func sendAll(_ data: Data, timeout: Duration, isLast: Bool = false) async throws {
+        var rest = data[...]
+        repeat {
+            let part = rest.prefix(256 * 1024)
+            rest = rest.dropFirst(part.count)
+            try await sendPart(part, timeout: timeout, isLast: isLast && rest.isEmpty)
+        } while !rest.isEmpty
+    }
+
+    private func sendPart(_ data: Data, timeout: Duration, isLast: Bool) async throws {
         let timer = cancelTimer(timeout)
         defer { timer.cancel() }
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
@@ -394,6 +506,13 @@ private final class DirectEventsSocket: Sendable {
     }
     let connection: NWConnection
     let client: DirectClientID
+    /// One for each connection: the tabs of a browser share its session.
+    let id = UUID()
+    /// Nil for a bridge.
+    var peer: DirectEventsPeer? {
+        guard case .web(let session) = client else { return nil }
+        return DirectEventsPeer(session: session, connection: id)
+    }
     private let closeGrace: Duration
     private let state = LockedValue(State())
 
@@ -489,6 +608,11 @@ private final class DirectEventsHub: Sendable {
     func broadcast(_ text: String) {
         let frame = DirectWSFrame(opcode: .text, payload: Data(text.utf8))
         for socket in sockets { socket.send(frame, signedInOnly: true) }
+    }
+
+    func sendToBrowsers(_ text: String, connections: Set<UUID>?) {
+        let frame = DirectWSFrame(opcode: .text, payload: Data(text.utf8))
+        for socket in sockets where socket.peer != nil && connections?.contains(socket.id) != false { socket.send(frame, signedInOnly: true) }
     }
 
     func close(_ client: DirectClientID, code: UInt16) {

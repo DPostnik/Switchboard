@@ -3,6 +3,11 @@ import AppCore
 import AppTranscript
 import AgentContract
 
+extension RemoteCommand {
+    /// Sent by an open page every 30 seconds, not by the user.
+    var isPresenceHeartbeat: Bool { kind == Self.controlKind && (try? control())?.action == RemoteControl.presenceHeartbeat }
+}
+
 @MainActor extension WorkspaceModel {
     private func createRemoteChat(_ command: RemoteCommand) async throws -> String {
         guard !hasChat(command.chat),
@@ -387,9 +392,15 @@ import AgentContract
               }) else { throw RemoteFailure.invalidCommand }
         return id
     }
+    /// A command of the Direct Tailscale web app. Its attachments are already local files named in the text.
+    func executeDirectRemote(_ command: RemoteCommand) async throws -> String {
+        guard state.remoteProjectIDs.contains(command.project), command.attachment_ids == nil else { throw RemoteFailure.invalidCommand }
+        return try await executeRemote(command)
+    }
     func executeRemote(_ command: RemoteCommand) async throws -> String {
         try command.validate()
-        userActivityClock.recordRemoteActivity(at: coordinatorAutomation.clock())
+        // A heartbeat has its own clock entry (`recordRemoteHeartbeat`), made after its checks.
+        if !command.isPresenceHeartbeat { userActivityClock.recordRemoteActivity(at: coordinatorAutomation.clock()) }
         if command.kind == "search" { return try await startRemoteChatSearch(command) }
         if command.kind == "restore" { return try await restoreWebChat(command) }
         if command.createsChat { return try await createRemoteChat(command) }

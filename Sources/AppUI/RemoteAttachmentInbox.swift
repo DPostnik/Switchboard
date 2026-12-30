@@ -79,6 +79,15 @@ enum RemoteAttachmentInbox {
     }
 
     static func receive(_ command: RemoteCommand, api: RemoteAPI) async throws -> RemoteCommand {
+        try await receive(command) { id, ordinal, destination in
+            let row = try await api.receiveAttachment(id, ordinal: ordinal, command: command, directory: destination)
+            return (row.media_type, row.sha256)
+        }
+    }
+
+    /// `fetch` puts one attachment into the command's folder as `<attachment id>/<file name>`.
+    static func receive(_ command: RemoteCommand,
+                        fetch: @Sendable (_ id: UUID, _ ordinal: Int, _ destination: URL) async throws -> (mediaType: String, sha256: String)) async throws -> RemoteCommand {
         guard let ids = command.attachment_ids, let project = UUID(uuidString: command.project) else { throw RemoteFailure.invalidCommand }
         let folder = folder(project: project, chat: command.chat)
         let destination = folder.appendingPathComponent(command.id.lowercased(), isDirectory: true)
@@ -86,8 +95,8 @@ enum RemoteAttachmentInbox {
         try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         var jobs: [String] = []
         for (index, id) in ids.enumerated() {
-            let row = try await api.receiveAttachment(id, ordinal: index, command: command, directory: destination)
-            if row.media_type.hasPrefix("audio/") {
+            let row = try await fetch(id, index, destination)
+            if row.mediaType.hasPrefix("audio/") {
                 jobs.append(row.sha256)
                 let receipt = Receipt(digest: row.sha256, command: command.id.lowercased(), attachment: id.uuidString.lowercased())
                 let receipts = receiptFolder(project: project, chat: command.chat)

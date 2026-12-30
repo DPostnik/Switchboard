@@ -1,6 +1,6 @@
 import { useState, type FormEvent, type ReactNode } from 'react'
-import { DIRECT_PROTOCOL_VERSION, formatPairingCode, isValidPairingCode, pairDirectBrowser, type DirectBootstrap, type DirectEventsStatus } from '../direct'
-import { s, type StringKey } from '../i18n/strings'
+import { DIRECT_PROTOCOL_VERSION, formatPairingCode, isValidPairingCode, pairDirectBrowser } from '../direct'
+import { s } from '../i18n/strings'
 import { LanguageToggle } from './LanguageToggle'
 import type { ThemeController } from './theme'
 import { ThemePicker } from './ThemePicker'
@@ -108,48 +108,6 @@ export function DirectUnreachableScreen({ onRetry, ...screen }: ScreenProps & { 
         <CardTop title={s('macUnreachableTitle')} {...screen} />
         <p className="error" role="alert">{s('directUnreachable')}</p>
         <button type="button" className="button primary wide" onClick={onRetry}>{s('retryQueue')}</button>
-      </div>
-    </div>
-  )
-}
-
-const eventsLabels: Record<DirectEventsStatus, StringKey> = {
-  connecting: 'directEventsConnecting',
-  connected: 'directEventsConnected',
-  reconnecting: 'directEventsReconnecting',
-}
-
-const bridgeLabels: Record<string, StringKey> = {
-  bridge_online: 'directBridgeOnline',
-  bridge_unlinked: 'directBridgeUnlinked',
-  bridge_offline: 'directBridgeOffline',
-  bridge_update_required: 'directBridgeUpdateRequired',
-}
-
-/** shortcut: only the connection status, until the Direct transport of Slice 2 opens the workspace here. */
-export function DirectConnectedShell({ bootstrap, events, onSignOut, ...screen }: ScreenProps & {
-  bootstrap: DirectBootstrap
-  events: DirectEventsStatus
-  onSignOut: () => Promise<void>
-}) {
-  const [busy, setBusy] = useState(false)
-  const { bridgeState } = bootstrap
-  const signOut = () => {
-    setBusy(true)
-    void onSignOut()
-  }
-  return (
-    <div className="center-screen">
-      <div className="card narrow">
-        <CardTop title={s('directConnectedTitle')} {...screen} />
-        <Fact label="Mac Studio">{bootstrap.environmentId}</Fact>
-        <Fact label={s('directEvents')}>
-          <span role="status"><span className={'dot ' + (events === 'connected' ? 'ok' : 'wait')} aria-hidden="true" /> {s(eventsLabels[events])}</span>
-        </Fact>
-        <Fact label="Bridge">{Object.hasOwn(bridgeLabels, bridgeState) ? s(bridgeLabels[bridgeState]!) : bridgeState}</Fact>
-        <Fact label={s('directWebBuild')}>{bootstrap.webBuildId ? <span title={bootstrap.webBuildId}>{bootstrap.webBuildId.slice(0, 12)}</span> : s('directUnknown')}</Fact>
-        <button type="button" className="button wide" onClick={signOut} disabled={busy}>{s('signOut')}</button>
-        <p className="card-footnote">{s('directSignOutHint')}</p>
       </div>
     </div>
   )

@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Add full Switchboard Web parity over Direct Tailscale: `RemoteSnapshotProfile` (leaving Supabase caps and host-path exclusion untouched), `DirectRemoteEnvelope` & delta history, 4 MiB chunked Direct attachment uploads and 60 s signed original downloads, per-tab `/api/v1/events` live text, detail RPCs, dictation, and `1012` restart indicator, plus `RemoteTransport` / `DirectTailscaleTransport` with zero Supabase calls and a new-build reload banner.
+
 - Add Mac Studio Direct Tailscale Remote server, origin-bound dual-factor Web auth & Bridge mutual-HMAC verification, supervised `tailscale serve` management with Funnel refusal and port-conflict prompts, RU/EN Direct Tailscale Settings panel, and 0 ms `<meta>` Direct boot with `#/pair` shell in Switchboard Web.
 
 - Fix `switchboard_user_chrome_release` (`close: true`) hanging and disconnecting the paired Chrome profile when closing an agent-created tab with a `beforeunload` ("Leave site?") dialog by accepting only `beforeunload` dialogs via CDP while closing that tab.

@@ -3,6 +3,22 @@ import AppCore
 import AppTranscript
 import AgentContract
 
+/// How much one snapshot carries. The cloud schema fixes the `supabase` limits; `direct` goes to the user's own browser over Tailscale.
+enum RemoteSnapshotProfile: Sendable {
+    case supabase, direct
+
+    /// Chats with `fullPreviewMessages` latest messages, and the ones listed after them with `additionalMessages`.
+    var fullPreviewChatLimit: Int { self == .direct ? 40 : RemoteSnapshot.fullPreviewChatLimit }
+    var additionalLimit: Int { self == .direct ? 120 : WebChats.snapshotLimit }
+    var fullPreviewMessages: Int { self == .direct ? 40 : 20 }
+    var additionalMessages: Int { self == .direct ? 12 : WebChats.snapshotMessages }
+
+    private static let directSlot = "direct\n"
+    /// The key of a chat in the snapshot caches. Each profile has its own entries, so one does not evict the other's.
+    func cacheSlot(_ chat: String) -> String { self == .direct ? Self.directSlot + chat : chat }
+    func ownsCacheSlot(_ slot: String) -> Bool { slot.hasPrefix(Self.directSlot) == (self == .direct) }
+}
+
 struct RemoteChatCacheKey: Equatable {
     struct MessageInput: Equatable {
         var id: String
@@ -12,6 +28,7 @@ struct RemoteChatCacheKey: Equatable {
         var at: String?
         var duration: Int?
     }
+    var profile: RemoteSnapshotProfile
     var chat: Chat
     var isWebVisible: Bool
     var shownMessages: Int
@@ -58,7 +75,7 @@ struct RemoteChatCacheKey: Equatable {
 }
 
 @MainActor extension WorkspaceModel {
-    func remoteSnapshot(projects: Set<String>, useCache: Bool = true) async -> RemoteSnapshot {
+    func remoteSnapshot(projects: Set<String>, profile limits: RemoteSnapshotProfile = .supabase, useCache: Bool = true) async -> RemoteSnapshot {
         await refreshSettingsProposalsAsync()
         await refreshHandoffProposalsAsync()
         let selected = (state.visibleProjects + state.hiddenProjects).filter { projects.contains($0.id.uuidString) }
@@ -81,9 +98,9 @@ struct RemoteChatCacheKey: Equatable {
         let phoneChats = enabled.sorted(by: {
             if awaitingApproval.contains($0.id) != awaitingApproval.contains($1.id) { return awaitingApproval.contains($0.id) }
             return $0.updated == $1.updated ? $0.id < $1.id : $0.updated > $1.updated
-        }).prefix(RemoteSnapshot.fullPreviewChatLimit)
-        // Beyond the top 20 full-preview chats, publish the remaining active chats (macOS and web) up to the
-        // 60-chat snapshot cap with only their latest few messages so the payload stays compact.
+        }).prefix(limits.fullPreviewChatLimit)
+        // Beyond the full-preview chats, publish the remaining active chats (macOS and web) up to the profile's
+        // cap (60 chats in the cloud) with only their latest few messages so the payload stays compact.
         let phoneIDs = Set(phoneChats.map(\.id))
         // The web page must list every chat the Mac's page lists as waiting.
         let waitingIDs = Set(attentionChats.map(\.chat.id)), stateContext = chatStateContext()
@@ -99,19 +116,20 @@ struct RemoteChatCacheKey: Equatable {
             return lhsActive == rhsActive ? $0.id < $1.id : lhsActive > rhsActive
         })
         let audits = remoteWakeupAudits(projects)
-        let listedChats = Array(phoneChats) + additionalChats.prefix(WebChats.snapshotLimit - audits.count) + audits
+        let listedChats = Array(phoneChats) + additionalChats.prefix(limits.additionalLimit - audits.count) + audits
         let snapshotNow = Date()
         let handoffChildren = Dictionary(grouping: activeChats.filter { !$0.isScheduledRecord && $0.handoffParentChatID != nil && projects.contains($0.projectID.uuidString) },
                                          by: { $0.handoffParentChatID ?? "" })
         chats.reserveCapacity(listedChats.count)
         var activeSnapshotIDs = Set<String>(minimumCapacity: listedChats.count)
         for chat in listedChats {
-            activeSnapshotIDs.insert(chat.id)
+            let slot = limits.cacheSlot(chat.id)
+            activeSnapshotIDs.insert(slot)
             let messages: [TranscriptItem]
             let plan: RemoteChatPlan?
             let compactions: [RemoteCompactionMarker]
             let totalMessages: Int, turnSummaries: [RemoteTurnSummary]
-            let shown = phoneIDs.contains(chat.id) ? 20 : WebChats.snapshotMessages
+            let shown = phoneIDs.contains(chat.id) ? limits.fullPreviewMessages : limits.additionalMessages
             if chat.id == chatID {
                 messages = items
                 compactions = RemoteCompactionMarker.extract(from: items)
@@ -121,7 +139,7 @@ struct RemoteChatCacheKey: Equatable {
             } else {
                 // Publication runs on every model change; decode stored transcripts only when they changed.
                 let revision = await store.transcriptRevision(conversationID: chat.id)
-                if let cached = remoteHistoryCache[chat.id], cached.revision == revision, cached.session == chat.nativeSession, cached.limit == shown {
+                if let cached = remoteHistoryCache[slot], cached.revision == revision, cached.session == chat.nativeSession, cached.limit == shown {
                     messages = cached.messages
                     plan = cached.plan
                     compactions = cached.compactions
@@ -144,7 +162,7 @@ struct RemoteChatCacheKey: Equatable {
                     compactions = stored?.compactions ?? []
                     totalMessages = stored?.totalMessages ?? 0
                     turnSummaries = stored?.turnSummaries ?? []
-                    remoteHistoryCache[chat.id] = (revision, chat.nativeSession, shown, messages, plan, compactions, totalMessages, turnSummaries)
+                    remoteHistoryCache[slot] = (revision, chat.nativeSession, shown, messages, plan, compactions, totalMessages, turnSummaries)
                 }
             }
             let chatPending = pendingByChat[chat.id] ?? []
@@ -258,6 +276,7 @@ struct RemoteChatCacheKey: Equatable {
                                          formatDate: Self.remoteTimestampFormatter.string(from:))
             }
             let cacheKey = RemoteChatCacheKey(
+                profile: limits,
                 chat: chat,
                 isWebVisible: isWebVisible,
                 shownMessages: shown,
@@ -302,7 +321,7 @@ struct RemoteChatCacheKey: Equatable {
                 totalMessages: chat.isWakeupAudit || totalMessages == 0 ? nil : totalMessages, // `chat_history` refuses a wakeup log.
                 turnSummaries: chat.isWakeupAudit || turnSummaries.isEmpty ? nil : turnSummaries
             )
-            if useCache, let cached = remoteChatCache[chat.id], cached.key == cacheKey {
+            if useCache, let cached = remoteChatCache[slot], cached.key == cacheKey {
                 chats.append(cached.value)
                 continue
             }
@@ -377,12 +396,14 @@ struct RemoteChatCacheKey: Equatable {
             remote.totalMessages = cacheKey.totalMessages
             remote.turnSummaries = cacheKey.turnSummaries
             if useCache {
-                remoteChatCache[chat.id] = (cacheKey, remote)
+                remoteChatCache[slot] = (cacheKey, remote)
             }
             chats.append(remote)
         }
         if useCache {
-            remoteChatCache = remoteChatCache.filter { activeSnapshotIDs.contains($0.key) }
+            remoteChatCache = remoteChatCache.filter { !limits.ownsCacheSlot($0.key) || activeSnapshotIDs.contains($0.key) }
+            // A deleted chat clears only its cloud entry.
+            if limits == .direct { remoteHistoryCache = remoteHistoryCache.filter { !limits.ownsCacheSlot($0.key) || activeSnapshotIDs.contains($0.key) } }
         }
         // Existing chats' settings list the models of the agent whose chats the phone may configure.
         let settingsOptions = remoteSettingsAgent.map { agent in

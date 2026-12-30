@@ -215,6 +215,41 @@ public struct DirectEventsMessage: Codable, Equatable, Sendable {
     }
 }
 
+/// A message in either direction on `/api/v1/events` after the sign-in. The payload has the fields of the Supabase broadcast of the same name.
+public struct DirectEventsPacket: Codable, Equatable, Sendable {
+    /// Server only: `entity` (`device`, `command` or `web`) and `device`, with `revision`, `id` and `status`, or `chat`.
+    public static let changed = "changed"
+    /// Live text and state of the watched chat, detail requests and their answers.
+    public static let live = "live"
+    public static let voice = "voice"
+    /// Server only: `status` is `pending`, `restarting` or `none`.
+    public static let restart = "restart"
+    /// A plain string: the other side ignores a type it does not know.
+    public var type: String
+    public var payload: [String: String]
+
+    public init(type: String, payload: [String: String]) { self.type = type; self.payload = payload }
+}
+
+/// Finishes an upload whose chunks the server has. `filename` may instead have been sent as the chunk `name`.
+public struct DirectAttachmentCommit: Codable, Equatable, Sendable {
+    public var filename: String?
+    public var mediaType: String
+    public var byteCount: Int
+    public var sha256: String
+
+    public init(filename: String? = nil, mediaType: String, byteCount: Int, sha256: String) {
+        self.filename = filename; self.mediaType = mediaType; self.byteCount = byteCount; self.sha256 = sha256
+    }
+}
+
+public struct DirectAttachmentToken: Codable, Equatable, Sendable {
+    /// A path with a query on the same origin.
+    public var url: String
+    public var expiresAt: Date
+    public init(url: String, expiresAt: Date) { self.url = url; self.expiresAt = expiresAt }
+}
+
 // MARK: signatures
 
 /// The mutual proof between a bridge and the server. Both ends sign fields joined with `|`; the raw key never travels after pairing.

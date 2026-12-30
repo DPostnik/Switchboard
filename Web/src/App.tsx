@@ -1,14 +1,15 @@
 import type { Session } from '@supabase/supabase-js'
-import { useCallback, useEffect, useRef, useState } from 'react'
-import { DirectConnectedShell, DirectPairScreen, DirectProtocolMismatchScreen, DirectUnreachableScreen } from './components/DirectPairScreen'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { DirectPairScreen, DirectProtocolMismatchScreen, DirectUnreachableScreen } from './components/DirectPairScreen'
 import { LanguageToggle } from './components/LanguageToggle'
 import { SignIn } from './components/SignIn'
 import { useTheme, type ThemeController } from './components/theme'
 import { ThemePicker } from './components/ThemePicker'
-import { Workspace } from './components/Workspace'
-import { connectDirectEvents, detectDirectEnvironment, fetchDirectBootstrap, readDirectCredentials, unpairDirectSession, type DirectBootstrapResult, type DirectEventsStatus } from './direct'
+import { DirectWorkspace, Workspace } from './components/Workspace'
+import { detectDirectEnvironment, fetchDirectBootstrap, readDirectCredentials, type DirectBootstrapResult } from './direct'
 import { language, setLanguage, type Language } from './i18n'
 import { s } from './i18n/strings'
+import { DirectTailscaleTransport } from './protocol/directTransport'
 import { configProblem, getSupabaseClient } from './supabase'
 import { bootTranscriptCache, purgeTranscriptCache, shouldPurgeOnAuthChange } from './sync/transcriptCache'
 
@@ -99,16 +100,14 @@ const isPairHash = () => window.location.hash === '#/pair'
 /** The page came from the Mac itself: pairing instead of an account, and no Supabase. */
 function DirectApp({ lang, ...screen }: ModeProps) {
   const [state, setState] = useState(initialDirectState)
-  const [events, setEvents] = useState<DirectEventsStatus>('connecting')
+  const [updateAvailable, setUpdateAvailable] = useState(false)
   const [pairing, setPairing] = useState(isPairHash)
   const latest = useRef(0)
 
   const refresh = useCallback(async () => {
     const request = ++latest.current
     const result = await fetchDirectBootstrap()
-    if (request !== latest.current) return
-    // A lost connection shows in the events status; the last known state stays on screen.
-    setState((previous) => (result.status === 'error' && previous.status === 'ok' ? previous : result))
+    if (request === latest.current) setState(result)
   }, [])
   const restart = useCallback(() => {
     setPairing(isPairHash())
@@ -123,39 +122,23 @@ function DirectApp({ lang, ...screen }: ModeProps) {
     return () => window.removeEventListener('hashchange', onHash)
   }, [])
 
-  const paired = state.status === 'ok'
-  useEffect(() => {
-    if (!paired) return
-    const credentials = readDirectCredentials()
-    if (!credentials) {
-      restart()
-      return
-    }
-    let lost = false
-    const connection = connectDirectEvents({
-      originToken: credentials.originToken,
-      onStatus: (status) => {
-        setEvents(status)
-        // A refused upgrade looks like a lost connection, and the Mac may return with another version: bootstrap tells.
-        if (lost || status === 'reconnecting') void refresh()
-        lost = status === 'reconnecting'
-      },
-      onRevoked: restart,
-    })
-    return () => connection.close()
-  }, [paired, refresh, restart])
-
-  const signOut = async () => {
-    const credentials = readDirectCredentials()
-    if (credentials) await unpairDirectSession(credentials.sessionId)
-    restart()
-  }
+  const mismatch = useCallback((serverVersion: number) => {
+    latest.current += 1
+    setState({ status: 'protocol_mismatch', serverVersion })
+  }, [])
+  const bootstrap = state.status === 'ok' ? state.bootstrap : null
+  const transport = useMemo(() => bootstrap && new DirectTailscaleTransport({
+    bootstrap, onRevoked: restart, onProtocolMismatch: mismatch, onWebBuildChanged: () => setUpdateAvailable(true),
+  }), [bootstrap, restart, mismatch])
+  // A browser that is not paired keeps no transcripts, however the pairing ended.
+  const unpaired = state.status === 'unauthenticated'
+  useEffect(() => { if (unpaired) void bootTranscriptCache(null) }, [unpaired])
 
   if (state.status === 'protocol_mismatch') return <DirectProtocolMismatchScreen serverVersion={state.serverVersion} {...screen} />
   if (pairing || state.status === 'unauthenticated') {
-    return <DirectPairScreen onPaired={restart} onProtocolMismatch={(serverVersion) => { latest.current += 1; setState({ status: 'protocol_mismatch', serverVersion }) }} {...screen} />
+    return <DirectPairScreen onPaired={restart} onProtocolMismatch={mismatch} {...screen} />
   }
   if (state.status === 'loading') return <LoadingScreen key={lang} />
   if (state.status === 'error') return <DirectUnreachableScreen onRetry={restart} {...screen} />
-  return <DirectConnectedShell bootstrap={state.bootstrap} events={events} onSignOut={signOut} {...screen} />
+  return <DirectWorkspace lang={lang} transport={transport!} owner={`direct:${state.bootstrap.environmentId}`} updateAvailable={updateAvailable} onSignedOut={restart} {...screen} />
 }

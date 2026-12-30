@@ -1,4 +1,5 @@
 // Snapshot synchronization, mirroring RemoteSnapshotDelta.applying(to:) and MobileModel.synchronize().
+import { isDirectMode } from '../direct'
 import { chatKey } from './receipts'
 import type { RemoteAddOnOption, RemoteAttentionItem, RemoteChat, RemoteChatSettings, RemoteDevice, RemoteModelOption, RemoteProject, RemoteRoleOption, RemoteSidebarChat, RemoteSnapshotDelta } from './types'
 
@@ -245,11 +246,11 @@ export function elapsedSeconds(chat: Pick<RemoteChat, 'running' | 'runningSince'
   return Math.max(0, Math.floor(value))
 }
 
-/** A web chat leaves the cloud this long after its last activity. */
+/** A web chat leaves the cloud this long after its last activity; the Mac itself keeps it. */
 export const webRetentionDays = 15
 
 export function expiryDate(lastActive: string | null | undefined): Date | null {
-  if (!lastActive) return null
+  if (!lastActive || isDirectMode()) return null
   const value = Date.parse(lastActive)
   return Number.isFinite(value) ? new Date(value + webRetentionDays * 86_400_000) : null
 }

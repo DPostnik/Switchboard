@@ -1,5 +1,7 @@
+import AgentContract
 import AppCore
 import AppKit
+import AppTranscript
 @testable import AppUI
 @testable import DirectRemote
 import Foundation
@@ -28,6 +30,8 @@ import Testing
         }
         func stop(restarting: Bool) async { stops.update { $0.append(restarting) } }
         func setPublicOrigin(_ origin: String?) async { origins.update { $0.append(origin) } }
+        func setBackend(_ backend: (any DirectRemoteBackend)?) async {}
+        func send(_ packet: DirectEventsPacket, to connections: Set<UUID>?) {}
     }
     /// Each start reports `.starting` and the state scripted for its port.
     private struct FakeServe: DirectServeManaging {
@@ -55,7 +59,7 @@ import Testing
 
     @MainActor private final class Rig {
         let server = FakeServer(), serve = FakeServe(), delays = Box<[Duration]>([]), refusesSave = Box(false), stored = Box<Data?>(nil)
-        let isSocketOpen = Box(false)
+        let isSocketOpen = Box(false), holdSleep = Box(false)
         var socket: FakeSocket?
         var isPushReady = false, isOnAC = true
         var pushes: [PushEvent] = [], notices: [DirectRemoteAlertCode] = []
@@ -71,13 +75,16 @@ import Testing
         func makeHost() -> DirectRemoteHost {
             DirectRemoteHost(configFile: folder.appendingPathComponent("config.json")) { [unowned self] in
                 DirectRemoteHost.Dependencies(
-                    auth: auth, server: server, serveManager: serve,
+                    auth: auth, attachments: DirectAttachmentsHandler(root: folder.appendingPathComponent("uploads")), server: server, serveManager: serve,
                     adminSocket: { [unowned self] mint in
                         let new = FakeSocket(mint: mint, isOpen: isSocketOpen)
                         socket = new
                         return new
                     },
-                    sleep: { [delays] delay in delays.update { $0.append(delay) }; try Task.checkCancellation() },
+                    sleep: { [delays, holdSleep] delay in
+                        delays.update { $0.append(delay) }
+                        if holdSleep.value { try await Task.sleep(for: .seconds(60)) } else { try Task.checkCancellation() }
+                    },
                     isPushReady: { [unowned self] _ in isPushReady },
                     postPush: { [unowned self] _, event in pushes.append(event) },
                     postLocalNotification: { [unowned self] code in notices.append(code) },
@@ -120,8 +127,9 @@ import Testing
     @Test func disablingEndsTheRetryAndNothingStartsLater() async {
         let rig = Rig()
         rig.server.failures.value = 100
+        rig.holdSleep.value = true
         let enabling = Task { await rig.host.enable() }
-        await rig.eventually { rig.server.starts.value > 0 }
+        await rig.eventually { rig.delays.value.count == 1 }
         await rig.host.disable()
         await enabling.value
         #expect(rig.host.state == .stopped && rig.notices.isEmpty)
@@ -261,6 +269,177 @@ import Testing
         await rig.host.disable()
         #expect(!rig.isSocketOpen.value)
         #expect(await socket.mint() == nil)
+    }
+
+    // MARK: content
+
+    /// A shared project with `count` stored chats; the first one is open on the Mac.
+    private func workspace(chats count: Int, in folder: URL) throws -> (model: WorkspaceModel, project: Project) {
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let model = WorkspaceModel(store: AppStore(file: folder.appendingPathComponent("state.sqlite")))
+        var project = Project(path: "/tmp/secret-root/app")
+        project.name = "App"
+        model.state.projects = [project]
+        model.state.chats = (0..<count).map { index in
+            var chat = Chat(id: "chat-\(index)", projectID: project.id, title: "Chat", model: "")
+            chat.updated = Date(timeIntervalSince1970: 1_770_000_000 - Double(index))
+            return chat
+        }
+        model.chatID = "chat-0"
+        model.items = (0..<50).map { TranscriptItem(id: "m\($0)", kind: $0.isMultiple(of: 2) ? "user" : "assistant", text: "Text \($0)") }
+        return (model, project)
+    }
+    private func temporaryFolder() -> URL { FileManager.default.temporaryDirectory.appendingPathComponent("direct-content-" + UUID().uuidString) }
+
+    @Test(.tags(.critical)) func theCloudSnapshotKeepsItsLimitsAndCarriesNoHostPaths() async throws {
+        let folder = temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let (model, project) = try workspace(chats: 170, in: folder), projects: Set = [project.id.uuidString]
+        let cloud = RemoteSnapshotProfile.supabase
+        #expect(cloud.fullPreviewChatLimit == 20 && cloud.additionalLimit == 40 && cloud.fullPreviewMessages == 20 && cloud.additionalMessages == 4)
+        let before = await model.remoteSnapshot(projects: projects)
+        #expect(before.chats.count == 60 && before.chats.first?.messages.count == 20)
+        let direct = await model.remoteSnapshot(projects: projects, profile: .direct)
+        #expect(direct.chats.count == 160 && direct.chats.first?.messages.count == 40)
+        #expect(model.remoteChatCache.count == 220, "Each profile keeps its own entries")
+        #expect(await model.remoteSnapshot(projects: projects) == before)
+        let text = String(decoding: try JSONEncoder().encode(before), as: UTF8.self)
+        for word in ["secret-root", "cwd", "projectRoot", "sshHost", "sshUser"] { #expect(!text.contains(word), "\(word)") }
+    }
+
+    @Test func aRefusedHeartbeatIsNotUserActivity() async throws {
+        let folder = temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let (model, project) = try workspace(chats: 1, in: folder), start = model.userActivityClock.lastActivityAt
+        model.coordinatorAutomation.clock = { start.addingTimeInterval(3600) }
+        let heartbeat = try RemoteCommand.presenceHeartbeat(owner: "o", device: UUID().uuidString, project: UUID().uuidString, chat: "chat-0", typing: false)
+        await #expect(throws: RemoteFailure.self) { try await model.executeRemote(heartbeat) }
+        await #expect(throws: RemoteFailure.self) { try await model.executeDirectRemote(heartbeat) }
+        #expect(heartbeat.isPresenceHeartbeat && model.userActivityClock.lastActivityAt == start)
+        #expect(!RemoteCommand.setPinned(owner: "o", device: "d", project: project.id.uuidString, chat: "chat-0", enabled: true).isPresenceHeartbeat)
+    }
+
+    private final class FakeDictation: DictationSession, @unchecked Sendable {
+        let events: AsyncStream<DictationEvent>, continuation: AsyncStream<DictationEvent>.Continuation, audio = Box(Data()), isCancelled = Box(false)
+        init() { (events, continuation) = AsyncStream<DictationEvent>.makeStream() }
+        func send(audio data: Data) { audio.update { $0 += data } }
+        func finish() { continuation.yield(.transcript("done", final: true)); continuation.yield(.ended(nil)); continuation.finish() }
+        func cancel() { isCancelled.value = true; continuation.finish() }
+    }
+    @MainActor private final class ContentRig {
+        let sent = Box<[(DirectEventsPacket, Set<UUID>?)]>([]), device = UUID().uuidString.lowercased(), uploads: DirectAttachmentsHandler, dictation = FakeDictation()
+        let content: DirectRemoteContent, peer = DirectEventsPeer(session: UUID(), connection: UUID())
+        init(_ model: WorkspaceModel, _ folder: URL) {
+            uploads = DirectAttachmentsHandler(root: folder.appendingPathComponent("uploads"))
+            content = DirectRemoteContent(model: model, device: device, folder: folder, attachments: uploads,
+                                          sshTarget: { .init(host: "studio", user: "me", hostPublicKey: "key") },
+                                          dictation: { [dictation] in .success(dictation) }, send: { [sent] packet, tabs in sent.update { $0.append((packet, tabs)) } })
+        }
+        func packets(_ type: String, _ kind: String? = nil) -> [[String: String]] {
+            sent.value.map(\.0).filter { $0.type == type && (kind == nil || $0.payload["kind"] == kind) }.map(\.payload)
+        }
+        func receive(_ type: String, _ payload: [String: String]) async {
+            await content.receive(DirectEventsPacket(type: type, payload: payload.merging(["device": device]) { own, _ in own }), from: peer)
+        }
+        func eventually(_ location: SourceLocation = #_sourceLocation, _ condition: () async -> Bool) async {
+            for _ in 0..<1000 { if await condition() { return }; try? await Task.sleep(for: .milliseconds(5)) }
+            Issue.record("Not reached", sourceLocation: location)
+        }
+    }
+
+    @Test(.tags(.critical)) func commandsRunOnceAndHostPathsStayInTheEnvelope() async throws {
+        let folder = temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let (model, project) = try workspace(chats: 2, in: folder), rig = ContentRig(model, folder)
+        let envelope = try #require(await rig.content.snapshot())
+        #expect(envelope.projects[project.id.uuidString]?.projectRoot == project.path && envelope.chats["chat-1"]?.cwd == project.path)
+        #expect(envelope.device.id == rig.device && envelope.sshUser == "me")
+        #expect(!String(decoding: try JSONEncoder().encode(envelope.device), as: UTF8.self).contains("secret-root"))
+        let revision = try #require(envelope.device.revision)
+        #expect(await rig.content.changes(since: revision) == nil)
+
+        let pin = RemoteCommand.setPinned(owner: "someone", device: rig.device, project: project.id.uuidString, chat: "chat-1", enabled: true)
+        guard case .accepted(let row) = try await rig.content.submit(pin) else { Issue.record("not accepted"); return }
+        #expect(row.owner == "direct:" + rig.device && row.status == "pending")
+        guard case .duplicate = try await rig.content.submit(pin) else { Issue.record("ran twice"); return }
+        await rig.eventually { await rig.content.command(pin.id)?.status == "submitted" }
+        #expect(model.chat("chat-1")?.pinned == true)
+        #expect(rig.packets("changed").contains(["entity": "command", "device": rig.device, "id": pin.id, "status": "submitted"]))
+        #expect(await rig.content.changes(since: revision)?.chats.map(\.id).contains("chat-1") == true)
+
+        var foreign = pin; foreign.id = UUID().uuidString; foreign.project = UUID().uuidString
+        guard case .invalid = try await rig.content.submit(foreign) else { Issue.record("foreign project"); return }
+        foreign.project = pin.project; foreign.device = UUID().uuidString
+        guard case .invalid = try await rig.content.submit(foreign) else { Issue.record("foreign device"); return }
+        let next = ContentRig(model, folder)
+        #expect(await next.content.command(pin.id)?.status == "submitted", "Results survive a restart")
+    }
+
+    @Test func attachmentsReachTheCommandFolder() async throws {
+        let folder = temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let (_, project) = try workspace(chats: 1, in: folder), id = UUID(), inbox = RemoteAttachmentInbox.folder(project: project.id, chat: "chat-0")
+        defer { try? FileManager.default.removeItem(at: inbox) }
+        var command = RemoteCommand(owner: "o", device: "d", project: project.id.uuidString, chat: "chat-0", kind: "send", text: "Look")
+        command.attachment_ids = [id]
+        let local = try await RemoteAttachmentInbox.receive(command) { id, ordinal, destination in
+            #expect(ordinal == 0)
+            let target = destination.appendingPathComponent(id.uuidString.lowercased())
+            try FileManager.default.createDirectory(at: target, withIntermediateDirectories: true)
+            try Data([1]).write(to: target.appendingPathComponent("a.png"))
+            return ("image/png", "hash")
+        }
+        let receipt = try #require(RemoteAttachmentInbox.receiptFolders(local.text, inbox: inbox).first)
+        #expect(local.attachment_ids == nil && RemoteAttachmentInbox.imageFiles(in: receipt).map(\.lastPathComponent) == ["a.png"])
+    }
+
+    @Test func aWatchingTabGetsLiveTextAndMessagesKeepTheirDates() async throws {
+        let folder = temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let (model, project) = try workspace(chats: 2, in: folder), rig = ContentRig(model, folder)
+        #expect(await rig.content.messages(chat: "missing") == nil)
+        let first = try #require(await rig.content.messages(chat: "chat-0"))
+        #expect(first.count == 50 && first.allSatisfy { $0.updated != nil })
+        try await Task.sleep(for: .milliseconds(5))
+        model.items.append(TranscriptItem(id: "new", kind: "user", text: "New"))
+        let second = try #require(await rig.content.messages(chat: "chat-0"))
+        #expect(Array(second.prefix(50)) == first && second.last?.id == "new" && (second.last?.updated ?? "") > (first.last?.updated ?? ""))
+        #expect(rig.packets("changed").contains(["entity": "web", "device": rig.device, "chat": "chat-0"]))
+
+        await rig.content.connected(rig.peer)
+        await rig.receive("live", ["kind": "watch", "chat": "chat-1", "phone": UUID().uuidString])
+        let session = AgentSessionReference(connection: .originalCodex, nativeID: "n")
+        rig.content.observe(AgentEvent(session: session, payload: .delta(turn: "t", item: "reply", text: "Hel")), thread: "chat-1")
+        rig.content.observe(AgentEvent(session: session, payload: .delta(turn: "t", item: "reply", text: "lo")), thread: "chat-1")
+        await rig.eventually { rig.packets("live", "text").compactMap { $0["text"] }.joined() == "Hello" }
+        #expect(rig.sent.value.filter { $0.0.type == "live" }.allSatisfy { $0.1 == [rig.peer.connection] })
+
+        let phone = UUID().uuidString
+        await rig.receive("live", ["kind": "project_chats", "project": project.id.uuidString, "phone": phone, "req": "r1"])
+        await rig.receive("live", ["kind": "project_chats", "project": UUID().uuidString, "phone": phone, "req": "r2"])
+        await rig.eventually { !rig.packets("live", "project_chats").isEmpty }
+        #expect(rig.packets("live", "project_chats").map { $0["req"] } == ["r1"])
+        rig.content.restart = .pending
+        #expect(rig.packets("restart") == [["device": rig.device, "status": "pending"]])
+        rig.content.stop()
+    }
+
+    @Test func dictationBelongsToTheTabThatStartedIt() async throws {
+        let folder = temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let (model, _) = try workspace(chats: 1, in: folder), rig = ContentRig(model, folder), id = UUID().uuidString.lowercased()
+        await rig.content.connected(rig.peer)
+        func voice(_ kind: String, _ more: [String: String] = [:]) async { await rig.receive("voice", ["kind": kind, "chat": "chat-0", "id": id].merging(more) { own, _ in own }) }
+        await voice("start")
+        await rig.eventually { rig.packets("voice", "ready").count == 1 }
+        let stranger = DirectEventsPeer(session: UUID(), connection: UUID())
+        await rig.content.connected(stranger)
+        await rig.content.receive(DirectEventsPacket(type: "voice", payload: ["kind": "cancel", "chat": "chat-0", "id": id, "device": rig.device]), from: stranger)
+        await voice("audio", ["seq": "0", "audio": Data([1, 2]).base64EncodedString()])
+        await voice("finish", ["seq": "1"])
+        await rig.eventually { rig.packets("voice", "ended").count == 1 }
+        #expect(rig.dictation.audio.value == Data([1, 2]) && rig.packets("voice", "final").first?["words"] == "done")
+        rig.content.stop()
     }
 
     @Test func alertTextsAreLocalized() throws {

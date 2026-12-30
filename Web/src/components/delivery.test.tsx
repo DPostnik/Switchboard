@@ -135,7 +135,8 @@ describe('delivery of a message in the open chat', () => {
       const channel = { on: () => channel, subscribe: () => channel }
       return channel
     } }
-    Object.assign(engine, { client, channelState: 'subscribed' })
+    Object.assign(engine.api, { client })
+    Object.assign(engine, { channelState: 'subscribed' })
     await send('hello')
     expect(status()).toBe('Waiting for the Mac')
     for (let round = 0; round < 2; round += 1) {

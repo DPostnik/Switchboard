@@ -1,4 +1,5 @@
 import { APP_NAME } from '../identity'
+import { isDirectMode } from '../direct'
 import { t } from './index'
 
 /** Static UI strings: [Russian, English]. Parameterized strings use `t(ru, en)` at the call site. */
@@ -75,18 +76,7 @@ export const strings = {
   directMismatchText: [`Эта страница и Mac используют разные версии протокола. Обнови страницу. Если это не помогло, обнови ${APP_NAME} на Mac.`, `This page and the Mac use different protocol versions. Reload the page. If that does not help, update ${APP_NAME} on the Mac.`],
   directClientVersion: ['Версия протокола страницы', 'Page protocol version'],
   directServerVersion: ['Версия протокола Mac', 'Mac protocol version'],
-  directConnectedTitle: ['Mac подключён', 'Mac paired'],
-  directEvents: ['Связь', 'Connection'],
-  directEventsConnecting: ['Подключаемся…', 'Connecting…'],
-  directEventsConnected: ['На связи', 'Connected'],
-  directEventsReconnecting: ['Связь потеряна, подключаемся снова…', 'Connection lost, reconnecting…'],
-  directBridgeOnline: ['На связи', 'Online'],
-  directBridgeUnlinked: ['На связи, но не связан с этим браузером', 'Online, but not linked to this browser'],
-  directBridgeOffline: ['Не в сети', 'Offline'],
-  directBridgeUpdateRequired: ['Нужно обновить Bridge', 'Bridge needs an update'],
-  directWebBuild: ['Сборка веб-приложения', 'Web app build'],
-  directUnknown: ['Неизвестно', 'Unknown'],
-  directSignOutHint: ['Для нового входа понадобится новый код с Mac.', 'To sign in again, you need a new code from the Mac.'],
+  directUpdateText: ['Mac уже отдаёт новую сборку. Обнови страницу, черновики сохранятся.', 'The Mac now serves a new build. Reload the page; drafts are kept.'],
   loading: ['Загрузка…', 'Loading…'],
   macExecutes: ['Команды выполняет только твой Mac. Сайт лишь показывает чаты и ставит команды в очередь.', 'Only your Mac runs commands. The site only shows chats and queues commands.'],
 
@@ -1015,8 +1005,30 @@ export const strings = {
 
 export type StringKey = keyof typeof strings
 
+/** Texts that differ when the Mac serves the page itself, without the cloud. */
+const directStrings: Partial<Record<StringKey, readonly [string, string]>> = {
+  signOutHint: ['Выход только здесь. Для нового входа понадобится новый код с Mac.', 'Signs out here only. To sign in again, you need a new code from the Mac.'],
+  macExecutes: ['Команды выполняет только твой Mac. Браузер связан с ним напрямую.', 'Only your Mac runs commands. The browser talks to it directly.'],
+  connConnected: ['На связи с Mac', 'Connected to the Mac'],
+  connFailed: [`Соединение недоступно. Обнови страницу или ${APP_NAME} на Mac.`, `Connection unavailable. Reload the page or update ${APP_NAME} on the Mac.`],
+  macUnreachableText: [
+    `${APP_NAME} на Mac сейчас не отвечает. Проверь Mac и Tailscale; сообщения отправятся только после восстановления связи.`,
+    `${APP_NAME} on the Mac is not responding right now. Check the Mac and Tailscale; messages can be sent only once the connection is back.`,
+  ],
+  serverUnreachableTitle: ['Нет связи с Mac', 'Cannot reach the Mac'],
+  serverUnreachableText: [
+    'Проверь Mac и Tailscale. Показаны последние полученные данные; отправка может не пройти.',
+    'Check the Mac and Tailscale. The last received data is shown; sending may fail.',
+  ],
+  noMacs: [`Mac не прислал данные. Обнови ${APP_NAME} на Mac.`, `The Mac sent no data. Update ${APP_NAME} on the Mac.`],
+  noWebSupport: [`Mac ещё не поддерживает чаты в браузере. Обнови ${APP_NAME}.`, `The Mac does not support browser chats yet. Update ${APP_NAME}.`],
+  chatMissing: ['Чат не найден. Возможно, он закрыт на Mac.', 'Chat not found. It may have been closed on the Mac.'],
+  macOnlySecret: ['Запрос просит секрет. Ответь на Mac: секреты не передаются через браузер.', 'The request asks for a secret. Answer on the Mac: secrets are never sent through the browser.'],
+  macOnlySetup: ['Чтобы отвечать удалённо, обнови приложение на Mac.', 'To answer remotely, update the Mac app.'],
+}
+
 export function s(key: StringKey): string {
-  const [ru, en] = strings[key]
+  const [ru, en] = (Object.hasOwn(directStrings, key) && isDirectMode() ? directStrings[key] : undefined) ?? strings[key]
   return t(ru, en)
 }
 

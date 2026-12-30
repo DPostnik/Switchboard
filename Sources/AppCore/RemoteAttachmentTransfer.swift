@@ -16,8 +16,8 @@ public struct RemoteAttachmentManifest: Codable, Sendable {
     public var sha256: String
     public var state: String
 
-    static let chunkSize = 4 * 1024 * 1024
-    static let types = ["aac": "audio/aac", "m4a": "audio/mp4", "mp3": "audio/mpeg",
+    public static let chunkSize = 4 * 1024 * 1024
+    public static let types = ["aac": "audio/aac", "m4a": "audio/mp4", "mp3": "audio/mpeg",
                         "png": "image/png", "webp": "image/webp", "jpg": "image/jpeg", "jpeg": "image/jpeg"]
     /// Sent by the Mac only; uploads take `types`.
     public static let videoTypes = ["mp4": "video/mp4", "m4v": "video/mp4", "mov": "video/quicktime", "webm": "video/webm"]
@@ -27,7 +27,7 @@ public struct RemoteAttachmentManifest: Codable, Sendable {
     /// Largest file the Mac sends for an `original:` request.
     public static let maximumOriginalBytes = 40 * 1024 * 1024
 
-    static func validName(_ name: String, type: String) -> Bool {
+    public static func validName(_ name: String, type: String) -> Bool {
         // Compared as scalars: a combining mark after "/" or "." makes another `Character` but the same path separator.
         let scalars = name.unicodeScalars
         guard !name.isEmpty, name.utf8.count <= 255, scalars.first != ".",

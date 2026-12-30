@@ -2,11 +2,11 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 import { validateOriginalFile } from './attachments'
 import type { RemoteCommand } from './types'
 
-const chunkSize = 4 * 1024 * 1024
+export const chunkSize = 4 * 1024 * 1024
 /** Five retries with incrementing backoff for transient Storage/Cloudflare upload errors (e.g. HTTP 520). */
 export const uploadRetryDelaysMs = [1000, 2000, 4000, 8000, 16000] as const
 
-const defaultSleep = (ms: number): Promise<void> => new Promise(resolve => setTimeout(resolve, ms))
+export const defaultSleep = (ms: number): Promise<void> => new Promise(resolve => setTimeout(resolve, ms))
 
 class RetryableStepError {
   readonly cause: unknown
@@ -50,7 +50,7 @@ function isAlreadyExistsError(error: unknown, status?: number): boolean {
   return false
 }
 
-async function retryStep<T>(
+export async function retryStep<T>(
   operation: (attempt: number) => Promise<T>,
   sleep: (ms: number) => Promise<void>,
 ): Promise<T> {
@@ -95,13 +95,17 @@ export interface PreparedUpload {
   digest: string
 }
 
+export async function sha256Hex(data: BufferSource): Promise<string> {
+  const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', data))
+  return Array.from(hash, byte => byte.toString(16).padStart(2, '0')).join('')
+}
+
 /** Gives `command` its attachment, and the ID of the interrupted command when the same file was being uploaded before.
  * The ID is final afterwards, so nothing may refer to the command by ID earlier. */
 export async function prepareUpload(command: RemoteCommand, { file, anyFile = false }: AttachmentUpload): Promise<PreparedUpload> {
   const type = mediaType(file.name) ?? (anyFile ? anyFileType : undefined)
   if (!type || validateOriginalFile(file, anyFile)) throw Error('Invalid attachment')
-  const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', await file.arrayBuffer()))
-  const digest = Array.from(hash, byte => byte.toString(16).padStart(2, '0')).join('')
+  const digest = await sha256Hex(await file.arrayBuffer())
   const nameHash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(file.name))
   const scope = [Array.from(new Uint8Array(nameHash)).join('.'), command.owner, command.device, command.project, command.kind, command.kind === 'create' ? 'new' : command.chat, digest]
   const key = 'switchboard.upload.' + JSON.stringify(scope)
@@ -249,8 +253,7 @@ export async function fetchOriginal(client: SupabaseClient, command: RemoteComma
         parts.push(part.data)
       }
       const blob = new Blob(parts, { type: row.media_type })
-      const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', await blob.arrayBuffer()))
-      if (Array.from(hash, byte => byte.toString(16).padStart(2, '0')).join('') !== row.sha256) throw Error()
+      if (await sha256Hex(await blob.arrayBuffer()) !== row.sha256) throw Error()
       return blob
     }
     const status = await client.from('remote_commands').select('status').eq('id', command.id).single()

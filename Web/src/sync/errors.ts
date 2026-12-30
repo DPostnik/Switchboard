@@ -1,3 +1,4 @@
+import { isDirectMode } from '../direct'
 import { bi, type Bilingual } from '../i18n'
 import { RemoteError } from '../protocol/api'
 import { InvalidAnswerError, InvalidCommandError } from '../protocol/commands'
@@ -7,6 +8,12 @@ export function describeError(error: unknown): Bilingual {
   if (error instanceof InvalidAnswerError) return bi('Ответь на все обязательные вопросы. Ничего не отправлено.', 'Answer every required question. Nothing was sent.')
   if (error instanceof InvalidCommandError) return bi('Команда недоступна или устарела. Ничего не отправлено.', 'Command unavailable or stale. Nothing was sent.')
   if (error instanceof RemoteError) {
+    if (isDirectMode()) {
+      if (error.kind === 'setup') return bi('Эта страница и Mac используют разные версии протокола.', 'This page and the Mac use different protocol versions.')
+      if (error.kind === 'request') return error.status
+        ? bi(`Mac ответил ошибкой (${error.status}).`, `The Mac answered with an error (${error.status}).`)
+        : bi('Нет связи с Mac.', 'Cannot reach the Mac.')
+    }
     switch (error.kind) {
       case 'signedOut': return bi('Войди заново.', 'Sign in again.')
       case 'notStored': return error.status

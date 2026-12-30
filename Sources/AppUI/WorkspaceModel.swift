@@ -442,6 +442,7 @@ struct ChatRunState: Equatable {
         didSet {
             if oldValue != restartRequested {
                 mobileRemote.restart = restartRequested ? .pending : nil
+                directRemote.restart = restartRequested ? .pending : nil
                 verificationObserver.reconcileAll(forceWritePaths: Set(state.projects.map(\.path)))
                 if restartRequested {
                     pauseActiveHandoffPlanCountdowns(reason: .restartPending)
@@ -3332,7 +3333,10 @@ struct ChatRunState: Equatable {
             await receive(AgentEvent(session: event.session, payload: .item(item)), from: id)
             return
         }
-        defer { mobileRemote.observe(event, thread: thread) }
+        defer {
+            mobileRemote.observe(event, thread: thread)
+            directRemote.observe(event, thread: thread)
+        }
         let traits = traits(id), name = agentName(id)
         switch event.payload {
         case .descriptor(let descriptor):

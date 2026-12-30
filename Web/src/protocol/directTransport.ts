@@ -1,0 +1,453 @@
+// The Direct Tailscale path: every request goes to the Mac that serves this page. Endpoints match
+// `DirectRemoteServer.swift`, messages `DirectRemoteProtocol.swift` and `DirectRemoteSnapshot.swift`.
+import {
+  clearDirectCredentials, connectDirectEvents, directFetch, directRequestTimeoutMs, fetchDirectBootstrap, readDirectCredentials, unpairDirectSession,
+  type DirectBootstrap, type DirectEventsConnection,
+} from '../direct'
+import { classifyInsert, RemoteError } from './api'
+import { chunkSize, defaultSleep, prepareUpload, retryStep, sha256Hex, type AttachmentUpload, type PreparedUpload } from './attachment'
+import { commandRow, isUUID, validateCommand } from './commands'
+import { normalizeWebMessages } from './messages'
+import type { MacRestart } from './realtime'
+import type { RealtimeHandlers, RemoteTransport } from './transport'
+import type { RemoteCommand, RemoteDevice, RemoteSnapshotDelta, WebMessage, WebMessageStub, WebMessagesProbe } from './types'
+
+const chunkTimeoutMs = 120_000
+/** A restart takes seconds; after this the Mac counts as unreachable. Equal to `restartLimit` of the restart banner. */
+export const directRestartLimitMs = 60_000
+/** Keeps the request line well below the server's 16 KB of headers. */
+const idsPerRequest = 100
+/** The server answers a commit with these when chunks this browser remembers are not there any more. */
+const lostChunkCodes = new Set(['missing_chunk', 'size_mismatch', 'hash_mismatch', 'type_mismatch'])
+
+export interface DirectHostMetadata {
+  sshHost: string | null
+  sshUser: string | null
+  sshHostPublicKey: string | null
+  /** By project ID. */
+  projects: Record<string, { projectRoot: string }>
+  /** By chat ID. */
+  chats: Record<string, { cwd: string }>
+}
+
+type DirectEnvelope = Partial<DirectHostMetadata> & { device: RemoteDevice }
+
+export interface DirectTransportOptions {
+  bootstrap: Pick<DirectBootstrap, 'environmentId' | 'webBuildId'>
+  /** This browser is not paired any more; its credentials are gone. Called once. */
+  onRevoked: () => void
+  onProtocolMismatch: (serverVersion: number) => void
+  /** The Mac now serves another build of this page. */
+  onWebBuildChanged: () => void
+}
+
+/** The answer's stable error code, for the log and for `lostChunkCodes`. */
+async function errorCode(response: Response): Promise<string | undefined> {
+  try {
+    const code = ((await response.json()) as { errorCode?: unknown } | null)?.errorCode
+    return typeof code === 'string' ? code : undefined
+  } catch {
+    return undefined
+  }
+}
+
+const requestFailed = async (response: Response) => new RemoteError('request', response.status, await errorCode(response))
+
+export class DirectTailscaleTransport implements RemoteTransport {
+  readonly servesOriginals = true
+  /** Paths and SSH data of the last snapshot. They never go to the cloud. */
+  metadata: DirectHostMetadata | null = null
+
+  private readonly device: string
+  private readonly options: DirectTransportOptions
+  private webBuildId: string | null
+  private revoked = false
+
+  private connection: DirectEventsConnection | null = null
+  private handlers: RealtimeHandlers | null = null
+  /** Set while the Mac app restarts: reads wait for `ended`. */
+  private restarting: { ended: Promise<void>; end: () => void } | null = null
+
+  /** The device without its chats, and their order, as last read; revisions as the server counts them. */
+  private last: { device: RemoteDevice; order: string[]; revision: number } | null = null
+  /** The revision of the latest `changed` event since the last full read. */
+  private announced: number | null = null
+  /** Added to the server's revisions, so that they still grow for the engine when the server starts over from a lower one. */
+  private revisionOffset = 0
+
+  constructor(options: DirectTransportOptions) {
+    this.options = options
+    this.device = options.bootstrap.environmentId.toLowerCase()
+    this.webBuildId = options.bootstrap.webBuildId
+  }
+
+  // MARK: Session
+
+  async owner(): Promise<string> {
+    if (!readDirectCredentials()) throw new RemoteError('signedOut')
+    return 'direct:' + this.options.bootstrap.environmentId
+  }
+
+  async checkSchema(): Promise<void> {
+    await this.restarting?.ended
+    await this.bootstrap()
+  }
+
+  private async bootstrap(): Promise<void> {
+    const result = await fetchDirectBootstrap()
+    switch (result.status) {
+      case 'unauthenticated':
+        this.revoke()
+        throw new RemoteError('signedOut', 401)
+      case 'protocol_mismatch':
+        this.options.onProtocolMismatch(result.serverVersion)
+        throw new RemoteError('setup')
+      case 'error':
+        throw new RemoteError('request')
+      case 'ok': {
+        const { webBuildId } = result.bootstrap
+        if (webBuildId && this.webBuildId && webBuildId !== this.webBuildId) this.options.onWebBuildChanged()
+        this.webBuildId = webBuildId ?? this.webBuildId
+      }
+    }
+  }
+
+  private revoke(): void {
+    if (this.revoked) return
+    this.revoked = true
+    this.options.onRevoked()
+  }
+
+  async signOut(): Promise<void> {
+    // Requests that still run fail with 401 from now on; the caller already leaves the workspace.
+    this.revoked = true
+    const credentials = readDirectCredentials()
+    if (credentials) await unpairDirectSession(credentials.sessionId)
+  }
+
+  // MARK: Requests
+
+  /** Answers with any status except 401, which ends the pairing. */
+  private async request(path: string, init: RequestInit = {}, timeout = directRequestTimeoutMs): Promise<Response> {
+    const credentials = readDirectCredentials()
+    if (!credentials) {
+      this.revoke()
+      throw new RemoteError('signedOut', 401)
+    }
+    let response: Response
+    try {
+      response = await directFetch(path, { ...init, signal: AbortSignal.timeout(timeout) })
+    } catch (error) {
+      throw new RemoteError('request', 0, (error as Error).message)
+    }
+    if (response.status === 401) {
+      clearDirectCredentials(credentials.originToken)
+      this.revoke()
+      throw new RemoteError('signedOut', 401)
+    }
+    return response
+  }
+
+  /** Null for 404. */
+  private async read<T>(path: string): Promise<T | null> {
+    await this.restarting?.ended
+    const response = await this.request(path)
+    if (response.status === 404) return null
+    if (!response.ok) throw await requestFailed(response)
+    try {
+      return (await response.json()) as T | null
+    } catch (error) {
+      throw new RemoteError('request', 0, (error as Error).message)
+    }
+  }
+
+  // MARK: Snapshot
+
+  private async snapshot(): Promise<RemoteDevice | null> {
+    const known = this.last?.revision ?? null
+    const envelope = await this.read<DirectEnvelope>('/api/v1/snapshot')
+    if (envelope?.device?.snapshot?.version !== 1) return null
+    this.metadata = {
+      sshHost: envelope.sshHost ?? null, sshUser: envelope.sshUser ?? null, sshHostPublicKey: envelope.sshHostPublicKey ?? null,
+      projects: envelope.projects ?? {}, chats: envelope.chats ?? {},
+    }
+    const { device } = envelope
+    const revision = device.revision ?? 0
+    if (known !== null && revision < known) {
+      // Lower than what was known before the request: the server started over.
+      this.revisionOffset += known - revision + 1
+      this.last = null
+    }
+    this.announced = null
+    return this.remember(device, device.snapshot.chats.map((chat) => chat.id))
+  }
+
+  /** Keeps the newest state for `unchanged` and gives the device the revision the engine sees. */
+  private remember<Device extends RemoteDevice | RemoteSnapshotDelta['device']>(device: Device, order: string[]): Device {
+    const revision = device.revision ?? 0
+    const result = { ...device, revision: revision + this.revisionOffset }
+    if (!this.last || revision >= this.last.revision) {
+      const projects = device.snapshot.projects ?? this.last?.device.snapshot.projects ?? []
+      this.last = { device: { ...result, snapshot: { ...device.snapshot, projects, chats: [] } }, order, revision }
+    }
+    return result
+  }
+
+  async devices(): Promise<RemoteDevice[]> {
+    const device = await this.snapshot()
+    return device ? [device] : []
+  }
+
+  /** The server answers `null` both when nothing changed and when it does not know the revision. Neither means that the device is gone. */
+  async changes(device: string, since: number): Promise<RemoteSnapshotDelta | null> {
+    if (!isUUID(device)) throw new RemoteError('invalid')
+    const revision = since < 0 ? since : since - this.revisionOffset
+    const delta = await this.read<RemoteSnapshotDelta>(`/api/v1/changes?since=${revision}`)
+    if (delta) return { ...delta, device: this.remember(delta.device, delta.order) }
+    if (this.last?.revision === revision && (this.announced ?? revision) === revision) {
+      return { device: this.last.device, chats: [], order: this.last.order }
+    }
+    const full = await this.snapshot()
+    if (!full) return null
+    const { chats } = full.snapshot
+    return { device: { ...full, snapshot: { ...full.snapshot, chats: [] } }, chats, order: chats.map((chat) => chat.id) }
+  }
+
+  // MARK: Commands
+
+  async commands(device: string): Promise<RemoteCommand[]> {
+    if (!isUUID(device)) throw new RemoteError('invalid')
+    return (await this.read<RemoteCommand[]>('/api/v1/commands')) ?? []
+  }
+
+  async command(id: string): Promise<RemoteCommand | null> {
+    if (!isUUID(id)) throw new RemoteError('invalid')
+    return this.read<RemoteCommand>(`/api/v1/commands/${id.toLowerCase()}`)
+  }
+
+  async submit(command: RemoteCommand): Promise<void> {
+    validateCommand(command)
+    // Nothing was sent yet, so the outcome is known.
+    if (this.restarting) throw new RemoteError('notStored')
+    let status: number
+    let message: string | undefined
+    try {
+      const response = await this.request('/api/v1/commands', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(commandRow(command)),
+      })
+      status = response.status
+      if (!response.ok) message = await errorCode(response)
+    } catch (error) {
+      const failure = error as RemoteError
+      status = failure.status
+      message = failure.message
+    }
+    const outcome = classifyInsert(status)
+    if (outcome !== 'stored') throw new RemoteError(outcome, status, message)
+  }
+
+  // MARK: Messages
+
+  private messages<T>(device: string, chat: string, query: Record<string, string> = {}): Promise<T | null> {
+    if (!isUUID(device)) return Promise.reject(new RemoteError('invalid'))
+    const search = new URLSearchParams(query).toString()
+    return this.read<T>(`/api/v1/chats/${encodeURIComponent(chat)}/messages${search && '?' + search}`)
+  }
+
+  async webMessages(device: string, chat: string, since?: string): Promise<WebMessage[]> {
+    return normalizeWebMessages((await this.messages<WebMessage[]>(device, chat, since ? { since } : {})) ?? [])
+  }
+
+  async webMessageIndex(device: string, chat: string): Promise<WebMessageStub[]> {
+    return (await this.messages<WebMessageStub[]>(device, chat, { mode: 'index' })) ?? []
+  }
+
+  async webMessagesByIDs(device: string, chat: string, ids: string[]): Promise<WebMessage[]> {
+    const rows: WebMessage[] = []
+    for (let index = 0; index < ids.length; index += idsPerRequest) {
+      rows.push(...(await this.messages<WebMessage[]>(device, chat, { ids: ids.slice(index, index + idsPerRequest).join(',') })) ?? [])
+    }
+    return normalizeWebMessages(rows)
+  }
+
+  async webMessagesProbe(device: string, chat: string): Promise<WebMessagesProbe> {
+    const probe = await this.messages<WebMessagesProbe>(device, chat, { mode: 'probe' })
+    return { count: probe?.count ?? 0, maxUpdated: probe?.maxUpdated ?? null }
+  }
+
+  async webChats(device: string): Promise<Record<string, string> | null> {
+    if (!isUUID(device)) throw new RemoteError('invalid')
+    return this.read<Record<string, string>>('/api/v1/chats/activity')
+  }
+
+  // MARK: Attachments
+
+  /** Resumes after the last chunk this browser knows the Mac stored. */
+  async uploadAttachment(command: RemoteCommand, upload: AttachmentUpload, sleep = defaultSleep, prepared?: PreparedUpload): Promise<() => void> {
+    const { file, progress } = upload
+    const { id, key, type, digest } = prepared ?? await prepareUpload(command, upload)
+    const base = `/api/v1/attachments/${id}`
+    const total = Math.ceil(file.size / chunkSize)
+    const saved = JSON.parse(localStorage.getItem(key) ?? 'null') as { id?: string; sent?: number } | null
+    let sent = saved?.id === id ? saved.sent ?? 0 : 0
+    const save = () => localStorage.setItem(key, JSON.stringify({ id, command: command.id, until: Date.now() + 86400000, sent }))
+    const post = (path: string, body: BodyInit, contentType: string) => retryStep(async () => {
+      const response = await this.request(base + path, { method: 'POST', headers: { 'Content-Type': contentType }, body }, chunkTimeoutMs)
+      if (!response.ok) throw await requestFailed(response)
+    }, sleep)
+    const send = async () => {
+      if (sent === 0) await post('/chunks/name', new Blob([file.name]), 'application/octet-stream')
+      while (sent < total) {
+        const start = sent * chunkSize
+        await post('/chunks/' + sent, file.slice(start, start + chunkSize), 'application/octet-stream')
+        sent += 1
+        save()
+        progress(Math.min(file.size, start + chunkSize) / file.size)
+      }
+      await post('/commit', JSON.stringify({ mediaType: type, byteCount: file.size, sha256: digest }), 'application/json')
+    }
+    save()
+    const resumed = sent > 0
+    try {
+      try {
+        await send()
+      } catch (error) {
+        if (!resumed || !(error instanceof RemoteError) || !lostChunkCodes.has(error.message)) throw error
+        sent = 0
+        await send()
+      }
+    } catch (error) {
+      // The Mac refused this upload for good; the next attempt starts a new one.
+      if (error instanceof RemoteError && (error.status === 400 || error.status === 409)) localStorage.removeItem(key)
+      throw error
+    }
+    return () => localStorage.removeItem(key)
+  }
+
+  /** An upload ends before its command is sent, so there is no later state to report. */
+  async latestUpload(): Promise<null> {
+    return null
+  }
+
+  async fetchOriginal(command: RemoteCommand, image: string): Promise<Blob> {
+    const query = new URLSearchParams({ chat: command.chat, image })
+    const token = await this.read<{ url?: unknown }>(`/api/v1/attachments/${encodeURIComponent(image)}/token?${query}`)
+    if (typeof token?.url !== 'string') throw new RemoteError('request', 404)
+    const url = new URL(token.url, window.location.href)
+    if (url.origin !== window.location.origin) throw new RemoteError('invalid')
+    // The link itself is the proof, so the origin token stays out of it. A refusal says nothing about the pairing.
+    const response = await fetch(url.pathname + url.search, { credentials: 'same-origin' })
+    if (!response.ok) throw await requestFailed(response)
+    const blob = await response.blob()
+    if (await sha256Hex(await blob.arrayBuffer()) !== image.split('.')[0]) throw new Error('hash_mismatch')
+    return blob
+  }
+
+  // MARK: Events
+
+  get isSubscribed(): boolean {
+    return this.connection !== null
+  }
+
+  async subscribe(_tab: string, handlers: RealtimeHandlers): Promise<void> {
+    this.unsubscribe()
+    const credentials = readDirectCredentials()
+    if (!credentials) return this.revoke()
+    this.handlers = handlers
+    this.connection = connectDirectEvents({
+      originToken: credentials.originToken,
+      onRevoked: () => this.revoke(),
+      onServiceRestart: () => this.beginRestart(),
+      onPacket: (type, payload) => this.receive(type, payload),
+      onStatus: (status) => {
+        if (status === 'connected') {
+          this.endRestart()
+          this.present(null)
+          handlers.ready()
+          handlers.status('subscribed')
+          handlers.liveStatus('subscribed')
+        } else if (status === 'reconnecting') {
+          // During a restart the Mac is expected to be away.
+          if (!this.restarting) this.lost()
+          // A refused upgrade looks like a lost connection, and the Mac may return with another version: bootstrap tells.
+          void this.bootstrap().catch(() => {})
+        }
+      },
+    })
+  }
+
+  unsubscribe(): void {
+    this.connection?.close()
+    this.connection = null
+    this.handlers = null
+    this.endRestart()
+  }
+
+  async disconnect(): Promise<void> {
+    this.unsubscribe()
+  }
+
+  /** The Mac counts the open connection itself. */
+  async setPresence(): Promise<void> {}
+
+  async sendLive(payload: Record<string, string>): Promise<void> {
+    this.send('live', payload)
+  }
+
+  async sendVoice(payload: Record<string, string>): Promise<void> {
+    this.send('voice', payload)
+  }
+
+  private send(type: 'live' | 'voice', payload: Record<string, string>): void {
+    if (!this.connection?.send(type, { ...payload, device: this.device })) throw new Error('The Mac is not connected.')
+  }
+
+  private receive(type: unknown, payload: unknown): void {
+    switch (type) {
+      case 'changed': {
+        const { entity, revision } = (payload ?? {}) as { entity?: unknown; revision?: unknown }
+        if (entity === 'device' && Number.isSafeInteger(Number(revision ?? NaN))) this.announced = Number(revision)
+        this.handlers?.changed(payload)
+        break
+      }
+      case 'live':
+        this.handlers?.live(payload)
+        break
+      case 'voice':
+        this.handlers?.voice(payload)
+        break
+      case 'restart': {
+        const status = (payload as { status?: unknown } | null)?.status
+        this.present(status === 'pending' || status === 'restarting' ? status : null)
+      }
+    }
+  }
+
+  private present(restart: MacRestart | null): void {
+    this.handlers?.presence(new Map([[this.device, restart]]))
+  }
+
+  private lost(): void {
+    this.handlers?.liveStatus('lost')
+    this.handlers?.status('failed')
+  }
+
+  /** The connection stays "connected" for the engine, so the restart shows instead of a lost server. */
+  private beginRestart(): void {
+    if (this.restarting) return
+    let finish = () => {}
+    const ended = new Promise<void>((resolve) => { finish = resolve })
+    const timer = setTimeout(() => {
+      this.endRestart()
+      this.lost()
+    }, directRestartLimitMs)
+    this.restarting = { ended, end: () => { clearTimeout(timer); finish() } }
+    this.present('restarting')
+    this.handlers?.liveStatus('lost')
+  }
+
+  private endRestart(): void {
+    this.restarting?.end()
+    this.restarting = null
+  }
+}
