@@ -790,9 +790,11 @@ export function installUpload(args) {
     const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'files')?.set;
     if (setter) setter.call(el, transfer.files);
     else el.files = transfer.files;
+    // Read before the events: a page can clear the input in its change handler, which also empties this FileList.
+    const names = [...(el.files || [])].map(f => String(f.name || '').slice(0, 120));
     el.dispatchEvent(new Event('input', {bubbles: true, composed: true}));
     el.dispatchEvent(new Event('change', {bubbles: true, composed: true}));
-    return {uploaded: transfer.files.length, names: [...(el.files || [])].slice(0, 10).map(f => String(f.name || '').slice(0, 120))};
+    return {uploaded: names.length, names: names.slice(0, 10)};
   } finally {
     if (args.stageId) globalThis[stageKey]?.delete(args.stageId);
   }
@@ -820,9 +822,11 @@ export function installUploadNode(args) {
     const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'files')?.set;
     if (setter) setter.call(el, transfer.files);
     else el.files = transfer.files;
+    // Read before the events: a page can clear the input in its change handler, which also empties this FileList.
+    const names = [...(el.files || [])].map(f => String(f.name || '').slice(0, 120));
     el.dispatchEvent(new Event('input', {bubbles: true, composed: true}));
     el.dispatchEvent(new Event('change', {bubbles: true, composed: true}));
-    return {uploaded: transfer.files.length, names: [...(el.files || [])].slice(0, 10).map(f => String(f.name || '').slice(0, 120))};
+    return {uploaded: names.length, names: names.slice(0, 10)};
   } finally {
     if (args.stageId) globalThis[stageKey]?.delete(args.stageId);
   }

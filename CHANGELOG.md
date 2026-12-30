@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- My Chrome (`switchboard_user_chrome`): report the attached file names after an upload even when the page clears its file field at once, as Discord does (extension 1.5.10).
+
 - Remote access writes to Supabase far less often: while no cloud web tab is open, every update now waits for the quiet interval (30 minutes by default), and a pending update is sent before sleep, turning access off, or quitting; if the Mac stops suddenly, the cloud copy can lag by up to that interval.
 
 - My Chrome (`switchboard_user_chrome`): return `extension_update_required` with update steps instead of silently ignoring new arguments when the installed Chrome components are outdated, and attach uploads to the file field the page clicked when Chrome opens no file chooser (extension 1.5.9).

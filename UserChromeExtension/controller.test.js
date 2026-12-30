@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {webcrypto} from 'node:crypto';
 import {readFileSync} from 'node:fs';
 import {Controller, HOST, validateFiles, validateInput, validateUpload, keyEvents, jpegSize, websiteURL} from './controller.js';
-import {installUploadNode, observePage, readComboboxOptions, stageUploadChunk, inspectFocus, domClick, domType, domKey, domScroll, isObscured} from './page.js';
+import {installUpload, installUploadNode, observePage, readComboboxOptions, stageUploadChunk, inspectFocus, domClick, domType, domKey, domScroll, isObscured} from './page.js';
 globalThis.crypto ||= webcrypto;
 const event = () => ({addListener() {}});
 // A minimal JPEG header: SOI and a baseline start-of-frame marker with the given size.
@@ -875,6 +875,27 @@ test('upload without a file chooser attaches the files to the input the page cli
     controller.dispatch(request(controller, 'upload', {ref: 'ref_5', files: [...file, ...file], ...observed}, {leaseId: 'lease1'})),
     /single_file_required/
   );
+});
+
+test('uploads report the attached files when the page clears the field in its change handler', t => {
+  class HTMLInputElement {
+    tagName = 'INPUT'; type = 'file'; isConnected = true; multiple = false; list = [];
+    matches() { return true; }
+    get files() { return this.list; }
+    set files(value) { this.list = value; }
+    set value(_) { this.list.length = 0; }
+    dispatchEvent(event) { if (event.type === 'change') this.value = ''; }
+  }
+  const input = new HTMLInputElement();
+  const globals = {HTMLInputElement, DataTransfer: class { files = []; items = {add: file => this.files.push(file)}; },
+    __switchboard_page_v1__: {token: 'doc1', refs: new Map([['ref_1', new WeakRef(input)]])}};
+  Object.assign(globalThis, globals);
+  t.after(() => { for (const key of Object.keys(globals)) delete globalThis[key]; });
+  const files = [{name: 'notes.md', mimeType: 'text/markdown', base64: 'IyBI'}];
+  const expected = {uploaded: 1, names: ['notes.md']};
+  assert.deepEqual(installUpload({ref: 'ref_1', documentToken: 'doc1', files}), expected);
+  assert.deepEqual(installUploadNode.call(input, {files}), expected);
+  assert.equal(input.files.length, 0);
 });
 
 test('upload disables chooser interception when no picker opens or when picker lacks backendNodeId', async () => {
