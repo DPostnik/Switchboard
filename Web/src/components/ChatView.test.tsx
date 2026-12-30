@@ -864,6 +864,17 @@ describe('answer formatting actions', () => {
     expect(block.dataset.view).toBe('code')
     await press('[data-open-unwrapped]')
     expect(document.querySelector('.lightbox pre')!.textContent).toContain('| x | 10 |')
+    // The viewer takes focus, and Tab goes through its buttons and the text in both directions without leaving it.
+    const viewer = document.querySelector<HTMLElement>('.lightbox')!
+    expect(document.activeElement).toBe(viewer)
+    const stops = [...viewer.querySelectorAll<HTMLElement>('button'), viewer.querySelector<HTMLElement>('pre')!]
+    const tab = (shiftKey: boolean) => act(async () => { window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', shiftKey, cancelable: true })) })
+    for (const stop of [...stops, stops[0]]) {
+      await tab(false)
+      expect(document.activeElement).toBe(stop)
+    }
+    await tab(true)
+    expect(document.activeElement).toBe(stops.at(-1))
     await act(async () => { window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', cancelable: true })) })
     expect(document.querySelector('.lightbox')).toBeNull()
     await press('[data-open-unwrapped]')

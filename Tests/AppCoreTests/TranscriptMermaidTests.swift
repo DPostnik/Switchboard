@@ -1,5 +1,6 @@
 import AppKit
 import Testing
+import WebKit
 import AppCore
 @testable import AppTranscript
 
@@ -154,5 +155,129 @@ struct TranscriptMermaidTests {
         let text = view.transcript.string
         #expect(text.contains("Syntax error in text"))
         #expect(text.contains("flowchart TD"))
+    }
+
+    /// A click on a drawn diagram and on its "Expand" link both open the viewer window with that diagram's source.
+    @MainActor @Test func clickOnDiagramOpensViewer() throws {
+        let previousReveal = TranscriptMermaidWindow.reveal
+        TranscriptMermaidWindow.reveal = { _ in }
+        defer {
+            TranscriptMermaidWindow.reveal = previousReveal
+            TranscriptMermaidWindow.open.forEach { $0.window?.close() }
+        }
+        MermaidRenderer.shared.clearCache()
+        let source = "stateDiagram-v2\n  [*] --> Idle"
+        let view = TranscriptScrollView(pasteboard: .withUniqueName())
+        view.frame = NSRect(x: 0, y: 0, width: 760, height: 600)
+        let host = NSWindow(contentRect: view.frame, styleMask: [.titled], backing: .buffered, defer: false)
+        host.isReleasedWhenClosed = false
+        host.contentView = view
+        view.layoutSubtreeIfNeeded()
+        let image = NSImage(size: NSSize(width: 320, height: 180), flipped: false) { NSColor.systemBlue.setFill(); $0.fill(); return true }
+        let width = max(200, view.transcript.textContainer!.containerSize.width - 10 - TranscriptMarkdown.cardPadding + (-4 - TranscriptMarkdown.cardPadding) - 2)
+        MermaidRenderer.shared.seedCacheForTesting(source: source, theme: view.theme, maxWidth: width,
+                                                   result: .rendered(image: image, svg: "<svg></svg>", size: image.size))
+        view.update(items: [TranscriptItem(id: "m-click", kind: "assistant", text: "```mermaid\n\(source)\n```")],
+                    conversationID: "mermaid-click", followOutput: false, isWorking: false)
+        view.layoutSubtreeIfNeeded()
+
+        let storage = try #require(view.transcript.textStorage)
+        var picture: Int?, expand: Int?
+        storage.enumerateAttribute(.link, in: NSRange(location: 0, length: storage.length)) { link, range, _ in
+            guard link as? String == "app-mermaid-open" else { return }
+            if storage.attribute(.attachment, at: range.location, effectiveRange: nil) == nil { expand = range.location } else { picture = range.location }
+        }
+
+        let manager = try #require(view.transcript.layoutManager), container = try #require(view.transcript.textContainer)
+        let glyph = manager.glyphIndexForCharacter(at: try #require(picture))
+        let rect = manager.boundingRect(forGlyphRange: NSRange(location: glyph, length: 1), in: container)
+        let origin = view.transcript.textContainerOrigin
+        let point = view.transcript.convert(NSPoint(x: rect.midX + origin.x, y: rect.midY + origin.y), to: nil)
+        view.transcript.mouseDown(with: try #require(NSEvent.mouseEvent(
+            with: .leftMouseDown, location: point, modifierFlags: [], timestamp: 0, windowNumber: host.windowNumber,
+            context: nil, eventNumber: 0, clickCount: 1, pressure: 1)))
+        #expect(TranscriptMermaidWindow.open.map(\.source) == [source])
+
+        _ = view.textView(view.transcript, clickedOnLink: "app-mermaid-open", at: try #require(expand))
+        #expect(TranscriptMermaidWindow.open.map(\.source) == [source, source])
+    }
+
+    /// The real renderer and web view: the diagram is visible, zoom scales it, and every edge can be scrolled to.
+    @MainActor @Test(.timeLimit(.minutes(1)), arguments: [
+        "stateDiagram-v2\n  direction LR\n  [*] --> Active\n  Active --> Idle: no activity\n  Idle --> Deleted: 15 days\n  Deleted --> [*]",
+        // Mermaid sizes a gantt chart as "100%" of its container.
+        "gantt\n  dateFormat YYYY-MM-DD\n  section A\n  One :a1, 2026-01-01, 5d\n  Two :after a1, 5d",
+    ]) func viewerDrawsDiagramZoomsAndPans(source: String) async throws {
+        let previousReveal = TranscriptMermaidWindow.reveal
+        TranscriptMermaidWindow.reveal = { _ in }
+        defer { TranscriptMermaidWindow.reveal = previousReveal }
+        TranscriptMermaidWindow.show(source, relativeTo: nil)
+        let viewer = try #require(TranscriptMermaidWindow.open.last)
+        defer { viewer.window?.close() }
+        let content = try #require(viewer.window?.contentView), web = try #require(viewer.webView)
+        content.layoutSubtreeIfNeeded()
+
+        /// Left, top, right and bottom of the diagram, then the size of the visible area.
+        func frame(scrollTo end: Bool = false) async throws -> [Double]? {
+            try await web.evaluateJavaScript("""
+            (() => {
+              const svg = document.querySelector('#canvas svg');
+              if (!svg) return null;
+              const page = document.scrollingElement;
+              page.scrollTo(\(end) ? page.scrollWidth : 0, \(end) ? page.scrollHeight : 0);
+              const r = svg.getBoundingClientRect();
+              return [r.left, r.top, r.right, r.bottom, innerWidth, innerHeight];
+            })()
+            """) as? [Double]
+        }
+        func press(_ title: String) throws {
+            try #require(buttons(content).first { $0.title == title }).performClick(nil)
+        }
+
+        var loaded: [Double]?
+        for _ in 0..<400 where loaded == nil {
+            loaded = try await frame()
+            if loaded == nil { try await Task.sleep(for: .milliseconds(25)) }
+        }
+        let initial = try #require(loaded, "The viewer stayed empty")
+        #expect(!web.isHidden)
+        #expect(initial[2] - initial[0] > 100)
+        #expect(try colorCount(try await web.takeSnapshot(configuration: nil)) > 3, "The viewer shows only its background")
+        // The picture in the answer comes from the same render, now cached.
+        guard case .rendered(let inline, _, _) = await MermaidRenderer.shared.render(source: source, theme: AppThemeStore.shared.theme, maxWidth: 1200) else {
+            Issue.record("Expected a rendered diagram")
+            return
+        }
+        #expect(try colorCount(inline) > 3, "The picture in the answer is blank")
+
+        for _ in 0..<12 { try press("+") }
+        let start = try #require(try await frame()), end = try #require(try await frame(scrollTo: true))
+        #expect(abs((start[2] - start[0]) - 4 * (initial[2] - initial[0])) < 4)
+        #expect(start[0] >= 0 && start[1] >= 0)
+        #expect(start[2] > start[4])
+        #expect(end[2] <= end[4] && end[3] <= end[5])
+
+        try press(L10n.text("По размеру", "Fit"))
+        var fitted = end
+        for _ in 0..<80 where fitted[2] - fitted[0] > fitted[4] {
+            try await Task.sleep(for: .milliseconds(25))
+            fitted = try #require(try await frame())
+        }
+        #expect(fitted[0] >= 0 && fitted[1] >= 0 && fitted[2] <= fitted[4] && fitted[3] <= fitted[5])
+    }
+
+    private func colorCount(_ image: NSImage) throws -> Int {
+        let bitmap = try #require(image.tiffRepresentation.flatMap { NSBitmapImageRep(data: $0) })
+        var colors: Set<String> = []
+        for x in stride(from: 0, to: bitmap.pixelsWide, by: 4) {
+            for y in stride(from: 0, to: bitmap.pixelsHigh, by: 4) {
+                if let color = bitmap.colorAt(x: x, y: y) { colors.insert(color.description) }
+            }
+        }
+        return colors.count
+    }
+
+    @MainActor private func buttons(_ view: NSView) -> [NSButton] {
+        view.subviews.flatMap { ($0 as? NSButton).map { [$0] } ?? buttons($0) }
     }
 }

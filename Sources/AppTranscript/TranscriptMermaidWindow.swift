@@ -5,14 +5,16 @@ import WebKit
 /// Interactive viewer window for a Mermaid diagram from an answer:
 /// supports zoom in/out/reset/fit, pan/scroll, source toggle, and copy.
 @MainActor final class TranscriptMermaidWindow: NSObject, NSWindowDelegate, WKNavigationDelegate {
-    private static var open: [TranscriptMermaidWindow] = []
-    private let source: String
-    private var window: NSWindow?
+    private(set) static var open: [TranscriptMermaidWindow] = []
+    /// Tests keep the window off the screen.
+    static var reveal: (NSWindow) -> Void = { $0.makeKeyAndOrderFront(nil) }
+    let source: String
+    private(set) var window: NSWindow?
     private var toolbarContainer: NSView?
     private var zoomLabelButton: NSButton?
     private var sourceToggleButton: NSButton?
     private var copyButton: NSButton?
-    private var webView: WKWebView?
+    private(set) var webView: WKWebView?
     private var sourceScrollView: NSScrollView?
     private weak var sourceTextView: NSTextView?
     private var noticeField: NSTextField?
@@ -162,7 +164,7 @@ import WebKit
                 self?.loadDiagram()
             }
         }
-        window.makeKeyAndOrderFront(nil)
+        Self.reveal(window)
         loadDiagram()
     }
 
@@ -206,24 +208,17 @@ import WebKit
         <meta charset="utf-8">
         <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:;">
         <style>
-          html, body {
-            margin: 0; padding: 0; width: 100%; height: 100%;
-            background: \(bg);
-            overflow: auto;
-          }
+          html, body { margin: 0; padding: 0; height: 100%; background: \(bg); }
+          /* Auto margins center a small diagram; centering by the container puts the left part of a large one out of reach. */
           #wrap {
-            min-width: 100%; min-height: 100%;
-            display: flex; align-items: center; justify-content: center;
-            padding: 24px; box-sizing: border-box;
+            width: max-content; min-width: 100%; min-height: 100%;
+            display: flex; padding: 24px; box-sizing: border-box;
           }
-          #canvas {
-            transform-origin: center center;
-            zoom: \(String(format: "%.3f", zoomScale));
-          }
+          #canvas { flex: none; margin: auto; }
           #canvas svg { display: block; max-width: none; height: auto; }
         </style>
         </head>
-        <body><div id="wrap"><div id="canvas">\(svg)</div></div></body>
+        <body><div id="wrap"><div id="canvas" style="zoom: \(String(format: "%.3f", zoomScale))">\(svg)</div></div></body>
         </html>
         """
         webView?.loadHTMLString(html, baseURL: nil)

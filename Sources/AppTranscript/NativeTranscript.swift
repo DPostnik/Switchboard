@@ -2272,6 +2272,13 @@ public struct NativeTranscript: NSViewRepresentable {
             }
             return true
         }
+        if value == "app-mermaid-open" {
+            if let storage = transcript.textStorage, charIndex >= 0, charIndex < storage.length,
+               let source = storage.attribute(.blockCopy, at: charIndex, effectiveRange: nil) as? String {
+                TranscriptMermaidWindow.show(source, relativeTo: window)
+            }
+            return true
+        }
         if value == "app-code-terminal" {
             guard let storage = transcript.textStorage, charIndex >= 0, charIndex < storage.length,
                   let text = storage.attribute(.blockCopy, at: charIndex, effectiveRange: nil) as? String else { return true }
@@ -2571,10 +2578,10 @@ private final class TranscriptTextView: NSTextView {
             _ = delegate?.textView?(self, clickedOnLink: hit.link, at: hit.index)
             return
         }
-        // A pasted image's thumbnail opens like its file link; AppKit tracks a click on an attachment as a cell click.
+        // A pasted image's thumbnail or a drawn diagram opens like its link; AppKit tracks a click on an attachment as a cell click.
         if event.clickCount == 1, !event.modifierFlags.contains(.shift),
-           let hit = imagePreview(at: convert(event.locationInWindow, from: nil)) {
-            _ = delegate?.textView?(self, clickedOnLink: hit.url, at: hit.index)
+           let hit = pictureLink(at: convert(event.locationInWindow, from: nil)) {
+            _ = delegate?.textView?(self, clickedOnLink: hit.link, at: hit.index)
             return
         }
         guard let trackClick else { return super.mouseDown(with: event) }
@@ -2593,16 +2600,19 @@ private final class TranscriptTextView: NSTextView {
               let link = storage.attribute(.link, at: index, effectiveRange: nil) as? String else { return nil }
         return (link, index)
     }
-    /// The file of the image thumbnail under `point`.
-    func imagePreview(at point: NSPoint) -> (url: URL, index: Int)? {
+    /// The link of the image thumbnail or Mermaid diagram under `point`.
+    func pictureLink(at point: NSPoint) -> (link: Any, index: Int)? {
         guard let manager = layoutManager, let container = textContainer, let storage = textStorage, storage.length > 0 else { return nil }
         let local = NSPoint(x: point.x - textContainerOrigin.x, y: point.y - textContainerOrigin.y)
         let glyph = manager.glyphIndex(for: local, in: container)
         guard glyph < manager.numberOfGlyphs else { return nil }
         let index = manager.characterIndexForGlyph(at: glyph)
-        guard index < storage.length, let url = storage.attribute(.imagePreview, at: index, effectiveRange: nil) as? URL,
+        guard index < storage.length else { return nil }
+        let attributes = storage.attributes(at: index, effectiveRange: nil)
+        let diagram = attributes[.attachment] == nil ? nil : (attributes[.link] as? String).flatMap { $0 == "app-mermaid-open" ? $0 : nil }
+        guard let link: Any = attributes[.imagePreview] as? URL ?? diagram,
               manager.boundingRect(forGlyphRange: NSRange(location: glyph, length: 1), in: container).contains(local) else { return nil }
-        return (url, index)
+        return (link, index)
     }
     /// Select All (and the copy after it) covers the whole chat, also the older part still waiting to be rendered.
     var beforeSelectAll: (() -> Void)?
@@ -2630,7 +2640,7 @@ private final class TranscriptTextView: NSTextView {
     override func mouseMoved(with event: NSEvent) {
         super.mouseMoved(with: event)
         let point = convert(event.locationInWindow, from: nil)
-        if changesLink(at: point) != nil || imagePreview(at: point) != nil { NSCursor.pointingHand.set() }
+        if changesLink(at: point) != nil || pictureLink(at: point) != nil { NSCursor.pointingHand.set() }
         hoverChanged?(point)
     }
     override func mouseEntered(with event: NSEvent) {

@@ -161,7 +161,7 @@ public enum MermaidRenderResult: @unchecked Sendable {
         web.navigationDelegate = self
         web.setValue(false, forKey: "drawsBackground")
 
-        // Attach to a hidden offscreen window so WebKit composites `<foreignObject>` and fonts reliably for `takeSnapshot`.
+        // Attach to a hidden offscreen window so WebKit lays out `<foreignObject>` and fonts reliably.
         let window = NSWindow(contentRect: initialFrame, styleMask: [.borderless], backing: .buffered, defer: false)
         window.isOpaque = false
         window.backgroundColor = .clear
@@ -231,7 +231,7 @@ public enum MermaidRenderResult: @unchecked Sendable {
                         width: max(120, min(1400, ceil(width))),
                         height: max(48, min(1400, ceil(height)))
                     )
-                    self.snapshotDiagram(webView: webView, size: clampedSize, svg: svg, job: job)
+                    await self.captureDiagram(webView: webView, size: clampedSize, svg: svg, job: job)
                 } else {
                     let message = Self.cleanErrorMessage(dict["error"] as? String ?? "")
                     self.finishJob(job, result: .failed(message))
@@ -242,29 +242,25 @@ public enum MermaidRenderResult: @unchecked Sendable {
         }
     }
 
-    private func snapshotDiagram(webView: WKWebView, size: NSSize, svg: String, job: Job) {
+    /// Draws the page as PDF: in a window that is never on screen WebKit paints only the first `takeSnapshot`,
+    /// and every later diagram would come out blank.
+    private func captureDiagram(webView: WKWebView, size: NSSize, svg: String, job: Job) async {
         hostWindow?.setContentSize(size)
         webView.frame = NSRect(origin: .zero, size: size)
-        let config = WKSnapshotConfiguration()
+        let config = WKPDFConfiguration()
         config.rect = NSRect(origin: .zero, size: size)
-        config.snapshotWidth = NSNumber(value: Double(size.width))
-        config.afterScreenUpdates = true
-        // Wait one tick so WebKit finishes laying out the resized frame before taking the snapshot.
-        Task { @MainActor [weak self] in
-            try? await Task.sleep(nanoseconds: 25_000_000)
-            guard let self else { return }
-            webView.takeSnapshot(with: config) { [weak self] image, error in
-                Task { @MainActor [weak self] in
-                    guard let self else { return }
-                    if let image {
-                        self.finishJob(job, result: .rendered(image: image, svg: svg, size: size))
-                    } else {
-                        let msg = Self.cleanErrorMessage(error?.localizedDescription ?? L10n.text("Не удалось создать снимок диаграммы", "Could not capture diagram snapshot"))
-                        self.finishJob(job, result: .failed(msg))
-                    }
-                }
+        let result: MermaidRenderResult
+        do {
+            if let image = NSImage(data: try await webView.pdf(configuration: config)) {
+                image.size = size
+                result = .rendered(image: image, svg: svg, size: size)
+            } else {
+                result = .failed(L10n.text("Не удалось создать изображение диаграммы", "Could not draw the diagram"))
             }
+        } catch {
+            result = .failed(Self.cleanErrorMessage(error.localizedDescription))
         }
+        finishJob(job, result: result)
     }
 
     public static func cleanErrorMessage(_ raw: String) -> String {
@@ -388,6 +384,11 @@ public enum MermaidRenderResult: @unchecked Sendable {
                 w = rect.width || 400;
                 h = rect.height || 240;
               }
+              // Some chart types are sized "100%" of their container; the viewer window needs the natural size to zoom.
+              svgEl.setAttribute('width', w);
+              svgEl.setAttribute('height', h);
+              svgEl.style.maxWidth = 'none';
+              const svg = svgEl.outerHTML;
               const pad = 24;
               const limitW = Math.max(240, Number(maxWidth) || 720);
               let outW = w + pad;
@@ -402,8 +403,8 @@ public enum MermaidRenderResult: @unchecked Sendable {
                 svgEl.style.width = Math.ceil(w) + 'px';
                 svgEl.style.height = Math.ceil(h) + 'px';
               }
-              await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
-              return { ok: true, svg: rendered.svg, width: Math.ceil(outW), height: Math.ceil(outH) };
+              // The host window is never on screen, so WebKit runs no animation frames here; waiting for one never ends.
+              return { ok: true, svg: svg, width: Math.ceil(outW), height: Math.ceil(outH) };
             } catch (err) {
               stage.innerHTML = '';
               const message = (err && (err.message || String(err))) || 'Mermaid syntax error';

@@ -8,6 +8,10 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 - Fix the Web Mermaid diagram viewer: a click on a diagram opens it over the whole page with readable lines, working zoom and scrolling, instead of a black area inside the message.
 
+- Fix Mermaid diagrams on the Mac: they no longer wait forever for a drawing that never finishes, and a click on a diagram or on "Expand" opens the viewer window.
+
+- In the Mac diagram window, a zoomed diagram scrolls to all its edges, and gantt and pie charts zoom to the full scale.
+
 - Completed multi-step handoff plans (including plans created outside the Overview coordinator) now build, persist, and surface a readable user-facing final summary in Overview and the plan popover.
 
 - Completed UI feature plans without a video guide now flag the missing guide and offer one-click Record video guide and Not needed actions to append and launch a `feature-video-guide` step.
