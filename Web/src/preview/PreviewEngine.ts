@@ -3,11 +3,12 @@ import type { EngineLike } from '../components/engineLike'
 import type { AttachmentUpload } from '../protocol/attachment'
 import { commands, isQueueControlText, queueEditFullPrefix, queuePromoteAllPrefix, queuePromotePrefix, queueSendAllNowPrefix, queueSendNowPrefix, validateCommand } from '../protocol/commands'
 import { chatKey, receiptKey } from '../protocol/receipts'
-import type { RemoteArchiveChat, RemoteArchiveChatDetail, RemoteArchiveList, RemoteBacklogCard, RemoteBackupConfig, RemoteBackupStatus, RemoteChat, RemoteCommand, RemoteDevice, RemoteOverviewCard, RemoteQueuedMessageDetail, RemoteSkillsList, RemoteWorkDetail } from '../protocol/types'
+import type { RemoteArchiveChat, RemoteArchiveChatDetail, RemoteArchiveList, RemoteBacklogCard, RemoteBackupConfig, RemoteBackupStatus, RemoteChat, RemoteCommand, RemoteDevice, RemoteOverviewCard, RemoteProject, RemoteProjectChatsPage, RemoteQueuedMessageDetail, RemoteSkillsList, RemoteWorkDetail } from '../protocol/types'
 import { mergeTranscript } from '../protocol/messages'
 import { isMessageCommand, retryCommand, trackOutgoing } from '../protocol/outgoing'
 import { idleVoice, settledOutgoing, type EngineState } from '../sync/engine'
-import { previewArchive, previewOwner, previewQueueTexts, previewSkills, previewState } from './fixtures'
+import { compareSidebarChats } from '../protocol/snapshot'
+import { previewArchive, previewOwner, previewQueueTexts, previewSkills, previewState, previewUnlistedChats } from './fixtures'
 
 /** Backlog actions that start work on the Mac; the others settle the card. */
 const startingActions = new Set(['deliver', 'retry', 'fixMerge', 'resume', 'retryPublish'])
@@ -24,10 +25,13 @@ function afterBacklogAction(card: RemoteBacklogCard, action: string): RemoteBack
 /** Smaller than on the Mac, so that the sample archive has a second page. */
 const archivePageSize = 6
 const archiveMessagePage = 10
+const projectChatsPage = 30
 
 export class PreviewEngine implements EngineLike {
   readonly owner = previewOwner
-  private state: EngineState = PreviewEngine.initialState()
+  /** Active chats that the snapshot leaves out. */
+  private unlisted = previewUnlistedChats
+  private state: EngineState = this.withChatCounts(PreviewEngine.initialState())
   private listeners = new Set<() => void>()
   private voiceTimers: ReturnType<typeof setTimeout>[] = []
 
@@ -55,8 +59,27 @@ export class PreviewEngine implements EngineLike {
 
   private set(patch: Partial<EngineState>): void {
     this.state = { ...this.state, ...patch }
+    if (patch.devices) this.state = this.withChatCounts(this.state)
     this.state.outgoing = settledOutgoing(this.state)
     for (const listener of this.listeners) listener()
+  }
+
+  private withChatCounts(state: EngineState): EngineState {
+    return {
+      ...state,
+      devices: state.devices.map((device) => {
+        const chats = [...device.snapshot.chats, ...this.unlisted]
+        return { ...device, snapshot: { ...device.snapshot, projects: device.snapshot.projects.map((project) => ({ ...project, chatCount: chats.filter((chat) => chat.project === project.id).length })) } }
+      }),
+    }
+  }
+
+  private updateProject(id: string, change: (project: RemoteProject) => RemoteProject): void {
+    this.set({
+      devices: this.state.devices.map((device) => ({
+        ...device, snapshot: { ...device.snapshot, projects: device.snapshot.projects.map((project) => (project.id === id ? change(project) : project)) },
+      })),
+    })
   }
 
   private updateChat(id: string, change: (chat: RemoteChat) => RemoteChat | null): void {
@@ -258,6 +281,15 @@ export class PreviewEngine implements EngineLike {
     return { chat: this.archiveRow(chat), messages, ...(start > 0 ? { before: messages[0]!.id } : {}) }
   }
 
+  async fetchProjectChats(_device: string, project: string, offset = 0): Promise<RemoteProjectChatsPage> {
+    if (!this.state.macs.size) throw new Error('mac_offline')
+    await new Promise((resolve) => setTimeout(resolve, 250))
+    const all = [...this.state.devices.flatMap((device) => device.snapshot.chats), ...this.unlisted].filter((chat) => chat.project === project).sort(compareSidebarChats)
+    const chats = all.slice(offset, offset + projectChatsPage).map(({ messages: _messages, approvals: _approvals, ...chat }) => ({ ...chat, updated: chat.updated ?? '' }))
+    const end = offset + chats.length
+    return { chats, offset, total: all.length, ...(end < all.length ? { nextOffset: end } : {}) }
+  }
+
   /** Puts an archived chat back on the list; false when the archive does not have it. */
   private restoreArchived(id: string): boolean {
     const chat = this.archive.find((value) => value.id === id)
@@ -333,12 +365,17 @@ export class PreviewEngine implements EngineLike {
           messages: [message('user', command.text)], approvals: [], web: true, chatSearch: command.kind === 'search', canQueue: true,
         })
         break
-      case 'restore':
-        if (!this.restoreArchived(command.chat)) this.addChat({
+      case 'restore': {
+        const older = this.unlisted.find((chat) => chat.id === command.chat)
+        if (older) {
+          this.unlisted = this.unlisted.filter((chat) => chat !== older)
+          this.addChat({ ...older, web: true })
+        } else if (!this.restoreArchived(command.chat)) this.addChat({
           id: command.chat, project: command.project, title: 'Restored chat', running: false,
           messages: [message('assistant', 'This chat was restored from the archive in the preview.')], approvals: [], web: true,
         })
         break
+      }
       case 'configure':
         if (command.settings?.options) {
           const next = command.settings.options
@@ -348,7 +385,7 @@ export class PreviewEngine implements EngineLike {
         }
         break
       case 'control': {
-        const { action, job, card, cardAction, chat: target, digest: seen, backupConfig } = JSON.parse(command.text) as { backupConfig?: RemoteBackupConfig; action: string; job?: string; card?: string; cardAction?: string; chat?: string; digest?: string }
+        const { action, job, card, cardAction, chat: target, digest: seen, backupConfig, hidden } = JSON.parse(command.text) as { hidden?: boolean; backupConfig?: RemoteBackupConfig; action: string; job?: string; card?: string; cardAction?: string; chat?: string; digest?: string }
         if (action === 'run_backup_now') {
           this.updateBackup((status) => ({ ...status, running: true, lastError: null }))
           setTimeout(() => this.updateBackup((status) => {
@@ -365,6 +402,10 @@ export class PreviewEngine implements EngineLike {
           this.updateBackup((status) => ({
             ...status, ...backupConfig, remoteStatus: !backupConfig.remoteEnabled ? 'disabled' : status.credentialsConfigured ? 'ok' : 'not_configured',
           }))
+          break
+        }
+        if (action === 'set_project_hidden') {
+          this.updateProject(command.project, (project) => ({ ...project, hidden: hidden === true }))
           break
         }
         if (action === 'retry_queue' && target) {

@@ -150,6 +150,8 @@ export const deleteChatPrefix = 'delete-chat:'
 const chatControlPrefixes = new Map([
   ['retry_queue', queueRetryChatPrefix], ['clear_queue', queueClearChatPrefix], ['archive_chat', archiveChatPrefix], ['delete_chat', deleteChatPrefix],
 ])
+/** Synthetic chat column of `set_project_hidden`, before the lowercase project ID. */
+export const projectHiddenPrefix = 'project-hidden:'
 export const progressRefreshPrefix = 'progress-refresh:'
 export const crossReviewDismissPrefix = 'cross-review-dismiss:'
 export const handoffDismissPrefix = 'handoff-dismiss:'
@@ -439,6 +441,10 @@ export const commands = {
       text: JSON.stringify({ action: 'set_handoff_hidden', chat, proposalID, hidden }),
     })
   },
+  /** Hides the project in the Mac's sidebar or shows it again. */
+  setProjectHidden(base: Base, hidden: boolean): RemoteCommand {
+    return make(base, projectHiddenPrefix + base.project.toLowerCase(), 'control', { text: JSON.stringify({ action: 'set_project_hidden', hidden }) })
+  },
   /** Launches a staged handoff confirmation card (`HandoffProposal`) on the Mac. */
   launchHandoff(base: Base, chat: string, payload: RemoteHandoffLaunch): RemoteCommand {
     const clean: RemoteHandoffLaunch = {
@@ -681,6 +687,8 @@ export function validateCommand(command: RemoteCommand): void {
       || command.chat !== handoffHiddenChatPrefix + proposalID
       || typeof chat !== 'string' || chat === ''
       || typeof hidden !== 'boolean')) fail('handoff hidden')
+    if (action === 'set_project_hidden' && (typeof hidden !== 'boolean'
+      || command.chat !== projectHiddenPrefix + command.project.toLowerCase())) fail('project hidden')
     const chatPrefix = chatControlPrefixes.get(action)
     if (chatPrefix !== undefined && (typeof chat !== 'string' || chat === '' || command.chat !== chatPrefix + chat)) fail('chat control')
     if (action === 'delete_chat' && confirmed !== true) fail('unconfirmed delete')

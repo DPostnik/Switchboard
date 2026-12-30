@@ -178,6 +178,21 @@ import AgentContract
                 }
             }
             return "submitted"
+        case RemoteControl.setProjectHidden:
+            guard let hidden = control.hidden, command.chat == RemoteControl.projectHiddenPrefix + command.project.lowercased(),
+                  state.remoteProjectIDs.contains(command.project),
+                  let id = state.projects.first(where: { $0.id.uuidString == command.project && !$0.isRemoved })?.id else { throw RemoteFailure.invalidCommand }
+            guard hidden ? state.hideProject(id) : state.showProject(id) else { return "submitted" }
+            do { try await store.save(state) }
+            catch {
+                if hidden { state.showProject(id) } else { state.hideProject(id) }
+                throw error
+            }
+            if hidden, projectID == id {
+                projectID = state.visibleProjects.first?.id
+                newChat()
+            }
+            return "submitted"
         case RemoteControl.uiActions:
             guard command.chat.hasPrefix(RemoteControl.uiActionsChatPrefix),
                   state.remoteProjectIDs.contains(command.project),

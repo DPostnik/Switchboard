@@ -252,8 +252,32 @@ public struct RemoteProject: Codable, Identifiable, Sendable, Equatable {
     /// Roles that a ready agent refuses in this project: agent tag -> role ID -> missing `AgentRoleRequirement` raw values.
     /// Nil when every pair works or on older hosts.
     public var roleRefusals: [String: [String: [String]]]?
+    /// Nil outside a git repository, while the Mac does not track the folder (a hidden project) and on older hosts.
+    public var git: RemoteGitStatus?
+    /// True when the project's folder is gone; nil otherwise.
+    public var folderMissing: Bool?
+    /// Chats that `RemoteProjectChatsPage` lists for the project; the snapshot can carry fewer. Nil on older hosts.
+    public var chatCount: Int?
     public init(id: String, name: String, canCreateChat: Bool? = nil) {
         self.id = id; self.name = name; self.canCreateChat = canCreateChat
+    }
+}
+/// `GitStatus` of a project folder for clients.
+public struct RemoteGitStatus: Codable, Sendable, Equatable {
+    /// The branch, or the short commit when `detached`.
+    public var branch: String
+    /// Nil when a branch is checked out.
+    public var detached: Bool?
+    /// Commits ahead of and behind the upstream, and changed files; nil when zero.
+    public var ahead: Int?
+    public var behind: Int?
+    public var changed: Int?
+    public init(_ status: GitStatus) {
+        branch = status.displayName
+        detached = status.isDetached ? true : nil
+        ahead = status.ahead > 0 ? status.ahead : nil
+        behind = status.behind > 0 ? status.behind : nil
+        changed = status.hasChanges ? status.changedFiles : nil
     }
 }
 /// The batch of tasks that the verification queue builds, installs and publishes together.
@@ -812,6 +836,10 @@ public struct RemoteChat: Codable, Identifiable, Sendable, Equatable {
     public var archiveBlockReason: String?
     /// The Mac accepts `RemoteControl.deleteChat` for this chat now; nil on older hosts and for a chat that is never deleted this way.
     public var canDelete: Bool?
+    /// ISO 8601 time when the Mac continues the chat after a usage limit; nil unless the user scheduled it.
+    public var limitContinueAt: String?
+    /// True when the chat waits for the app restart; nil otherwise.
+    public var restartWaiting: Bool?
     public static let activityLimit = 160
     public init(id: String, project: String, title: String, running: Bool, messages: [RemoteMessage], approvals: [RemoteApproval], turn: String? = nil) { self.id = id; self.project = project; self.title = title; self.running = running; self.messages = messages; self.approvals = approvals; self.turn = turn; supportsPhotos = true }
     public static var readOnlyNotice: String {
@@ -2078,6 +2106,66 @@ public struct RemoteArchiveList: Codable, Sendable, Equatable {
         return #"{"chats":[],"offset":0,"total":0}"#
     }
 }
+/// One sidebar row of `RemoteProjectChatsPage`; the fields mean the same as in `RemoteChat`.
+public struct RemoteSidebarChat: Codable, Sendable, Equatable, Identifiable {
+    public var id: String
+    public var project: String
+    public var title: String
+    /// ISO 8601 time of the last update.
+    public var updated: String
+    public var sidebarOrder: Int?
+    public var agent: String?
+    public var running: Bool
+    public var pinned: Bool?
+    public var keepActive: Bool?
+    public var unread: Bool?
+    public var unreadCompletionID: String?
+    public var chatSearch: Bool?
+    public var coordinator: Bool?
+    public var state: RemoteChatState?
+    public var limitContinueAt: String?
+    public var restartWaiting: Bool?
+    public var canArchive: Bool?
+    public var archiveBlockReason: String?
+    public var canDelete: Bool?
+    public init(id: String, project: String, title: String, updated: String, running: Bool) {
+        self.id = id; self.project = project; self.title = String(title.prefix(RemoteArchiveChat.titleLimit))
+        self.updated = updated; self.running = running
+    }
+}
+/// On-demand page of one project's active chats in sidebar order (`kind: "project_chats"`). It never goes to the cloud database.
+public struct RemoteProjectChatsPage: Codable, Sendable, Equatable {
+    public static let pageSize = 50
+    public static let maxEncodedBytes = 32 * 1024
+    public var chats: [RemoteSidebarChat]
+    /// Position of the first chat of this page among the project's chats.
+    public var offset: Int
+    /// All listed chats of the project.
+    public var total: Int
+    /// `offset` of the next page; nil on the last one.
+    public var nextOffset: Int?
+    public init(chats: [RemoteSidebarChat], offset: Int, total: Int) {
+        self.chats = chats; self.offset = offset; self.total = total
+        updateNextOffset()
+    }
+    private mutating func updateNextOffset() {
+        let end = offset + chats.count
+        nextOffset = end < total && !chats.isEmpty ? end : nil
+    }
+    /// Moves chats from the end to the next page until this one fits one live packet.
+    public func encodedJSON() -> String {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .withoutEscapingSlashes
+        var page = self
+        while let data = try? encoder.encode(page) {
+            if data.count <= Self.maxEncodedBytes { return String(decoding: data, as: UTF8.self) }
+            guard !page.chats.isEmpty else { break }
+            page.chats.removeLast()
+            page.updateNextOffset()
+        }
+        return #"{"chats":[],"offset":0,"total":0}"#
+    }
+}
 /// On-demand page of one archived chat's messages (`kind: "archive_chat"`). It never goes to the cloud database.
 public struct RemoteArchiveChatDetail: Codable, Sendable, Equatable {
     public static let pageSize = 40
@@ -2638,6 +2726,12 @@ public struct RemoteCommand: Codable, Identifiable, Sendable {
         return Self(owner: owner, device: device, project: project, chat: RemoteControl.handoffHiddenChatPrefix + proposalID, kind: controlKind,
                     text: String(decoding: try JSONEncoder().encode(control), as: UTF8.self))
     }
+    /// Hides a project in the Mac's sidebar or shows it again.
+    public static func setProjectHidden(owner: String, device: String, project: String, hidden: Bool) throws -> Self {
+        let control = RemoteControl(action: RemoteControl.setProjectHidden, hidden: hidden)
+        return Self(owner: owner, device: device, project: project, chat: RemoteControl.projectHiddenPrefix + project.lowercased(), kind: controlKind,
+                    text: String(decoding: try JSONEncoder().encode(control), as: UTF8.self))
+    }
     /// Connects the chat's agent if needed and releases its paused queue.
     public static func retryQueue(owner: String, device: String, project: String, chat: String) throws -> Self {
         try chatControl(RemoteControl.retryQueue, prefix: RemoteControl.queueRetryChatPrefix, owner: owner, device: device, project: project, chat: chat)
@@ -2791,6 +2885,8 @@ public struct RemoteCommand: Codable, Identifiable, Sendable {
             case RemoteControl.configureBackup:
                 guard chat == RemoteControl.backupConfigChatPrefix, let config = control.backupConfig else { throw RemoteFailure.invalidCommand }
                 _ = try config.validated()
+            case RemoteControl.setProjectHidden:
+                guard control.hidden != nil, chat == RemoteControl.projectHiddenPrefix + project.lowercased() else { throw RemoteFailure.invalidCommand }
             default: break
             }
             guard approval == nil, turn == nil, (photos ?? []).isEmpty, settings == nil else { throw RemoteFailure.invalidCommand }
@@ -2989,6 +3085,10 @@ public struct RemoteControl: Codable, Sendable, Equatable {
     public static let configureBackup = "configure_backup"
     /// The whole synthetic chat column of `configureBackup`.
     public static let backupConfigChatPrefix = "backup:config"
+    /// Hides the command's project in the Mac's sidebar, or shows it again (`hidden`).
+    public static let setProjectHidden = "set_project_hidden"
+    /// Synthetic chat column prefix (`project-hidden:<lowercase project ID>`).
+    public static let projectHiddenPrefix = "project-hidden:"
     public var action: String
     public var job: String?
     public var card: String?
@@ -3015,7 +3115,7 @@ public struct RemoteControl: Codable, Sendable, Equatable {
     public var answers: [Int]?
     /// Target staged handoff proposal ID for `set_handoff_hidden`.
     public var proposalID: String?
-    /// Target collapsed state for `set_handoff_hidden`.
+    /// Target collapsed state for `set_handoff_hidden`, or hidden state for `set_project_hidden`.
     public var hidden: Bool?
     /// New settings for `configure_backup`.
     public var backupConfig: RemoteBackupConfig?

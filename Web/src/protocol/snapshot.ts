@@ -1,6 +1,6 @@
 // Snapshot synchronization, mirroring RemoteSnapshotDelta.applying(to:) and MobileModel.synchronize().
 import { chatKey } from './receipts'
-import type { RemoteAddOnOption, RemoteAttentionItem, RemoteChat, RemoteChatSettings, RemoteDevice, RemoteModelOption, RemoteProject, RemoteRoleOption, RemoteSnapshotDelta } from './types'
+import type { RemoteAddOnOption, RemoteAttentionItem, RemoteChat, RemoteChatSettings, RemoteDevice, RemoteModelOption, RemoteProject, RemoteRoleOption, RemoteSidebarChat, RemoteSnapshotDelta } from './types'
 
 const revision = (device: RemoteDevice | undefined | null): number => device?.revision ?? 0
 
@@ -64,7 +64,17 @@ export function compareSidebarChats(a: RemoteChat, b: RemoteChat): number {
   const bValid = Number.isFinite(bu)
   if (aValid && bValid && au !== bu) return bu - au
   if (aValid !== bValid) return aValid ? -1 : 1
-  return 0
+  return a.id < b.id ? -1 : a.id > b.id ? 1 : 0
+}
+
+/** The project's snapshot chats together with the rows loaded on demand, each chat once, in sidebar order.
+ *  The snapshot is live, so its copy of a chat wins. */
+export function mergeProjectChats(live: readonly RemoteChat[], paged: readonly RemoteSidebarChat[]): RemoteChat[] {
+  const chats = new Map<string, RemoteChat>()
+  // The menu reads a missing `pinned` and `keepActive` as an older Mac.
+  for (const row of paged) chats.set(row.id, { ...row, pinned: row.pinned === true, keepActive: row.keepActive === true, messages: [], approvals: [] })
+  for (const chat of live) chats.set(chat.id, chat)
+  return [...chats.values()].sort(compareSidebarChats)
 }
 
 /** All listed chats of the device (macOS and web), optionally filtered by project and sorted in macOS sidebar order.

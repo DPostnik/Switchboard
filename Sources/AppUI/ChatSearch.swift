@@ -140,10 +140,11 @@ extension WorkspaceModel {
         return outcome.isAcceptedOrQueued ? "submitted" : "uncertain"
     }
 
-    /// Brings a chat of an enabled project back to the web: un-archives it and lists it there for another `WebChats.retention`.
+    /// Brings a chat of any shared project back to the web (a chat link can lead to another project): un-archives it and lists it there for another `WebChats.retention`.
     /// A wakeup log is listed there and stays in the archive.
     func restoreWebChat(_ command: RemoteCommand) async throws -> String {
-        guard let chat = chat(command.chat), chat.projectID.uuidString == command.project,
+        guard let chat = chat(command.chat), state.remoteProjectIDs.contains(command.project),
+              state.remoteProjectIDs.contains(chat.projectID.uuidString),
               !chat.isScheduledRecord, chat.chatSearch != true else { throw RemoteFailure.invalidCommand }
         if !chat.takesMessages {
             guard await setChatArchived(chat.id, archived: false, revealArchive: false, source: .remote, openRestored: false) else { throw RemoteFailure.invalidCommand }

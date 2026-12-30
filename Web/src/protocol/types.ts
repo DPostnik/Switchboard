@@ -104,6 +104,22 @@ export interface RemoteProject {
   /** Roles that an agent refuses here: agent -> role ID -> missing requirements (`prompts`, `fileWrites`, `shell`, `network`).
    *  Absent when every pair works and on older hosts. */
   roleRefusals?: Record<string, Record<string, string[]>> | null
+  /** Absent outside a git repository, for a hidden project and on older hosts. */
+  git?: RemoteGitStatus | null
+  /** True when the project's folder is gone. */
+  folderMissing?: boolean | null
+  /** Chats that `project_chats` lists for the project; the snapshot can carry fewer. Absent on older hosts. */
+  chatCount?: number | null
+}
+
+export interface RemoteGitStatus {
+  /** The branch, or the short commit when `detached`. */
+  branch: string
+  detached?: boolean | null
+  /** Commits ahead of and behind the upstream, and changed files; absent when zero. */
+  ahead?: number | null
+  behind?: number | null
+  changed?: number | null
 }
 
 /** The batch of tasks that the verification queue builds, installs and publishes together. */
@@ -547,6 +563,40 @@ export interface RemoteArchiveList {
   nextOffset?: number | null
 }
 
+/** One sidebar row of `RemoteProjectChatsPage`; the fields mean the same as in `RemoteChat`. */
+export interface RemoteSidebarChat {
+  id: string
+  project: string
+  title: string
+  updated: string
+  sidebarOrder?: number | null
+  agent?: string | null
+  running: boolean
+  pinned?: boolean | null
+  keepActive?: boolean | null
+  unread?: boolean | null
+  unreadCompletionID?: string | null
+  chatSearch?: boolean | null
+  coordinator?: boolean | null
+  state?: RemoteChatState | null
+  limitContinueAt?: string | null
+  restartWaiting?: boolean | null
+  canArchive?: boolean | null
+  archiveBlockReason?: string | null
+  canDelete?: boolean | null
+}
+
+/** One page of a project's active chats in sidebar order, loaded from the Mac on demand (`project_chats`). */
+export interface RemoteProjectChatsPage {
+  chats: RemoteSidebarChat[]
+  /** Position of the first chat of this page among the project's chats. */
+  offset: number
+  /** All listed chats of the project. */
+  total: number
+  /** `offset` of the next page; absent on the last one. */
+  nextOffset?: number | null
+}
+
 /** One page of an archived chat's messages, loaded from the Mac on demand (`archive_chat`); the chat stays archived. */
 export interface RemoteArchiveChatDetail {
   chat?: RemoteArchiveChat | null
@@ -935,6 +985,10 @@ export interface RemoteChat {
   archiveBlockReason?: string | null
   /** The Mac accepts `commands.deleteChat` for this chat now; absent on older hosts and for a chat that is never deleted this way. */
   canDelete?: boolean | null
+  /** ISO 8601 time when the Mac continues the chat after a usage limit; absent unless the user scheduled it. */
+  limitContinueAt?: string | null
+  /** True when the chat waits for the app restart. */
+  restartWaiting?: boolean | null
 }
 
 export interface RemoteSnapshot {

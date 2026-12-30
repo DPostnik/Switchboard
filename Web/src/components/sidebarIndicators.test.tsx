@@ -2,11 +2,11 @@
 import { readFileSync } from 'node:fs'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { setLanguage } from '../i18n'
 import { Receipts } from '../protocol/receipts'
 import { replaceDevice } from '../protocol/snapshot'
-import type { RemoteChat, RemoteDevice } from '../protocol/types'
+import type { RemoteChat, RemoteCommand, RemoteDevice, RemoteProject, RemoteProjectChatsPage, RemoteSidebarChat } from '../protocol/types'
 import { idleVoice, type EngineState } from '../sync/engine'
 import type { EngineLike } from './engineLike'
 import { Sidebar } from './Sidebar'
@@ -36,11 +36,16 @@ describe('Sidebar indicators on a phone', () => {
   let root: Root
   let state: EngineState
   const listeners = new Set<() => void>()
+  const sent: RemoteCommand[] = []
+  const fetchProjectChats = vi.fn<(device: string, project: string, offset?: number) => Promise<RemoteProjectChatsPage>>()
+  const onView = vi.fn()
   const engine = {
     owner: '11111111-1111-4111-8111-111111111111',
     subscribe: (listener: () => void) => { listeners.add(listener); return () => listeners.delete(listener) },
     getState: () => state,
     isBlocked: () => false,
+    perform: async (make: (owner: string) => RemoteCommand) => { const command = make('11111111-1111-4111-8111-111111111111'); sent.push(command); return command },
+    fetchProjectChats,
   } as unknown as EngineLike
 
   beforeEach(() => {
@@ -54,6 +59,9 @@ describe('Sidebar indicators on a phone', () => {
     act(() => root.unmount())
     host.remove()
     listeners.clear()
+    sent.length = 0
+    fetchProjectChats.mockReset()
+    onView.mockReset()
   })
 
   const show = (device: RemoteDevice) => {
@@ -68,7 +76,7 @@ describe('Sidebar indicators on a phone', () => {
   let hidden = false
   const toggleSidebar = () => { hidden = !hidden; render() }
   const render = () => act(() => root.render(
-    <ShellContext.Provider value={{ sidebarVisible: !hidden, toggleSidebar }}><Sidebar engine={engine} device={state.devices[0]} selectedProject={projectID} onSelectProject={noop} view={{ kind: 'none' }} onView={noop}
+    <ShellContext.Provider value={{ sidebarVisible: !hidden, toggleSidebar }}><Sidebar engine={engine} device={state.devices[0]} selectedProject={projectID} onSelectProject={noop} view={{ kind: 'none' }} onView={onView}
       narrow={narrow} onCloseDrawer={noop} hidden={hidden} /></ShellContext.Provider>,
   ))
   /** The change as the Mac sends it: a delta with only the changed chat. */
@@ -83,6 +91,11 @@ describe('Sidebar indicators on a phone', () => {
     render()
   }
   const spinner = (scope: string) => host.querySelector(`${scope} .spinner`)
+  const marks = (scope: string) => [...host.querySelectorAll(`${scope} .row-mark`)].map((mark) => mark.getAttribute('aria-label'))
+  const button = (label: string) => [...document.querySelectorAll('button')].find((item) => item.textContent === label || item.getAttribute('aria-label') === label)
+  const click = (label: string) => act(async () => button(label)!.click())
+  const withProject = (device: RemoteDevice, patch: Partial<RemoteProject>): RemoteDevice =>
+    ({ ...device, snapshot: { ...device.snapshot, projects: [{ ...device.snapshot.projects[0]!, ...patch }] } })
 
   it('finds chats by title, project and chat link, and returns to the projects when cleared', () => {
     const device = deviceWith(chat({ id: 'aaaa-1', title: 'Fix the queue' }))
@@ -121,9 +134,10 @@ describe('Sidebar indicators on a phone', () => {
     receive(running)
     expect(spinner('.chat-row')?.getAttribute('aria-label')).toBe('working')
     receive(background)
-    expect(spinner('.chat-row')?.getAttribute('aria-label')).toBe('Waiting for background tasks')
-    receive(done)
     expect(spinner('.chat-row')).toBeNull()
+    expect(marks('.chat-row')).toEqual(['Waiting for background tasks'])
+    receive(done)
+    expect(marks('.chat-row')).toEqual([])
   })
 
   it('shows the same work on a collapsed project and on the collapsed hidden section', () => {
@@ -131,11 +145,14 @@ describe('Sidebar indicators on a phone', () => {
     act(() => root.unmount())
     root = createRoot(host)
     show(deviceWith(background))
+    expect(marks('.project-toggle')).toEqual(['Background tasks are running'])
+    receive(running)
     expect(spinner('.project-toggle')).not.toBeNull()
     receive(done)
     expect(spinner('.project-toggle')).toBeNull()
+    expect(marks('.project-toggle')).toEqual([])
     show(deviceWith(background, true))
-    expect(spinner('.section-toggle')).not.toBeNull()
+    expect(marks('.section-toggle')).toEqual(['Background tasks are running'])
   })
 
   it('folds projects with nothing going on, and unfolds one as soon as it has something', () => {
@@ -154,8 +171,85 @@ describe('Sidebar indicators on a phone', () => {
 
   it('keeps an unread answer visible while background tasks run', () => {
     show(deviceWith({ ...background, unread: true, unreadCompletionID: 'c-1' }))
-    expect(spinner('.chat-row')).not.toBeNull()
+    expect(marks('.chat-row')).toHaveLength(1)
     expect(host.querySelector('.chat-row .dot.unread')).not.toBeNull()
+  })
+
+  it('tells why a chat waits or stands still', () => {
+    const at = new Date(Date.now() + 60_000)
+    const time = at.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' })
+    show(deviceWith(done))
+    const label = (patch: Partial<RemoteChat>) => { receive(chat(patch)); return marks('.chat-row') }
+    const waiting = (reason: string, summary?: string) => label({ state: { section: 'waiting', reason, summary } })
+    expect(waiting('approval')).toEqual(['Needs approval'])
+    expect(waiting('question')).toEqual(['Needs an answer'])
+    expect(waiting('browser')).toEqual(['Browser needs you'])
+    expect(waiting('failed')).toEqual(['Failed'])
+    expect(waiting('coordinatorPaused')).toEqual(['Paused by coordinator'])
+    expect(waiting('reply', 'Keep the old name?')).toEqual(['Waits for your reply\nKeep the old name?'])
+    expect(waiting('important')).toEqual(['Has an important message'])
+    expect(waiting('new-reason')).toEqual(['Action required'])
+    expect(label({ restartWaiting: true })).toEqual(['Waiting for the app restart'])
+    expect(label({ state: { section: 'progress', reason: 'limit' } })).toEqual(['Waiting for the limit to reset'])
+    expect(label({ state: { section: 'progress', reason: 'queued' } })).toEqual(['Queued'])
+    expect(label({ limitContinueAt: at.toISOString() })[0]).toContain('Continues after the limit resets')
+    expect(host.querySelector('.chat-row-time')!.textContent).toContain(time)
+    expect(host.querySelector('.chat-row .provider-icon')).not.toBeNull()
+  })
+
+  it('shows the branch and a missing folder, and hides the project', async () => {
+    show(withProject(deviceWith(done), { git: { branch: 'feature/x', ahead: 2, behind: 1, changed: 3 }, folderMissing: true, chatCount: 1 }))
+    expect(host.querySelector('.git-badge')!.textContent).toBe('feature/x↑2 ↓1')
+    expect(host.querySelector('.git-badge')!.getAttribute('title')).toBe('Branch: feature/x\nCommits ahead: 2\nCommits behind: 1\nChanged files: 3')
+    expect(marks('.project-toggle')).toEqual(['The project folder is missing on the Mac'])
+    await click('Actions for switchboard')
+    expect(document.querySelectorAll('[role="menuitem"]')).toHaveLength(1)
+    await click('Hide project')
+    expect(JSON.parse(sent[0]!.text)).toEqual({ action: 'set_project_hidden', hidden: true })
+    expect(document.querySelector('[role="menu"]')).toBeNull()
+
+    show(withProject(deviceWith(done, true), { chatCount: 1 }))
+    act(() => host.querySelector<HTMLButtonElement>('.section-toggle')!.click())
+    act(() => { host.querySelector('.project-toggle')!.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true })) })
+    await click('Show in list')
+    expect(JSON.parse(sent[1]!.text)).toEqual({ action: 'set_project_hidden', hidden: false })
+  })
+
+  it('loads the other chats page by page, each once, and restores the one that is opened', async () => {
+    const updated = (index: number) => new Date(Date.UTC(2026, 11, 1) - index * 3_600_000).toISOString()
+    let all = Array.from({ length: 7 }, (_, index): RemoteSidebarChat => ({ id: 'c-' + index, project: projectID, title: 'Chat ' + index, updated: updated(index), running: false }))
+    fetchProjectChats.mockImplementation(async (_device, _project, offset = 0) => {
+      const chats = all.slice(offset, offset + 2), end = offset + chats.length
+      return { chats, offset, total: all.length, ...(end < all.length ? { nextOffset: end } : {}) }
+    })
+    const live = [0, 1].map((index) => chat({ id: 'c-' + index, title: 'Live ' + index, updated: updated(index) }))
+    const device = withProject(deviceWith(live[0]!), { chatCount: 7 })
+    device.snapshot.chats.push(live[1]!)
+    show(device)
+    const titles = () => [...host.querySelectorAll('.project-chats .chat-row-title')].map((row) => row.textContent)
+    expect(titles()).toEqual(['Live 0', 'Live 1'])
+
+    // The first page brings nothing new, so the second one follows at once.
+    await click('Show more')
+    expect(fetchProjectChats.mock.calls.map((call) => call[2])).toEqual([0, 2])
+    expect(titles()).toEqual(['Live 0', 'Live 1', 'Chat 2', 'Chat 3'])
+
+    // A chat that left the list moves the positions; none is skipped.
+    all = all.filter((row) => row.id !== 'c-2')
+    await click('Show more')
+    expect(titles()).toEqual(['Live 0', 'Live 1', 'Chat 3', 'Chat 4', 'Chat 5', 'Chat 6'])
+    expect(button('Show more')).toBeUndefined()
+
+    await act(async () => { [...host.querySelectorAll<HTMLButtonElement>('.project-chats .chat-row')].at(-1)!.click() })
+    expect(sent.map((command) => [command.kind, command.chat])).toEqual([['restore', 'c-6']])
+    expect(onView).toHaveBeenLastCalledWith({ kind: 'chat', id: 'c-6' })
+    await act(async () => { host.querySelector<HTMLButtonElement>('.project-chats .chat-row')!.click() })
+    expect(sent).toHaveLength(1)
+
+    fetchProjectChats.mockRejectedValue(new Error('timeout'))
+    show(withProject(device, { chatCount: 8 }))
+    await act(async () => {})
+    expect(titles()).toHaveLength(6)
   })
 
   it('keeps indicators moving with Reduce Motion, without rotation, and stops other animations', () => {

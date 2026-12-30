@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { ensureRootHistoryEntry, hashOf, navigateToView, parseHash, type HistoryLike, type LocationLike } from './routing'
+import { ensureRootHistoryEntry, hashOf, historyLimit, navigateDesktop, navigateToView, parseHash, startDesktopHistory, syncDesktopHistory, type HistoryLike, type LocationLike } from './routing'
 
 interface Entry {
   state: unknown
@@ -37,6 +37,7 @@ function createBrowser(initialURL = '/', initialState: unknown = null) {
     entries,
     location,
     history,
+    forward() { if (index < entries.length - 1) index += 1 },
     index: () => index,
     view: () => parseHash(location.hash),
   }
@@ -114,5 +115,47 @@ describe('routing', () => {
 
     navigateToView({ kind: 'chat', id: 'chat-4' }, browser.history, browser.location)
     expect(browser.entries.map((entry) => entry.url)).toEqual(['/', '/#/chat/chat-4'])
+  })
+
+  it('steps back and forward through every page of a wide window', () => {
+    const browser = createBrowser('/?preview=1')
+    let stack = startDesktopHistory(browser.history, browser.location)
+    const go = (id: string) => { stack = navigateDesktop({ kind: 'chat', id }, stack, browser.history, browser.location) }
+    const sync = () => { stack = syncDesktopHistory(stack, browser.history, browser.location) }
+    stack = navigateDesktop({ kind: 'overview' }, stack, browser.history, browser.location)
+    expect(stack).toEqual({ first: 0, current: 0, top: 0 })
+    go('a'); go('b'); go('b')
+    expect(browser.entries.map((entry) => entry.url)).toEqual(['/?preview=1#/overview', '/?preview=1#/chat/a', '/?preview=1#/chat/b'])
+
+    browser.history.back(); sync()
+    expect(browser.view()).toEqual({ kind: 'chat', id: 'a' })
+    expect(stack).toEqual({ first: 0, current: 1, top: 2 })
+    browser.forward(); sync()
+    expect(stack).toEqual({ first: 0, current: 2, top: 2 })
+    browser.history.back(); sync()
+    go('c')
+    expect(stack).toEqual({ first: 0, current: 2, top: 2 })
+    expect(browser.view()).toEqual({ kind: 'chat', id: 'c' })
+    // A reload keeps the place; an address typed by the user is one more step.
+    expect(startDesktopHistory(browser.history, browser.location).current).toBe(2)
+    browser.history.pushState(null, '', '/?preview=1#/new'); sync()
+    expect(stack).toEqual({ first: 0, current: 3, top: 3 })
+  })
+
+  it('limits the steps of a wide window', () => {
+    const browser = createBrowser('/')
+    let stack = startDesktopHistory(browser.history, browser.location)
+    for (let index = 0; index < 150; index += 1) stack = navigateDesktop({ kind: 'chat', id: String(index) }, stack, browser.history, browser.location)
+    expect(stack.current - stack.first + 1).toBe(historyLimit)
+  })
+
+  it('goes back to the main menu after a wide window becomes narrow', () => {
+    const browser = createBrowser('/')
+    let stack = startDesktopHistory(browser.history, browser.location)
+    for (const id of ['a', 'b']) stack = navigateDesktop({ kind: 'chat', id }, stack, browser.history, browser.location)
+    ensureRootHistoryEntry(browser.history, browser.location)
+    navigateToView({ kind: 'chat', id: 'c' }, browser.history, browser.location)
+    browser.history.back()
+    expect(browser.view()).toEqual({ kind: 'none' })
   })
 })

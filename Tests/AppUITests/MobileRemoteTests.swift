@@ -2055,3 +2055,81 @@ private func isUncertain(_ error: any Error) -> Bool { if case RemoteFailure.unc
     #expect(await fixture.agent.archiveCalls.isEmpty)
     await fixture.close()
 }
+
+@Test @MainActor func remoteProjectChatsPageListsTheWholeSidebarOfOneProject() async throws {
+    let model = WorkspaceModel()
+    let missing = Project(path: "/tmp/missing-" + UUID().uuidString), other = Project(path: FileManager.default.temporaryDirectory.path)
+    model.state.projects = [missing, other]
+    let now = Date()
+    var chats = (0..<70).map { index in
+        var chat = Chat(id: "chat-\(String(format: "%02d", index))", projectID: missing.id, title: "Chat \(index)", model: "")
+        chat.updated = now.addingTimeInterval(-Double(index / 2) * 60) // Pairs share a time, so the ID decides.
+        if index >= 60 { chat.sidebarOrder = 70 - index }
+        return chat
+    }
+    chats[3].limitResume = LimitResume(resetsAt: nil, continueAt: now)
+    var archived = Chat(id: "archived", projectID: missing.id, title: "Archived", model: ""); archived.archived = true
+    var audit = Chat(id: "audit", projectID: missing.id, title: "Audit", model: ""); audit.autonomyRoleKind = .wakeupAudit
+    var restored = Chat(id: "restored", projectID: other.id, title: "Restored", model: "")
+    restored.updated = now.addingTimeInterval(-90 * 24 * 3600); restored.webSince = now
+    model.state.chats = chats.reversed() + [archived, audit, restored]
+    model.restartWaitingChatIDs = ["chat-04"]
+
+    let shared = model.state.remoteProjectIDs
+    let snapshot = await model.remoteSnapshot(projects: shared, useCache: false)
+    #expect(snapshot.projects.map(\.chatCount) == [70, 1] && snapshot.projects.map(\.folderMissing) == [true, nil])
+    #expect(snapshot.projects.allSatisfy { $0.git == nil })
+    #expect(snapshot.chats.contains { $0.id == "restored" })
+    #expect(snapshot.chats.first { $0.id == "chat-03" }?.limitContinueAt == WorkspaceModel.remoteTimestampFormatter.string(from: now))
+    #expect(snapshot.chats.filter { $0.restartWaiting != nil }.map(\.id) == ["chat-04"])
+
+    func page(_ fields: [String: String], projects: Set<String>) throws -> RemoteProjectChatsPage? {
+        guard let answer = MobileRemoteHost.projectChatsAnswer(fields, model: model, projects: projects) else { return nil }
+        return try JSONDecoder().decode(RemoteProjectChatsPage.self, from: Data(try #require(answer["data"]).utf8))
+    }
+    let id = missing.id.uuidString
+    let first = try #require(try page(["project": id], projects: shared))
+    let next = try #require(first.nextOffset)
+    let second = try #require(try page(["project": id.lowercased(), "offset": String(next)], projects: shared))
+    #expect((first.chats + second.chats).map(\.id) == chats.prefix(60).map(\.id) + chats.suffix(10).reversed().map(\.id))
+    #expect(first.total == 70 && second.nextOffset == nil)
+    #expect(first.chats[3].limitContinueAt != nil && first.chats[4].restartWaiting == true && first.chats[5].restartWaiting == nil)
+    #expect(try page(["project": id, "offset": "500"], projects: shared)?.chats.isEmpty == true)
+    #expect(try page(["project": id, "offset": "-1"], projects: shared) == nil)
+    #expect(try page(["project": id, "offset": "x"], projects: shared) == nil)
+    #expect(try page(["project": id], projects: [other.id.uuidString]) == nil)
+    #expect(try page([:], projects: shared) == nil)
+}
+
+@Test @MainActor func remoteProjectHiddenTogglesTheSidebarAndLeavesTheHiddenProject() async throws {
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let model = WorkspaceModel(store: AppStore(file: folder.appendingPathComponent("state.sqlite")))
+    let project = Project(path: "/tmp/hide-me"), other = Project(path: "/tmp/keep-me")
+    model.state.projects = [project, other]
+    model.state.chats = [Chat(id: "open", projectID: project.id, title: "Open", model: "")]
+    model.projectID = project.id; model.chatID = "open"
+    func set(_ hidden: Bool, on model: WorkspaceModel) async throws -> String {
+        try await model.executeRemote(.setProjectHidden(owner: "owner", device: "device", project: project.id.uuidString, hidden: hidden))
+    }
+    #expect(try await set(true, on: model) == "submitted")
+    #expect(model.state.hiddenProjects.map(\.id) == [project.id] && model.projectID == other.id && model.chatID == nil)
+    #expect(try await model.store.load().projects.first { $0.id == project.id }?.isHidden == true)
+    #expect(try await set(true, on: model) == "submitted")
+    #expect(try await set(false, on: model) == "submitted")
+    #expect(model.state.hiddenProjects.isEmpty && model.projectID == other.id)
+    #expect(try await model.store.load().projects.first { $0.id == project.id }?.isHidden == false)
+
+    model.state.removeProject(project.id)
+    await #expect(throws: RemoteFailure.self) { _ = try await set(false, on: model) }
+    #expect(model.state.projects.first?.isRemoved == true)
+
+    // The state cannot be saved, so nothing changes.
+    let blocker = folder.appendingPathComponent("file")
+    try Data().write(to: blocker)
+    let broken = WorkspaceModel(store: AppStore(file: blocker.appendingPathComponent("state.sqlite")))
+    broken.state.projects = [project, other]; broken.projectID = project.id
+    await #expect(throws: (any Error).self) { _ = try await set(true, on: broken) }
+    #expect(broken.state.hiddenProjects.isEmpty && broken.projectID == project.id)
+}

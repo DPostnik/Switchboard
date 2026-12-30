@@ -499,6 +499,18 @@ describe('handoff plan commands', () => {
     invalid(make(base, ''))
   })
 
+  it('names the project of set_project_hidden in lower case', () => {
+    const mixed = { ...base, project: base.project.toUpperCase() }
+    for (const hidden of [true, false]) {
+      const command = commands.setProjectHidden(mixed, hidden)
+      expect([command.kind, command.project, command.chat]).toEqual(['control', mixed.project, 'project-hidden:' + base.project.toLowerCase()])
+      expect(JSON.parse(command.text)).toEqual({ action: 'set_project_hidden', hidden })
+      validateCommand(command)
+      invalid({ ...command, chat: 'project-hidden:other' })
+      invalid({ ...command, text: JSON.stringify({ action: 'set_project_hidden' }) })
+    }
+  })
+
   it('sends delete_chat only with a confirmation', () => {
     const command = commands.deleteChat(base, 'chat-1', true)
     expect([command.kind, command.chat]).toEqual(['control', 'delete-chat:chat-1'])

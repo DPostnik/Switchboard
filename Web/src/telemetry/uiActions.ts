@@ -92,6 +92,8 @@ export const UIElementID = {
   navChat: 'nav.chat.open',
   navSidebarToggle: 'nav.sidebar.toggle',
   navSidebarProjectToggle: 'nav.sidebar.project_toggle',
+  navSidebarProjectHidden: 'nav.sidebar.project_hidden',
+  navSidebarShowMore: 'nav.sidebar.show_more',
 
   // Quick search / palette
   paletteOpen: 'palette.open',

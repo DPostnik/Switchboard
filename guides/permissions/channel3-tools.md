@@ -399,8 +399,12 @@ Transport and formatting flags (excluded from functional gate checks): `--chat`,
     `unlock_card`, `cancel_auto_ready` (cancels one active auto-ready `light` item in a shared project), `presence_heartbeat` (records remote focus/typing presence in `UserActivityClock` and fresh draft timestamp when typing), `set_idle_takeover_opt_out` (toggles per-chat `disableIdleTakeover` in a shared project), `backlog_action` (2026-12-28,
     `WorkspaceModel+RemoteBacklog.swift`: only an action the published card offers, in its own project and with the
     current card digest; refuses a stale, missing or busy card and an unanswered question with options, and never
-    fills in a recommendation silently); all others rejected. Discard, revert, full-access launch, push of a local
+    fills in a recommendation silently), `set_project_hidden` (2026-12-30: hides a shared project in the Mac's sidebar or
+    shows it again; it changes neither the project's files nor its web access); all others rejected. Discard, revert, full-access launch, push of a local
     merge and delivery of an unverified branch stay on the Mac.
+  - Web chat lists (2026-12-30): the live request `project_chats` returns one page of sidebar rows (no messages) of a
+    shared project and is never stored in the cloud. `restore` lists a chat of any shared project for the web, also when
+    the link to it is in a chat of another shared project; chats of projects that are not shared are refused.
 - **Parked browser tabs (`browser_assist`, 2026-12-23, 2026-12-24):** available with
   `switchboard_browser` to every role and unattended run; grants nothing. "Done" is app-written
   state (idle ordinary chat gets one fixed continuation). App may close abandoned agent tabs: parked

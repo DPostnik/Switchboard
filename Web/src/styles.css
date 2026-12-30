@@ -495,7 +495,20 @@ button:disabled { cursor: default; }
 .chevron { color: var(--muted-icon); width: 10px; transition: transform 0.2s cubic-bezier(0.32, 0.72, 0, 1); }
 .chevron.open { transform: rotate(90deg); }
 .folder-icon { color: var(--ink-soft); }
-.project-name { font-weight: 600; font-size: 13.5px; }
+/* The branch has its own line, so that it takes no width from the project's name. */
+.project-titles { flex: 1; min-width: 0; display: flex; flex-direction: column; align-items: flex-start; line-height: 1.3; }
+.project-name { max-width: 100%; font-weight: 600; font-size: 13.5px; }
+.git-badge { display: inline-flex; align-items: center; gap: 3px; min-width: 0; max-width: 100%; color: var(--muted); font-size: 11.5px; }
+.git-badge > .icon, .git-counts { flex: none; }
+.git-counts { font-variant-numeric: tabular-nums; }
+.row-mark { display: inline-flex; flex: none; color: var(--muted-icon); }
+.row-mark.attention { color: var(--attention); }
+.row-mark.problem { color: var(--problem); }
+.show-more {
+  align-self: flex-start; min-height: 32px; margin-left: 8px; padding: 4px 8px; border: none; border-radius: 8px;
+  background: transparent; color: var(--muted); font-size: var(--fs-caption); font-weight: 500;
+}
+.show-more:hover:not(:disabled) { background: var(--row-hover); color: var(--ink); }
 .row-tool {
   display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; flex: none;
   border: none; border-radius: 7px; background: transparent; color: var(--ink-soft); opacity: 0.85;
@@ -533,6 +546,7 @@ button:disabled { cursor: default; }
 .chat-row-title { flex: 1; min-width: 0; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow-wrap: anywhere; font-size: 13.5px; }
 .chat-row-detail { flex: 0 1 auto; max-width: 40%; color: var(--muted); font-size: var(--fs-caption); }
 .chat-row-badge { color: var(--muted-icon); flex: none; }
+.chat-row-time { flex: none; margin-left: -4px; color: var(--muted); font-size: var(--fs-caption); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .chat-context-popover { width: 268px; }
 .favorites-list { padding: 0 2px 6px; display: flex; flex-direction: column; gap: 1px; }
 .tag { flex: none; font-size: 11px; font-weight: 600; padding: 0 6px; border-radius: 999px; background: var(--accent-wash); color: var(--accent-deep); line-height: 18px; }
@@ -562,6 +576,9 @@ button:disabled { cursor: default; }
   padding: calc(8px + env(safe-area-inset-top)) calc(16px + env(safe-area-inset-right)) 8px calc(12px + env(safe-area-inset-left));
   background: var(--canvas); border-bottom: 1px solid var(--border); flex: none;
 }
+.toolbar-history { display: flex; flex: none; }
+.toolbar-history .icon-button { width: 28px; }
+.toolbar-history .icon-button:disabled { opacity: 0.35; }
 .toolbar-titles { min-width: 0; flex: 1; display: flex; flex-direction: column; }
 .toolbar-title { font-size: var(--fs-headline); font-weight: 600; line-height: 1.3; letter-spacing: -0.01em; }
 .toolbar-subtitle { font-size: var(--fs-caption); color: var(--muted); line-height: 1.3; }
@@ -1687,7 +1704,7 @@ button:disabled { cursor: default; }
   .icon-button { width: 38px; height: 36px; }
   .icon-button.small { width: 32px; height: 30px; }
   .row-tool { width: 34px; height: 34px; }
-  .nav-row, .chat-row, .project-toggle, .section-toggle { min-height: 38px; }
+  .nav-row, .chat-row, .project-toggle, .section-toggle, .show-more { min-height: 38px; }
   .dock-button { height: 36px; }
   .dock-button.icon-only { width: 36px; }
   .composer-menu-row { min-height: 36px; }

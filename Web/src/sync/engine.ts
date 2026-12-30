@@ -30,7 +30,7 @@ import {
 } from '../protocol/outgoing'
 import { channelName, parseInvalidation, presenceRole, presentMacs, type MacRestart } from '../protocol/realtime'
 import { changedChats, mergeFetched, pruneReadCompletions, replaceDevice } from '../protocol/snapshot'
-import type { RemoteArchiveChatDetail, RemoteArchiveList, RemoteChat, RemoteCommand, RemoteDevice, RemoteQueuedMessageDetail, RemoteSkillsList, RemoteWorkDetail, WebMessage } from '../protocol/types'
+import type { RemoteArchiveChatDetail, RemoteArchiveList, RemoteChat, RemoteCommand, RemoteDevice, RemoteProjectChatsPage, RemoteQueuedMessageDetail, RemoteSkillsList, RemoteWorkDetail, WebMessage } from '../protocol/types'
 import { dismissChatTurnNotifications } from '../pwa'
 import { DictationCapture, DictationCaptureError } from './dictationCapture'
 import { describeError } from './errors'
@@ -348,6 +348,7 @@ export class Engine {
   private skillsWaiters = new Map<string, DetailWaiter<RemoteSkillsList>>()
   private archiveListWaiters = new Map<string, DetailWaiter<RemoteArchiveList>>()
   private archiveChatWaiters = new Map<string, DetailWaiter<RemoteArchiveChatDetail>>()
+  private projectChatsWaiters = new Map<string, DetailWaiter<RemoteProjectChatsPage>>()
   private skillsCache = new Map<string, { until: number; list: Promise<RemoteSkillsList> }>()
   private hiddenTimer: ReturnType<typeof setTimeout> | null = null
   private stopped = true
@@ -1233,7 +1234,7 @@ export class Engine {
 
   private rejectDetailWaiters(reason: string): void {
     this.skillsCache.clear()
-    for (const waiters of [this.workDetailWaiters, this.queueDetailWaiters, this.skillsWaiters, this.archiveListWaiters, this.archiveChatWaiters]) {
+    for (const waiters of [this.workDetailWaiters, this.queueDetailWaiters, this.skillsWaiters, this.archiveListWaiters, this.archiveChatWaiters, this.projectChatsWaiters]) {
       for (const waiter of waiters.values()) {
         clearTimeout(waiter.timer)
         waiter.reject(new Error(reason))
@@ -1274,6 +1275,11 @@ export class Engine {
   /** Requests messages of one archived chat, which stays archived; `before` is the cursor of the page after the wanted one. */
   fetchArchiveChat(device: string, chat: string, before?: string | null): Promise<RemoteArchiveChatDetail> {
     return this.requestDetail(this.archiveChatWaiters, device, { kind: 'archive_chat', chat, ...(before ? { before } : {}) })
+  }
+
+  /** Requests one page of a project's active chats; the snapshot carries only some of them. */
+  fetchProjectChats(device: string, project: string, offset = 0): Promise<RemoteProjectChatsPage> {
+    return this.requestDetail(this.projectChatsWaiters, device, { kind: 'project_chats', project, ...(offset ? { offset: String(offset) } : {}) })
   }
 
   private requestDetail<Detail>(waiters: Map<string, DetailWaiter<Detail>>, device: string, request: Record<string, string>): Promise<Detail> {
@@ -1319,6 +1325,7 @@ export class Engine {
     if (packet.kind === 'skills_list') return this.settleDetail(this.skillsWaiters, packet)
     if (packet.kind === 'archive_list') return this.settleDetail(this.archiveListWaiters, packet)
     if (packet.kind === 'archive_chat') return this.settleDetail(this.archiveChatWaiters, packet)
+    if (packet.kind === 'project_chats') return this.settleDetail(this.projectChatsWaiters, packet)
     if (packet.kind === 'queue_detail') return this.settleDetail(this.queueDetailWaiters, packet)
     if (!this.isWatched(packet.device, packet.chat)) return
     if (this.liveTimer) clearTimeout(this.liveTimer)

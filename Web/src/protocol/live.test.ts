@@ -165,4 +165,15 @@ describe('live text', () => {
       expect(parseLivePacket({ ...chat, data: '{"messages":[]}', ...bad })).toBeNull()
     }
   })
+
+  it('parses project_chats packets and drops broken rows', () => {
+    const packet = { device, project: '44444444-4444-4444-8444-444444444444', kind: 'project_chats', phone: '33333333-3333-4333-8333-333333333333', req: 'r1' }
+    const row = { id: 'c-1', project: 'P', title: 'Old', updated: '2026-12-01T00:00:00Z', running: false, restartWaiting: true, state: { section: 'progress', reason: 'restart' } }
+    expect(parseLivePacket({ ...packet, data: JSON.stringify({ chats: [row, null, { id: 'x' }, { ...row, state: 'bad' }], offset: 0, total: 9, nextOffset: 4 }) }))
+      .toEqual({ ...packet, detail: { chats: [row], offset: 0, total: 9, nextOffset: 4 } })
+    expect(parseLivePacket({ ...packet, data: '{"chats":[],"offset":5,"total":5,"nextOffset":5}' })).toEqual({ ...packet, detail: { chats: [], offset: 5, total: 5 } })
+    for (const bad of [{ data: 'null' }, { data: '{bad' }, { data: '{}' }, { project: 'p' }, { phone: 'p' }, { req: '' }, { device: 'd' }]) {
+      expect(parseLivePacket({ ...packet, data: '{"chats":[],"offset":0,"total":0}', ...bad })).toBeNull()
+    }
+  })
 })

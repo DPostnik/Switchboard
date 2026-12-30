@@ -388,6 +388,27 @@ const chats: RemoteChat[] = [
   },
 ]
 
+/** Sidebar states that no chat above has. The waiting ones are in the hidden project, which Overview leaves out. */
+const stateChats = ([
+  ['Compare the two release builds', 'codex', { state: { section: 'progress', reason: 'limit' }, limitContinueAt: ago(-2 * 3600) }],
+  ['Update the menu bar icon', 'claude', { state: { section: 'progress', reason: 'restart' }, restartWaiting: true }],
+  ['Sign in to the analytics page', 'claude', { state: { section: 'waiting', reason: 'browser', summary: 'The page asks for a code from your phone.' } }],
+  ['Очень длинное название чата, которое не помещается в одну строку боковой панели', 'antigravity', { state: { section: 'waiting', reason: 'failed', summary: 'The agent process ended.' } }],
+  ['Rebuild the search index', 'codex', { state: { section: 'waiting', reason: 'coordinatorPaused' } }],
+  ['Rename the export command', 'claude', { state: { section: 'waiting', reason: 'reply', summary: 'Should the old name keep working?' } }],
+  ['Weekly dependency report', 'codex', { state: { section: 'waiting', reason: 'important', summary: 'One dependency has a security fix.' } }],
+] satisfies [string, string, Partial<RemoteChat>][]).map(([title, agent, fields], index): RemoteChat => ({
+  id: 'mac-state-' + (index + 1), project: fields.state?.section === 'waiting' ? archiveSite : wiki, title, agent, running: false, updated: ago(3600 * (index + 1)),
+  messages: [{ id: `st-${index}`, role: 'assistant', text: 'Sample chat of the preview.' }], approvals: [], ...fields,
+}))
+
+/** Active chats that the snapshot leaves out; the sidebar loads them with `Show more`. */
+export const previewUnlistedChats: RemoteChat[] = Array.from({ length: 64 }, (_, index) => ({
+  id: 'mac-older-' + (index + 1), project: switchboard, title: `Older chat ${index + 1}`, agent: ['claude', 'codex', 'antigravity'][index % 3], running: false, updated: ago((4 + index) * 86_400),
+  messages: [{ id: `old-${index}`, role: 'assistant', text: 'An older chat that the Mac listed for the web again.' }], approvals: [],
+  canArchive: true, canDelete: true, keepActive: false, pinned: false, state: { section: 'done' },
+}))
+
 /** Archived chats, newest first; the first one has more than one page of messages. */
 export const previewArchive: RemoteChat[] = [
   {
@@ -417,10 +438,12 @@ export const previewArchive: RemoteChat[] = [
   })),
 ]
 
+const activeAt = (index: number) => ago(60 * (index * 37 + 2))
+
 export const previewDevice: RemoteDevice = {
   id: deviceID, owner: previewOwner, name: 'MacBook Pro', seen: ago(20), projects: [switchboard, wiki, archiveSite], revision: 1,
-  snapshot: { version: 1, projects: [{ ...project(switchboard, 'switchboard', true, 2), backlogCards: backlog, appVersion: { label: '1.2.0 (845)', commit: 'f739bcf9+', builtAt: ago(600) } }, {
-      ...project(wiki, 'super-wiki', false),
+  snapshot: { version: 1, projects: [{ ...project(switchboard, 'switchboard', true, 2), git: { branch: 'feature/web-sidebar-parity-step-5', ahead: 2, behind: 1, changed: 14 }, backlogCards: backlog, appVersion: { label: '1.2.0 (845)', commit: 'f739bcf9+', builtAt: ago(600) } }, {
+      ...project(wiki, 'super-wiki', false), git: { branch: 'main' },
       overview,
       waiting: [
         { id: 'tab-1', kind: 'browser', title: 'Morning search', detail: 'Solve the CAPTCHA on example.com' },
@@ -433,12 +456,12 @@ export const previewDevice: RemoteDevice = {
         { id: 'e-2', kind: 'digest', tone: 'success', title: 'Finished: Update the search page', needsAttention: false, occurrences: 1, at: ago(7_200) },
       ],
       attention: [{ id: '77777777-7777-4777-8777-777777777777', kind: 'blocker', text: 'The sign-in for example.com has expired.', jobName: 'Check replies', created: ago(90_000), lastSeen: ago(3_600), occurrences: 3 }],
-    }, { ...project(archiveSite, 'old-landing', false), hidden: true }], chats: chats.map(withState) },
+    }, { ...project(archiveSite, 'old-landing', false), hidden: true, folderMissing: true }], chats: [...chats.map((chat, index) => ({ ...chat, updated: activeAt(index) })), ...stateChats].map(withState) },
 }
 
 export function previewState(): EngineState {
   const lastActive: Record<string, string> = {}
-  chats.forEach((chat, index) => { lastActive[chat.id] = ago(60 * (index * 37 + 2)) })
+  chats.forEach((chat, index) => { lastActive[chat.id] = activeAt(index) })
   return {
     connection: 'connected', error: null, checkingConnection: false, checkResult: null, synced: true, devices: [previewDevice], commands: [], own: new Set(),
     macs: new Map([[deviceID.toLowerCase(), null]]), receipts: new Receipts(), outgoing: [], settledCreations: new Set(), undelivered: new Set(), inFlight: new Set(),

@@ -1,21 +1,23 @@
-import { memo, useCallback, useContext, useEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent, type TouchEvent } from 'react'
+import { memo, useCallback, useContext, useEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent, type ReactNode, type TouchEvent } from 'react'
 import { createPortal } from 'react-dom'
 import { language, t } from '../i18n'
 import { s } from '../i18n/strings'
-import { archiveChatPrefix, chatWaitingPrefix, commands, deleteChatPrefix } from '../protocol/commands'
+import { archiveChatPrefix, chatWaitingPrefix, commands, deleteChatPrefix, projectHiddenPrefix } from '../protocol/commands'
 import { chatLinkID, chatReferenceLink, chatReferenceText } from '../protocol/links'
 import { chatState, needsYouCount } from '../protocol/overview'
 import { displayPastedTexts } from '../protocol/pastedText'
 import { chatKey } from '../protocol/receipts'
-import { compareSidebarChats, expiryDate, favoriteChats, findProject, isChatUnread, listedChats } from '../protocol/snapshot'
-import type { RemoteChat, RemoteCommand, RemoteDevice, RemoteProject } from '../protocol/types'
+import { compareSidebarChats, expiryDate, favoriteChats, findProject, isChatUnread, listedChats, mergeProjectChats } from '../protocol/snapshot'
+import type { RemoteChat, RemoteCommand, RemoteDevice, RemoteGitStatus, RemoteProject, RemoteSidebarChat } from '../protocol/types'
 import type { EngineState } from '../sync/engine'
 import { uiActions, UIElementID } from '../telemetry/uiActions'
 import { ChoiceMenu } from './ComposerMenus'
 import type { EngineLike } from './engineLike'
 import { DeliveryNotice } from './Dock'
-import { commandStatusText, formatDate, formatRelative } from './format'
-import { Icon } from './Icon'
+import { commandStatusText, formatClockTime, formatDate, formatRelative } from './format'
+import { Icon, type IconName } from './Icon'
+import { reasonText } from './OverviewCards'
+import { ProviderIcon, providerOf } from './ProviderIcon'
 import { latestOwnCommand, pendingCreations } from './selectors'
 import { SheetModal } from './SheetModal'
 import { useEngineSelector } from './useEngineSelector'
@@ -100,6 +102,11 @@ export function findChats(device: RemoteDevice | undefined, query: string): Remo
     .sort((a, b) => (Date.parse(b.updated ?? '') || 0) - (Date.parse(a.updated ?? '') || 0))
 }
 
+function blurField(): void {
+  const active = document.activeElement
+  if (active instanceof HTMLTextAreaElement || active instanceof HTMLInputElement) active.blur()
+}
+
 function focusField(field: HTMLInputElement | null): void {
   field?.focus()
   field?.select()
@@ -112,7 +119,7 @@ export const Sidebar = memo(function Sidebar({ engine, state: stateProp, device,
   const selectedState = useEngineSelector(engine, (s) => s, sameSidebarState)
   const state = stateProp ?? selectedState
   const [expansion, setExpansion] = useState(readExpansion)
-  const [menuTarget, setMenuTarget] = useState<{ chatID: string; x: number; y: number } | null>(null)
+  const [menuTarget, setMenuTarget] = useState<({ x: number; y: number } & ({ chat: RemoteChat; paged: boolean } | { projectID: string })) | null>(null)
   const projects = device?.snapshot.projects ?? noProjects
   const visibleProjects = useMemo(() => projects.filter((project) => project.hidden !== true), [projects])
   const hiddenProjects = useMemo(() => projects.filter((project) => project.hidden === true), [projects])
@@ -139,7 +146,7 @@ export const Sidebar = memo(function Sidebar({ engine, state: stateProp, device,
     const isActive = (project: RemoteProject) => {
       const chats = (chatsByProject.get(project.id.toLowerCase()) ?? noChats).filter(inSidebar), creations = creationsByProject.get(project.id.toLowerCase()) ?? noCreations
       const status = groupStatus([project], chats, creations, device?.id ?? '', state.readCompletions)
-      return status.waiting || status.running || status.unread || chats.some((chat) => chat.id === selectedChat || Date.now() - Date.parse(lastActive[chat.id] ?? chat.updated ?? '') < recentActivity)
+      return status.waiting || status.running || status.background || status.unread || chats.some((chat) => chat.id === selectedChat || Date.now() - Date.parse(lastActive[chat.id] ?? chat.updated ?? '') < recentActivity)
     }
     const active = visibleProjects.filter(isActive)
     // With nothing going on anywhere, one folded section would leave the list empty.
@@ -151,7 +158,10 @@ export const Sidebar = memo(function Sidebar({ engine, state: stateProp, device,
   const searching = query.trim() !== ''
   const found = useMemo(() => findChats(device, query), [device, query])
   const waiting = useMemo(() => needsYouCount(device), [device])
-  const menuChat = menuTarget && device ? device.snapshot.chats.find((chat) => chat.id === menuTarget.chatID) : undefined
+  const chatTarget = menuTarget && 'chat' in menuTarget ? menuTarget : null
+  // A chat that was loaded on demand is not in the snapshot.
+  const menuChat = chatTarget ? device?.snapshot.chats.find((chat) => chat.id === chatTarget.chat.id) ?? (chatTarget.paged ? chatTarget.chat : undefined) : undefined
+  const menuProject = menuTarget && 'projectID' in menuTarget ? projects.find((project) => project.id === menuTarget.projectID) : undefined
 
   const search = useRef<HTMLInputElement>(null)
   const focusSearch = useRef(false)
@@ -186,10 +196,14 @@ export const Sidebar = memo(function Sidebar({ engine, state: stateProp, device,
     onView(next)
   }, [device, onView])
   const openChatMenu = useCallback((chat: RemoteChat, point: { x: number; y: number }) => {
-    const active = document.activeElement
-    if (active instanceof HTMLTextAreaElement || active instanceof HTMLInputElement) active.blur()
-    setMenuTarget({ chatID: chat.id, x: point.x, y: point.y })
+    blurField()
+    setMenuTarget({ chat, paged: device?.snapshot.chats.some((value) => value.id === chat.id) !== true, x: point.x, y: point.y })
+  }, [device?.snapshot.chats])
+  const openProjectMenu = useCallback((projectID: string, point: { x: number; y: number }) => {
+    blurField()
+    setMenuTarget({ projectID, ...point })
   }, [])
+  const closeMenu = useCallback(() => setMenuTarget(null), [])
 
   const toggleExpansion = useCallback((id: string, open: boolean) => {
     uiActions.record({
@@ -231,14 +245,16 @@ export const Sidebar = memo(function Sidebar({ engine, state: stateProp, device,
     const has = chats.some(inSidebar) || creations.length > 0
     const open = expansion[project.id] ?? has
     const hasSelected = selectedChat !== null
-      && (chats.some((chat) => chat.id === selectedChat) || creations.some((command) => command.chat === selectedChat))
+      && (chats.some((chat) => chat.id === selectedChat) || creations.some((command) => command.chat === selectedChat)
+        // Only the group knows the chats that it loaded on demand.
+        || !device.snapshot.chats.some((chat) => chat.id === selectedChat))
     const selected = selectedProject === project.id
     return (
-      <ProjectGroup key={project.id} deviceID={device.id} project={project} chats={chats} creations={creations} open={open}
+      <ProjectGroup key={device.id + '|' + project.id} engine={engine} deviceID={device.id} project={project} chats={chats} creations={creations} open={open}
         selected={selected} highlighted={selected && !selectedChat} selectedChat={hasSelected ? selectedChat : null}
         lastActive={lastActive} readCompletions={state.readCompletions} lang={language()}
         onToggleProject={toggleProject} onNewChatInProject={newChatInProject}
-        onView={onView} onOpenMenu={openChatMenu} />
+        onView={onView} onOpenMenu={openChatMenu} onOpenProjectMenu={openProjectMenu} />
     )
   }
 
@@ -338,7 +354,10 @@ export const Sidebar = memo(function Sidebar({ engine, state: stateProp, device,
         )}
       </div>}
       {device && menuTarget && menuChat && (
-        <ChatContextMenu engine={engine} device={device} chat={menuChat} point={menuTarget} onClose={() => setMenuTarget(null)} />
+        <ChatContextMenu engine={engine} device={device} chat={menuChat} point={menuTarget} onClose={closeMenu} />
+      )}
+      {device && menuTarget && menuProject && (
+        <ProjectMenu engine={engine} device={device} project={menuProject} point={menuTarget} onClose={closeMenu} />
       )}
       <div className="sidebar-footer">
         <button type="button" className={'nav-row' + (view.kind === 'archive' ? ' selected' : '')} disabled={!device}
@@ -361,16 +380,16 @@ export const Sidebar = memo(function Sidebar({ engine, state: stateProp, device,
   )
 })
 
-interface GroupStatusValue { waiting: boolean; running: boolean; unread: boolean }
+interface GroupStatusValue { waiting: boolean; running: boolean; background: boolean; unread: boolean }
 
 function groupStatus(projects: RemoteProject[], chats: RemoteChat[], creations: RemoteCommand[], deviceID: string,
   readCompletions: Readonly<Record<string, string>>): GroupStatusValue {
   const waiting = chats.some(needsYou) || projects.some((project) => (project.attention?.length ?? 0) > 0)
   const rows = chats.filter(inSidebar)
   const busy = rows.some((chat) => chat.running) || creations.length > 0
-  const running = busy || rows.some((chat) => workLabel(chat) !== null)
+  const background = rows.some(hasBackground)
   const unread = !waiting && !busy && rows.some((chat) => isChatUnread(chat, readCompletions[chatKey(deviceID, chat.id)]))
-  return { waiting, running, unread }
+  return { waiting, running: busy, background, unread }
 }
 
 /** What the chats of a collapsed group are doing. */
@@ -379,12 +398,100 @@ function GroupStatus({ status }: { status: GroupStatusValue }) {
     <>
       {status.waiting && <span className="dot attention" role="img" aria-label={s('actionRequired')} title={s('actionRequired')} />}
       {status.running && <span className="spinner small" role="img" aria-label={s('running')} title={s('running')} />}
+      {status.background && <Mark icon="terminal" label={s('projectBackground')} />}
       {status.unread && <span className="dot unread" role="img" aria-label={s('unreadResponse')} title={s('unreadResponse')} />}
     </>
   )
 }
 
+/** A small icon with a tooltip that screen readers also read. */
+function Mark({ icon, label, tone = '' }: { icon: IconName; label: string; tone?: '' | 'attention' | 'problem' }) {
+  return <span className={'row-mark ' + tone} role="img" aria-label={label} title={label}><Icon name={icon} size={13} /></span>
+}
+
+function GitBadge({ git }: { git: RemoteGitStatus }) {
+  const ahead = git.ahead ?? 0, behind = git.behind ?? 0, changed = git.changed ?? 0
+  const label = [
+    git.detached ? t(`Коммит без ветки: ${git.branch}`, `Detached commit: ${git.branch}`) : t(`Ветка: ${git.branch}`, `Branch: ${git.branch}`),
+    ahead > 0 && t(`Не отправлено коммитов: ${ahead}`, `Commits ahead: ${ahead}`),
+    behind > 0 && t(`Не получено коммитов: ${behind}`, `Commits behind: ${behind}`),
+    changed > 0 && t(`Изменено файлов: ${changed}`, `Changed files: ${changed}`),
+  ].filter(Boolean).join('\n')
+  return (
+    <span className="git-badge" role="img" aria-label={label} title={label}>
+      <Icon name="branch" size={11} />
+      <span className="ellipsis">{git.branch}</span>
+      {(ahead > 0 || behind > 0) && <span className="git-counts">{[ahead > 0 && `↑${ahead}`, behind > 0 && `↓${behind}`].filter(Boolean).join(' ')}</span>}
+    </span>
+  )
+}
+
+interface ProjectPages { chats: RemoteSidebarChat[]; total: number; nextOffset: number | null }
+
+/** The project's chats that the snapshot leaves out, loaded page by page on demand. */
+function useProjectPages(engine: EngineLike, deviceID: string, project: RemoteProject, live: RemoteChat[]) {
+  const [pages, setPages] = useState<ProjectPages | null>(null)
+  const [status, setStatus] = useState<'ready' | 'loading' | 'failed'>('ready')
+  const chats = useMemo(() => mergeProjectChats(live, pages?.chats ?? []), [live, pages])
+  /** Only the answer to the latest request counts. */
+  const request = useRef(0)
+  useEffect(() => () => { request.current += 1 }, [])
+
+  /** Reads the page after `from`, and further pages until `until` chats are read. */
+  const read = async (from: ProjectPages | null, until = 0): Promise<ProjectPages> => {
+    if (!engine.fetchProjectChats) throw new Error('unsupported')
+    let value = from, restarted = false
+    for (;;) {
+      const offset = value?.nextOffset ?? 0
+      const page = await engine.fetchProjectChats(deviceID, project.id, offset)
+      if (value && page.total !== value.total && !restarted) {
+        // The list changed, so its positions moved: a page read by the old position could miss a chat.
+        restarted = true
+        until = Math.max(until, offset + 1)
+        value = null
+        continue
+      }
+      const known = new Set(value?.chats.map((chat) => chat.id))
+      value = { chats: [...value?.chats ?? [], ...page.chats.filter((chat) => !known.has(chat.id))], total: page.total, nextOffset: page.nextOffset ?? null }
+      if (value.nextOffset === null || value.nextOffset >= until) return value
+    }
+  }
+  const run = async (load: () => Promise<ProjectPages>, quiet = false) => {
+    const id = ++request.current
+    if (!quiet) setStatus('loading')
+    try {
+      const next = await load()
+      if (id !== request.current) return
+      setPages(next)
+      setStatus('ready')
+    } catch {
+      if (id === request.current && !quiet) setStatus('failed')
+    }
+  }
+  const showMore = () => {
+    if (status === 'loading') return
+    const shown = new Set(chats.map((chat) => chat.id))
+    void run(async () => {
+      const next = await read(pages)
+      // The first page often has only chats that the snapshot already lists.
+      const adds = mergeProjectChats([], next.chats).some((chat) => !shown.has(chat.id) && inSidebar(chat))
+      return adds || next.nextOffset === null ? next : read(next)
+    })
+  }
+
+  // A chat that was created, archived or deleted moves the others and must not stay in the loaded pages.
+  const reload = useRef(() => {})
+  reload.current = () => {
+    if (pages && status !== 'loading' && project.chatCount !== pages.total) void run(() => read(null, pages.nextOffset ?? pages.total), true)
+  }
+  useEffect(() => reload.current(), [project.chatCount])
+
+  const hasMore = engine.fetchProjectChats !== undefined && (pages ? pages.nextOffset !== null : (project.chatCount ?? 0) > live.length)
+  return { chats, hasMore, status, showMore }
+}
+
 interface GroupProps {
+  engine: EngineLike
   deviceID: string
   project: RemoteProject
   chats: RemoteChat[]
@@ -403,20 +510,38 @@ interface GroupProps {
   onToggleProject: (projectID: string, open: boolean) => void
   onView: (view: View) => void
   onOpenMenu: (chat: RemoteChat, point: { x: number; y: number }) => void
+  onOpenProjectMenu: (projectID: string, point: { x: number; y: number }) => void
 }
 
-const ProjectGroup = memo(function ProjectGroup({ deviceID, project, chats, creations, open, selected, highlighted, selectedChat, lastActive, readCompletions, onToggleProject, onNewChatInProject, onView, onOpenMenu }: GroupProps) {
+const ProjectGroup = memo(function ProjectGroup({ engine, deviceID, project, chats, creations, open, selected, highlighted, selectedChat, lastActive, readCompletions, onToggleProject, onNewChatInProject, onView, onOpenMenu, onOpenProjectMenu }: GroupProps) {
   const status = groupStatus([project], chats, creations, deviceID, readCompletions)
-  const rows = chats.filter(inSidebar)
+  const pages = useProjectPages(engine, deviceID, project, chats)
+  const rows = pages.chats.filter(inSidebar)
+  const live = new Set(chats.map((chat) => chat.id))
+  /** Opens a chat that the snapshot lacks: the Mac lists it for the web first. */
+  const openPaged = useCallback((view: View) => {
+    if (view.kind === 'chat' && !isWaitingForMac(latestOwnCommand(engine.getState(), deviceID, view.id, ['restore']))) {
+      void engine.perform((owner) => commands.restore({ owner, device: deviceID, project: project.id }, view.id))
+    }
+    onView(view)
+  }, [engine, deviceID, project.id, onView])
+  // An older Mac does not take the command.
+  const canHide = project.chatCount != null
+  const press = useContextPress((point) => { if (canHide) onOpenProjectMenu(project.id, point) })
   const canCreate = project.canUseWeb === true && project.canCreateChat !== false
   const listID = 'project-chats-' + project.id
   return (
     <div className="project-group">
       <div className={'project-row' + (highlighted ? ' selected' : '')}>
-        <button type="button" className="project-toggle" aria-expanded={open} aria-controls={listID} onClick={() => onToggleProject(project.id, open)}>
+        <button type="button" className="project-toggle" aria-expanded={open} aria-controls={listID}
+          {...press.handlers} onClick={() => { if (!press.suppressed()) onToggleProject(project.id, open) }}>
           <Icon name="chevronRight" size={12} className={'chevron' + (open ? ' open' : '')} />
           <Icon name={selected ? 'folderFill' : 'folder'} className="folder-icon" />
-          <span className="project-name ellipsis">{project.name}</span>
+          <span className="project-titles">
+            <span className="project-name ellipsis" title={project.name}>{project.name}</span>
+            {project.git && <GitBadge git={project.git} />}
+          </span>
+          {project.folderMissing === true && <Mark icon="warning" tone="attention" label={s('projectFolderMissing')} />}
           <GroupStatus status={open ? { ...status, running: false, unread: false } : status} />
         </button>
         {canCreate && (
@@ -425,21 +550,40 @@ const ProjectGroup = memo(function ProjectGroup({ deviceID, project, chats, crea
             <Icon name="compose" />
           </button>
         )}
+        {canHide && (
+          <button type="button" className="row-tool" aria-haspopup="menu" title={s('projectActions')} aria-label={t(`Действия с проектом ${project.name}`, `Actions for ${project.name}`)}
+            onClick={(event) => {
+              const { left, bottom } = event.currentTarget.getBoundingClientRect()
+              onOpenProjectMenu(project.id, { x: left, y: bottom + 4 })
+            }}>
+            <Icon name="more" />
+          </button>
+        )}
       </div>
       <div className={'project-chats-collapse' + (open ? ' open' : '')} id={listID} aria-hidden={!open || undefined} inert={!open || undefined}>
         <div className="project-chats">
           {creations.map((command) => (
             <button type="button" key={command.id} className={'chat-row' + (selectedChat === command.chat ? ' selected' : '')}
               aria-current={selectedChat === command.chat ? 'page' : undefined} onClick={() => onView({ kind: 'chat', id: command.chat })}>
+              {command.settings?.options.model && <ProviderIcon provider={providerOf({ id: command.settings.options.model })} size={13} tinted />}
               <span className="chat-row-title">{displayPastedTexts(command.text).split('\n')[0].slice(0, 80) || s('newChat')}</span>
               <span className="spinner small" role="img" aria-label={s('starting')} title={s('starting')} />
             </button>
           ))}
           {rows.map((chat) => (
             <ChatRow key={chat.id} chat={chat} unread={isChatUnread(chat, readCompletions[chatKey(deviceID, chat.id)])} selected={selectedChat === chat.id}
-              active={lastActive[chat.id] ?? chat.updated ?? undefined} onView={onView} onOpenMenu={onOpenMenu} />
+              active={lastActive[chat.id] ?? chat.updated ?? undefined} onView={live.has(chat.id) ? onView : openPaged} onOpenMenu={onOpenMenu} />
           ))}
-          {rows.length === 0 && creations.length === 0 && <div className="project-empty">{s('noChatsInProject')}</div>}
+          {pages.hasMore && (
+            <button type="button" className="show-more" disabled={pages.status === 'loading'} aria-busy={pages.status === 'loading' || undefined} onClick={() => {
+              uiActions.record({ element: UIElementID.navSidebarShowMore, action: 'click', category: 'navigation', project: project.id })
+              pages.showMore()
+            }}>
+              {s(pages.status === 'loading' ? 'loading' : 'showMoreChats')}
+            </button>
+          )}
+          {pages.status === 'failed' && <div className="project-empty" role="alert">{s('showMoreChatsFailed')}</div>}
+          {rows.length === 0 && creations.length === 0 && !pages.hasMore && <div className="project-empty">{s('noChatsInProject')}</div>}
         </div>
       </div>
     </div>
@@ -450,16 +594,8 @@ const longPressMs = 450
 const longPressMovePx = 10
 const mobileSheetQuery = '(max-width: 640px)'
 
-const ChatRow = memo(function ChatRow({ chat, detail, unread, selected, active, onView, onOpenMenu }: {
-  chat: RemoteChat
-  /** Shown after the title, e.g. the project of a found chat. */
-  detail?: string
-  unread: boolean
-  selected: boolean
-  active: string | undefined
-  onView: (view: View) => void
-  onOpenMenu: (chat: RemoteChat, point: { x: number; y: number }) => void
-}) {
+/** Opens a menu on a right click or a long press; `suppressed` is true once for the click that ends the press. */
+function useContextPress(onOpen: (point: { x: number; y: number }) => void) {
   const timer = useRef<number | null>(null)
   const start = useRef<{ x: number; y: number } | null>(null)
   const suppressClick = useRef(false)
@@ -484,7 +620,7 @@ const ChatRow = memo(function ChatRow({ chat, detail, unread, selected, active, 
     timer.current = window.setTimeout(() => {
       timer.current = null
       suppressClick.current = true
-      onOpenMenu(chat, { x: touch.clientX, y: touch.clientY })
+      onOpen({ x: touch.clientX, y: touch.clientY })
     }, longPressMs)
   }
 
@@ -496,17 +632,36 @@ const ChatRow = memo(function ChatRow({ chat, detail, unread, selected, active, 
     }
   }
 
-  const handleContextMenu = (event: MouseEvent<HTMLButtonElement>) => {
+  const onContextMenu = (event: MouseEvent<HTMLButtonElement>) => {
     event.preventDefault()
     clearTimer()
-    onOpenMenu(chat, { x: event.clientX, y: event.clientY })
+    onOpen({ x: event.clientX, y: event.clientY })
   }
 
-  const handleClick = () => {
-    if (suppressClick.current) {
+  return {
+    handlers: { onTouchStart, onTouchMove, onTouchEnd: clearTimer, onTouchCancel: clearTimer, onContextMenu },
+    suppressed: () => {
+      const value = suppressClick.current
       suppressClick.current = false
-      return
-    }
+      return value
+    },
+  }
+}
+
+const ChatRow = memo(function ChatRow({ chat, detail, unread, selected, active, onView, onOpenMenu }: {
+  chat: RemoteChat
+  /** Shown after the title, e.g. the project of a found chat. */
+  detail?: string
+  unread: boolean
+  selected: boolean
+  active: string | undefined
+  onView: (view: View) => void
+  onOpenMenu: (chat: RemoteChat, point: { x: number; y: number }) => void
+}) {
+  const press = useContextPress((point) => onOpenMenu(chat, point))
+
+  const handleClick = () => {
+    if (press.suppressed()) return
     uiActions.record({
       element: UIElementID.navChat,
       action: 'click',
@@ -519,7 +674,7 @@ const ChatRow = memo(function ChatRow({ chat, detail, unread, selected, active, 
   }
 
   const title = chat.title || s('newChat')
-  const work = workLabel(chat)
+  const status = chatStatus(chat)
   const tooltipKey = title + '\0' + (active ?? '')
   const [tooltip, setTooltip] = useState<{ key: string; text: string } | null>(null)
   const refreshTooltip = () => {
@@ -538,19 +693,17 @@ const ChatRow = memo(function ChatRow({ chat, detail, unread, selected, active, 
       onMouseEnter={refreshTooltip}
       onFocus={refreshTooltip}
       onClick={handleClick}
-      onContextMenu={handleContextMenu}
-      onTouchStart={onTouchStart}
-      onTouchMove={onTouchMove}
-      onTouchEnd={clearTimer}
-      onTouchCancel={clearTimer}
+      {...press.handlers}
     >
+      <ProviderIcon provider={providerOf({ agent: chat.agent, id: chat.settings?.options.model })} size={13} tinted />
       <span className="chat-row-title">{title}</span>
       {detail && <span className="chat-row-detail ellipsis">{detail}</span>}
       {chat.chatSearch === true && <span className="tag">{s('searchBadge')}</span>}
       {chat.pinned === true && <Icon name="pin" size={12} className="chat-row-badge" label={s('pinnedInFavorites')} />}
       {chat.keepActive === true && <Icon name="lock" size={12} className="chat-row-badge" label={s('protectedFromAutoArchive')} />}
-      {needsYou(chat) && <span className="dot attention" role="img" aria-label={s('actionRequired')} />}
-      {work && <span className="spinner small" role="img" aria-label={work} title={work} />}
+      {status === 'running' ? <span className="spinner small" role="img" aria-label={s('running')} title={s('running')} />
+        : status && <Mark icon={status.icon} tone={status.tone} label={status.label} />}
+      {status !== 'running' && status?.time && <span className="chat-row-time">{status.time}</span>}
       {unread && !selected && !chat.running && !needsYou(chat) && (
         <span className="dot unread" role="img" aria-label={s('unreadResponse')} title={s('unreadResponse')} />
       )}
@@ -629,8 +782,6 @@ export function ChatContextMenu({ engine, device, chat, point, onClose }: {
   point: { x: number; y: number }
   onClose: () => void
 }) {
-  const mobile = useMediaQuery(mobileSheetQuery)
-  const popover = useRef<HTMLDivElement>(null)
   const closeTimer = useRef<number | null>(null)
   const [copied, setCopied] = useState<'id' | 'ref' | null>(null)
   const project = findProject(device, chat.project)
@@ -656,27 +807,6 @@ export function ChatContextMenu({ engine, device, chat, point, onClose }: {
   useEffect(() => () => {
     if (closeTimer.current !== null) window.clearTimeout(closeTimer.current)
   }, [])
-
-  useEffect(() => {
-    // The confirmation closes itself.
-    if (confirming) return
-    const onPointerDown = (event: PointerEvent) => {
-      if (popover.current?.contains(event.target as Node)) return
-      onClose()
-    }
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape') return
-      event.preventDefault()
-      event.stopPropagation()
-      onClose()
-    }
-    document.addEventListener('pointerdown', onPointerDown)
-    window.addEventListener('keydown', onKeyDown, true)
-    return () => {
-      document.removeEventListener('pointerdown', onPointerDown)
-      window.removeEventListener('keydown', onKeyDown, true)
-    }
-  }, [onClose, confirming])
 
   const toggleKeepActive = () => {
     if (disabled) return
@@ -717,37 +847,10 @@ export function ChatContextMenu({ engine, device, chat, point, onClose }: {
     }).catch(() => {})
   }
 
-  let desktopStyle: CSSProperties | undefined
-  if (!mobile) {
-    const margin = 12
-    const width = chatMenuWidth
-    const estimatedHeight = canResolve ? 460 : 400
-    const left = Math.max(margin, Math.min(point.x, window.innerWidth - width - margin))
-    const top = Math.max(margin, Math.min(point.y, window.innerHeight - estimatedHeight - margin))
-    desktopStyle = { position: 'fixed', left, top }
-  }
-
   if (confirming) return <DeleteChatSheet engine={engine} device={device} chat={chat} onClose={onClose} onDeleted={onClose} />
 
-  const title = chat.title || s('newChat')
-  const menu = (
-    <div
-      ref={popover}
-      className={mobile ? 'composer-popover composer-sheet' : 'composer-popover chat-context-popover'}
-      role="menu"
-      aria-label={s('chatActions')}
-      style={desktopStyle}
-    >
-      {mobile ? (
-        <div className="sheet-header">
-          <span className="sheet-title ellipsis">{title}</span>
-          <button type="button" className="icon-button small" onClick={onClose} aria-label={s('cancel')} title={s('cancel')}>
-            <Icon name="close" size={14} />
-          </button>
-        </div>
-      ) : (
-        <div className="composer-popover-head ellipsis">{title}</div>
-      )}
+  return (
+    <ContextMenu title={chat.title || s('newChat')} label={s('chatActions')} point={point} height={canResolve ? 460 : 400} onClose={onClose}>
       <div className="composer-popover-list chat-menu-list">
         {canResolve && (
           <button type="button" role="menuitem" className="composer-menu-row" disabled={cannotSettle} onClick={() => settle(true)}>
@@ -839,16 +942,97 @@ export function ChatContextMenu({ engine, device, chat, point, onClose }: {
       <DeliveryNotice engine={engine} state={state} keyValue={waitingKey} />
       <DeliveryNotice engine={engine} state={state} keyValue={archiveKey} />
       {!supportsActions && <div className="composer-note">{s('updateMacForChatActions')}</div>}
-    </div>
+    </ContextMenu>
   )
+}
+/** The only action on a project: hides it from the list or returns it, as on the Mac. */
+function ProjectMenu({ engine, device, project, point, onClose }: {
+  engine: EngineLike
+  device: RemoteDevice
+  project: RemoteProject
+  point: { x: number; y: number }
+  onClose: () => void
+}) {
+  const state = useEngineSelector(engine, (value) => value, sameCommandState)
+  const column = projectHiddenPrefix + project.id.toLowerCase()
+  const key = chatKey(device.id, column)
+  const latest = latestOwnCommand(state, device.id, column)
+  const hidden = project.hidden === true
+  const disabled = engine.isBlocked(key) || isWaitingForMac(latest)
+  const toggle = () => {
+    if (disabled) return
+    uiActions.record({ element: UIElementID.navSidebarProjectHidden, action: 'toggle', category: 'navigation', project: project.id, outcome: hidden ? 'show' : 'hide' })
+    void engine.perform((owner) => commands.setProjectHidden({ owner, device: device.id, project: project.id }, !hidden))
+    onClose()
+  }
+  return (
+    <ContextMenu title={project.name} label={s('projectActions')} point={point} height={90} onClose={onClose}>
+      <div className="composer-popover-list chat-menu-list">
+        <button type="button" role="menuitem" className="composer-menu-row" disabled={disabled} onClick={toggle}>
+          <Icon name={hidden ? 'tray' : 'minusCircle'} size={14} className="composer-menu-row-icon" />
+          <span className="composer-menu-row-text"><span className="composer-menu-row-title">{s(hidden ? 'showProject' : 'hideProject')}</span></span>
+        </button>
+      </div>
+      {isFailed(latest) && <div className="composer-note bad">{s('projectHideFailed')}: {commandStatusText(latest)}</div>}
+      <DeliveryNotice engine={engine} state={state} keyValue={key} />
+    </ContextMenu>
+  )
+}
 
+/** A menu at a point of the page, or a sheet on a phone. `height` is an estimate that keeps the menu inside the window. */
+function ContextMenu({ title, label, point, height, onClose, children }: {
+  title: string
+  label: string
+  point: { x: number; y: number }
+  height: number
+  onClose: () => void
+  children: ReactNode
+}) {
+  const mobile = useMediaQuery(mobileSheetQuery)
+  const popover = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    const onPointerDown = (event: PointerEvent) => {
+      if (popover.current?.contains(event.target as Node)) return
+      onClose()
+    }
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return
+      event.preventDefault()
+      event.stopPropagation()
+      onClose()
+    }
+    document.addEventListener('pointerdown', onPointerDown)
+    window.addEventListener('keydown', onKeyDown, true)
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown)
+      window.removeEventListener('keydown', onKeyDown, true)
+    }
+  }, [onClose])
+
+  let desktopStyle: CSSProperties | undefined
+  if (!mobile) {
+    const margin = 12
+    const left = Math.max(margin, Math.min(point.x, window.innerWidth - chatMenuWidth - margin))
+    const top = Math.max(margin, Math.min(point.y, window.innerHeight - height - margin))
+    desktopStyle = { position: 'fixed', left, top }
+  }
   return createPortal(
-    mobile ? (
-      <>
-        <div className="sheet-backdrop" onClick={onClose} aria-hidden="true" />
-        {menu}
-      </>
-    ) : menu,
+    <>
+      {mobile && <div className="sheet-backdrop" onClick={onClose} aria-hidden="true" />}
+      <div ref={popover} className={mobile ? 'composer-popover composer-sheet' : 'composer-popover chat-context-popover'} role="menu" aria-label={label} style={desktopStyle}>
+        {mobile ? (
+          <div className="sheet-header">
+            <span className="sheet-title ellipsis">{title}</span>
+            <button type="button" className="icon-button small" onClick={onClose} aria-label={s('cancel')} title={s('cancel')}>
+              <Icon name="close" size={14} />
+            </button>
+          </div>
+        ) : (
+          <div className="composer-popover-head ellipsis">{title}</div>
+        )}
+        {children}
+      </div>
+    </>,
     document.body,
   )
 }
@@ -857,10 +1041,34 @@ function needsYou(chat: RemoteChat): boolean {
   return chatState(chat).section === 'waiting'
 }
 
-/** What the chat's agent is doing, or null. Sub-agents and background tasks outlive the turn, so `running` alone misses them. */
-function workLabel(chat: RemoteChat): string | null {
-  if (chat.running) return s('running')
-  return chatState(chat).reason === 'background' ? s('waitingForBackground') : null
+/** Sub-agents and background tasks outlive the turn, so `running` alone misses them. */
+function hasBackground(chat: RemoteChat): boolean {
+  return chatState(chat).reason === 'background' || (chat.backgroundTasks ?? []).some((task) => task.status === 'running')
+}
+
+const waitingIcons: Record<string, IconName> = {
+  approval: 'diamond', question: 'question', browser: 'globe', failed: 'xCircle', coordinatorPaused: 'pause', reply: 'bubbles', important: 'bell',
+}
+
+interface ChatStatus { icon: IconName; label: string; tone?: 'attention' | 'problem'; time?: string }
+
+/** The one status of a chat row, in the Mac's order (`ChatState.of`); null for a chat with nothing going on. */
+function chatStatus(chat: RemoteChat): ChatStatus | 'running' | null {
+  const { section, reason, summary } = chatState(chat)
+  if (section === 'waiting') {
+    return {
+      icon: waitingIcons[reason ?? ''] ?? 'warning', tone: reason === 'failed' ? 'problem' : 'attention',
+      label: reasonText(reason) + (summary ? '\n' + summary : ''),
+    }
+  }
+  if (chat.running) return 'running'
+  if (chat.limitContinueAt || reason === 'limit') {
+    const time = formatClockTime(chat.limitContinueAt) ?? undefined
+    return { icon: 'clock', time, label: time ? t(`Продолжит после сброса лимита: ${time}`, `Continues after the limit resets: ${time}`) : s('waitingForLimit') }
+  }
+  if (chat.restartWaiting === true || reason === 'restart') return { icon: 'refresh', tone: 'attention', label: s('waitingForRestart') }
+  if (reason === 'queued') return { icon: 'hourglass', label: s('chatQueued') }
+  return hasBackground(chat) ? { icon: 'terminal', label: s('waitingForBackground') } : null
 }
 
 /** A routine's chat that the project's Overview lists instead of the sidebar. */

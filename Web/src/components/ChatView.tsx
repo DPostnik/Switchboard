@@ -12,7 +12,7 @@ import { chatKey, creationKey } from '../protocol/receipts'
 import { agentTitle, expiryDate, findProject, isChatUnread } from '../protocol/snapshot'
 import type { RemoteChat, RemoteCommand, RemoteCrossReview, RemoteCrossReviewStage, RemoteDevice, RemoteTurnProgress } from '../protocol/types'
 import { dismissChatTurnNotifications } from '../pwa'
-import type { EngineState } from '../sync/engine'
+import { creationListingMs, type EngineState } from '../sync/engine'
 import { uiActions, UIElementID } from '../telemetry/uiActions'
 import { Composer, returnToDraft } from './Composer'
 import { AgentPlanCard } from './AgentPlanCard'
@@ -42,7 +42,7 @@ import { hasMermaidFence, splitMarkdownMermaid } from './mermaid'
 import { ProviderIcon, providerOf, type ProviderKind } from './ProviderIcon'
 import { collectInlineImageIndices, copyText, imageRefHash, renderMarkdown, type ChatLinkRender, type InlineImageLookup } from './markdown'
 import { extractMarkdownSection, extractShellCommands, extractWebSources, quoteText, sourcesThreshold, tableMarkdown, tableTSV } from './markdownHelpers'
-import { chatOutgoing, deliveryText, pendingCreations } from './selectors'
+import { chatOutgoing, deliveryText, latestOwnCommand, pendingCreations } from './selectors'
 import { ChatContextMenu, chatMenuWidth } from './Sidebar'
 import { SheetModal } from './SheetModal'
 import { Toolbar } from './Toolbar'
@@ -111,11 +111,40 @@ export function ChatView({ engine, state: stateProp, device, chatID, covered = f
   const chat = useMemo(() => published && withLiveWork(withLiveActivity(published, activity), work), [published, activity, work])
   const coordinator = chat?.coordinator === true ? chat : undefined
   const start = useCoordinatorStart({ engine, state, device, current: coordinator, adopts: coordinator !== undefined && !onNewCoordinator, onCreated: onOpen })
+  // A sidebar row or a link opened a chat that the Mac first has to list for the web.
+  const latest = chat ? undefined : latestOwnCommand(state, device.id, chatID)
+  const restore = latest?.kind === 'restore' ? latest : undefined
+  const restoreStatus = restore?.status
+  // The list with the chat follows the command's result; without the chat after that, it was closed again.
+  const [listingOver, setListingOver] = useState(false)
+  useEffect(() => {
+    setListingOver(false)
+    if (restoreStatus !== 'submitted') return
+    const timer = setTimeout(() => setListingOver(true), creationListingMs)
+    return () => clearTimeout(timer)
+  }, [restore?.id, restoreStatus])
 
   if (start.composing) return <NewCoordinatorView engine={engine} state={state} start={start} existingChat={coordinator} />
+  if (!chat && (restore ? !(restoreStatus === 'submitted' && listingOver) : state.inFlight.has(key) || state.receipts.blocking(key)?.kind === 'restore')) {
+    const failed = restoreStatus === 'rejected' || restoreStatus === 'uncertain'
+    return (
+      <section className="chat">
+        <Toolbar title={s(failed ? 'restoreFailed' : 'openingChat')} subtitle={findProject(device, restore?.project)?.name} />
+        <div className="transcript-wrap">
+          <div className="transcript">
+            <div className="column">
+              {failed ? <p className="transcript-note error" role="alert">{s(restoreStatus === 'rejected' ? 'chatLinkUnavailable' : 'restoreFailed')}</p>
+                : <div className="working-row" role="status"><span className="pulse-dot" aria-hidden="true" /><span className="working-text">{s('openingChat')}</span></div>}
+            </div>
+          </div>
+        </div>
+        <div className="dock"><DeliveryNotice engine={engine} state={state} keyValue={key} /></div>
+      </section>
+    )
+  }
   if (!chat) {
     const creation = pendingCreations(state, device).find((command) => command.chat === chatID)
-      ?? state.commands.find((command) => command.chat === chatID && state.own.has(command.id))
+      ?? state.commands.find((command) => command.chat === chatID && command.kind !== 'restore' && state.own.has(command.id))
       ?? chatOutgoing(state, key).map((item) => ({ ...item.command, status: item.status }))[0]
     return (
       <section className="chat">
@@ -135,11 +164,9 @@ export function ChatView({ engine, state: stateProp, device, chatID, covered = f
             </div>
           </div>
         </div>
-        {creation && (
-          <div className="dock">
-            <DeliveryNotice engine={engine} state={state} keyValue={creationKey(device.id, creation.project)} />
-          </div>
-        )}
+        <div className="dock">
+          <DeliveryNotice engine={engine} state={state} keyValue={creation ? creationKey(device.id, creation.project) : key} />
+        </div>
       </section>
     )
   }
@@ -219,12 +246,10 @@ function OpenChat({ engine, state, device, chat, covered, onOpen, onNewCoordinat
   ].filter(Boolean).join(' · ')
   const { name: author, provider: authorProvider } = agentIdentity(device, chat)
 
-  // Archive-search answers: "Open in browser" for each found chat.
+  // Restores that a chat link of this page started: chat ID -> command ID, empty until the command is stored.
   const [restoring, setRestoring] = useState<Record<string, string>>({})
   // The chat to open once its restore puts it on the list; `from` is the chat whose answer asked for it.
   const [opening, setOpening] = useState<{ id: string; from: string } | null>(null)
-  // The chat whose link pointed to a chat that is not on the list.
-  const [unavailableIn, setUnavailableIn] = useState<string | null>(null)
   // Links may spell a chat ID in another letter case; everything else uses the listed ID.
   const listedID = (id: string) => device.snapshot.chats.find((value) => value.id.toLowerCase() === id.toLowerCase())?.id
   useEffect(() => {
@@ -236,12 +261,14 @@ function OpenChat({ engine, state, device, chat, covered, onOpen, onNewCoordinat
     setOpening(null)
     if (!left && listed) onOpen(listed)
   }, [chat.id, device.snapshot.chats, onOpen, opening, restoring, state.commands])
-  // Other chats: a chat reference opens its chat. Keyed by the ID list, so a snapshot update does not re-render messages.
-  const listedIDs = device.snapshot.chats.map((value) => value.id).join('\n')
+  const restoreStatus = (id: string) => state.commands.find((command) => command.id === restoring[id])?.status
+  const unlisted = Object.keys(restoring).filter((id) => listedID(id) === undefined)
+  // Other chats: a chat reference opens its chat. Keyed by the refused IDs, so a snapshot update does not re-render messages.
+  const refusedIDs = unlisted.filter((id) => restoreStatus(id) === 'rejected').join('\n')
   const openLinks = useMemo<ChatLinkRender>(() => {
-    const listed = new Set(listedIDs.toLowerCase().split('\n'))
-    return { inline: true, label: () => s('open'), disabled: (id) => !listed.has(id.toLowerCase()) }
-  }, [listedIDs])
+    const refused = new Set(refusedIDs.split('\n'))
+    return { inline: true, label: () => s('open'), disabled: (id) => refused.has(id) }
+  }, [refusedIDs])
   const searchLinks = useMemo<ChatLinkRender | null>(() => {
     if (chat.chatSearch !== true) return null
     const restoreCommand = (id: string): RemoteCommand | undefined => {
@@ -265,13 +292,12 @@ function OpenChat({ engine, state, device, chat, covered, onOpen, onNewCoordinat
 
   const restore = async (id: string) => {
     const listed = listedID(id)
-    setUnavailableIn(listed || chat.chatSearch === true ? null : chat.id)
     if (listed) {
       onOpen(listed)
       return
     }
-    // Only an archive-search answer may restore a chat; any other link just opens.
-    if (chat.chatSearch !== true) return
+    if (['pending', 'claimed'].includes(restoreStatus(id) ?? '')) return
+    setRestoring((value) => ({ ...value, [id]: value[id] ?? '' }))
     const command = await engine.perform((owner) => commands.restore({ owner, device: device.id, project: chat.project }, id))
     if (!command) return
     setRestoring((value) => ({ ...value, [id]: command.id }))
@@ -721,7 +747,14 @@ function OpenChat({ engine, state, device, chat, covered, onOpen, onNewCoordinat
                 ))}
               </div>
             )}
-            {unavailableIn === chat.id && <p className="transcript-note error" role="alert">{s('chatLinkUnavailable')}</p>}
+            {chat.chatSearch !== true && unlisted.map((id) => {
+              const status = restoreStatus(id)
+              if (status === 'rejected' || status === 'uncertain') {
+                return <p key={id} className="transcript-note error" role="alert">{s(status === 'rejected' ? 'chatLinkUnavailable' : 'restoreFailed')}</p>
+              }
+              return (opening?.id === id || state.inFlight.has(chatKey(device.id, id)))
+                && <p key={id} className="transcript-note" role="status"><span className="pulse-dot" aria-hidden="true" /> {s('openingChat')}</p>
+            })}
             {restoreErrors.map((error, index) => <p key={index} className="transcript-note error">{error}</p>)}
             {chat.crossReview && (
               <CrossReviewCard engine={engine} device={device} chat={chat} review={chat.crossReview} lang={currentLang} />
@@ -1320,7 +1353,7 @@ function areMessagePropsEqual(prev: MessageProps, next: MessageProps): boolean {
   )
 }
 
-/** A user message is literal text; only references to listed chats are clickable. */
+/** A user message is literal text; only its chat references are clickable. */
 function userText(text: string, links: ChatLinkRender | null): ReactNode {
   if (!links?.inline) return text
   return text.split(new RegExp(`(${chatReferencePattern.source})`, 'gi')).map((part, index) => {

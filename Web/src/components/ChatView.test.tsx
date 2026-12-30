@@ -103,7 +103,7 @@ describe('restoring a chat from an archive-search answer', () => {
     expect(onOpen).not.toHaveBeenCalled()
   })
 
-  it.each(['', 'mobile:', 'web:'])('opens only listed %s chats from a normal chat and never restores', async (prefix) => {
+  it.each(['', 'mobile:', 'web:'])('opens a listed %s chat from a normal chat and restores any other', async (prefix) => {
     const listed = prefix + 'AAAAAAAA-4444-4444-8444-444444444444'
     const text = (id: string) => `[Link](switchboard-chat:${encodeURIComponent(id)}) switchboard-chat:${id}. \`switchboard-chat:${id}\``
     chats = [chat('search', found, true), chat('other', text(listed.toLowerCase())), chat('missing', text(prefix + archived)), chat(listed, 'Listed')]
@@ -112,19 +112,49 @@ describe('restoring a chat from an archive-search answer', () => {
     expect(buttons).toHaveLength(3)
     for (const link of buttons) await act(async () => link.click())
     expect(onOpen.mock.calls).toEqual([[listed], [listed], [listed]])
+    expect(stored.size).toBe(0)
     onOpen.mockReset()
 
     await render('missing')
-    expect(button()).toBeNull()
-    expect(container.querySelectorAll(`[title="${s('chatLinkUnavailable')}"]`)).toHaveLength(3)
-    // A button left from an earlier render still opens nothing.
-    const stale = document.createElement('button')
-    stale.dataset.restore = prefix + archived
-    container.querySelector('.markdown')!.append(stale)
     await press()
+    // A second click does not repeat the command.
+    await press()
+    expect([...stored.values()].map((command) => [command.kind, command.chat])).toEqual([['restore', prefix + archived]])
+    expect(container.querySelector('.transcript-note[role="status"]')?.textContent).toContain(s('openingChat'))
+    settle('submitted')
+    chats = [...chats, chat(prefix + archived, 'Old answer')]
+    await refresh('missing')
+    expect(onOpen.mock.calls).toEqual([[prefix + archived]])
+  })
+
+  it('says so when the Mac refuses a link of a normal chat', async () => {
+    chats = [chat('other', found)]
+    await refresh('other')
+    await press()
+    settle('rejected')
+    await refresh('other')
     expect(container.querySelector('[role="alert"]')?.textContent).toBe(s('chatLinkUnavailable'))
-    expect(onOpen).not.toHaveBeenCalled()
-    expect(stored.size).toBe(0)
+    expect(button()).toBeNull()
+    expect(container.querySelector(`[title="${s('chatLinkUnavailable')}"]`)).not.toBeNull()
+  })
+
+  it('shows a chat that is still being restored as opening, not as missing', async () => {
+    await render(archived)
+    expect(container.textContent).toContain(s('chatMissing'))
+    await act(async () => { await engine.perform((value) => commands.restore({ owner: value, device: deviceID, project }, archived)) })
+    await refresh(archived)
+    for (const status of ['pending', 'claimed', 'submitted']) {
+      settle(status)
+      await refresh(archived)
+      expect(container.querySelector('.working-row')?.textContent).toBe(s('openingChat'))
+      expect(container.textContent).not.toContain(s('chatMissing'))
+    }
+    settle('rejected')
+    await refresh(archived)
+    expect(container.querySelector('[role="alert"]')?.textContent).toBe(s('chatLinkUnavailable'))
+    list()
+    await refresh(archived)
+    expect(container.textContent).toContain('Old answer')
   })
 
   it.each(['mobile:', 'web:'])('restores an archived %s chat from inline code in an archive-search answer', async (prefix) => {

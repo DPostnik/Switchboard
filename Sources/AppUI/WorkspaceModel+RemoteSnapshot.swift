@@ -46,6 +46,8 @@ struct RemoteChatCacheKey: Equatable {
     var canArchive: Bool?
     var archiveBlockReason: String?
     var canDelete: Bool?
+    var limitContinueAt: String?
+    var restartWaiting: Bool?
 }
 
 @MainActor extension WorkspaceModel {
@@ -85,7 +87,9 @@ struct RemoteChatCacheKey: Equatable {
             if $0.isPinned != $1.isPinned { return $0.isPinned }
             let lhsBusy = isChatWorking($0.id), rhsBusy = isChatWorking($1.id)
             if lhsBusy != rhsBusy { return lhsBusy }
-            return $0.updated == $1.updated ? $0.id < $1.id : $0.updated > $1.updated
+            // Restoring an old chat to the web counts as activity.
+            let lhsActive = max($0.updated, $0.webSince ?? .distantPast), rhsActive = max($1.updated, $1.webSince ?? .distantPast)
+            return lhsActive == rhsActive ? $0.id < $1.id : lhsActive > rhsActive
         })
         let audits = remoteWakeupAudits(projects)
         let listedChats = Array(phoneChats) + additionalChats.prefix(WebChats.snapshotLimit - audits.count) + audits
@@ -266,7 +270,9 @@ struct RemoteChatCacheKey: Equatable {
                 state: state,
                 canArchive: canArchive,
                 archiveBlockReason: canArchive == false ? archiveBlockReason(chat.id) : nil,
-                canDelete: chat.isCoordinator || chat.isWakeupAudit ? nil : canRemoteDeleteChat(chat)
+                canDelete: chat.isCoordinator || chat.isWakeupAudit ? nil : canRemoteDeleteChat(chat),
+                limitContinueAt: chat.limitResume?.continueAt.map { Self.remoteTimestampFormatter.string(from: $0) },
+                restartWaiting: stateContext.signals.restart.contains(chat.id) ? true : nil
             )
             if useCache, let cached = remoteChatCache[chat.id], cached.key == cacheKey {
                 chats.append(cached.value)
@@ -332,6 +338,8 @@ struct RemoteChatCacheKey: Equatable {
             remote.canArchive = canArchive
             remote.archiveBlockReason = cacheKey.archiveBlockReason
             remote.canDelete = cacheKey.canDelete
+            remote.limitContinueAt = cacheKey.limitContinueAt
+            remote.restartWaiting = cacheKey.restartWaiting
             if useCache {
                 remoteChatCache[chat.id] = (cacheKey, remote)
             }
@@ -414,6 +422,9 @@ struct RemoteChatCacheKey: Equatable {
             if ChatDirectory.supportsVerifyBuild(projectPath: selectedProject.path) { project.supportsVerifyBuild = true }
             project.verificationTrain = remoteVerificationTrain(for: selectedProject)
             project.roleRefusals = remoteRoleRefusals(selectedProject, agents: readyAgents, sharedRoots: sharedRoots)
+            project.git = gitStatus.status(for: selectedProject.path).map(RemoteGitStatus.init)
+            if projectFolderMissing(selectedProject) { project.folderMissing = true }
+            project.chatCount = activeChatsByProject[selectedProject.id]?.count ?? 0
             return project
         }, chats: chats)
     }
@@ -640,6 +651,31 @@ struct RemoteChatCacheKey: Equatable {
     /// Drops the cached full messages of chats the cloud no longer shows.
     func keepWebHistory(_ shown: Set<String>) {
         webHistoryCache = webHistoryCache.filter { shown.contains($0.key) }
+    }
+    /// One page of a shared project's active chats in sidebar order, for the web client that asks; the snapshot lists only some of them.
+    func remoteProjectChats(projectID: UUID, offset: Int, projects: Set<String>) -> RemoteProjectChatsPage {
+        let listed = projects.contains(projectID.uuidString) ? activeChatsByProject[projectID] ?? [] : []
+        let start = min(max(0, offset), listed.count), context = chatStateContext()
+        return RemoteProjectChatsPage(chats: listed[start...].prefix(RemoteProjectChatsPage.pageSize).map { remoteSidebarChat($0, context) },
+                                      offset: start, total: listed.count)
+    }
+    private func remoteSidebarChat(_ chat: Chat, _ context: ChatStateContext) -> RemoteSidebarChat {
+        var remote = RemoteSidebarChat(id: chat.id, project: chat.projectID.uuidString, title: chat.title,
+                                       updated: Self.remoteTimestampFormatter.string(from: chat.updated), running: isChatWorking(chat.id))
+        remote.sidebarOrder = chat.sidebarOrder
+        remote.agent = profile(chat.nativeSession?.connection)?.remoteAgent
+        if chat.isPinned { remote.pinned = true }
+        if chat.isProtectedFromAutoArchive { remote.keepActive = true }
+        if let unreadCompletionID = chat.unreadCompletionID { remote.unread = true; remote.unreadCompletionID = unreadCompletionID }
+        if chat.chatSearch == true { remote.chatSearch = true }
+        if chat.isCoordinator { remote.coordinator = true }
+        remote.state = remoteState(chat, context)
+        remote.limitContinueAt = chat.limitResume?.continueAt.map { Self.remoteTimestampFormatter.string(from: $0) }
+        if context.signals.restart.contains(chat.id) { remote.restartWaiting = true }
+        remote.canArchive = canRemoteArchiveChat(chat, worktreeMissing: isWorktreeMissing(forChat: chat.id))
+        if remote.canArchive == false { remote.archiveBlockReason = archiveBlockReason(chat.id) }
+        remote.canDelete = canRemoteDeleteChat(chat)
+        return remote
     }
     // MARK: Archive page
     /// One page of the shared projects' archived chats, newest first, for the web client that asks. `query` matches the

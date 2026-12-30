@@ -4,7 +4,7 @@ export type IconName =
   | 'signOut' | 'copy' | 'check' | 'sparkle' | 'lock' | 'lockOpen' | 'desktop' | 'bubbles' | 'warning' | 'diamond'
   | 'hourglass' | 'close' | 'arrowDown' | 'tray' | 'cpu' | 'person' | 'phone' | 'interrupt'
   | 'sun' | 'moon' | 'paperclip' | 'audio' | 'image' | 'download' | 'external' | 'pencil' | 'pin' | 'bell' | 'bellOff' | 'link' | 'mic' | 'refresh' | 'calendar' | 'play' | 'document' | 'more' | 'gear' | 'terminal' | 'chart'
-  | 'archive' | 'trash'
+  | 'archive' | 'trash' | 'branch' | 'clock' | 'pause' | 'question'
   | 'checklist' | 'circle' | 'circleHalf' | 'checkCircle' | 'minusCircle' | 'xCircle'
 
 const paths: Record<IconName, string> = {
@@ -59,6 +59,10 @@ const paths: Record<IconName, string> = {
   chart: 'M2.5 13.5V9.5h2.6v4H2.5ZM6.7 13.5V6h2.6v7.5H6.7ZM10.9 13.5V2.5h2.6v11h-2.6Z',
   archive: 'M2.3 2.8h11.4a.8.8 0 0 1 .8.8v1.9a.8.8 0 0 1-.8.8H2.3a.8.8 0 0 1-.8-.8V3.6a.8.8 0 0 1 .8-.8ZM2.8 6.3v5.9a1 1 0 0 0 1 1h8.4a1 1 0 0 0 1-1V6.3M6.4 8.8h3.2',
   trash: 'M2.5 4.2h11M6 4.2V2.8a.8.8 0 0 1 .8-.8h2.4a.8.8 0 0 1 .8.8v1.4M3.9 4.2l.6 8.9a1 1 0 0 0 1 .9h5a1 1 0 0 0 1-.9l.6-8.9M6.7 7v4.2M9.3 7v4.2',
+  branch: 'M4.5 5.4v5.2M4.5 5.4a1.7 1.7 0 1 0 0-3.4 1.7 1.7 0 0 0 0 3.4ZM4.5 14a1.7 1.7 0 1 0 0-3.4 1.7 1.7 0 0 0 0 3.4ZM11.5 6.4a1.7 1.7 0 1 0 0-3.4 1.7 1.7 0 0 0 0 3.4ZM11.5 6.4c0 2.6-2.4 3-7 3.4',
+  clock: 'M8 14.2A6.2 6.2 0 1 0 8 1.8a6.2 6.2 0 0 0 0 12.4ZM8 4.6V8l2.4 1.6',
+  pause: 'M8 14.2A6.2 6.2 0 1 0 8 1.8a6.2 6.2 0 0 0 0 12.4ZM6.4 5.8v4.4M9.6 5.8v4.4',
+  question: 'M8 14.2A6.2 6.2 0 1 0 8 1.8a6.2 6.2 0 0 0 0 12.4ZM6.2 6.4a1.8 1.8 0 1 1 2.6 1.6c-.5.3-.8.6-.8 1.2M8 11.3v.1',
   checklist: 'M1.8 4.2 3 5.4 5.2 3M1.8 10.8 3 12l2.2-2.4M8 4.5h6.2M8 11.2h6.2',
   circle: 'M8 13.7A5.7 5.7 0 1 0 8 2.3a5.7 5.7 0 0 0 0 11.4Z',
   // The strokes overlap, so the left half looks solid.

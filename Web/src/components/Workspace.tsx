@@ -15,7 +15,7 @@ import { Icon } from './Icon'
 import { LimitsPage } from './LimitsPage'
 import { OverviewPage } from './OverviewPage'
 import { NewChatForm } from './NewChatForm'
-import { ensureRootHistoryEntry, navigateToView, parseHash, type View } from './routing'
+import { ensureRootHistoryEntry, navigateDesktop, navigateToView, parseHash, startDesktopHistory, syncDesktopHistory, type HistoryStack, type View } from './routing'
 import { SearchForm } from './SearchForm'
 import { SettingsPage } from './SettingsPage'
 import { Sidebar } from './Sidebar'
@@ -113,14 +113,29 @@ export function WorkspaceShell({ engine, lang, theme, onToggleLanguage, onSignOu
   const [view, setViewState] = useState<View>(() => parseHash(location.hash))
   const viewRef = useRef(view)
   viewRef.current = view
+  // Only a wide window keeps a history; a narrow one always goes back to the main menu.
+  const [stack, setStackState] = useState<HistoryStack | null>(null)
+  const stackRef = useRef(stack)
+  const setStack = useCallback((next: HistoryStack | null) => {
+    stackRef.current = next
+    setStackState(next)
+  }, [])
   useEffect(() => {
-    ensureRootHistoryEntry(history, location)
+    if (narrow) {
+      setStack(null)
+      ensureRootHistoryEntry(history, location)
+    } else setStack(startDesktopHistory(history, location))
     const changed = (event: Event) => {
       const previous = viewRef.current
       const next = parseHash(location.hash)
       viewRef.current = next
       setViewState(next)
-      if (event.type === 'popstate' && previous.kind !== next.kind) {
+      const before = stackRef.current
+      const after = before && syncDesktopHistory(before, history, location)
+      if (after !== before) setStack(after)
+      if (before && after && after.current > before.current) {
+        if (after.top === before.top) uiActions.record({ element: UIElementID.navForward, action: 'click', category: 'navigation' })
+      } else if (event.type === 'popstate' && previous.kind !== next.kind) {
         uiActions.recordBackNavigation({ outcome: 'browser_back' })
       }
       if (next.kind !== 'none') setDrawerOpen(false)
@@ -132,13 +147,14 @@ export function WorkspaceShell({ engine, lang, theme, onToggleLanguage, onSignOu
       window.removeEventListener('popstate', changed)
       window.removeEventListener('hashchange', changed)
     }
-  }, [])
+  }, [narrow, setStack])
   const setView = useCallback((next: View) => {
-    navigateToView(next, history, location)
+    if (stackRef.current) setStack(navigateDesktop(next, stackRef.current, history, location))
+    else navigateToView(next, history, location)
     viewRef.current = next
     setViewState(next)
     if (next.kind !== 'none') setDrawerOpen(false)
-  }, [])
+  }, [setStack])
 
   // Handle notification clicks from the service worker.
   useEffect(() => {
@@ -277,7 +293,12 @@ export function WorkspaceShell({ engine, lang, theme, onToggleLanguage, onSignOu
   else if (view.kind === 'chat') main = <ChatView key={device.id + '|' + view.id} engine={engine} device={device} chatID={view.id} covered={narrow && drawerOpen} onOpen={openChat} />
   else main = <WithEngineState key="overview" engine={engine} isEqual={sameOverviewState}>{(full) => <OverviewPage key={device.id} engine={engine} state={full} device={device} covered={narrow && drawerOpen} onOpen={openChat} />}</WithEngineState>
 
-  const shell = useMemo(() => ({ sidebarVisible, toggleSidebar }), [sidebarVisible, toggleSidebar])
+  const canBack = stack !== null && stack.current > stack.first
+  const canForward = stack !== null && stack.current < stack.top
+  const shell = useMemo(() => ({
+    sidebarVisible, toggleSidebar,
+    ...(narrow ? {} : { history: { canBack, canForward, back: () => history.back(), forward: () => history.forward() } }),
+  }), [sidebarVisible, toggleSidebar, narrow, canBack, canForward])
   const className = ['app', narrow ? 'narrow' : 'wide', sidebarVisible ? 'sidebar-shown' : 'sidebar-hidden'].join(' ')
   return (
     <ShellContext.Provider value={shell}>

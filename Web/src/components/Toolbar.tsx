@@ -5,6 +5,8 @@ import { Icon } from './Icon'
 export interface Shell {
   sidebarVisible: boolean
   toggleSidebar: () => void
+  /** Back and Forward of a wide window; absent in a narrow one, where the system gesture goes back. */
+  history?: { canBack: boolean; canForward: boolean; back: () => void; forward: () => void }
 }
 
 export const ShellContext = createContext<Shell>({ sidebarVisible: true, toggleSidebar: () => {} })
@@ -23,6 +25,16 @@ export function Toolbar({ title, subtitle, leading, children }: { title: string;
         aria-expanded={shell.sidebarVisible} aria-controls="sidebar">
         <Icon name="sidebar" size={18} />
       </button>}
+      {!panel && shell.history && (
+        <div className="toolbar-history">
+          <button type="button" className="icon-button" disabled={!shell.history.canBack} onClick={shell.history.back} aria-label={s('back')} title={s('back')}>
+            <Icon name="chevronRight" size={16} className="flipped" />
+          </button>
+          <button type="button" className="icon-button" disabled={!shell.history.canForward} onClick={shell.history.forward} aria-label={s('forward')} title={s('forward')}>
+            <Icon name="chevronRight" size={16} />
+          </button>
+        </div>
+      )}
       {leading}
       <div className="toolbar-titles">
         <h1 className="toolbar-title ellipsis">{title}</h1>

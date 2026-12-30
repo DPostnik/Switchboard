@@ -176,3 +176,41 @@ private func archivedChat(_ index: Int = 0, snippet: String? = nil) -> RemoteArc
     let old = try JSONDecoder().decode(RemoteChat.self, from: Data(#"{"id":"c","project":"p","title":"t","running":false,"messages":[],"approvals":[]}"#.utf8))
     #expect(old.canArchive == nil && old.archiveBlockReason == nil && old.canDelete == nil)
 }
+
+@Test func remoteProjectChatsPageMovesWhatDoesNotFitToTheNextPage() throws {
+    let all = (0..<120).map { index in
+        var chat = RemoteSidebarChat(id: "chat-\(index)", project: "p", title: String(repeating: "t", count: 500), updated: "2026-12-30T00:00:00Z", running: false)
+        chat.state = RemoteChatState(section: "done", summary: String(repeating: "\u{1}", count: 300))
+        return chat
+    }
+    var read: [String] = [], offset: Int? = 0, pages = 0
+    while let start = offset, pages < 120 {
+        let encoded = RemoteProjectChatsPage(chats: Array(all[start...].prefix(RemoteProjectChatsPage.pageSize)), offset: start, total: all.count).encodedJSON()
+        #expect(encoded.utf8.count <= RemoteProjectChatsPage.maxEncodedBytes)
+        let page = try JSONDecoder().decode(RemoteProjectChatsPage.self, from: Data(encoded.utf8))
+        #expect(page.offset == start && page.total == all.count && page.chats.count < RemoteProjectChatsPage.pageSize)
+        read += page.chats.map(\.id); offset = page.nextOffset; pages += 1
+    }
+    #expect(read == all.map(\.id))
+}
+
+@Test func remoteProjectHiddenCommandNamesItsProjectAndOlderPayloadsStillDecode() throws {
+    let project = UUID().uuidString
+    let command = try RemoteCommand.setProjectHidden(owner: "o", device: "d", project: project, hidden: true)
+    try command.validate()
+    #expect(command.chat == "project-hidden:" + project.lowercased())
+    #expect(try command.control().action == "set_project_hidden" && command.control().hidden == true)
+    var foreign = command
+    foreign.chat = RemoteControl.projectHiddenPrefix + UUID().uuidString.lowercased()
+    #expect(throws: RemoteFailure.self) { try foreign.validate() }
+    var incomplete = command
+    incomplete.text = #"{"action":"set_project_hidden"}"#
+    #expect(throws: RemoteFailure.self) { try incomplete.validate() }
+
+    let old = try JSONDecoder().decode(RemoteProject.self, from: Data(#"{"id":"p","name":"P"}"#.utf8))
+    #expect(old.git == nil && old.folderMissing == nil && old.chatCount == nil)
+    let clean = RemoteGitStatus(GitStatus(branch: "main", commit: "0123456789"))
+    #expect(clean.branch == "main" && clean.detached == nil && clean.ahead == nil && clean.behind == nil && clean.changed == nil)
+    let detached = RemoteGitStatus(GitStatus(commit: "0123456789", ahead: 1, behind: 2, changedFiles: 3))
+    #expect(detached.branch == "0123456" && detached.detached == true && detached.ahead == 1 && detached.behind == 2 && detached.changed == 3)
+}

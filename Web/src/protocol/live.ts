@@ -3,7 +3,7 @@
 // the text (`at`, in UTF-16 units) and its `run`; a newer run repeats a message from the start or begins the next one.
 import { isUUID } from './commands'
 import type { TranscriptMessage } from './messages'
-import type { RemoteArchiveChat, RemoteArchiveChatDetail, RemoteArchiveList, RemoteBackgroundTask, RemoteChat, RemoteMessage, RemoteQueuedMessageDetail, RemoteSkillItem, RemoteSkillsList, RemoteSubagent, RemoteWorkDetail, WebMessage } from './types'
+import type { RemoteArchiveChat, RemoteArchiveChatDetail, RemoteArchiveList, RemoteBackgroundTask, RemoteChat, RemoteMessage, RemoteProjectChatsPage, RemoteQueuedMessageDetail, RemoteSidebarChat, RemoteSkillItem, RemoteSkillsList, RemoteSubagent, RemoteWorkDetail, WebMessage } from './types'
 
 interface LivePart {
   at: number
@@ -91,6 +91,15 @@ export interface LiveArchiveChatPacket {
   detail: RemoteArchiveChatDetail
 }
 
+export interface LiveProjectChatsPacket {
+  kind: 'project_chats'
+  device: string
+  project: string
+  phone: string
+  req: string
+  detail: RemoteProjectChatsPage
+}
+
 export type LivePacket =
   | LiveTextPacket
   | (LiveActivity & { kind: 'activity'; device: string; chat: string })
@@ -100,6 +109,7 @@ export type LivePacket =
   | LiveSkillsPacket
   | LiveArchiveListPacket
   | LiveArchiveChatPacket
+  | LiveProjectChatsPacket
 
 export interface LiveText {
   message: string
@@ -200,12 +210,34 @@ function parseArchive(kind: 'archive_list' | 'archive_chat', payload: Record<str
   }
 }
 
+function parseProjectChats(payload: Record<string, unknown>): LiveProjectChatsPacket | null {
+  const { device, project, phone, req, data } = payload
+  if (typeof device !== 'string' || !isUUID(device) || typeof project !== 'string' || !isUUID(project)) return null
+  if (typeof phone !== 'string' || !isUUID(phone) || typeof req !== 'string' || !req || req.length > 64) return null
+  if (typeof data !== 'string' || data.length > maxLiveJSONBytes) return null
+  try {
+    const { chats, offset, total, nextOffset } = (JSON.parse(data) as Record<string, unknown> | null) ?? {}
+    if (!Array.isArray(chats) || !isCount(offset) || !isCount(total)) return null
+    const rows = (chats as (Partial<RemoteSidebarChat> | null)[]).filter((row): row is RemoteSidebarChat =>
+      typeof row?.id === 'string' && row.id !== '' && typeof row.project === 'string' && typeof row.title === 'string'
+      && typeof row.updated === 'string' && typeof row.running === 'boolean' && (row.state == null || typeof row.state.section === 'string'))
+    return {
+      kind: 'project_chats', device: device.toLowerCase(), project, phone: phone.toLowerCase(), req,
+      // A next page at or before this one would load the same chats for ever.
+      detail: { chats: rows, offset, total, ...(isCount(nextOffset) && nextOffset > offset ? { nextOffset } : {}) },
+    }
+  } catch {
+    return null
+  }
+}
+
 /** Parses a `live` broadcast of the Mac; malformed or unknown payloads return null. */
 export function parseLivePacket(payload: unknown): LivePacket | null {
   if (!payload || typeof payload !== 'object') return null
   const fields = payload as Record<string, unknown>
   // These do not belong to a chat on the list.
   if (fields.kind === 'skills_list') return parseSkills(fields)
+  if (fields.kind === 'project_chats') return parseProjectChats(fields)
   if (fields.kind === 'archive_list' || fields.kind === 'archive_chat') return parseArchive(fields.kind, fields)
   const { device, chat, kind, text, message, run, at, done, turn, tool, data, phone, req, target, id } = payload as Record<string, unknown>
   if (typeof device !== 'string' || !isUUID(device) || typeof chat !== 'string' || !chat) return null

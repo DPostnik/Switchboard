@@ -187,8 +187,16 @@ import AppCore
     #expect(model.state.chats[0].isWebVisible)
     #expect(!model.autoArchiveCandidates().contains("old"))
     #expect(try await model.store.load().chats.first { $0.id == "old" }?.webSince != nil)
-    // Another project's ID, an unknown chat and a search chat are refused.
+    // A link in another shared project's chat can lead here.
+    model.state.chats[0].webSince = nil
+    #expect(try await model.executeRemote(.restore(owner: owner, device: device, project: other.id.uuidString, chat: "old")) == "submitted")
+    #expect(model.state.chats[0].isWebVisible)
+    // A project that is not shared, on either side, an unknown chat and a search chat are refused.
+    model.state.projects[1].removed = true
     await #expect(throws: RemoteFailure.self) { try await model.executeRemote(.restore(owner: owner, device: device, project: other.id.uuidString, chat: "old")) }
+    model.state.chats[0].projectID = other.id
+    await #expect(throws: RemoteFailure.self) { try await model.executeRemote(.restore(owner: owner, device: device, project: project.id.uuidString, chat: "old")) }
+    model.state.chats[0].projectID = project.id
     await #expect(throws: RemoteFailure.self) { try await model.executeRemote(.restore(owner: owner, device: device, project: project.id.uuidString, chat: "missing")) }
     await #expect(throws: RemoteFailure.self) { try await model.executeRemote(.restore(owner: owner, device: device, project: project.id.uuidString, chat: "web:search")) }
     // Without a ready search agent the Mac refuses an archive search.

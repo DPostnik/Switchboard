@@ -486,6 +486,7 @@ export const autoReadyStateTexts: Record<string, StringKey> = {
 }
 const reasonTexts: Record<string, StringKey> = {
   approval: 'waitingForApproval', question: 'waitingForAnswer', failed: 'chatFailed', reply: 'waitingForReply',
+  browser: 'waitingForBrowser', coordinatorPaused: 'pausedByCoordinator', important: 'waitingImportant',
   running: 'chatWorking', limit: 'waitingForLimit', restart: 'waitingForRestart', queued: 'chatQueued', background: 'waitingForBackground',
 }
 export function reasonText(reason: string | null | undefined): string {
