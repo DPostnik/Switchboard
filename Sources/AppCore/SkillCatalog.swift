@@ -35,6 +35,51 @@ public enum SkillCatalog {
         [Locations.antigravityHome.appendingPathComponent(".gemini/config/skills", isDirectory: true)]
     }
 
+    /// Skill folders under the user's home that every sandboxed chat reads by default.
+    public static let sharedSkillSubpaths = [".agents/skills", ".claude/skills", ".codex/skills"]
+
+    /// Real paths of the shared skill folders, then of the folders their direct links point to. A missing folder, a path
+    /// that an earlier root covers, and a target that holds or lies in private state (`isSafe`) are skipped.
+    public static func sharedSkillReadRoots(home: URL = FileManager.default.homeDirectoryForCurrentUser,
+                                            manager: FileManager = .default) -> [String] {
+        // The missing tail of a path is kept: a parent of a secret folder that does not exist yet is unsafe too.
+        func real(_ path: String) -> String {
+            if let resolved = ProjectSkills.realPath(path) { return resolved }
+            let parent = (path as NSString).deletingLastPathComponent
+            guard !parent.isEmpty, parent != path else { return path }
+            return (real(parent) as NSString).appendingPathComponent((path as NSString).lastPathComponent)
+        }
+        let homes = [home.path] + [".claude", ".codex", ".agents"].map { home.appendingPathComponent($0).path }
+        let closed = homes.map(real)
+        let privateProviderHomes = [".claude", ".codex"].map { real(home.appendingPathComponent($0).path) }
+        let allowedProviderSubtrees = [".claude/skills", ".codex/skills"].map { real(home.appendingPathComponent($0).path) }
+        let forbidden = ([ExternalSandboxLocations.root.path, Locations.root.path] + ExternalSandboxPlanner.protectedPaths(home: home)).map(real)
+        func isSafe(_ resolved: String) -> Bool {
+            resolved.hasPrefix("/") && resolved != "/"
+                && !closed.contains { ProjectSkills.within($0, resolved) }
+                && (!privateProviderHomes.contains { ProjectSkills.within(resolved, $0) }
+                    || allowedProviderSubtrees.contains { ProjectSkills.within(resolved, $0) })
+                && !forbidden.contains { ProjectSkills.within(resolved, $0) || ProjectSkills.within($0, resolved) }
+        }
+        var roots: [String] = []
+        func add(_ path: String) {
+            var isDirectory: ObjCBool = false
+            guard manager.fileExists(atPath: path, isDirectory: &isDirectory), isDirectory.boolValue,
+                  let resolved = ProjectSkills.realPath(path), isSafe(resolved),
+                  !roots.contains(where: { ProjectSkills.within(resolved, $0) }) else { return }
+            roots.append(resolved)
+        }
+        let folders = sharedSkillSubpaths.map { home.appendingPathComponent($0, isDirectory: true) }
+        for folder in folders { add(folder.path) }
+        for folder in folders {
+            for entry in ((try? manager.contentsOfDirectory(atPath: folder.path)) ?? []).sorted() {
+                let child = folder.appendingPathComponent(entry).path
+                if (try? manager.destinationOfSymbolicLink(atPath: child)) != nil { add(child) }
+            }
+        }
+        return roots
+    }
+
     /// Skills under the roots, sorted by name; a name in an earlier root hides the same name in a later one.
     /// A folder without `SKILL.md` or without a name is skipped; symbolic links to skill folders are followed.
     public static func scan(_ roots: [URL]) -> [SkillInfo] {

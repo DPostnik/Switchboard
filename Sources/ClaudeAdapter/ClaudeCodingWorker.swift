@@ -781,7 +781,7 @@ public actor ClaudeCodingWorkerRunner: CodingWorkerExecuting {
                 let temporaryRoots = policy.boundary ? [boundaryTemporary].compactMap { $0 } : ClaudeLaunchPolicy.temporaryRoots
                 let temporary = (policy.sandbox != nil || policy.boundary) && profile.filesystem != .readOnly
                     && temporaryRoots.contains { ClaudeIntegration.isWithinProject(path, cwd: $0) }
-                let inside = inProject || roots.contains { ClaudeIntegration.isWithinProject(path, cwd: $0) } || (!writing && ClaudeLaunchPolicy.isAttachment(path)) || temporary
+                let inside = inProject || roots.contains { ClaudeIntegration.isWithinProject(path, cwd: $0) } || (!writing && (ClaudeLaunchPolicy.isAttachment(path) || ClaudeLaunchPolicy.isSharedSkill(path))) || temporary
                 guard inside else {
                     if policy.boundary {
                         await deny(ClaudeIntegration.outsideBoundaryRefusal(

@@ -247,6 +247,11 @@ struct ClaudeLaunchPolicy: Equatable {
         let temporary = ["/tmp", "/var/folders"] + [ProcessInfo.processInfo.environment["TMPDIR"]].compactMap { $0 }
         return temporary.contains { ClaudeIntegration.isWithinProject(path, cwd: $0) }
     }
+    /// Files in the user's shared skill folders, which any role reads without a prompt. Reading only, like `isAttachment`.
+    static func isSharedSkill(_ path: String, home: URL = FileManager.default.homeDirectoryForCurrentUser, manager: FileManager = .default) -> Bool {
+        guard path.hasPrefix("/") else { return false }
+        return SkillCatalog.sharedSkillReadRoots(home: home, manager: manager).contains { ClaudeIntegration.isWithinProject(path, cwd: $0) }
+    }
     /// Temporary folders a sandboxed command may write (`/private/tmp`, the user's `/private/var/folders` ones).
     static var temporaryRoots: [String] { ["/private/tmp"] + ClaudeIntegration.userTemporaryFolders }
     static var attachmentRoots: [String] {
@@ -256,8 +261,9 @@ struct ClaudeLaunchPolicy: Equatable {
 
 extension ClaudeIntegration {
     /// The app's own files a sandboxed command still reads: the CLI's shell snapshots, skill scripts (the plugin folder
-    /// and the folders its links point to; the sandbox checks resolved paths) and the user's attachments.
-    static func sandboxReads(home: URL?, skills: String?, manager: FileManager = .default) -> [String] {
+    /// and the folders its links point to; the sandbox checks resolved paths), shared skills and the user's attachments.
+    static func sandboxReads(home: URL?, skills: String?, userHome: URL = FileManager.default.homeDirectoryForCurrentUser,
+                             manager: FileManager = .default) -> [String] {
         var result = ClaudeLaunchPolicy.attachmentRoots
         if let home { result += ["shell-snapshots", "session-env"].map { home.appendingPathComponent($0, isDirectory: true).path } }
         if let skills {
@@ -268,6 +274,7 @@ extension ClaudeIntegration {
                 if target != link.path { result.append(target) }
             }
         }
+        for path in SkillCatalog.sharedSkillReadRoots(home: userHome, manager: manager) where !result.contains(path) { result.append(path) }
         return result
     }
     /// The user's per-boot temporary and cache folders under /var/folders (compilers keep module caches there).

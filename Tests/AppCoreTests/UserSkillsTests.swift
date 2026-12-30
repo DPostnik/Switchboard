@@ -178,3 +178,45 @@ private func real(_ url: URL) -> String { ProjectSkills.realPath(url.path) ?? ur
     #expect(try prompt(true).contains("project:<"))
     #expect(try !prompt(false).contains("project:<"))
 }
+
+// MARK: - Shared skills (read-only for every sandboxed chat)
+
+@Test(.tags(.critical)) func sharedSkillRootsAreReadableAndSkipPrivateFolders() throws {
+    let home = try folder(), manager = FileManager.default
+    defer { try? manager.removeItem(at: home) }
+    #expect(SkillCatalog.sharedSkillReadRoots(home: home).isEmpty)
+
+    let agents = home.appendingPathComponent(".agents/skills"), claude = home.appendingPathComponent(".claude/skills")
+    let external = home.appendingPathComponent("custom-skills/ext")
+    try skill("foo", in: agents, header: "---\nname: foo\n---\n")
+    try Data().write(to: agents.appendingPathComponent("foo/helper.py"))
+    try skill("ext", in: external.deletingLastPathComponent(), header: "---\nname: ext\n---\n")
+    for sub in [".claude/skills", ".claude/projects", ".codex/sessions", ".ssh", ".config"] {
+        try manager.createDirectory(at: home.appendingPathComponent(sub), withIntermediateDirectories: true)
+    }
+    try Data().write(to: home.appendingPathComponent(".claude/settings.json"))
+    try Data().write(to: home.appendingPathComponent(".ssh/id_test"))
+    // `.config` holds the closed `.config/gcloud`, also while that folder does not exist.
+    let links = ["foo": agents.appendingPathComponent("foo"), "ext": external, "home": home, "parent": home.deletingLastPathComponent(),
+                 "profile": home.appendingPathComponent(".claude"), "projects": home.appendingPathComponent(".claude/projects"),
+                 "sessions": home.appendingPathComponent(".codex/sessions"), "ssh": home.appendingPathComponent(".ssh"),
+                 "config": home.appendingPathComponent(".config"), "state": ExternalSandboxLocations.root, "data": Locations.root,
+                 "file": home.appendingPathComponent(".claude/settings.json"), "gone": home.appendingPathComponent("gone")]
+    for (name, target) in links { try manager.createSymbolicLink(at: claude.appendingPathComponent(name), withDestinationURL: target) }
+
+    let roots = SkillCatalog.sharedSkillReadRoots(home: home)
+    #expect(roots == [real(agents), real(claude), real(external)])
+
+    for file in [agents.appendingPathComponent("foo/SKILL.md"), agents.appendingPathComponent("foo/helper.py"),
+                 claude.appendingPathComponent("foo/SKILL.md"), claude.appendingPathComponent("foo/helper.py"), claude.appendingPathComponent("ext/SKILL.md")] {
+        #expect(ClaudeLaunchPolicy.isSharedSkill(file.path, home: home), "\(file.path)")
+    }
+    for file in [home, home.appendingPathComponent(".claude/settings.json"), claude.appendingPathComponent("file"),
+                 claude.appendingPathComponent("ssh/id_test"), claude.appendingPathComponent("home/.claude/settings.json")] {
+        #expect(!ClaudeLaunchPolicy.isSharedSkill(file.path, home: home), "\(file.path)")
+    }
+    #expect(!ClaudeLaunchPolicy.isSharedSkill(".agents/skills/foo/SKILL.md", home: home))
+
+    let reads = ClaudeIntegration.sandboxReads(home: nil, skills: nil, userHome: home)
+    #expect(roots.allSatisfy { root in reads.filter { $0 == root }.count == 1 })
+}

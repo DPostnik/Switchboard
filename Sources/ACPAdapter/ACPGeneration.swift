@@ -234,6 +234,7 @@ actor ACPGenerationRunner {
             providerExecutable: executable, resources: resources, workflowDirectories: []
         )
         input.attachmentDirectories = []
+        input.includeSharedSkills = false
         input.modelDomains = ["*.googleapis.com"]
         input.denyShellExecution = true
         return input

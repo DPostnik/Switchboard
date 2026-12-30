@@ -27,6 +27,7 @@ struct ClaudeReadOnlyReview: Sendable {
         var input = ExternalSandboxPlanner.Input(project: access.projectDirectory.path, profile: role, providerHome: home,
                                                  providerExecutable: executable, resources: resources, home: userHome)
         input.attachmentDirectories = []
+        input.includeSharedSkills = false
         input.modelDomains = ClaudeIntegration.modelDomains
         return input
     }

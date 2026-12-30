@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Grant all sandboxed chats default read-only access to shared skills (`~/.agents/skills`, `~/.claude/skills`, `~/.codex/skills`) without manual per-project `extra_roots`.
+
 - Switchboard Web & Mac parity polish: sync the Web language switch to the Mac host so Mac-generated texts switch too, remove "Copy chat reference for an agent" from the chat menu (keeping "Copy chat ID"), simplify the empty new-chat placeholder without prompt buttons, hide the "Skip verify build" switch in handoff and plan cards, add the `configure_auto_archive` agent tool to toggle auto-archive and change its timeout without UI, and always accept original files once the cloud schema supports them (removing the Mac toggle).
 
 - Autonomy and Switchboard Web: turn on task launching by default while autonomy is on (keeping saved choices and keeping autonomy itself off by default), prefer Claude, Antigravity, Codex by default, add Autonomy & Watchdog settings, 4-mode Project autonomy settings, coordinator agent selection, and a single "Give to an agent" button for ready and stuck autonomous tasks (removing manual merge buttons from Web), with Direct Tailscale confirmation required for widening actions.

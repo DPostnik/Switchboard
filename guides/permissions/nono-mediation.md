@@ -114,6 +114,15 @@ Retained until 7-day Wave 7 soak completes (Wave 4A-4):
   - Missing explicit folders are omitted from `nono` (never widened to parent) and diagnosed in chat.
   - `ProjectSkills` links validated project skills (filtered by `ProjectSkills.descriptiveKeys`)
     from an app-owned read-only link folder.
+  - Shared skills (2026-12-30) are read-only by default for every sandboxed chat, without
+    `extra_roots`: `~/.agents/skills`, `~/.claude/skills`, `~/.codex/skills` and the folders their
+    direct links point to (`SkillCatalog.sharedSkillReadRoots`; planner input `includeSharedSkills`,
+    disabled for isolated tool-less generation runners). Missing folders are skipped. A target is
+    refused when it is or contains the home folder, `~/.claude`, `~/.codex` or `~/.agents`, when it
+    lies inside `~/.claude` or `~/.codex` outside `skills`, or when it overlaps the app data root,
+    the boundary state or `protectedPaths`. `.env*` files in these folders stay closed under `nono`.
+    Claude's file tools read them through `ClaudeLaunchPolicy.isSharedSkill`; `Write`/`Edit` stay
+    denied.
   - Codex under `nono` passes `-c allow_login_shell=false` with clean base PATH so shims stay first.
   - **Agent zsh startup (`AgentZshEnvironment`, 2026-12-25):** Switchboard materializes a read-only
     `ZDOTDIR` at `~/Library/Application Support/Switchboard-sandbox/agent-zdot/` (granted `.read`

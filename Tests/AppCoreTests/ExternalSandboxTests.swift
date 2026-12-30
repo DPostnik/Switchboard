@@ -1779,3 +1779,59 @@ private func seatbeltAllows(_ operation: String, _ path: String, rules: [String]
         #expect(code == 0 && (stdout + stderr).contains("Result: valid"), "\(stdout + stderr)")
     }
 }
+
+// MARK: - Shared skills
+
+@Test(.tags(.critical)) func plannerGrantsExistingSharedSkillsReadOnlyWithoutProjectSettings() throws {
+    let root = try fixtureProject()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let helper = try helperFromFixture()
+    let home = root.appendingPathComponent("home"), project = Project(path: root.appendingPathComponent("project").path)
+    func path(_ sub: String) -> String { ExternalSandboxPlanner.canonical(home.appendingPathComponent(sub).path) }
+    for sub in [".agents/skills/foo", ".claude/skills"] {
+        try FileManager.default.createDirectory(at: home.appendingPathComponent(sub), withIntermediateDirectories: true)
+    }
+    for role in [AgentRoleID.developer, AgentRoleID.reader] {
+        let profile = AgentRoleCatalog.preset(role).profile(for: project)
+        #expect(profile.extraRoots.isEmpty && !(project.accessPresets ?? []).contains("agent-clis"))
+        var claude = claudeInput(root, project: project, workerID: "skills1")
+        claude.profile = profile
+        var codex = CodexIntegration.boundaryInput(project: project.path, profile: profile, root: root, inbox: root.appendingPathComponent("inbox"))
+        codex.home = home
+        for input in [claude, codex] {
+            let plan = try ExternalSandboxPlanner.plan(input, helper: .success(helper)).get()
+            for sub in [".agents/skills", ".claude/skills"] {
+                #expect(plan.grants.filter { $0.path == path(sub) } == [.init(.read, path(sub))])
+                #expect(plan.secretFileRoots.contains(path(sub)) && !plan.secretFileWritableRoots.contains(path(sub)))
+            }
+            #expect(!plan.grants.contains { [path(".codex/skills"), path(""), path(".claude"), path(".agents")].contains($0.path) })
+        }
+        claude.includeSharedSkills = false
+        #expect(try !ExternalSandboxPlanner.plan(claude, helper: .success(helper)).get().grants.contains { $0.path.hasSuffix("/skills") })
+    }
+    try FileManager.default.createDirectory(at: home.appendingPathComponent(".codex/skills"), withIntermediateDirectories: true)
+    let plan = try ExternalSandboxPlanner.plan(claudeInput(root, project: project, workerID: "skills2"), helper: .success(helper)).get()
+    #expect(plan.grants.contains(.init(.read, path(".codex/skills"))))
+}
+
+@Test(.tags(.critical)) func plannerFollowsOnlySafeSharedSkillLinks() throws {
+    let root = try fixtureProject(), manager = FileManager.default
+    defer { try? manager.removeItem(at: root) }
+    let home = root.appendingPathComponent("home"), project = Project(path: root.appendingPathComponent("project").path)
+    for sub in [".agents/skills/foo", ".claude/skills", "custom-skills/ext", ".ssh"] {
+        try manager.createDirectory(at: home.appendingPathComponent(sub), withIntermediateDirectories: true)
+    }
+    try manager.createDirectory(at: ExternalSandboxLocations.root, withIntermediateDirectories: true)
+    let links = ["foo": home.appendingPathComponent(".agents/skills/foo"), "ext": home.appendingPathComponent("custom-skills/ext"),
+                 "home": home, "claude": home.appendingPathComponent(".claude"), "ssh": home.appendingPathComponent(".ssh"),
+                 "state": ExternalSandboxLocations.root]
+    for (name, target) in links {
+        try manager.createSymbolicLink(at: home.appendingPathComponent(".claude/skills/" + name), withDestinationURL: target)
+    }
+    let plan = try ExternalSandboxPlanner.plan(claudeInput(root, project: project, workerID: "skills3"), helper: .success(try helperFromFixture())).get()
+    func path(_ url: URL) -> String { ExternalSandboxPlanner.canonical(url.path) }
+    #expect(plan.grants.contains(.init(.read, path(links["ext"]!))))
+    for name in ["foo", "home", "claude", "ssh", "state"] {
+        #expect(!plan.grants.contains { $0.path == path(links[name]!) }, "\(name)")
+    }
+}

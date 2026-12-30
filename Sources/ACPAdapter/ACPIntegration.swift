@@ -1065,14 +1065,8 @@ public actor ACPIntegration: AgentIntegration {
     /// The planner input for an ACP worker under the external boundary (`nono`), shared with settings proposal review.
     public static func boundaryInput(project: String, permissions: AgentPermissionProfile, home: URL, executable: URL, resources: URL?,
                                      inbox: URL?, userHome: URL = FileManager.default.homeDirectoryForCurrentUser) -> ExternalSandboxPlanner.Input {
-        var workflows: [URL] = []
-        let userSkills = userHome.appendingPathComponent(".agents/skills", isDirectory: true)
-        var isDir: ObjCBool = false
-        if FileManager.default.fileExists(atPath: userSkills.path, isDirectory: &isDir), isDir.boolValue {
-            workflows.append(userSkills)
-        }
         var input = ExternalSandboxPlanner.Input(project: project, profile: permissions, providerHome: home, providerExecutable: executable,
-                                                 resources: resources, workflowDirectories: workflows, home: userHome)
+                                                 resources: resources, workflowDirectories: [], home: userHome)
         if let inbox {
             try? FileManager.default.createDirectory(at: inbox, withIntermediateDirectories: true)
             input.extraWrites = [inbox.path]

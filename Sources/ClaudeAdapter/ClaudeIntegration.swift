@@ -1057,7 +1057,7 @@ public actor ClaudeIntegration: AgentIntegration {
                                                  resources: resources, home: runtime.home)
         // Attachments and skill scripts (the plugin folder and its link targets) read-only; this session's own proposal
         // folder writable (not the whole inbox), so "one refusal, one request" works inside the boundary.
-        input.extraReads = Self.sandboxReads(home: nil, skills: skills).filter { !$0.hasPrefix(home.path + "/") }
+        input.extraReads = Self.sandboxReads(home: nil, skills: skills, userHome: runtime.home).filter { !$0.hasPrefix(home.path + "/") }
         input.extraWrites = inbox.map { [$0.path] } ?? []
         input.settingsFile = true; input.mediateProcessList = true; input.commandInventory = true
         input.modelDomains = Self.modelDomains
@@ -1259,7 +1259,7 @@ public actor ClaudeIntegration: AgentIntegration {
                 let temporaryRoots = policy.boundary ? [boundaries[id]?.temporary].compactMap { $0 } : ClaudeLaunchPolicy.temporaryRoots
                 let temporary = (policy.sandbox != nil || policy.boundary) && profile.filesystem != .readOnly
                     && temporaryRoots.contains { Self.isWithinProject(path, cwd: $0) }
-                var inside = inProject || roots.contains { Self.isWithinProject(path, cwd: $0) } || (!writing && ClaudeLaunchPolicy.isAttachment(path)) || temporary
+                var inside = inProject || roots.contains { Self.isWithinProject(path, cwd: $0) } || (!writing && (ClaudeLaunchPolicy.isAttachment(path) || ClaudeLaunchPolicy.isSharedSkill(path))) || temporary
                 if writing, profile.filesystem == .readOnly {
                     inside = profile.scratch.map { Self.isWithinProject(path, cwd: cwd + "/" + $0) } ?? false
                 }

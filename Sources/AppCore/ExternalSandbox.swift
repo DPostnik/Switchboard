@@ -679,6 +679,8 @@ public enum ExternalSandboxPlanner {
         /// Shared app-owned attachment stores, read-only for both providers. Create before launch so the first
         /// attachment added to an already-running worker is readable too.
         public var attachmentDirectories: [URL] = DroppedFiles.attachmentDirectories
+        /// Grant the user's shared skill folders read-only (`SkillCatalog.sharedSkillReadRoots`).
+        public var includeSharedSkills = true
         /// Provider-specific app folders the session reads or writes (the settings proposal inbox).
         public var extraReads: [String] = []
         public var extraWrites: [String] = []
@@ -836,6 +838,8 @@ public enum ExternalSandboxPlanner {
                 ExternalSandboxLog.logger.error("Cannot prepare attachment store: \(directory.path, privacy: .public): \(error.localizedDescription, privacy: .public)")
             }
         }
+        let sharedSkills = input.includeSharedSkills ? SkillCatalog.sharedSkillReadRoots(home: input.home, manager: manager) : []
+        for path in sharedSkills { add(.read, path) }
         for path in input.extraReads { add(.read, path) }
         for path in input.extraWrites { add(.allow, path) }
         add(.readFile, input.home.appendingPathComponent(".gitconfig").path)
@@ -923,9 +927,9 @@ public enum ExternalSandboxPlanner {
         result.deniedSecretFiles = huggingFaceTokenPaths.map { canonical(input.home.appendingPathComponent($0).path) }.filter { path in
             grants.contains { path == $0.path || path.hasPrefix($0.path + "/") }
         }
-        // Secret env files close in the folders the user granted (project, its folders, shared roots) and in every folder grant
+        // Secret env files close in the folders the user granted (project, its folders, shared roots), shared skills and every folder grant
         // inside them (the scratch folder, access-set paths in the project). A path with `*` would read as a glob to nono.
-        let userRoots = [project] + effective.extraRoots.map { canonical(expand($0.path, home: input.home)) }
+        let userRoots = [project] + effective.extraRoots.map { canonical(expand($0.path, home: input.home)) } + sharedSkills.map(canonical)
         result.secretFileRoots = grants.filter { grant in
             (grant.mode == .allow || grant.mode == .read) && !grant.path.contains("*")
                 && userRoots.contains { grant.path == $0 || grant.path.hasPrefix($0 + "/") }
