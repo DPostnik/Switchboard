@@ -2055,6 +2055,7 @@ struct ChatRunState: Equatable {
         }
         refreshDockBadge()
         reconcileCoordinatorDigests()
+        if archived, !ids.isEmpty { planQueue.reconcile() }
     }
     private func saveArchived(_ ids: [String]) async {
         guard !ids.isEmpty else { return }
@@ -2135,6 +2136,7 @@ struct ChatRunState: Equatable {
         notices.removeAll { $0.threadID == id }
         removeDeliveredSystemNotifications(Array(notificationIDs))
         if chatID == id { leaveRemovedChat() }
+        planQueue.reconcile()
         do { try await store.saveDeletingChat(state, threadID: id, handoffID: removed?.handoffOrigin?.id); return true }
         catch { self.error = L10n.text("Чат удалён у агента, но не удалось сохранить изменения в приложении: ", "The chat was deleted in the agent, but the change could not be saved in the app: ") + error.localizedDescription; return false }
     }

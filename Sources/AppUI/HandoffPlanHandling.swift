@@ -1383,6 +1383,7 @@ enum HandoffModelValidationOutcome: Equatable {
         refreshHandoffProposals()
         reconcileCoordinatorDigests()
         refreshDockBadge()
+        planQueue.settleEvents()
         planQueue.reconcile()
     }
 
@@ -1428,6 +1429,7 @@ enum HandoffModelValidationOutcome: Equatable {
         logHandoffPlanStates()
         mobileRemote.requestPublication(immediate: true)
         refreshDockBadge()
+        planQueue.settleEvents()
         planQueue.reconcile()
         return closable
     }
@@ -1453,6 +1455,8 @@ enum HandoffModelValidationOutcome: Equatable {
         persist()
         refreshHandoffProposals()
         mobileRemote.requestPublication(immediate: true)
+        refreshDockBadge()
+        planQueue.settleEvents()
         planQueue.reconcile()
     }
 
@@ -1928,6 +1932,8 @@ enum HandoffModelValidationOutcome: Equatable {
             if control.pausedReason != .narrowAccessBlocked { control.pausedReason = nil }
         }
         persist()
+        planQueue.settleEvents()
+        refreshDockBadge()
     }
 
     /// `detail` says what exactly is unavailable, refused or awaited; kept only for reasons with `keepsDetail`. A pause by a person
@@ -1950,6 +1956,11 @@ enum HandoffModelValidationOutcome: Equatable {
             }
         }
         persist()
+        if !reason.isAutoResumableByQueue {
+            planQueue.settleEvents()
+            refreshDockBadge()
+            if reason == .userPaused || reason == .coordinatorPaused { mobileRemote.requestPublication(immediate: true) }
+        }
     }
 
     /// Resumes a transiently paused plan after verifying that the plan and remaining step digests have not drifted.
@@ -2711,8 +2722,10 @@ enum HandoffModelValidationOutcome: Equatable {
             ?? profile(defaultHandoffAgent(for: firstRemaining?.targetProjectID))?.remoteAgent
         let progress = overviewUnfinishedPlans().first { $0.id.lowercased() == planKey }
         let targetProject = progress?.targetProjectID ?? (firstRemaining ?? plan.steps.last)?.targetProjectID
-        let predecessor = control.queuedAfterPlanID.flatMap(handoffPlan(id:)).flatMap { isHandoffPlanShared($0, projects: projects) ? $0.title : nil }
-            ?? remoteChatID(control.queuedAfterChatID, shared: projects).flatMap(self.chat)?.title
+        let predecessor = control.queueState == nil ? nil : (
+            control.queuedAfterPlanID.flatMap(handoffPlan(id:)).flatMap { isHandoffPlanShared($0, projects: projects) ? $0.title : nil }
+                ?? remoteChatID(control.queuedAfterChatID, shared: projects).flatMap(self.chat)?.title
+        )
         return RemoteHandoffPlan(
             id: planKey,
             title: plan.title,
@@ -2738,7 +2751,7 @@ enum HandoffModelValidationOutcome: Equatable {
             steps: steps,
             projectID: targetProject?.uuidString,
             queueState: control.queueState?.rawValue,
-            queuedAfterPlanID: control.queuedAfterPlanID?.lowercased(),
+            queuedAfterPlanID: control.queueState == nil ? nil : control.queuedAfterPlanID?.lowercased(),
             queuedAfterPlanTitle: predecessor,
             canClose: progress?.canClose == true ? true : nil
         )

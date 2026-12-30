@@ -1064,4 +1064,100 @@ import Testing
         #expect(try await fixture.plans.ledger("coordinatorRestoreDismissedStep", count: 2).count == 2)
         await fixture.base.remove()
     }
+
+    @Test func closingOrReplacingPredecessorReconcilesWaitingPlanEvenWhenLaunchesArePaused() async throws {
+        let fixture = try await QueueFixture(), model = fixture.model, (a, b) = try await fixture.queued()
+        // Turn launches off so `mayWork == false` and the waiting plan is mandate-paused.
+        model.setCoordinatorLaunchMandateEnabled(false)
+        try await fixture.start()
+        #expect(fixture.control(b).queueState == .waiting && fixture.control(b).pausedReason == .coordinatorMandatePaused)
+
+        // Closing the predecessor reconciles the waiting plan immediately instead of leaving it stuck.
+        #expect(model.closeHandoffPlan(a.id))
+        await fixture.queue.settled()
+        #expect(fixture.control(b).queueState == .predecessorFailed && fixture.control(b).pausedReason == .queuedPredecessorFailed)
+        #expect(model.queueBlockedHandoffPlans.map(\.id) == [b.id])
+        #expect(model.dequeueHandoffPlan(b.id))
+        #expect(model.queueBlockedHandoffPlans.isEmpty && fixture.control(b).queueState == nil && fixture.control(b).pausedReason == nil)
+
+        // Replacing a predecessor plan also reconciles its dependent plan when plans refresh.
+        let c = try fixture.previous(done: false), d = try fixture.plan("Plan D")
+        model.setCoordinatorLaunchMandateEnabled(true)
+        #expect(await fixture.enqueue(d, after: c).status == .done)
+        model.setCoordinatorLaunchMandateEnabled(false)
+        var replaced = c
+        replaced.replacedByID = UUID().uuidString
+        replaced.replacedAt = Date()
+        try fixture.plans.write(replaced)
+        model.refreshHandoffPlans()
+        await fixture.queue.settled()
+        #expect(fixture.control(d).queueState == .predecessorFailed && fixture.control(d).pausedReason == .queuedPredecessorFailed)
+
+        // Deleting a predecessor chat reconciles its waiting plan even when launches are off.
+        model.setCoordinatorLaunchMandateEnabled(true)
+        let behindChat = try await fixture.queuedBehindChat()
+        model.setCoordinatorLaunchMandateEnabled(false)
+        model.state.chats.removeAll { $0.id == "a" }
+        await fixture.reconcile()
+        #expect(fixture.control(behindChat).queueState == .predecessorFailed && fixture.control(behindChat).pausedReason == .queuedPredecessorFailed)
+        await fixture.base.remove()
+    }
+
+    @Test func dequeuedUnstartedOrStalePlansDoNotStayInQueueBlockedOrOverviewQueued() async throws {
+        let fixture = try await QueueFixture(), model = fixture.model
+        let unstarted = try fixture.plan("Unstarted dequeued")
+        model.mutateHandoffPlanControl(for: unstarted.id) {
+            $0.autoAdvanceEnabled = true
+            $0.pausedReason = .queuedQuotaWait
+            $0.transientWaitSince = Date().addingTimeInterval(-2 * 3600)
+        }
+        #expect(model.queueBlockedHandoffPlans.isEmpty)
+
+        // A started plan with auto-advance off must not stay in queueBlockedHandoffPlans either.
+        let disabled = try fixture.plans.startedPlan()
+        model.mutateHandoffPlanControl(for: disabled.id) {
+            $0.autoAdvanceEnabled = false
+            $0.pausedReason = .queuedCapacityWait
+            $0.transientWaitSince = Date().addingTimeInterval(-2 * 3600)
+        }
+        #expect(model.queueBlockedHandoffPlans.isEmpty)
+        #expect(!fixture.control(disabled).isQuietlyQueued)
+
+        // A dequeued plan with a stale `.queuedWaiting` pause reason is never shown as `.queued` in Overview.
+        model.mutateHandoffPlanControl(for: unstarted.id) {
+            $0.autoAdvanceEnabled = true
+            $0.queueState = nil
+            $0.pausedReason = .queuedWaiting
+        }
+        let progress = try #require(OverviewPlanProgress.make(unstarted, control: fixture.control(unstarted), chatStates: [:], chat: { model.chat($0) }))
+        #expect(progress.mode != .queued(reason: HandoffPlanPauseReason.queuedWaiting.localizedDescription()))
+
+        // A replaced or week-old plan is excluded from queueBlockedHandoffPlans.
+        let (_, queuedPlan) = try await fixture.queued()
+        model.mutateHandoffPlanControl(for: queuedPlan.id) {
+            $0.queueState = .predecessorFailed
+            $0.pausedReason = .queuedPredecessorFailed
+        }
+        #expect(model.queueBlockedHandoffPlans.map(\.id) == [queuedPlan.id])
+        var oldPlan = queuedPlan
+        oldPlan.createdAt = Date().addingTimeInterval(-8 * 86_400)
+        oldPlan.updatedAt = Date().addingTimeInterval(-8 * 86_400)
+        try fixture.plans.write(oldPlan)
+        model.refreshHandoffPlans()
+        #expect(model.queueBlockedHandoffPlans.isEmpty)
+        await fixture.base.remove()
+    }
+
+    @Test func dequeueingAndPausingSettleQueueWaitingAndQueueBlockedEvents() async throws {
+        let fixture = try await QueueFixture(), model = fixture.model, b = try await fixture.queuedBehindChat(quiet: 3 * 3600)
+        try fixture.base.change("a") { $0.turnCheck = TurnCheck(checkedUpdatedAt: $0.updated, waits: true, summary: "Which one?") }
+        try await fixture.start()
+        #expect(model.autonomyIntake.overviewEvents.contains { $0.kind == .queueWaiting && $0.planID == b.id && $0.resolvedAt == nil })
+
+        #expect(model.dequeueHandoffPlan(b.id))
+        try await fixture.base.eventually {
+            !model.autonomyIntake.overviewEvents.contains { $0.kind == .queueWaiting && $0.planID == b.id && $0.resolvedAt == nil }
+        }
+        await fixture.base.remove()
+    }
 }

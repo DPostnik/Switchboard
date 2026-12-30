@@ -1906,6 +1906,7 @@ struct QueuedPlanCard: View {
         let control = model.handoffPlanControl(for: plan.id), queued = control.queueState != nil, waits = control.pausedReason == .queuedWaiting
         let ink = waits ? AppPalette.inkSoft : AppPalette.attentionInk
         let previous = control.queuedAfterPlanID.flatMap { id in model.handoffPlans.first { $0.id.caseInsensitiveCompare(id) == .orderedSame } }
+        let previousChat = control.queuedAfterChatID.flatMap(model.chat)
         VStack(alignment: .leading, spacing: .ui(6)) {
             Label(waits ? Self.badge : queued ? L10n.text("Очередь остановилась", "The queue has stopped") : L10n.text("План ждёт", "The plan waits"),
                   systemImage: waits ? "clock" : "pause.circle.fill")
@@ -1916,6 +1917,9 @@ struct QueuedPlanCard: View {
             }
             if let previous {
                 Text(L10n.text("После плана «\(previous.title)»", "After the plan \"\(previous.title)\"")).font(.ui(.caption)).foregroundStyle(AppPalette.inkSoft)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else if let previousChat {
+                Text(L10n.text("После чата «\(previousChat.title)»", "After the chat \"\(previousChat.title)\"")).font(.ui(.caption)).foregroundStyle(AppPalette.inkSoft)
                     .fixedSize(horizontal: false, vertical: true)
             }
             WrapLayout(spacing: .ui(6)) {

@@ -224,7 +224,7 @@ struct OverviewPlanProgress: Identifiable, Equatable {
         let queued: HandoffPlanPauseReason? = control.queueState == nil ? nil : .queuedWaiting
         if control.autoAdvanceEnabled || queued != nil, let reason = control.pausedReason ?? queued {
             let text = control.pausedDetail ?? reason.localizedDescription()
-            mode = reason == .queuedWaiting ? .queued(reason: text) : .paused(reason: text)
+            mode = reason == .queuedWaiting && control.queueState != nil ? .queued(reason: text) : .paused(reason: text)
             // A chat that works again outlives the pause of the automatic start.
             if !health.isBusy, health != .failed {
                 if [.turnFailed, .uncertainLaunch, .interruptedLaunch].contains(reason) { health = .failed }
