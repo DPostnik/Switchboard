@@ -19,7 +19,7 @@ import Testing
 
     @Test func missingOrInvalidPreferenceDefaultsToSwissZinc() {
         let store = defaults()
-        #expect(AppTheme.allCases == [.swissZinc, .nordicMist, .midnightSlate])
+        #expect(AppTheme.allCases == [.swissZinc, .nordicMist, .duskPaper, .midnightSlate, .forestDusk, .oneDarkPro])
         #expect(AppThemeStore(defaults: store).theme == .swissZinc)
         store.set("unknown-theme", forKey: AppThemeStore.preferenceKey)
         #expect(AppThemeStore(defaults: store).theme == .swissZinc)
@@ -38,10 +38,14 @@ import Testing
         #expect(AppThemeStore.current == before)
 
         themes.cycle()
-        #expect(themes.theme == .midnightSlate && themes.theme.isDark)
+        #expect(themes.theme == .duskPaper && !themes.theme.isDark)
+        for dark in [AppTheme.midnightSlate, .forestDusk, .oneDarkPro] {
+            themes.cycle()
+            #expect(themes.theme == dark && dark.isDark)
+        }
         themes.cycle()
         #expect(themes.theme == .swissZinc && !themes.theme.isDark)
-        #expect(changes == [.nordicMist, .midnightSlate, .swissZinc])
+        #expect(changes == [.nordicMist, .duskPaper, .midnightSlate, .forestDusk, .oneDarkPro, .swissZinc])
     }
 
     @Test func paletteTokensKeepIdentityAndContrastPerTheme() throws {
@@ -53,10 +57,10 @@ import Testing
             let bgLum = try luminance(p1.canvas)
             let inkLum = try luminance(p1.ink)
             if theme.isDark {
-                #expect(bgLum < 0.1)
-                #expect(inkLum > 0.85)
+                #expect(bgLum < 0.25)
+                #expect(inkLum > 0.75)
             } else {
-                #expect(bgLum > 0.9)
+                #expect(bgLum > (theme == .duskPaper ? 0.7 : 0.9))
                 #expect(inkLum < 0.15)
             }
             #expect(theme.previewSwatches.count == 3)

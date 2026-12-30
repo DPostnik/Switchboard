@@ -250,6 +250,171 @@ public final class AppThemeNS: @unchecked Sendable {
         syntaxAttribute: rgb(0xFDE047)
     )
 
+    /// Evening light theme: the canvas reflects about half the light of white.
+    static let duskPaper = AppThemeNS(
+        isDark: false,
+        canvas: rgb(0xC9BEA9),
+        surface: rgb(0xD3C9B6),
+        sidebar: rgb(0xBEB29C),
+        subtle: rgb(0xB7AB94),
+        selection: rgb(0xB0A38B),
+        rowHover: rgb(0xB7AB94),
+        border: rgb(0xB3A78F),
+        borderStrong: rgb(0x978A71),
+        stepRule: rgb(0xAB9F87),
+        ink: rgb(0x221E18),
+        muted: rgb(0x3F382D),
+        inkSoft: rgb(0x352F26),
+        quoteBar: rgb(0x8F8269),
+        outgoingBubble: rgb(0xBDB19B),
+        bubbleBorder: rgb(0x978A71, alpha: 0.50),
+        code: rgb(0xBFB39D),
+        accent: rgb(0x3B3226),
+        accentDeep: rgb(0x183A52),
+        accentWash: rgb(0xBFB9A8),
+        accentRing: rgb(0x3B3226, alpha: 0.45),
+        primaryAction: rgb(0x3B3226),
+        primaryActionHover: rgb(0x4C4132),
+        primaryActionForeground: rgb(0xEFE6D5),
+        positive: rgb(0x1F4726),
+        unread: rgb(0x1F4726),
+        diffAdd: rgb(0x1F4726),
+        diffAddText: rgb(0x1F4726),
+        diffAddWash: rgb(0x1F4726, alpha: 0.14),
+        diffDel: rgb(0x7D1A14),
+        diffDelText: rgb(0x641410),
+        diffDelWash: rgb(0x7D1A14, alpha: 0.14),
+        attention: rgb(0x6B3003),
+        attentionWash: rgb(0xCDB58C),
+        attentionBorder: rgb(0x6B3003, alpha: 0.30),
+        attentionInk: rgb(0x4C2504),
+        attentionBadgeText: rgb(0xF3EADA),
+        problem: rgb(0x7D1A14),
+        problemWash: rgb(0xD0AC9C),
+        problemInk: rgb(0x641410),
+        browser: rgb(0x0F4350),
+        merged: rgb(0x4A2F68),
+        shadow: rgb(0x221E18, alpha: 0.12),
+        syntaxKeyword: rgb(0x4A2A7A),
+        syntaxType: rgb(0x183A52),
+        syntaxComment: rgb(0x4A4235),
+        syntaxString: rgb(0x1F4726),
+        syntaxNumber: rgb(0x742B06),
+        syntaxVariable: rgb(0x0F4743),
+        syntaxAttribute: rgb(0x5E3A05),
+        spinner: rgb(0x221E18)
+    )
+
+    /// Based on Everforest Dark Soft (github.com/sainnhe/everforest); text greys are lifted to WCAG AA.
+    static let forestDusk = AppThemeNS(
+        isDark: true,
+        canvas: rgb(0x333C43),
+        surface: rgb(0x3C474D),
+        sidebar: rgb(0x2C343A),
+        subtle: rgb(0x3C474D),
+        selection: rgb(0x434E55),
+        rowHover: rgb(0x3A444A),
+        border: rgb(0x465158),
+        borderStrong: rgb(0x5B686E),
+        stepRule: rgb(0x4A565C),
+        ink: rgb(0xD8CCB2),
+        muted: rgb(0xBBC0B1),
+        inkSoft: rgb(0xCDC4AD),
+        quoteBar: rgb(0x71807A),
+        outgoingBubble: rgb(0x3E494F),
+        bubbleBorder: rgb(0x5B686E, alpha: 0.50),
+        code: rgb(0x2B3338),
+        accent: rgb(0xA7C080),
+        accentDeep: rgb(0xB6CB95),
+        accentWash: rgb(0x414D47),
+        accentRing: rgb(0xA7C080, alpha: 0.45),
+        primaryAction: rgb(0xA7C080),
+        primaryActionHover: rgb(0xB6CB95),
+        primaryActionForeground: rgb(0x232A2E),
+        positive: rgb(0xA7C080),
+        unread: rgb(0xA7C080),
+        diffAdd: rgb(0xA7C080),
+        diffAddText: rgb(0xB6CB95),
+        diffAddWash: rgb(0xA7C080, alpha: 0.14),
+        diffDel: rgb(0xE67E80),
+        diffDelText: rgb(0xF0A39D),
+        diffDelWash: rgb(0xE67E80, alpha: 0.14),
+        attention: rgb(0xDBBC7F),
+        attentionWash: rgb(0x4A4A40),
+        attentionBorder: rgb(0xDBBC7F, alpha: 0.30),
+        attentionInk: rgb(0xE4CB98),
+        attentionBadgeText: rgb(0x232A2E),
+        problem: rgb(0xF0A39D),
+        problemWash: rgb(0x514045),
+        problemInk: rgb(0xF3B8B3),
+        browser: rgb(0x7FBBB3),
+        merged: rgb(0xD699B6),
+        shadow: rgb(0x000000, alpha: 0.30),
+        syntaxKeyword: rgb(0xE99A9B),
+        syntaxType: rgb(0xDBBC7F),
+        syntaxComment: rgb(0x9DA9A0),
+        syntaxString: rgb(0xA7C080),
+        syntaxNumber: rgb(0xD699B6),
+        syntaxVariable: rgb(0x7FBBB3),
+        syntaxAttribute: rgb(0xE69875),
+        spinner: rgb(0xE6DCC4)
+    )
+
+    /// Based on One Dark Pro (github.com/Binaryify/OneDark-Pro); comment, error and text greys are lifted to WCAG AA.
+    static let oneDarkPro = AppThemeNS(
+        isDark: true,
+        canvas: rgb(0x282C34),
+        surface: rgb(0x2C313A),
+        sidebar: rgb(0x21252B),
+        subtle: rgb(0x2F343E),
+        selection: rgb(0x353B45),
+        rowHover: rgb(0x2C313A),
+        border: rgb(0x3E4452),
+        borderStrong: rgb(0x4F5666),
+        stepRule: rgb(0x3E4452),
+        ink: rgb(0xC8CDD6),
+        muted: rgb(0xA0A7B4),
+        inkSoft: rgb(0xABB2BF),
+        quoteBar: rgb(0x5C6370),
+        outgoingBubble: rgb(0x323842),
+        bubbleBorder: rgb(0x4F5666, alpha: 0.50),
+        code: rgb(0x21252B),
+        accent: rgb(0x61AFEF),
+        accentDeep: rgb(0x6DB6F2),
+        accentWash: rgb(0x2D3F50),
+        accentRing: rgb(0x61AFEF, alpha: 0.45),
+        primaryAction: rgb(0x61AFEF),
+        primaryActionHover: rgb(0x7CBDF2),
+        primaryActionForeground: rgb(0x21252B),
+        positive: rgb(0x98C379),
+        unread: rgb(0x61AFEF),
+        diffAdd: rgb(0x98C379),
+        diffAddText: rgb(0xA9CF8D),
+        diffAddWash: rgb(0x98C379, alpha: 0.14),
+        diffDel: rgb(0xE06C75),
+        diffDelText: rgb(0xEC8F96),
+        diffDelWash: rgb(0xE06C75, alpha: 0.14),
+        attention: rgb(0xE5C07B),
+        attentionWash: rgb(0x43403A),
+        attentionBorder: rgb(0xE5C07B, alpha: 0.30),
+        attentionInk: rgb(0xEBCB8F),
+        attentionBadgeText: rgb(0x21252B),
+        problem: rgb(0xEA858D),
+        problemWash: rgb(0x46343C),
+        problemInk: rgb(0xF0A3A9),
+        browser: rgb(0x56B6C2),
+        merged: rgb(0xC678DD),
+        shadow: rgb(0x000000, alpha: 0.30),
+        syntaxKeyword: rgb(0xC678DD),
+        syntaxType: rgb(0xE5C07B),
+        syntaxComment: rgb(0x8B919C),
+        syntaxString: rgb(0x98C379),
+        syntaxNumber: rgb(0xD19A66),
+        syntaxVariable: rgb(0xE06C75),
+        syntaxAttribute: rgb(0xD19A66),
+        spinner: rgb(0xD7DAE0)
+    )
+
     private func highContrast(border: NSColor, borderStrong: NSColor, stepRule: NSColor, ink: NSColor,
                               muted: NSColor, inkSoft: NSColor, accentRing: NSColor) -> AppThemeNS {
         AppThemeNS(
@@ -291,6 +456,24 @@ public final class AppThemeNS: @unchecked Sendable {
         accentRing: rgb(0xB4BEFF, alpha: 0.85)
     )
 
+    static let duskPaperHighContrast = duskPaper.highContrast(
+        border: rgb(0x75694F), borderStrong: rgb(0x4A4130), stepRule: rgb(0x75694F),
+        ink: rgb(0x100D09), muted: rgb(0x2A241B), inkSoft: rgb(0x1C1812),
+        accentRing: rgb(0x183A52, alpha: 0.80)
+    )
+
+    static let forestDuskHighContrast = forestDusk.highContrast(
+        border: rgb(0x87958F), borderStrong: rgb(0xB3BEB6), stepRule: rgb(0x87958F),
+        ink: rgb(0xFBF3DF), muted: rgb(0xDADFD0), inkSoft: rgb(0xEBE3CD),
+        accentRing: rgb(0xB6CB95, alpha: 0.80)
+    )
+
+    static let oneDarkProHighContrast = oneDarkPro.highContrast(
+        border: rgb(0x7F8899), borderStrong: rgb(0xABB2BF), stepRule: rgb(0x7F8899),
+        ink: rgb(0xFFFFFF), muted: rgb(0xCDD2DB), inkSoft: rgb(0xE2E5EA),
+        accentRing: rgb(0x6DB6F2, alpha: 0.80)
+    )
+
     public static func palette(for theme: AppTheme, increasedContrast: Bool = false) -> AppThemeNS {
         switch (theme, increasedContrast) {
         case (.swissZinc, false): swissZinc
@@ -299,6 +482,12 @@ public final class AppThemeNS: @unchecked Sendable {
         case (.nordicMist, true): nordicMistHighContrast
         case (.midnightSlate, false): midnightSlate
         case (.midnightSlate, true): midnightSlateHighContrast
+        case (.duskPaper, false): duskPaper
+        case (.duskPaper, true): duskPaperHighContrast
+        case (.forestDusk, false): forestDusk
+        case (.forestDusk, true): forestDuskHighContrast
+        case (.oneDarkPro, false): oneDarkPro
+        case (.oneDarkPro, true): oneDarkProHighContrast
         }
     }
 }

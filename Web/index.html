@@ -19,12 +19,20 @@
         try {
           var pref = localStorage.getItem('switchboard.theme') || 'system';
           var dark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
-          var theme = pref === 'swiss-zinc' || pref === 'nordic-mist' || pref === 'midnight-slate'
+          var colors = {
+            'swiss-zinc': '#fcfcfd',
+            'nordic-mist': '#fcfdff',
+            'midnight-slate': '#0d0f14',
+            'dusk-paper': '#c9bea9',
+            'forest-dusk': '#333c43',
+            'one-dark-pro': '#282c34'
+          };
+          var theme = colors[pref]
             ? pref
             : (pref === 'dark' ? 'midnight-slate' : pref === 'light' ? 'swiss-zinc' : (dark ? 'midnight-slate' : 'swiss-zinc'));
           document.documentElement.dataset.theme = theme;
-          document.documentElement.style.colorScheme = theme === 'midnight-slate' ? 'dark' : 'light';
-          var color = theme === 'midnight-slate' ? '#0d0f14' : theme === 'nordic-mist' ? '#fcfdff' : '#fcfcfd';
+          document.documentElement.style.colorScheme = /^(midnight-slate|forest-dusk|one-dark-pro)$/.test(theme) ? 'dark' : 'light';
+          var color = colors[theme];
           document.documentElement.style.backgroundColor = color;
           var meta = document.querySelector('meta[name="theme-color"]');
           if (meta) meta.content = color;

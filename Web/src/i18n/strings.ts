@@ -47,7 +47,10 @@ export const strings = {
   themeSystemSummary: ['Как в системе', 'Match system'],
   themeSwissZincSummary: ['Светлая · чистый монохром', 'Light · crisp monochrome'],
   themeNordicMistSummary: ['Светлая · прохладный слейт', 'Light · cool slate'],
+  themeDuskPaperSummary: ['Светлая · вечерняя бумага', 'Light · evening paper'],
   themeMidnightSlateSummary: ['Тёмная · глубокий графит', 'Dark · deep graphite'],
+  themeForestDuskSummary: ['Тёмная · мягкая хвоя', 'Dark · soft forest'],
+  themeOneDarkProSummary: ['Тёмная · как в VS Code', 'Dark · as in VS Code'],
   closeSidebar: ['Закрыть боковую панель', 'Close sidebar'],
 
   // Configuration and sign-in

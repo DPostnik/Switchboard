@@ -1,13 +1,14 @@
 import { useCallback, useEffect, useState } from 'react'
 import { store, stored } from './storage'
 
-export type ThemeId = 'swiss-zinc' | 'nordic-mist' | 'midnight-slate'
+export type ThemeId = 'swiss-zinc' | 'nordic-mist' | 'dusk-paper' | 'midnight-slate' | 'forest-dusk' | 'one-dark-pro'
 export type ThemePreference = 'system' | ThemeId
 
 export interface ThemeMeta {
   id: ThemeId
   title: string
-  summaryKey: 'themeSwissZincSummary' | 'themeNordicMistSummary' | 'themeMidnightSlateSummary'
+  summaryKey: 'themeSwissZincSummary' | 'themeNordicMistSummary' | 'themeDuskPaperSummary' | 'themeMidnightSlateSummary'
+    | 'themeForestDuskSummary' | 'themeOneDarkProSummary'
   isDark: boolean
   themeColor: string
   /** Three representative swatches (canvas, sidebar, primary action), matching AppTheme.previewSwatches. */
@@ -34,6 +35,14 @@ export const THEMES: readonly ThemeMeta[] = [
     swatches: ['#fcfdff', '#f1f4f9', '#4358d6'],
   },
   {
+    id: 'dusk-paper',
+    title: 'Dusk Paper',
+    summaryKey: 'themeDuskPaperSummary',
+    isDark: false,
+    themeColor: '#c9bea9',
+    swatches: ['#c9bea9', '#beb29c', '#3b3226'],
+  },
+  {
     id: 'midnight-slate',
     title: 'Midnight Slate',
     summaryKey: 'themeMidnightSlateSummary',
@@ -41,13 +50,25 @@ export const THEMES: readonly ThemeMeta[] = [
     themeColor: '#0d0f14',
     swatches: ['#0d0f14', '#12151d', '#5e6ad2'],
   },
+  {
+    id: 'forest-dusk',
+    title: 'Forest Dusk',
+    summaryKey: 'themeForestDuskSummary',
+    isDark: true,
+    themeColor: '#333c43',
+    swatches: ['#333c43', '#2c343a', '#a7c080'],
+  },
+  {
+    id: 'one-dark-pro',
+    title: 'One Dark Pro',
+    summaryKey: 'themeOneDarkProSummary',
+    isDark: true,
+    themeColor: '#282c34',
+    swatches: ['#282c34', '#21252b', '#61afef'],
+  },
 ] as const
 
-const themeById: Record<ThemeId, ThemeMeta> = {
-  'swiss-zinc': THEMES[0],
-  'nordic-mist': THEMES[1],
-  'midnight-slate': THEMES[2],
-}
+const themeById = Object.fromEntries(THEMES.map((item) => [item.id, item])) as Record<ThemeId, ThemeMeta>
 
 export function themeMeta(id: ThemeId): ThemeMeta {
   return themeById[id]
@@ -58,7 +79,10 @@ export function parseThemePreference(raw: string | null | undefined): ThemePrefe
   switch (raw) {
     case 'swiss-zinc':
     case 'nordic-mist':
+    case 'dusk-paper':
     case 'midnight-slate':
+    case 'forest-dusk':
+    case 'one-dark-pro':
     case 'system':
       return raw
     case 'dark':
@@ -89,7 +113,7 @@ export function applyTheme(resolved: ThemeId): void {
   if (colorMeta) colorMeta.content = meta.themeColor
 }
 
-function systemPrefersDark(): boolean {
+export function systemPrefersDark(): boolean {
   return typeof matchMedia === 'function' && matchMedia('(prefers-color-scheme: dark)').matches
 }
 

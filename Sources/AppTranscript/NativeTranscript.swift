@@ -2732,7 +2732,7 @@ final class BubbleLayoutManager: NSLayoutManager {
     private var cardRanges: [NSAttributedString.Key: [NSRange]] = [:]
     /// Cached line-number attributed labels and widths so 120 Hz scrolling allocates zero `NSAttributedString`s.
     private var lineNumberCache: [Int: (NSAttributedString, CGFloat)] = [:]
-    private var lineNumberCacheDark: Bool = AppPalette.ns.isDark
+    private var lineNumberCacheTheme = AppThemeStore.current
 
     override func processEditing(for textStorage: NSTextStorage, edited editMask: NSTextStorageEditActions, range newCharRange: NSRange,
                                  changeInLength delta: Int, invalidatedRange invalidatedCharRange: NSRange) {
@@ -2759,10 +2759,10 @@ final class BubbleLayoutManager: NSLayoutManager {
     }
 
     private func cachedLineNumber(_ number: Int) -> (NSAttributedString, CGFloat) {
-        let isDark = AppPalette.ns.isDark
-        if isDark != lineNumberCacheDark {
+        let theme = AppThemeStore.current
+        if theme != lineNumberCacheTheme {
             lineNumberCache.removeAll(keepingCapacity: true)
-            lineNumberCacheDark = isDark
+            lineNumberCacheTheme = theme
         }
         if let cached = lineNumberCache[number] { return cached }
         if lineNumberCache.count >= 4_096 { lineNumberCache.removeAll(keepingCapacity: true) }

@@ -22,6 +22,21 @@
         --border: rgb(184 199 255 / 0.17); --ink: #edf0f7; --muted: #8c97b0;
         --primary: #5e6ad2; --on-primary: #ffffff; --shadow: rgb(0 0 0 / 0.42);
       }
+      :root[data-theme='dusk-paper'] {
+        --canvas: #c9bea9; --surface: #d3c9b6; --sidebar: #beb29c;
+        --border: #978a71; --ink: #221e18; --muted: #3f382d;
+        --primary: #3b3226; --on-primary: #efe6d5; --shadow: rgb(34 30 24 / 0.12);
+      }
+      :root[data-theme='forest-dusk'] {
+        --canvas: #333c43; --surface: #3c474d; --sidebar: #2c343a;
+        --border: #5b686e; --ink: #d8ccb2; --muted: #bbc0b1;
+        --primary: #a7c080; --on-primary: #232a2e; --shadow: rgb(0 0 0 / 0.3);
+      }
+      :root[data-theme='one-dark-pro'] {
+        --canvas: #282c34; --surface: #2c313a; --sidebar: #21252b;
+        --border: #4f5666; --ink: #c8cdd6; --muted: #a0a7b4;
+        --primary: #61afef; --on-primary: #21252b; --shadow: rgb(0 0 0 / 0.3);
+      }
       * { box-sizing: border-box; }
       html, body {
         height: 100%; height: 100dvh; margin: 0; overflow: hidden;
@@ -53,12 +68,20 @@
         try {
           var pref = localStorage.getItem('switchboard.theme') || 'system';
           var dark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
-          var theme = pref === 'swiss-zinc' || pref === 'nordic-mist' || pref === 'midnight-slate'
+          var colors = {
+            'swiss-zinc': '#f4f4f6',
+            'nordic-mist': '#f1f4f9',
+            'midnight-slate': '#12151d',
+            'dusk-paper': '#beb29c',
+            'forest-dusk': '#2c343a',
+            'one-dark-pro': '#21252b'
+          };
+          var theme = colors[pref]
             ? pref
             : (pref === 'dark' ? 'midnight-slate' : pref === 'light' ? 'swiss-zinc' : (dark ? 'midnight-slate' : 'swiss-zinc'));
           document.documentElement.dataset.theme = theme;
-          document.documentElement.style.colorScheme = theme === 'midnight-slate' ? 'dark' : 'light';
-          var color = theme === 'midnight-slate' ? '#12151d' : theme === 'nordic-mist' ? '#f1f4f9' : '#f4f4f6';
+          document.documentElement.style.colorScheme = /^(midnight-slate|forest-dusk|one-dark-pro)$/.test(theme) ? 'dark' : 'light';
+          var color = colors[theme];
           document.documentElement.style.backgroundColor = color;
           var meta = document.querySelector('meta[name="theme-color"]');
           if (meta) meta.content = color;

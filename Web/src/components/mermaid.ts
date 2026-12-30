@@ -1,3 +1,4 @@
+import type { ThemeId } from './theme'
 import DOMPurify from 'dompurify'
 
 export type MarkdownSegment =
@@ -115,8 +116,29 @@ export function splitMarkdownMermaid(text: string): MarkdownSegment[] {
   return segments
 }
 
-export function mermaidThemeVariables(isDark: boolean): Record<string, string | boolean> {
-  if (isDark) {
+/** Palette tokens (`styles.css`) of the themes whose diagrams follow the mapping of the Mac app's `MermaidRenderer.themeVariablesJSON`. */
+const diagramTokens = {
+  'dusk-paper': { dark: false, surface: '#d3c9b6', ink: '#221e18', borderStrong: '#978a71', subtle: '#b7ab94', accentWash: '#bfb9a8', accentDeep: '#183a52', muted: '#3f382d', code: '#bfb39d' },
+  'forest-dusk': { dark: true, surface: '#3c474d', ink: '#d8ccb2', borderStrong: '#5b686e', subtle: '#3c474d', accentWash: '#414d47', accentDeep: '#b6cb95', muted: '#bbc0b1', code: '#2b3338' },
+  'one-dark-pro': { dark: true, surface: '#2c313a', ink: '#c8cdd6', borderStrong: '#4f5666', subtle: '#2f343e', accentWash: '#2d3f50', accentDeep: '#6db6f2', muted: '#a0a7b4', code: '#21252b' },
+}
+
+export function mermaidThemeVariables(theme: ThemeId): Record<string, string | boolean> {
+  if (theme === 'dusk-paper' || theme === 'forest-dusk' || theme === 'one-dark-pro') {
+    const p = diagramTokens[theme]
+    return {
+      darkMode: p.dark, background: p.code, edgeLabelBackground: p.code, lineColor: p.muted,
+      fontFamily: "-apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif", fontSize: '13px',
+      primaryColor: p.surface, mainBkg: p.surface, actorBkg: p.surface,
+      secondaryColor: p.subtle, clusterBkg: p.subtle, labelBoxBkgColor: p.subtle,
+      tertiaryColor: p.accentWash, noteBkgColor: p.accentWash, tertiaryBorderColor: p.accentDeep, noteBorderColor: p.accentDeep,
+      primaryBorderColor: p.borderStrong, secondaryBorderColor: p.borderStrong, nodeBorder: p.borderStrong, clusterBorder: p.borderStrong,
+      actorBorder: p.borderStrong, actorLineColor: p.borderStrong, labelBoxBorderColor: p.borderStrong,
+      primaryTextColor: p.ink, secondaryTextColor: p.ink, tertiaryTextColor: p.ink, textColor: p.ink, titleColor: p.ink, actorTextColor: p.ink,
+      signalColor: p.ink, signalTextColor: p.ink, labelTextColor: p.ink, loopTextColor: p.ink, noteTextColor: p.ink,
+    }
+  }
+  if (theme === 'midnight-slate') {
     return {
       darkMode: true,
       background: '#161a24',
@@ -237,7 +259,7 @@ export function sanitizeMermaidSVG(svg: string): string {
   return root.outerHTML
 }
 
-type RendererFn = (source: string, isDark: boolean) => Promise<MermaidRenderResult>
+type RendererFn = (source: string, theme: ThemeId) => Promise<MermaidRenderResult>
 
 let customRendererForTests: RendererFn | null = null
 let renderSequence = 0
@@ -255,7 +277,7 @@ export function setMermaidRendererForTests(renderer: RendererFn | null): void {
   renderCache.clear()
 }
 
-async function defaultRenderMermaid(source: string, isDark: boolean): Promise<MermaidRenderResult> {
+async function defaultRenderMermaid(source: string, theme: ThemeId): Promise<MermaidRenderResult> {
   try {
     const mod = await import('mermaid')
     const mermaid = mod.default
@@ -263,7 +285,7 @@ async function defaultRenderMermaid(source: string, isDark: boolean): Promise<Me
       startOnLoad: false,
       securityLevel: 'strict',
       theme: 'base',
-      themeVariables: mermaidThemeVariables(isDark) as Record<string, string>,
+      themeVariables: mermaidThemeVariables(theme) as Record<string, string>,
       suppressErrorRendering: true,
       flowchart: { useMaxWidth: false },
       sequence: { useMaxWidth: false },
@@ -282,8 +304,8 @@ async function defaultRenderMermaid(source: string, isDark: boolean): Promise<Me
   }
 }
 
-export function renderMermaidDiagram(source: string, isDark: boolean): Promise<MermaidRenderResult> {
-  const key = `${isDark ? '1' : '0'}\0${source}`
+export function renderMermaidDiagram(source: string, theme: ThemeId): Promise<MermaidRenderResult> {
+  const key = `${theme}\0${source}`
   const hit = renderCache.get(key)
   if (hit) {
     renderCache.delete(key)
@@ -295,7 +317,7 @@ export function renderMermaidDiagram(source: string, isDark: boolean): Promise<M
     const again = renderCache.get(key)
     if (again) return again
     const fn = customRendererForTests ?? defaultRenderMermaid
-    const result = await fn(source, isDark)
+    const result = await fn(source, theme)
     if (renderCache.size >= MAX_CACHE_ENTRIES) {
       const oldest = renderCache.keys().next().value
       if (oldest !== undefined) renderCache.delete(oldest)

@@ -485,7 +485,7 @@ struct AppThemeSwatches: View {
     }
 }
 
-/// View menu submenu for switching between the three themes.
+/// View menu submenu for switching between the themes.
 struct AppThemeMenu: View {
     private let store = AppThemeStore.shared
 
@@ -584,7 +584,7 @@ struct AppThemeSettings: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: .ui(8)) {
-            HStack(spacing: 10) {
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: 3), spacing: 10) {
                 ForEach(AppTheme.allCases) { theme in
                     ThemeChoiceCard(theme: theme, selected: store.theme == theme) {
                         store.set(theme)

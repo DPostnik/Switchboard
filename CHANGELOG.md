@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Three more color themes on the Mac and in Switchboard Web: Dusk Paper (a dim light theme for the evening), Forest Dusk and One Dark Pro.
+
 - Web: serialize and coalesce chat role and add-on updates, wait for Mac confirmation before sending a message, keep a selection that failed to apply and retry it on the next send, and show an alert whenever a waiting message is not sent.
 
 - Remote host: allow role and add-on updates without re-validating an unchanged chat model and log specific `configure` rejection reasons.

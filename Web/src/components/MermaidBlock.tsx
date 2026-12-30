@@ -4,12 +4,11 @@ import { s } from '../i18n/strings'
 import { Icon } from './Icon'
 import { useLightboxFocus } from './lightboxFocus'
 import { renderMermaidDiagram, type MermaidRenderResult } from './mermaid'
+import { parseThemePreference, resolveTheme, systemPrefersDark, type ThemeId } from './theme'
 
-function currentIsDark(): boolean {
-  if (typeof document === 'undefined') return false
-  const theme = document.documentElement.dataset.theme
-  if (theme) return theme === 'midnight-slate'
-  return typeof matchMedia === 'function' && matchMedia('(prefers-color-scheme: dark)').matches
+function currentTheme(): ThemeId {
+  const theme = typeof document === 'undefined' ? null : document.documentElement.dataset.theme
+  return resolveTheme(parseThemePreference(theme), systemPrefersDark())
 }
 
 interface MermaidBlockProps {
@@ -20,7 +19,7 @@ interface MermaidBlockProps {
 }
 
 export const MermaidBlock = memo(function MermaidBlock({ source, closed, streaming }: MermaidBlockProps) {
-  const [isDark, setIsDark] = useState<boolean>(currentIsDark)
+  const [theme, setTheme] = useState<ThemeId>(currentTheme)
   const [result, setResult] = useState<MermaidRenderResult | null>(null)
   const [showSource, setShowSource] = useState(false)
   const [expanded, setExpanded] = useState(false)
@@ -31,7 +30,7 @@ export const MermaidBlock = memo(function MermaidBlock({ source, closed, streami
 
   useEffect(() => {
     if (typeof document === 'undefined' || typeof MutationObserver === 'undefined') return
-    const observer = new MutationObserver(() => setIsDark(currentIsDark()))
+    const observer = new MutationObserver(() => setTheme(currentTheme()))
     observer.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] })
     return () => observer.disconnect()
   }, [])
@@ -42,11 +41,11 @@ export const MermaidBlock = memo(function MermaidBlock({ source, closed, streami
       return
     }
     let cancelled = false
-    void renderMermaidDiagram(source, isDark).then((next) => {
+    void renderMermaidDiagram(source, theme).then((next) => {
       if (!cancelled) setResult(next)
     })
     return () => { cancelled = true }
-  }, [shouldRenderDiagram, source, isDark])
+  }, [shouldRenderDiagram, source, theme])
 
   useEffect(() => () => {
     if (copyTimer.current !== null) window.clearTimeout(copyTimer.current)

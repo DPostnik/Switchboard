@@ -1,23 +1,34 @@
 import Foundation
 import Observation
 
-/// The three app colour themes chosen for Switchboard: two light themes (Swiss Zinc, Nordic Mist)
-/// and one dark theme (Midnight Slate).
+/// The app colour themes: light (Swiss Zinc, Nordic Mist, the dimmer Dusk Paper) and dark (Midnight Slate,
+/// Forest Dusk, One Dark Pro).
 public enum AppTheme: String, CaseIterable, Identifiable, Sendable {
     case swissZinc = "swiss-zinc"
     case nordicMist = "nordic-mist"
+    case duskPaper = "dusk-paper"
     case midnightSlate = "midnight-slate"
+    case forestDusk = "forest-dusk"
+    case oneDarkPro = "one-dark-pro"
 
     public var id: String { rawValue }
     public static let defaultTheme: AppTheme = .swissZinc
 
-    public var isDark: Bool { self == .midnightSlate }
+    public var isDark: Bool {
+        switch self {
+        case .swissZinc, .nordicMist, .duskPaper: false
+        case .midnightSlate, .forestDusk, .oneDarkPro: true
+        }
+    }
 
     public var title: String {
         switch self {
         case .swissZinc: "Swiss Zinc"
         case .nordicMist: "Nordic Mist"
+        case .duskPaper: "Dusk Paper"
         case .midnightSlate: "Midnight Slate"
+        case .forestDusk: "Forest Dusk"
+        case .oneDarkPro: "One Dark Pro"
         }
     }
 
@@ -25,7 +36,10 @@ public enum AppTheme: String, CaseIterable, Identifiable, Sendable {
         switch self {
         case .swissZinc: L10n.text("Светлая · чистый монохром", "Light · crisp monochrome")
         case .nordicMist: L10n.text("Светлая · прохладный слейт", "Light · cool slate")
+        case .duskPaper: L10n.text("Светлая · вечерняя бумага", "Light · evening paper")
         case .midnightSlate: L10n.text("Тёмная · глубокий графит", "Dark · deep graphite")
+        case .forestDusk: L10n.text("Тёмная · мягкая хвоя", "Dark · soft forest")
+        case .oneDarkPro: L10n.text("Тёмная · как в VS Code", "Dark · as in VS Code")
         }
     }
 

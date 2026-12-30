@@ -1,4 +1,4 @@
-/* Switchboard web client, aligned with the Mac app's three themes (Sources/AppTranscript/AppPalette.swift)
+/* Switchboard web client, aligned with the Mac app's themes (Sources/AppTranscript/AppPalette.swift)
    and T3 Code composer geometry (Sources/AppUI/WorkspaceView.swift).
    Text greys stay at WCAG AA (>= 4.5:1) across all surfaces. */
 
@@ -144,6 +144,129 @@
   color-scheme: dark;
 }
 
+:root[data-theme='dusk-paper'] {
+  --canvas: #c9bea9;
+  --surface: #d3c9b6;
+  --sidebar: #beb29c;
+  --subtle: #b7ab94;
+  --selection: #b0a38b;
+  --row-hover: #b7ab94;
+  --border: #b3a78f;
+  --border-strong: #978a71;
+  --ink: #221e18;
+  --ink-soft: #352f26;
+  --muted: #3f382d;
+  --muted-icon: #3f382d;
+  --quote-bar: #8f8269;
+  --bubble: #bdb19b;
+  --bubble-border: rgb(151 138 113 / 0.5);
+  --code: #bfb39d;
+  --accent: #3b3226;
+  --accent-deep: #183a52;
+  --accent-wash: #bfb9a8;
+  --primary: #3b3226;
+  --primary-hover: #4c4132;
+  --on-primary: #efe6d5;
+  --ring: rgb(59 50 38 / 0.45);
+  --positive: #1f4726;
+  --attention: #6b3003;
+  --attention-wash: #cdb58c;
+  --attention-border: rgb(107 48 3 / 0.3);
+  --attention-ink: #4c2504;
+  --problem: #7d1a14;
+  --problem-wash: #d0ac9c;
+  --problem-ink: #641410;
+  --tone-question: #37316f;
+  --tone-notice: #4a2a7a;
+  --shadow: rgb(34 30 24 / 0.12);
+  --composer-shadow: 0 1px 3px rgb(34 30 24 / 0.08);
+  --popover-shadow: 0 10px 28px rgb(34 30 24 / 0.2), 0 0 0 1px var(--border-strong);
+  --scrim: rgb(34 30 24 / 0.36);
+  color-scheme: light;
+}
+
+:root[data-theme='forest-dusk'] {
+  --canvas: #333c43;
+  --surface: #3c474d;
+  --sidebar: #2c343a;
+  --subtle: #3c474d;
+  --selection: #434e55;
+  --row-hover: #3a444a;
+  --border: #465158;
+  --border-strong: #5b686e;
+  --ink: #d8ccb2;
+  --ink-soft: #cdc4ad;
+  --muted: #bbc0b1;
+  --muted-icon: #bbc0b1;
+  --quote-bar: #71807a;
+  --bubble: #3e494f;
+  --bubble-border: rgb(91 104 110 / 0.5);
+  --code: #2b3338;
+  --accent: #a7c080;
+  --accent-deep: #b6cb95;
+  --accent-wash: #414d47;
+  --primary: #a7c080;
+  --primary-hover: #b6cb95;
+  --on-primary: #232a2e;
+  --ring: rgb(167 192 128 / 0.45);
+  --positive: #a7c080;
+  --attention: #dbbc7f;
+  --attention-wash: #4a4a40;
+  --attention-border: rgb(219 188 127 / 0.3);
+  --attention-ink: #e4cb98;
+  --problem: #f0a39d;
+  --problem-wash: #514045;
+  --problem-ink: #f3b8b3;
+  --tone-question: #9cc3d5;
+  --tone-notice: #d699b6;
+  --shadow: rgb(0 0 0 / 0.3);
+  --composer-shadow: none;
+  --popover-shadow: 0 14px 36px rgb(0 0 0 / 0.42), 0 0 0 1px var(--border-strong);
+  --scrim: rgb(0 0 0 / 0.5);
+  color-scheme: dark;
+}
+
+:root[data-theme='one-dark-pro'] {
+  --canvas: #282c34;
+  --surface: #2c313a;
+  --sidebar: #21252b;
+  --subtle: #2f343e;
+  --selection: #353b45;
+  --row-hover: #2c313a;
+  --border: #3e4452;
+  --border-strong: #4f5666;
+  --ink: #c8cdd6;
+  --ink-soft: #abb2bf;
+  --muted: #a0a7b4;
+  --muted-icon: #a0a7b4;
+  --quote-bar: #5c6370;
+  --bubble: #323842;
+  --bubble-border: rgb(79 86 102 / 0.5);
+  --code: #21252b;
+  --accent: #61afef;
+  --accent-deep: #6db6f2;
+  --accent-wash: #2d3f50;
+  --primary: #61afef;
+  --primary-hover: #7cbdf2;
+  --on-primary: #21252b;
+  --ring: rgb(97 175 239 / 0.45);
+  --positive: #98c379;
+  --attention: #e5c07b;
+  --attention-wash: #43403a;
+  --attention-border: rgb(229 192 123 / 0.3);
+  --attention-ink: #ebcb8f;
+  --problem: #ea858d;
+  --problem-wash: #46343c;
+  --problem-ink: #f0a3a9;
+  --tone-question: #6db6f2;
+  --tone-notice: #d08be3;
+  --shadow: rgb(0 0 0 / 0.3);
+  --composer-shadow: none;
+  --popover-shadow: 0 14px 36px rgb(0 0 0 / 0.42), 0 0 0 1px var(--border-strong);
+  --scrim: rgb(0 0 0 / 0.5);
+  color-scheme: dark;
+}
+
 /* Fallback if the inline theme script has not run (e.g., JS disabled). */
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme]) {
@@ -211,6 +334,30 @@
     --ink-soft: #dce2f2;
     --muted: #b8c2da;
     --muted-icon: #b8c2da;
+  }
+  :root[data-theme='dusk-paper'] {
+    --border: #75694f;
+    --border-strong: #4a4130;
+    --ink: #100d09;
+    --ink-soft: #1c1812;
+    --muted: #2a241b;
+    --muted-icon: #2a241b;
+  }
+  :root[data-theme='forest-dusk'] {
+    --border: #87958f;
+    --border-strong: #b3beb6;
+    --ink: #fbf3df;
+    --ink-soft: #ebe3cd;
+    --muted: #dadfd0;
+    --muted-icon: #dadfd0;
+  }
+  :root[data-theme='one-dark-pro'] {
+    --border: #7f8899;
+    --border-strong: #abb2bf;
+    --ink: #ffffff;
+    --ink-soft: #e2e5ea;
+    --muted: #cdd2db;
+    --muted-icon: #cdd2db;
   }
 }
 
@@ -1618,7 +1765,9 @@ button.turn-action-row:hover { color: var(--ink); }
 .provider-icon-claude { color: #d97757; }
 .provider-icon-gemini { color: #4285f4; }
 .provider-icon-openai { color: var(--ink); }
-:root[data-theme='midnight-slate'] .provider-icon-gemini { color: #7aa7ff; }
+:root:is([data-theme='midnight-slate'], [data-theme='forest-dusk'], [data-theme='one-dark-pro']) .provider-icon-gemini { color: #7aa7ff; }
+:root[data-theme='dusk-paper'] .provider-icon-claude { color: #a8482a; }
+:root[data-theme='dusk-paper'] .provider-icon-gemini { color: #1f56b8; }
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme]) .provider-icon-gemini { color: #7aa7ff; }
 }
@@ -1727,7 +1876,7 @@ button.turn-action-row:hover { color: var(--ink); }
 .round-button:active:not(:disabled) { transform: scale(0.93); opacity: 0.88; }
 .round-button:disabled { background: var(--selection); color: var(--muted); }
 .round-button[aria-busy='true'] { opacity: 0.7; }
-.round-button.stop-button { background: var(--problem); color: #ffffff; }
+.round-button.stop-button { background: var(--problem); color: var(--canvas); }
 .round-button.stop-button:hover:not(:disabled) { background: color-mix(in srgb, var(--problem) 85%, black); }
 
 /* Narrow windows: sidebar drawer and visualViewport-pinned shell */
@@ -1869,7 +2018,7 @@ button.turn-action-row:hover { color: var(--ink); }
   padding: 0 6px;
   border-radius: 999px;
   background: var(--attention);
-  color: #fff;
+  color: var(--canvas);
   font-size: 11.5px;
   font-weight: 600;
   font-variant-numeric: tabular-nums;

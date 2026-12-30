@@ -21,7 +21,7 @@ Complete inventory of all current `Web/` screens, responsive layouts (phone + de
   - **Tablet / Narrow (`<= 900px`):** Sidebar becomes an overlay drawer with `.scrim` backdrop (`narrow`). `useVisualViewportHeight` tracks virtual keyboard height.
   - **Phone (`<= 640px`):** `ComposerMenus` (`RoleMenu`, `ModelMenu`, `ChoiceMenu`) and `ChatContextMenu` switch from anchored popovers to full-width bottom sheets (`.composer-sheet` + `.sheet-backdrop`). `.dock` shrinks padding and applies `--mobile-bottom-space` safe-area inset.
   - **Phone Landscape (`<= 950px` and `<= 500px` height):** Compact keyboard-aware layout.
-- **Themes & Languages:** 3 themes (`swiss-zinc`, `nordic-mist`, `midnight-slate` + system default), 2 languages (`ru`, `en`).
+- **Themes & Languages:** 6 themes (`swiss-zinc`, `nordic-mist`, `dusk-paper`, `midnight-slate`, `forest-dusk`, `one-dark-pro` + system default), 2 languages (`ru`, `en`).
 
 ---
 
