@@ -4,6 +4,10 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Web: serialize and coalesce chat role and add-on updates, wait for Mac confirmation before sending a message, and surface clear error alerts when settings updates fail or are rejected.
+
+- Remote host: allow role and add-on updates without re-validating an unchanged chat model and log specific `configure` rejection reasons.
+
 - Fix setting the default model from Switchboard Web: per-project defaults for non-default providers now publish to Web snapshots, global defaults for session-model providers (Antigravity) and Codex persist reasoning effort, and choosing "Make default" in New Chat updates the selected model immediately.
 
 - Agent shells refuse `git am` and `git apply` that read the patch from a pipe under the external boundary, with a hint to save the patch to a file: such commands used to hang without an error and block the chat and app restarts.

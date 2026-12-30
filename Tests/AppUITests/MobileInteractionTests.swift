@@ -548,6 +548,18 @@ private func interaction(_ kind: AgentInteraction.Kind) -> AgentInteraction {
         change = settings.options; change.addOns = []
         #expect(try await model.executeRemote(.configure(owner: owner, device: device, project: project.id.uuidString, chat: "t", options: change, expected: settings)) == "submitted")
         #expect(model.state.chats.first?.roleAddOns == [])
+        // Changing only role or add-ons still succeeds when the chat's current model is outside the selectable catalog.
+        let originalModel = model.state.chats[0].model
+        model.state.chats[0].model = "legacy-unlisted-model"
+        settings = try #require(await model.remoteSnapshot(projects: [project.id.uuidString]).chats.first?.settings)
+        change = settings.options; change.role = AgentRoleID.fullOperator; change.access = .fullAccess; change.addOns = [RoleAddOn.userChrome.rawValue]
+        #expect(try await model.executeRemote(.configure(owner: owner, device: device, project: project.id.uuidString, chat: "t", options: change, expected: settings)) == "submitted")
+        #expect(model.state.chats.first?.roleID == AgentRoleID.fullOperator && model.state.chats.first?.roleAddOns == [RoleAddOn.userChrome.rawValue])
+        model.state.chats[0].model = originalModel
+        model.state.chats[0].roleID = nil
+        model.state.chats[0].accessMode = nil
+        model.state.chats[0].inheritsProjectAccess = true
+        model.state.chats[0].roleAddOns = []
         // A new chat may assign Mail and My Chrome directly, while unknown IDs fail closed.
         let badNewChat = RemoteCommand.newChat(owner: owner, device: device, project: project.id.uuidString, text: "Bad",
                                                options: RemoteChatOptions(model: "fixture-model", addOns: ["future-add-on"]))

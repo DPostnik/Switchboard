@@ -235,8 +235,10 @@ export function RoleMenu({
               type="button"
               role="menuitemradio"
               aria-checked={selected}
+              disabled={disabled}
               className={'composer-menu-row' + (selected ? ' selected' : '') + (elevated ? ' elevated' : '')}
               onClick={() => {
+                if (disabled) return
                 onChange(item.id)
                 setOpen(false)
                 if (!isCoarsePointer()) trigger.current?.focus()
@@ -265,8 +267,10 @@ export function RoleMenu({
                   type="button"
                   role="menuitemcheckbox"
                   aria-checked={checked}
+                  disabled={disabled}
                   className={'composer-menu-row' + (checked ? ' selected' : '')}
                   onClick={() => {
+                    if (disabled) return
                     onToggleAddOn?.(item.id)
                     if (closeOnToggleAddOn) {
                       setOpen(false)

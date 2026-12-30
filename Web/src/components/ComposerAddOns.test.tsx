@@ -222,4 +222,218 @@ describe('Composer and NewChatForm connector add-ons', () => {
     expect(submitted[0].settings?.options.addOns).toEqual(['mail', 'userChrome'])
     expect(onOpen).toHaveBeenCalledWith(submitted[0].chat)
   })
+
+  it('coalesces consecutive role and add-on changes without sending stale expected settings', async () => {
+    let currentChat = makeChat([])
+    const makeDevice = (chat: RemoteChat): RemoteDevice => ({
+      id: deviceID,
+      owner,
+      name: 'Mac',
+      seen: '',
+      revision: 1,
+      projects: [projectA],
+      snapshot: { version: 1, projects: [makeProject(projectA, 'Alpha')], chats: [chat] },
+    })
+    let device = makeDevice(currentChat)
+    const submitted: RemoteCommand[] = []
+    const engine = makeEngine(device, submitted)
+    await act(() => (engine as unknown as { synchronize(): Promise<void> }).synchronize())
+
+    const rerender = async () => {
+      await act(async () => {
+        root.render(<Composer engine={engine} state={engine.getState()} device={device} chat={currentChat} onOpen={() => {}} />)
+      })
+    }
+    await rerender()
+
+    // Open RoleMenu and click Operator, then immediately toggle My Chrome before Mac confirms or publishes snapshot.
+    const roleTrigger = container.querySelector<HTMLButtonElement>('button[aria-haspopup="menu"]')!
+    await act(async () => { roleTrigger.click() })
+    const operatorItem = [...document.body.querySelectorAll<HTMLButtonElement>('button[role="menuitemradio"]')]
+      .find((item) => item.textContent?.includes('Operator'))!
+    await act(async () => { operatorItem.click() })
+
+    // Reopen RoleMenu and toggle My Chrome while command #1 is still pending.
+    await act(async () => { roleTrigger.click() })
+    const chromeCheckbox = [...document.body.querySelectorAll<HTMLButtonElement>('button[role="menuitemcheckbox"]')]
+      .find((item) => item.textContent?.includes(s('handoffAddOnUserChrome')))!
+    await act(async () => { chromeCheckbox.click() })
+
+    // Only one configure command is sent initially — no racing second command against stale settings.
+    expect(submitted).toHaveLength(1)
+    expect(submitted[0].kind).toBe('configure')
+    expect(submitted[0].settings?.options.role).toBe('operator')
+    expect(submitted[0].settings?.options.addOns).toBeUndefined()
+
+    // Mac confirms command #1 and publishes updated snapshot with role='operator'.
+    submitted[0] = { ...submitted[0], status: 'submitted' }
+    currentChat = {
+      ...currentChat,
+      settings: {
+        ...currentChat.settings!,
+        options: { ...currentChat.settings!.options, role: 'operator', access: 'fullAccess', addOns: [] },
+      },
+    }
+    device = makeDevice(currentChat)
+    Object.assign(engine.api, { devices: async () => [device], commands: async () => [...submitted] })
+    await act(() => (engine as unknown as { synchronize(): Promise<void> }).synchronize())
+    await rerender()
+
+    // Now the coalesced second configure is sent against the fresh expected settings.
+    expect(submitted).toHaveLength(2)
+    expect(submitted[1].kind).toBe('configure')
+    expect(submitted[1].settings?.options.role).toBe('operator')
+    expect(submitted[1].settings?.options.addOns).toEqual(['userChrome'])
+    expect(submitted[1].settings?.expected?.role).toBe('operator')
+    expect(submitted[1].settings?.expected?.addOns).toEqual([])
+  })
+
+  it('waits for pending configure confirmation before sending a message', async () => {
+    const chat = makeChat([])
+    const device: RemoteDevice = {
+      id: deviceID,
+      owner,
+      name: 'Mac',
+      seen: '',
+      revision: 1,
+      projects: [projectA],
+      snapshot: { version: 1, projects: [makeProject(projectA, 'Alpha')], chats: [chat] },
+    }
+    const submitted: RemoteCommand[] = []
+    const engine = makeEngine(device, submitted)
+    await act(() => (engine as unknown as { synchronize(): Promise<void> }).synchronize())
+
+    const rerender = async () => {
+      await act(async () => {
+        root.render(<Composer engine={engine} state={engine.getState()} device={device} chat={chat} onOpen={() => {}} />)
+      })
+    }
+    await rerender()
+
+    // Toggle My Chrome (configure stays pending).
+    const roleTrigger = container.querySelector<HTMLButtonElement>('button[aria-haspopup="menu"]')!
+    await act(async () => { roleTrigger.click() })
+    const chromeCheckbox = [...document.body.querySelectorAll<HTMLButtonElement>('button[role="menuitemcheckbox"]')]
+      .find((item) => item.textContent?.includes(s('handoffAddOnUserChrome')))!
+    await act(async () => { chromeCheckbox.click() })
+    expect(submitted).toHaveLength(1)
+    expect(submitted[0].kind).toBe('configure')
+
+    // Type a message and click Send while configure is still pending.
+    const textarea = container.querySelector<HTMLTextAreaElement>('textarea.composer-input')!
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(textarea, 'Open Chrome now')
+      textarea.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    const sendButton = container.querySelector<HTMLButtonElement>('button[aria-label="Send"]')!
+    await act(async () => { sendButton.click() })
+
+    // Send has not fired yet while configure is pending.
+    expect(submitted).toHaveLength(1)
+    expect(container.textContent).toContain(s('settingsApplyingBeforeSend'))
+
+    // Mac confirms configure -> send fires automatically.
+    submitted[0] = { ...submitted[0], status: 'submitted' }
+    await act(() => (engine as unknown as { synchronize(): Promise<void> }).synchronize())
+    await rerender()
+
+    expect(submitted).toHaveLength(2)
+    expect(submitted[1].kind).toBe('send')
+    expect(submitted[1].text).toBe('Open Chrome now')
+  })
+
+  it('aborts send, preserves draft, and shows an alert when pending configure is rejected', async () => {
+    const chat = makeChat([])
+    const device: RemoteDevice = {
+      id: deviceID,
+      owner,
+      name: 'Mac',
+      seen: '',
+      revision: 1,
+      projects: [projectA],
+      snapshot: { version: 1, projects: [makeProject(projectA, 'Alpha')], chats: [chat] },
+    }
+    const submitted: RemoteCommand[] = []
+    const engine = makeEngine(device, submitted)
+    await act(() => (engine as unknown as { synchronize(): Promise<void> }).synchronize())
+
+    const rerender = async () => {
+      await act(async () => {
+        root.render(<Composer engine={engine} state={engine.getState()} device={device} chat={chat} onOpen={() => {}} />)
+      })
+    }
+    await rerender()
+
+    const roleTrigger = container.querySelector<HTMLButtonElement>('button[aria-haspopup="menu"]')!
+    await act(async () => { roleTrigger.click() })
+    const chromeCheckbox = [...document.body.querySelectorAll<HTMLButtonElement>('button[role="menuitemcheckbox"]')]
+      .find((item) => item.textContent?.includes(s('handoffAddOnUserChrome')))!
+    await act(async () => { chromeCheckbox.click() })
+
+    const textarea = container.querySelector<HTMLTextAreaElement>('textarea.composer-input')!
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(textarea, 'Need Chrome access')
+      textarea.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    const sendButton = container.querySelector<HTMLButtonElement>('button[aria-label="Send"]')!
+    await act(async () => { sendButton.click() })
+
+    // Mac rejects configure.
+    submitted[0] = { ...submitted[0], status: 'rejected' }
+    await act(() => (engine as unknown as { synchronize(): Promise<void> }).synchronize())
+    await rerender()
+
+    // Message was NOT sent, draft is intact, and alert explains the failure.
+    expect(submitted).toHaveLength(1)
+    expect(textarea.value).toBe('Need Chrome access')
+    const alert = container.querySelector('[role="alert"]')
+    expect(alert?.textContent).toContain(s('settingsFailedNotSent'))
+  })
+
+  it('surfaces a dismissible alert when standalone role update fails or is rejected', async () => {
+    const chat = makeChat([])
+    const device: RemoteDevice = {
+      id: deviceID,
+      owner,
+      name: 'Mac',
+      seen: '',
+      revision: 1,
+      projects: [projectA],
+      snapshot: { version: 1, projects: [makeProject(projectA, 'Alpha')], chats: [chat] },
+    }
+    const submitted: RemoteCommand[] = []
+    const engine = makeEngine(device, submitted)
+    await act(() => (engine as unknown as { synchronize(): Promise<void> }).synchronize())
+
+    const rerender = async () => {
+      await act(async () => {
+        root.render(<Composer engine={engine} state={engine.getState()} device={device} chat={chat} onOpen={() => {}} />)
+      })
+    }
+    await rerender()
+
+    // 1. Rejection from Mac shows settingsRejected alert.
+    const roleTrigger = container.querySelector<HTMLButtonElement>('button[aria-haspopup="menu"]')!
+    await act(async () => { roleTrigger.click() })
+    const operatorItem = [...document.body.querySelectorAll<HTMLButtonElement>('button[role="menuitemradio"]')]
+      .find((item) => item.textContent?.includes('Operator'))!
+    await act(async () => { operatorItem.click() })
+
+    submitted[0] = { ...submitted[0], status: 'rejected' }
+    await act(() => (engine as unknown as { synchronize(): Promise<void> }).synchronize())
+    await rerender()
+
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain(s('settingsRejected'))
+    const dismissButton = container.querySelector<HTMLButtonElement>('[role="alert"] button[aria-label="Dismiss"]')!
+    await act(async () => { dismissButton.click() })
+    expect(container.querySelector('[role="alert"]')).toBeNull()
+
+    // 2. Submit failure (perform returns null) shows settingsSendFailed alert instead of silent drop.
+    vi.spyOn(engine, 'perform').mockResolvedValueOnce(null)
+    await act(async () => { roleTrigger.click() })
+    const operatorAgain = [...document.body.querySelectorAll<HTMLButtonElement>('button[role="menuitemradio"]')]
+      .find((item) => item.textContent?.includes('Operator'))!
+    await act(async () => { operatorAgain.click() })
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain(s('settingsSendFailed'))
+  })
 })

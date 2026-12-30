@@ -1106,17 +1106,34 @@ extension RemoteCommand {
         switch command.kind {
         case "configure":
             let conn = chat.nativeSession?.connection
-            guard !chat.isScheduledRecord, traits(conn).contains(.remoteChatSettings), let change = command.settings else { throw RemoteFailure.invalidCommand }
+            guard !chat.isScheduledRecord, traits(conn).contains(.remoteChatSettings), let change = command.settings else {
+                AppLog.remote.notice("Remote configure rejected for \(chat.id, privacy: .public): unsupported chat or missing settings")
+                throw RemoteFailure.invalidCommand
+            }
             let current = remoteSettings(chat, project: project)
-            guard current.canEdit, let expected = change.expected, expected.matches(current: current.options),
-                  change.expectedProjectAccess == current.projectAccess else { throw RemoteFailure.invalidCommand }
+            guard current.canEdit else {
+                AppLog.remote.notice("Remote configure rejected for \(chat.id, privacy: .public): chat not editable")
+                throw RemoteFailure.invalidCommand
+            }
+            guard let expected = change.expected, expected.matches(current: current.options),
+                  change.expectedProjectAccess == current.projectAccess else {
+                AppLog.remote.notice("Remote configure rejected for \(chat.id, privacy: .public): stale expected settings")
+                throw RemoteFailure.invalidCommand
+            }
             let selectedModelID: String
             let defaultEffortForModel: String
             let requestedEffort = change.options.effort
-            if traits(conn).contains(.catalogModels) {
+            if change.options.model == chat.model, requestedEffort == nil {
+                selectedModelID = chat.model
+                defaultEffortForModel = chat.effort ?? ""
+            } else if traits(conn).contains(.catalogModels) {
                 guard let catalog = modelCatalog(conn),
-                      catalog.runnable.contains(where: { $0.id == change.options.model }) else { throw RemoteFailure.invalidCommand }
+                      catalog.runnable.contains(where: { $0.id == change.options.model }) else {
+                    AppLog.remote.notice("Remote configure rejected for \(chat.id, privacy: .public): model not runnable")
+                    throw RemoteFailure.invalidCommand
+                }
                 if let requestedEffort, !catalog.isDispatchableEffort(requestedEffort) {
+                    AppLog.remote.notice("Remote configure rejected for \(chat.id, privacy: .public): effort not dispatchable")
                     throw RemoteFailure.invalidCommand
                 }
                 selectedModelID = change.options.model
@@ -1125,6 +1142,7 @@ extension RemoteCommand {
                 let selectedModel = try remoteModel(change.options, agent: conn)
                 if let requestedEffort {
                     guard selectedModel.efforts.contains(requestedEffort) || requestedEffort == selectedModel.defaultEffort else {
+                        AppLog.remote.notice("Remote configure rejected for \(chat.id, privacy: .public): unsupported effort")
                         throw RemoteFailure.invalidCommand
                     }
                 }

@@ -1,14 +1,14 @@
 import { memo, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type RefObject } from 'react'
 import { language } from '../i18n'
-import { s } from '../i18n/strings'
+import { s, type StringKey } from '../i18n/strings'
 import { archiveChatPrefix, commands, compactChatPrefix, coordinatorAgentPrefix, defaultModelPrefix, limits, utf8Length } from '../protocol/commands'
 import { uiActions, UIElementID } from '../telemetry/uiActions'
 import { appendDictatedText } from '../protocol/dictation'
 import { displayPastedTexts, expandPastedTexts, withPastedTexts } from '../protocol/pastedText'
 import { chatKey, creationKey } from '../protocol/receipts'
 import { deliveryPhase, isMessageCommand } from '../protocol/outgoing'
-import { agentTitle, chatModels, chatRoles, findCoordinatorHome, findProject, newChatModels, newChatRoles, toggleAddOn } from '../protocol/snapshot'
-import type { RemoteChat, RemoteChatOptions, RemoteCommand, RemoteDevice, RemoteProject } from '../protocol/types'
+import { agentTitle, chatModels, chatRoles, findCoordinatorHome, findProject, newChatModels, newChatRoles, sameAddOnSet, toggleAddOn } from '../protocol/snapshot'
+import type { RemoteChat, RemoteChatOptions, RemoteChatSettings, RemoteCommand, RemoteDevice, RemoteProject } from '../protocol/types'
 import type { EngineState, VoiceState } from '../sync/engine'
 import { AttachmentBar } from './AttachmentBar'
 import { ChoiceMenu, ModelMenu, RoleMenu, addOnIcon, addOnTitle, effortLabel } from './ComposerMenus'
@@ -339,6 +339,7 @@ export function Composer({ engine, state, device, chat, onOpen, onNewChat }: {
     field.setSelectionRange(field.value.length, field.value.length)
   }, [key])
   useAutosize(input, draft)
+  const settingsSync = useChatSettingsSync(engine, state, device.id, chat)
 
   if (isWorktreeMissing(chat)) {
     return <WorktreeMissingRecovery key={key} engine={engine} state={state} device={device} chat={chat} pasted={attachments.pastedBlocks}
@@ -368,7 +369,8 @@ export function Composer({ engine, state, device, chat, onOpen, onNewChat }: {
 
   const submit = async (action: Action) => {
     const text = draft
-    if (blocked || attachments.loading || !hasContent || tooLong || voiceActiveHere) return
+    if (blocked || settingsSync.waitingToSend || attachments.loading || !hasContent || tooLong || voiceActiveHere) return
+    if (!(await settingsSync.waitForPending())) return
     const sentPhotos = attachments.photos
     const sentOriginal = attachments.original
     const sentTexts = attachments.pastedTexts
@@ -453,6 +455,19 @@ export function Composer({ engine, state, device, chat, onOpen, onNewChat }: {
         </div>
       )}
       <CommandLine state={state} device={device} chat={chat} lang={language()} />
+      {settingsSync.busy && (
+        <div className="composer-note" role="status">
+          {s(settingsSync.waitingToSend ? 'settingsApplyingBeforeSend' : 'settingsApplying')}
+        </div>
+      )}
+      {settingsSync.error && (
+        <div role="alert" className="composer-status bad">
+          <span className="ellipsis">{s(settingsSync.error)}</span>
+          <button type="button" className="icon-button small" onClick={settingsSync.clearError} aria-label={s('dismiss')} title={s('dismiss')}>
+            <Icon name="close" size={12} />
+          </button>
+        </div>
+      )}
       <ControlStatus engine={engine} state={state} device={device} column={compactColumn} label={s('compactContext')} />
       <ControlStatus engine={engine} state={state} device={device} column={defaultColumn} label={s('defaultModel')} />
       {coordinatorHome && <ControlStatus engine={engine} state={state} device={device} column={coordinatorAgentPrefix + coordinatorHome.id.toLowerCase()} label={s('coordinatorAgent')} />}
@@ -528,7 +543,10 @@ export function Composer({ engine, state, device, chat, onOpen, onNewChat }: {
           )}
           <div className="composer-chips">
             <ChatChips engine={engine} device={device} chat={chat} disabled={blocked}
-              defaultBlocked={engine.isBlocked(chatKey(device.id, defaultColumn))} lang={language()} />
+              defaultBlocked={engine.isBlocked(chatKey(device.id, defaultColumn))}
+              effectiveOptions={settingsSync.effectiveOptions}
+              onConfigure={settingsSync.applyPatch}
+              lang={language()} />
             {coordinatorHome && (coordinatorHome.coordinatorAgents ?? []).length > 1 && (
               <CoordinatorAgentChip key={coordinatorHome.id} engine={engine} device={device} chat={chat} home={coordinatorHome} disabled={blocked || !macOnline} />
             )}
@@ -536,7 +554,7 @@ export function Composer({ engine, state, device, chat, onOpen, onNewChat }: {
           <span className="composer-spacer" />
           <div className="composer-actions">
             {!voiceActiveHere && canInterrupt && canQueue && hasContent && (
-              <button type="button" className="chip-button" onClick={() => void submit('interrupt')} disabled={blocked || attachments.loading || tooLong}
+              <button type="button" className="chip-button" onClick={() => void submit('interrupt')} disabled={blocked || settingsSync.waitingToSend || attachments.loading || tooLong}
                 aria-label={s('interruptAndSend')} title={s('interruptAndSend')}>
                 <Icon name="interrupt" size={13} />
                 <span className="chip-label-desktop">{s('interruptAndSend')}</span>
@@ -560,10 +578,10 @@ export function Composer({ engine, state, device, chat, onOpen, onNewChat }: {
                 type="button"
                 className="round-button"
                 onClick={() => primary && void submit(primary)}
-                disabled={blocked || attachments.loading || !hasContent || tooLong || !primary}
+                disabled={blocked || settingsSync.waitingToSend || attachments.loading || !hasContent || tooLong || !primary}
                 aria-label={sendLabel}
                 title={hint}
-                aria-busy={sending || undefined}
+                aria-busy={sending || settingsSync.waitingToSend || undefined}
               >
                 <Icon name="arrowUp" size={15} />
               </button>
@@ -593,57 +611,225 @@ function CoordinatorAgentChip({ engine, device, chat, home, disabled }: { engine
 
 const showVerifyBuildUI = false // shortcut: hidden per user decision 2026-12-29 (screen 6 #3); keep code
 
+const configureWaitTimeoutMs = 20_000
+
+interface ActiveConfigure {
+  id: string | null
+  target: RemoteChatOptions
+  confirmed: boolean
+}
+
+function optionsMatch(actual: RemoteChatOptions | undefined, target: RemoteChatOptions): boolean {
+  if (!actual) return false
+  if (actual.model !== target.model) return false
+  if ((actual.role ?? null) !== (target.role ?? null)) return false
+  if ((actual.access ?? null) !== (target.access ?? null)) return false
+  if (target.effort != null && (actual.effort ?? null) !== target.effort) return false
+  if (target.addOns != null && !sameAddOnSet(actual.addOns ?? [], target.addOns)) return false
+  return true
+}
+
+/** Serializes chat role, add-on and model `configure` commands so consecutive clicks coalesce instead of racing against
+ *  a stale `expected` snapshot, gates outgoing messages until the Mac confirms the change, and surfaces failures clearly. */
+function useChatSettingsSync(engine: EngineLike, state: EngineState, deviceID: string, chat: RemoteChat) {
+  const key = chatKey(deviceID, chat.id)
+  const [active, setActive] = useState<ActiveConfigure | null>(null)
+  const [queued, setQueued] = useState<RemoteChatOptions | null>(null)
+  const [error, setError] = useState<StringKey | null>(null)
+  const [waitingToSend, setWaitingToSend] = useState(false)
+
+  const keyRef = useRef(key)
+  const activeRef = useRef<ActiveConfigure | null>(null)
+  const queuedRef = useRef<RemoteChatOptions | null>(null)
+  const waitersRef = useRef<Array<(ok: boolean) => void>>([])
+  const settingsRef = useRef<RemoteChatSettings | null | undefined>(chat.settings)
+  const chatRef = useRef(chat)
+  settingsRef.current = chat.settings
+  chatRef.current = chat
+
+  const resolveWaiters = useCallback((ok: boolean) => {
+    const pending = waitersRef.current.splice(0)
+    if (pending.length > 0) setWaitingToSend(false)
+    for (const resolve of pending) resolve(ok)
+  }, [])
+
+  const clearPending = useCallback(() => {
+    activeRef.current = null
+    queuedRef.current = null
+    setActive(null)
+    setQueued(null)
+  }, [])
+
+  useEffect(() => {
+    keyRef.current = key
+    clearPending()
+    setError(null)
+    resolveWaiters(false)
+    return () => {
+      resolveWaiters(false)
+    }
+  }, [key, clearPending, resolveWaiters])
+
+  const dispatchConfigure = useCallback((target: RemoteChatOptions, currentSettings: RemoteChatSettings) => {
+    const currentChat = chatRef.current
+    const currentKey = keyRef.current
+    const nextActive: ActiveConfigure = { id: null, target, confirmed: false }
+    activeRef.current = nextActive
+    setActive(nextActive)
+    setError(null)
+    const base = { owner: engine.owner, device: deviceID, project: currentChat.project }
+    void engine.perform(() => commands.configure(base, currentChat.id, target, currentSettings)).then((command) => {
+      if (keyRef.current !== currentKey) return
+      if (!command) {
+        clearPending()
+        setError(waitersRef.current.length > 0 ? 'settingsFailedNotSent' : 'settingsSendFailed')
+        resolveWaiters(false)
+        return
+      }
+      const updated: ActiveConfigure = { id: command.id, target, confirmed: false }
+      activeRef.current = updated
+      setActive(updated)
+    })
+  }, [engine, deviceID, clearPending, resolveWaiters])
+
+  useEffect(() => {
+    const current = activeRef.current
+    if (!current || !current.id) return
+    const command = state.commands.find((item) => item.id === current.id)
+    if (!command || command.status === 'pending' || command.status === 'claimed') return
+
+    if (command.status === 'rejected' || command.status === 'uncertain') {
+      const hadWaiters = waitersRef.current.length > 0
+      clearPending()
+      setError(hadWaiters ? 'settingsFailedNotSent' : command.status === 'rejected' ? 'settingsRejected' : 'settingsUncertain')
+      resolveWaiters(false)
+      return
+    }
+
+    if (command.status === 'submitted') {
+      const nextQueued = queuedRef.current
+      if (!nextQueued || optionsMatch(current.target, nextQueued)) {
+        clearPending()
+        resolveWaiters(true)
+        return
+      }
+      const freshSettings = settingsRef.current
+      if (freshSettings && optionsMatch(freshSettings.options, current.target)) {
+        queuedRef.current = null
+        setQueued(null)
+        if (optionsMatch(freshSettings.options, nextQueued)) {
+          clearPending()
+          resolveWaiters(true)
+        } else {
+          dispatchConfigure(nextQueued, freshSettings)
+        }
+      } else if (!current.confirmed) {
+        const confirmed: ActiveConfigure = { ...current, confirmed: true }
+        activeRef.current = confirmed
+        setActive(confirmed)
+      }
+    }
+  }, [active, state.commands, chat.settings, clearPending, dispatchConfigure, resolveWaiters])
+
+  const applyPatch = useCallback((patch: Partial<RemoteChatOptions>) => {
+    const currentSettings = settingsRef.current
+    if (!currentSettings) return
+    setError(null)
+    const baseOptions = queuedRef.current ?? activeRef.current?.target ?? currentSettings.options
+    const nextTarget: RemoteChatOptions = { ...baseOptions, ...patch }
+    if (activeRef.current) {
+      queuedRef.current = nextTarget
+      setQueued(nextTarget)
+      return
+    }
+    if (optionsMatch(currentSettings.options, nextTarget)) return
+    dispatchConfigure(nextTarget, currentSettings)
+  }, [dispatchConfigure])
+
+  const waitForPending = useCallback((): Promise<boolean> => {
+    if (!activeRef.current && !queuedRef.current) return Promise.resolve(true)
+    setWaitingToSend(true)
+    return new Promise<boolean>((resolve) => {
+      let settled = false
+      const finish = (ok: boolean) => {
+        if (settled) return
+        settled = true
+        clearTimeout(timer)
+        resolve(ok)
+      }
+      const timer = setTimeout(() => {
+        const idx = waitersRef.current.indexOf(finish)
+        if (idx >= 0) waitersRef.current.splice(idx, 1)
+        if (waitersRef.current.length === 0) setWaitingToSend(false)
+        setError('settingsFailedNotSent')
+        finish(false)
+      }, configureWaitTimeoutMs)
+      waitersRef.current.push(finish)
+    })
+  }, [])
+
+  return {
+    effectiveOptions: queued ?? active?.target ?? chat.settings?.options,
+    busy: active !== null || queued !== null,
+    waitingToSend,
+    error,
+    clearError: useCallback(() => setError(null), []),
+    applyPatch,
+    waitForPending,
+  }
+}
+
 /** The chat's role and model chips: editable via `configure` when idle and allowed by the Mac, read-only otherwise.
  *  `lang` only re-renders the memoized chips when the interface language changes. */
-const ChatChips = memo(function ChatChips({ engine, device, chat, disabled, defaultBlocked }: { engine: EngineLike; device: RemoteDevice; chat: RemoteChat; disabled: boolean; defaultBlocked: boolean; lang: string }) {
+const ChatChips = memo(function ChatChips({ engine, device, chat, disabled, defaultBlocked, effectiveOptions, onConfigure }: {
+  engine: EngineLike; device: RemoteDevice; chat: RemoteChat; disabled: boolean; defaultBlocked: boolean
+  effectiveOptions?: RemoteChatOptions; onConfigure: (patch: Partial<RemoteChatOptions>) => void; lang: string
+}) {
   const settings = chat.settings
   if (!settings) return null
+  const displayOptions = effectiveOptions ?? settings.options
+  const displaySettings = displayOptions === settings.options ? settings : { ...settings, options: displayOptions }
   const project = findProject(device, chat.project)
-  const modelID = settings.options.model
+  const modelID = displayOptions.model
   const models = chatModels(project, chat)
   const model = [...models, ...(project?.models ?? []), ...(project?.newChatModels ?? [])].find((value) => value.id === modelID)
-  const { roles, activeRole } = chatRoles(settings)
+  const { roles, activeRole } = chatRoles(displaySettings)
   const roleID = activeRole
   const role = (settings.roles ?? []).find((value) => value.id === roleID)
-  const full = (settings.options.access ?? settings.projectAccess) === 'fullAccess' || roleID === 'operator'
+  const full = (displayOptions.access ?? settings.projectAccess) === 'fullAccess' || roleID === 'operator'
   const provider = providerOf({ agent: chat.agent ?? model?.agent, id: modelID, name: model?.name })
   const canEdit = settings.canEdit && !chat.running && !chat.readOnly
   const base = { owner: engine.owner, device: device.id, project: chat.project }
-
-  const configure = (patch: Partial<RemoteChatOptions>) => {
-    const next: RemoteChatOptions = { ...settings.options, ...patch }
-    void engine.perform(() => commands.configure(base, chat.id, next, settings))
-  }
 
   const onRoleChange = (nextRole: string) => {
     if (nextRole === roleID) return
     uiActions.record({ element: UIElementID.chatRoleSelect, action: 'click', category: 'chat', project: chat.project, chat: chat.id, outcome: nextRole })
     if (nextRole === settings.projectRole) {
-      configure({ role: null, access: null })
+      onConfigure({ role: null, access: null })
     } else {
-      configure({ role: nextRole, access: nextRole === 'operator' ? 'fullAccess' : 'standard' })
+      onConfigure({ role: nextRole, access: nextRole === 'operator' ? 'fullAccess' : 'standard' })
     }
   }
 
-  const currentEffort = settings.options.effort ?? model?.defaultEffort ?? null
+  const currentEffort = displayOptions.effort ?? model?.defaultEffort ?? null
   const onModelApply = (nextModel: string, _nextAgent: string | null, nextEffort: string | null) => {
     const modelChanged = Boolean(nextModel) && nextModel !== modelID
     const effortChanged = nextEffort !== null && nextEffort !== currentEffort
     if (!modelChanged && !effortChanged) return
     if (modelChanged) uiActions.record({ element: UIElementID.chatModelSelect, action: 'click', category: 'chat', project: chat.project, chat: chat.id, outcome: nextModel })
     if (effortChanged && nextEffort) uiActions.record({ element: UIElementID.chatEffortSelect, action: 'click', category: 'chat', project: chat.project, chat: chat.id, outcome: nextEffort })
-    configure({
+    onConfigure({
       model: modelChanged ? nextModel : modelID,
-      effort: effortChanged ? nextEffort : (modelChanged ? null : settings.options.effort ?? null),
+      effort: effortChanged ? nextEffort : (modelChanged ? null : displayOptions.effort ?? null),
     })
   }
 
   const hint = chat.running ? s('chipBusy') : s('chipReadOnly')
   const addOns = settings.addOns ?? []
-  const activeAddOns = settings.options.addOns ?? settings.projectAddOns ?? []
+  const activeAddOns = displayOptions.addOns ?? settings.projectAddOns ?? []
   const activeAddOnOptions = addOns.filter((item) => activeAddOns.includes(item.id))
   const onToggleAddOn = (id: string) => {
-    configure({ addOns: toggleAddOn(addOns, activeAddOns, id) })
+    onConfigure({ addOns: toggleAddOn(addOns, activeAddOns, id) })
   }
   const editableRole = canEdit && (roles.length > 1 || addOns.length > 0) && roleID !== null
   const hasEfforts = (model?.efforts?.length ?? 0) > 0
@@ -666,6 +852,7 @@ const ChatChips = memo(function ChatChips({ engine, device, chat, disabled, defa
             addOns={addOns}
             selectedAddOns={activeAddOns}
             onToggleAddOn={onToggleAddOn}
+            closeOnToggleAddOn={false}
             disabled={disabled}
           />
         ) : role ? (
@@ -730,6 +917,6 @@ const CommandLine = memo(function CommandLine({ state, device, chat }: CommandLi
     const timer = setTimeout(() => setHidden(command.id + command.status), 8000)
     return () => clearTimeout(timer)
   }, [command, done])
-  if (!command || isMessageCommand(command) || hidden === command.id + command.status) return null
+  if (!command || isMessageCommand(command) || (command.kind === 'configure' && statusTone(command.status) !== 'ok') || hidden === command.id + command.status) return null
   return <div className={'composer-note status-line ' + statusTone(command.status)} role="status">{commandStatusText(command)}</div>
 }, sameCommandLineProps)
