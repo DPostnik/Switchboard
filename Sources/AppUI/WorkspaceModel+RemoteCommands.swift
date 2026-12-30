@@ -255,6 +255,18 @@ import AgentContract
                 }
             }
             return "submitted"
+        case RemoteControl.runBackupNow, RemoteControl.configureBackup:
+            guard state.remoteProjectIDs.contains(command.project),
+                  state.projects.contains(where: { $0.id.uuidString == command.project && !$0.isRemoved }) else {
+                throw RemoteFailure.invalidCommand
+            }
+            if control.action == RemoteControl.runBackupNow {
+                try runRemoteBackupNow()
+            } else {
+                guard let config = control.backupConfig else { throw RemoteFailure.invalidCommand }
+                try await configureRemoteBackup(config)
+            }
+            return "submitted"
         case RemoteControl.retryQueue:
             let id = try remoteControlChat(command, control, prefix: RemoteControl.queueRetryChatPrefix)
             guard !isWorktreeMissing(forChat: id) else { markChatWorktreeMissing(id); throw RemoteFailure.invalidCommand }

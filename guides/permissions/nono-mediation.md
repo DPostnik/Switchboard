@@ -77,7 +77,10 @@ Retained until 7-day Wave 7 soak completes (Wave 4A-4):
   Keychain is never granted; Reader and Editor never get it; reserved prefixes
   (`KeychainItemRule.reserved`) stay closed: provider sign-ins, browser cookie keys and the app's own
   items `Switchboard.APNs`, `Switchboard.Mail`, `ContextDesk.MobileRemote.v1` (the remote session,
-  pre-rename name), `Switchboard.WebPush.v1` and `Switchboard.BrowserImportPolicy.v1`.
+  pre-rename name), `Switchboard.WebPush.v1`, `Switchboard.BrowserImportPolicy.v1` and
+  `Switchboard.SQLiteBackup` (AES-256-GCM encryption key and S3/R2 access keys for nightly SQLite
+  backups; read and written only by the Switchboard host app, never passed through agents or
+  Supabase `remote_commands`).
   Under `nono`, bare unquoted `security find-identity` and listed item reads pass the role hook so
   `nono` enforces the exact policy.
 - **Project & development env files (2026-11-21, 2026-11-30, 2026-12-25):** `.env` and

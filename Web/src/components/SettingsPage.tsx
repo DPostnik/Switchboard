@@ -1,12 +1,15 @@
-import { useSyncExternalStore, type ReactNode } from 'react'
+import { useEffect, useId, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { t, tx, type Bilingual, type Language } from '../i18n'
 import { s, type StringKey } from '../i18n/strings'
-import type { RemoteDevice } from '../protocol/types'
+import { formatBytes } from '../protocol/attachments'
+import { commands, invalidBackupField, normalizeBackupConfig, type BackupConfigField } from '../protocol/commands'
+import type { RemoteBackupConfig, RemoteBackupStatus, RemoteCommand, RemoteDevice } from '../protocol/types'
 import type { WebPushController } from '../protocol/webPush'
 import { isRemarqEnabled, setRemarqEnabled, subscribeRemarq } from '../remarq'
 import type { Connection } from '../sync/engine'
 import { uiActions, UIElementID } from '../telemetry/uiActions'
 import { ChoiceMenu } from './ComposerMenus'
+import type { EngineLike } from './engineLike'
 import { formatRelative } from './format'
 import { Icon } from './Icon'
 import { THEMES, type ThemeController } from './theme'
@@ -23,6 +26,8 @@ const connectionText: Record<Connection, StringKey> = {
 const languages: ReadonlyArray<{ id: Language; title: string }> = [{ id: 'ru', title: 'Русский' }, { id: 'en', title: 'English' }]
 
 interface Props {
+  /** Without it the page shows the backups but cannot control them. */
+  engine?: EngineLike
   lang: Language
   theme: ThemeController
   push?: WebPushController
@@ -37,9 +42,10 @@ interface Props {
   onSignOut: () => void
 }
 
-export function SettingsPage({ lang, theme, push, connection, error, device, devices, online, onChooseDevice, onToggleLanguage, onSignOut }: Props) {
+export function SettingsPage({ engine, lang, theme, push, connection, error, device, devices, online, onChooseDevice, onToggleLanguage, onSignOut }: Props) {
   const tone = connection === 'connected' ? 'ok' : ['failed', 'signedOut', 'offline'].includes(connection) ? 'bad' : 'wait'
   const remarqOn = useSyncExternalStore(subscribeRemarq, isRemarqEnabled)
+  const backupStatus = device?.snapshot.projects.find((project) => project.backupStatus != null)?.backupStatus
   return (
     <section className="page">
       <Toolbar title={s('settings')} />
@@ -110,6 +116,8 @@ export function SettingsPage({ lang, theme, push, connection, error, device, dev
               }} />
             </Row>
           </Group>
+
+          {device && backupStatus && <Backups key={device.id} engine={engine} device={device} online={online} status={backupStatus} />}
 
           <Group title={s('settingsHost')}>
             {device && (
@@ -182,4 +190,251 @@ function Row({ title, detail, children }: { title: string; detail?: string; chil
 
 function Switch({ label, on, disabled = false, onClick }: { label: string; on: boolean; disabled?: boolean; onClick: () => void }) {
   return <button type="button" role="switch" className="switch" aria-checked={on} aria-label={label} disabled={disabled} onClick={onClick} />
+}
+
+/** What the Mac keeps in each place: 5 daily and 2 weekly archives. */
+const backupRetention = 7
+const setCredentialsCommand = '/Applications/Switchboard.app/Contents/MacOS/Switchboard --backup-set-credentials'
+
+const backupRemoteText = new Map<string, StringKey>([
+  ['disabled', 'backupRemoteDisabled'], ['not_configured', 'backupRemoteNotConfigured'], ['uploading', 'backupRemoteUploading'],
+  ['ok', 'backupRemoteOK'], ['error', 'backupRemoteError'],
+])
+const backupRemoteTone = new Map([['not_configured', 'wait'], ['uploading', 'wait'], ['ok', 'ok'], ['error', 'bad']])
+const backupFieldError: Record<BackupConfigField, StringKey> = {
+  endpoint: 'backupErrorEndpoint', bucket: 'backupErrorBucket', region: 'backupErrorRegion', prefix: 'backupErrorPrefix', nightlyHour: 'backupErrorHour',
+}
+const backupHours = Array.from({ length: 24 }, (_, hour) => hour)
+
+function backupConfigOf(status: RemoteBackupStatus): RemoteBackupConfig {
+  const { localEnabled, remoteEnabled, endpoint, bucket, region, prefix, nightlyHour } = status
+  return { localEnabled, remoteEnabled, endpoint, bucket, region, prefix, nightlyHour }
+}
+
+const noSubscription = () => () => {}
+
+/** Sends one kind of command and follows it until the Mac takes or refuses it. */
+function useBackupCommand(engine: EngineLike | undefined) {
+  const [sending, setSending] = useState(false)
+  const [sent, setSent] = useState<string | null>(null)
+  const [unsent, setUnsent] = useState(false)
+  const status = useSyncExternalStore(engine?.subscribe ?? noSubscription,
+    () => (sent ? engine?.getState().commands.find((command) => command.id === sent)?.status : undefined))
+  const waiting = status === 'pending' || status === 'claimed'
+  return {
+    busy: sending || waiting,
+    failed: unsent || (status !== undefined && !waiting && status !== 'submitted'),
+    send: async (make: (owner: string) => RemoteCommand) => {
+      if (!engine) return
+      setSending(true)
+      setSent(null)
+      setUnsent(false)
+      try {
+        const command = await engine.perform(make)
+        setSent(command?.id ?? null)
+        setUnsent(!command)
+      } finally {
+        setSending(false)
+      }
+    },
+  }
+}
+
+function Backups({ engine, device, online, status }: { engine: EngineLike | undefined; device: RemoteDevice; online: boolean; status: RemoteBackupStatus }) {
+  const project = device.snapshot.projects[0]?.id
+  const controllable = status.canControl === true && engine !== undefined && project !== undefined
+  return (
+    <Group title={s('settingsBackups')}>
+      <BackupSummary engine={engine} device={device.id} project={project} enabled={controllable && online} status={status} />
+      {status.canControl !== true && <div className="settings-note"><span>{s('backupReadOnly')}</span></div>}
+      <BackupSettings engine={engine} device={device.id} project={project} enabled={controllable} online={online} status={status} />
+      <BackupKeys status={status} />
+    </Group>
+  )
+}
+
+interface BackupPartProps {
+  engine: EngineLike | undefined
+  device: string
+  /** The first shared project carries the commands. */
+  project: string | undefined
+  enabled: boolean
+  status: RemoteBackupStatus
+}
+
+function BackupSummary({ engine, device, project, enabled, status }: BackupPartProps) {
+  const now = useNow(30_000)
+  const run = useBackupCommand(engine)
+  const running = status.running || run.busy
+  const last = formatRelative(status.lastBackupAt, now)
+  const tone = status.lastError || status.remoteStatus === 'error' ? 'bad' : status.running || !last ? 'wait' : 'ok'
+  const tier = status.lastBackupTier === 'daily' ? s('backupTierDaily') : status.lastBackupTier === 'weekly' ? s('backupTierWeekly') : null
+  const uploaded = formatRelative(status.lastRemoteUploadAt, now)
+  const details = [
+    status.lastCompressedBytes != null ? formatBytes(status.lastCompressedBytes) : null,
+    t(`на Mac ${status.localCount} / ${backupRetention}`, `${status.localCount} / ${backupRetention} on the Mac`),
+  ].filter(Boolean).join(' · ')
+  const remoteDetails = [
+    uploaded ? t(`загружено ${uploaded}`, `uploaded ${uploaded}`) : null,
+    status.remoteCount != null ? t(`в облаке ${status.remoteCount} / ${backupRetention}`, `${status.remoteCount} / ${backupRetention} in the cloud`) : null,
+  ].filter(Boolean).join(' · ')
+
+  const start = () => {
+    if (!project) return
+    uiActions.record({ element: UIElementID.settingsBackupRun, action: 'click', category: 'navigation', project })
+    void run.send((owner) => commands.runBackupNow({ owner, device, project }))
+  }
+
+  return (
+    <>
+      <div className="settings-row backup-summary">
+        <div className="settings-row-text">
+          <strong>{s('backupLast')}</strong>
+          <span className="settings-value">
+            <span className={'dot ' + tone} aria-hidden="true" />
+            <span role="status">{status.running ? s('backupRunning') : last ? [last, tier].filter(Boolean).join(' · ') : s('backupNever')}</span>
+          </span>
+          <span>{details}</span>
+        </div>
+        <button type="button" className="button primary" disabled={!enabled || running || (!status.localEnabled && !status.remoteEnabled)} onClick={start}>
+          {running && <span className="spinner small" aria-hidden="true" />}
+          {s('backupRunNow')}
+        </button>
+      </div>
+      <Row title={s('backupRemote')} detail={remoteDetails || undefined}>
+        <span className="settings-value backup-remote-status">
+          <span className={'dot ' + (backupRemoteTone.get(status.remoteStatus) ?? 'off')} aria-hidden="true" />
+          {s(backupRemoteText.get(status.remoteStatus) ?? 'backupRemoteUnknown')}
+        </span>
+      </Row>
+      {status.lastError && <BackupProblem text={status.lastError} />}
+      {run.failed && <BackupProblem text={s('backupRunFailed')} />}
+    </>
+  )
+}
+
+function BackupProblem({ text }: { text: string }) {
+  return (
+    <div className="settings-note backup-problem" role="alert">
+      <Icon name="warning" size={14} />
+      <span>{text}</span>
+    </div>
+  )
+}
+
+function BackupSettings({ engine, device, project, enabled, online, status }: BackupPartProps & { online: boolean }) {
+  const id = useId()
+  const stored = backupConfigOf(status)
+  const storedKey = JSON.stringify(stored)
+  /** Edits that the Mac does not have yet. */
+  const [draft, setDraft] = useState<RemoteBackupConfig | null>(null)
+  /** What was sent last, until the Mac publishes new settings. */
+  const [sentKey, setSentKey] = useState<string | null>(null)
+  const save = useBackupCommand(engine)
+  const config = draft ?? stored
+  const key = JSON.stringify(normalizeBackupConfig(config))
+  const accepted = !save.failed && sentKey === key
+  const dirty = draft !== null && key !== storedKey && !accepted
+  const invalid = draft ? invalidBackupField(config) : null
+  const locked = !enabled || save.busy
+
+  useEffect(() => {
+    setDraft((current) => (current && [storedKey, sentKey].includes(JSON.stringify(normalizeBackupConfig(current))) ? null : current))
+    setSentKey(null)
+    // Only new settings from the Mac end an edit.
+  }, [storedKey])
+
+  const change = (patch: Partial<RemoteBackupConfig>) => setDraft({ ...config, ...patch })
+  const submit = () => {
+    if (!project || locked || !online || !dirty || invalid) return
+    const next = normalizeBackupConfig(config)
+    uiActions.record({ element: UIElementID.settingsBackupSave, action: 'submit', category: 'navigation', project })
+    setDraft(next)
+    setSentKey(JSON.stringify(next))
+    void save.send((owner) => commands.configureBackup({ owner, device, project }, next))
+  }
+  const text = (field: 'endpoint' | 'bucket' | 'region' | 'prefix', label: StringKey, placeholder: string) => (
+    <label className={'field backup-field-' + field}>
+      <span>{s(label)}</span>
+      <input className="field-input" type={field === 'endpoint' ? 'url' : 'text'} value={config[field]} placeholder={placeholder} disabled={locked}
+        autoCapitalize="none" autoCorrect="off" autoComplete="off" spellCheck={false}
+        aria-invalid={invalid === field} aria-describedby={invalid === field ? id : undefined}
+        onChange={(event) => change({ [field]: event.target.value })} />
+    </label>
+  )
+
+  return (
+    <>
+      <Row title={s('backupLocalTitle')} detail={s('backupLocalHint')}>
+        <Switch label={s('backupLocalTitle')} on={config.localEnabled} disabled={locked} onClick={() => change({ localEnabled: !config.localEnabled })} />
+      </Row>
+      <Row title={s('backupRemoteTitle')} detail={s('backupRemoteHint')}>
+        <Switch label={s('backupRemoteTitle')} on={config.remoteEnabled} disabled={locked} onClick={() => change({ remoteEnabled: !config.remoteEnabled })} />
+      </Row>
+      <form className="settings-block" noValidate onSubmit={(event) => {
+        event.preventDefault()
+        submit()
+      }}>
+        <div className="backup-fields">
+          {text('endpoint', 'backupEndpoint', 'https://<account>.r2.cloudflarestorage.com')}
+          {text('bucket', 'backupBucket', 'my-backups')}
+          {text('region', 'backupRegion', 'auto')}
+          {text('prefix', 'backupPrefix', 'switchboard-backups/')}
+          <label className="field">
+            <span>{s('backupHour')}</span>
+            <select className="field-input" value={config.nightlyHour} disabled={locked} onChange={(event) => change({ nightlyHour: Number(event.target.value) })}>
+              {backupHours.map((hour) => <option key={hour} value={hour}>{String(hour).padStart(2, '0')}:00</option>)}
+            </select>
+          </label>
+        </div>
+        {invalid && <p id={id} className="backup-error" role="alert">{s(backupFieldError[invalid])}</p>}
+        {save.failed && <p className="backup-error" role="alert">{s('backupSaveFailed')}</p>}
+        <button type="submit" className="button backup-save" disabled={locked || !online || !dirty || invalid !== null}>
+          {save.busy && <span className="spinner small" aria-hidden="true" />}
+          {save.busy ? s('backupSaving') : s('save')}
+        </button>
+      </form>
+    </>
+  )
+}
+
+/** The keys are entered on the Mac only; the site knows whether they are stored. */
+function BackupKeys({ status }: { status: RemoteBackupStatus }) {
+  const command = <BackupKeysCommand />
+  return (
+    <div className="settings-block backup-keys">
+      <strong>{s('backupKeychain')}</strong>
+      <span className="settings-value">
+        <span className={'dot ' + (status.credentialsConfigured ? 'ok' : 'off')} aria-hidden="true" />
+        <span>{s('backupAccessKeys')}: {s(status.credentialsConfigured ? 'backupKeyStored' : 'backupKeyMissing')}</span>
+      </span>
+      <span className="settings-value">
+        <span className={'dot ' + (status.encryptionKeyConfigured ? 'ok' : 'off')} aria-hidden="true" />
+        <span>{s('backupEncryptionKey')}: {s(status.encryptionKeyConfigured ? 'backupEncryptionStored' : 'backupEncryptionMissing')}</span>
+      </span>
+      {status.credentialsConfigured ? <details><summary>{s('backupKeysReplace')}</summary>{command}</details> : command}
+    </div>
+  )
+}
+
+function BackupKeysCommand() {
+  const [copied, setCopied] = useState(false)
+  useEffect(() => {
+    if (!copied) return
+    const timer = setTimeout(() => setCopied(false), 1500)
+    return () => clearTimeout(timer)
+  }, [copied])
+  return (
+    <div className="backup-command">
+      <p>{s('backupKeysHint')}</p>
+      <div className="backup-command-line">
+        <code>{setCredentialsCommand}</code>
+        <button type="button" className="button" aria-label={copied ? s('copied') : s('backupCopyCommand')}
+          onClick={() => void navigator.clipboard?.writeText(setCredentialsCommand).then(() => setCopied(true)).catch(() => {})}>
+          <Icon name={copied ? 'check' : 'copy'} size={14} />
+          {copied ? s('copied') : s('copy')}
+        </button>
+      </div>
+    </div>
+  )
 }

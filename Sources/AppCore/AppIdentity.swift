@@ -58,6 +58,8 @@ public enum AppIdentity {
     public static let keychainAPNsService = keychainPrefix + ".APNs"
     public static let keychainWebPushService = keychainPrefix + ".WebPush.v1"
     public static let keychainBrowserImportPolicyService = keychainPrefix + ".BrowserImportPolicy.v1"
+    /// Base name without a version, like `keychainMailService`: the backup encryption key and the S3 credentials.
+    public static let keychainBackupService = keychainPrefix + ".SQLiteBackup"
     public static let relaunchArgv0 = mcpPrefix + "-relaunch"
     public static let projectOrderUTType = bundleID + ".project-order"
     public static let chatOrderUTType = bundleID + ".chat-order"

@@ -263,7 +263,7 @@ export function WorkspaceShell({ engine, lang, theme, onToggleLanguage, onSignOu
 
   let main
   // Before the sync check: signing out must work without a connection or a Mac.
-  if (view.kind === 'settings') main = <SettingsPage lang={lang} theme={theme} push={push} connection={state.connection} error={state.error} device={device} devices={state.devices}
+  if (view.kind === 'settings') main = <SettingsPage engine={engine} lang={lang} theme={theme} push={push} connection={state.connection} error={state.error} device={device} devices={state.devices}
     online={device !== undefined && state.macs.has(device.id.toLowerCase())} onChooseDevice={chooseDevice} onToggleLanguage={onToggleLanguage} onSignOut={onSignOut} />
   else if (!state.synced) main = <Page title={s('appName')}><EmptyState icon="desktop" title={state.error ? tx(state.error) : s('waitingForData')} busy={!state.error} /></Page>
   else if (!device) main = <Page title={s('appName')}><EmptyState icon="desktop" title={s('noMacs')} /></Page>

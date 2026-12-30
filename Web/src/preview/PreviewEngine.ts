@@ -3,7 +3,7 @@ import type { EngineLike } from '../components/engineLike'
 import type { AttachmentUpload } from '../protocol/attachment'
 import { commands, isQueueControlText, validateCommand } from '../protocol/commands'
 import { chatKey, receiptKey } from '../protocol/receipts'
-import type { RemoteBacklogCard, RemoteChat, RemoteCommand, RemoteDevice, RemoteOverviewCard, RemoteWorkDetail } from '../protocol/types'
+import type { RemoteBacklogCard, RemoteBackupConfig, RemoteBackupStatus, RemoteChat, RemoteCommand, RemoteDevice, RemoteOverviewCard, RemoteWorkDetail } from '../protocol/types'
 import { mergeTranscript } from '../protocol/messages'
 import { isMessageCommand, retryCommand, trackOutgoing } from '../protocol/outgoing'
 import { idleVoice, settledOutgoing, type EngineState } from '../sync/engine'
@@ -65,6 +65,18 @@ export class PreviewEngine implements EngineLike {
 
   private addChat(chat: RemoteChat): void {
     this.set({ devices: this.state.devices.map((device) => ({ ...device, snapshot: { ...device.snapshot, chats: [chat, ...device.snapshot.chats] } })) })
+  }
+
+  private updateBackup(change: (status: RemoteBackupStatus) => RemoteBackupStatus): void {
+    this.set({
+      devices: this.state.devices.map((device) => ({
+        ...device,
+        snapshot: {
+          ...device.snapshot,
+          projects: device.snapshot.projects.map((project) => (project.backupStatus ? { ...project, backupStatus: change(project.backupStatus) } : project)),
+        },
+      })),
+    })
   }
 
   private setStatus(id: string, status: string): void {
@@ -247,7 +259,25 @@ export class PreviewEngine implements EngineLike {
         }
         break
       case 'control': {
-        const { action, job, card, cardAction, chat: target, digest: seen } = JSON.parse(command.text) as { action: string; job?: string; card?: string; cardAction?: string; chat?: string; digest?: string }
+        const { action, job, card, cardAction, chat: target, digest: seen, backupConfig } = JSON.parse(command.text) as { backupConfig?: RemoteBackupConfig; action: string; job?: string; card?: string; cardAction?: string; chat?: string; digest?: string }
+        if (action === 'run_backup_now') {
+          this.updateBackup((status) => ({ ...status, running: true, lastError: null }))
+          setTimeout(() => this.updateBackup((status) => {
+            const at = new Date().toISOString()
+            const uploaded = status.remoteEnabled && status.credentialsConfigured
+            return {
+              ...status, running: false, lastBackupAt: at, lastBackupTier: 'daily', localCount: Math.min(7, status.localCount + 1),
+              ...(uploaded ? { encryptionKeyConfigured: true, remoteStatus: 'ok', lastRemoteUploadAt: at, remoteCount: Math.min(7, (status.remoteCount ?? 0) + 1) } : {}),
+            }
+          }), 1500)
+          break
+        }
+        if (action === 'configure_backup' && backupConfig) {
+          this.updateBackup((status) => ({
+            ...status, ...backupConfig, remoteStatus: !backupConfig.remoteEnabled ? 'disabled' : status.credentialsConfigured ? 'ok' : 'not_configured',
+          }))
+          break
+        }
         if (action === 'retry_queue' && target) {
           this.updateChat(target, (chat) => ({ ...chat, queuePaused: null, queueWaitReasonCode: null, queueWaitingSince: null }))
           break

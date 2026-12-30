@@ -96,6 +96,8 @@ export interface RemoteProject {
   overview?: RemoteOverview | null
   /** Account usage limits of every installed provider on the Mac, carried on the first shared project; absent on older hosts. */
   accountLimits?: RemoteAccountLimits | null
+  /** Database backups of the Mac, carried on the first shared project; absent on older hosts and before the Mac loads their state. */
+  backupStatus?: RemoteBackupStatus | null
   /** The verification train, a broken base branch or a recent rollback; absent when idle and on older hosts. */
   verificationTrain?: RemoteVerificationTrain | null
 }
@@ -150,6 +152,40 @@ export interface RemoteAccountLimits {
   providers: RemoteAccountLimitProvider[]
   /** True when the Mac and cloud schema accept `refresh_account_limits`. */
   canRefresh?: boolean | null
+}
+
+/** The non-secret backup settings, sent whole by `configure_backup`. Keys never travel this way. */
+export interface RemoteBackupConfig {
+  localEnabled: boolean
+  remoteEnabled: boolean
+  /** HTTPS origin of the S3-compatible storage. */
+  endpoint: string
+  bucket: string
+  region: string
+  prefix: string
+  /** 0–23, in the time zone of the Mac. */
+  nightlyHour: number
+}
+
+export interface RemoteBackupStatus extends RemoteBackupConfig {
+  running: boolean
+  /** Whether the Mac Keychain holds the access keys; their values never leave the Mac. */
+  credentialsConfigured: boolean
+  encryptionKeyConfigured: boolean
+  /** ISO 8601. */
+  lastBackupAt?: string | null
+  /** `daily` or `weekly`. */
+  lastBackupTier?: string | null
+  lastCompressedBytes?: number | null
+  localCount: number
+  /** `disabled`, `not_configured`, `uploading`, `ok` or `error`; a newer Mac can send values this client does not know. */
+  remoteStatus: string
+  /** ISO 8601. */
+  lastRemoteUploadAt?: string | null
+  remoteCount?: number | null
+  lastError?: string | null
+  /** True when the Mac and cloud schema accept `run_backup_now` and `configure_backup`. */
+  canControl?: boolean | null
 }
 
 export type RemoteBacklogActionID =

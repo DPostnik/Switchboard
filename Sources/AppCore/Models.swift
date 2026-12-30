@@ -605,6 +605,8 @@ public struct SavedState: Codable, Sendable {
     /// Optional central backlog hub configured by the user (Settings → Advanced → Backlog).
     /// Passed to app-owned backlog MCP tools (`switchboard_chats`) outside the sandbox; never modified by agents.
     public var backlogHub: BacklogHubConfig?
+    /// Nightly database backups; absent means `SQLiteBackupConfig.default`. The credentials stay in the Keychain.
+    public var sqliteBackup: SQLiteBackupConfig?
     /// Global opt-in for local cross-agent semantic memory (`huggingface/funes`); absent means off.
     public var semanticMemoryEnabled: Bool?
     public var isSemanticMemoryEnabled: Bool { semanticMemoryEnabled == true }

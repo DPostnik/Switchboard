@@ -243,6 +243,9 @@ public struct RemoteProject: Codable, Identifiable, Sendable, Equatable {
     /// Account usage limits of every installed provider on the Mac, carried on the first shared project so
     /// `patch_remote_snapshot` syncs it once per snapshot. Absent on older hosts.
     public var accountLimits: RemoteAccountLimits?
+    /// Database backups of the Mac, carried on the first shared project like `accountLimits`. Absent on older hosts and
+    /// until the Mac has read their state.
+    public var backupStatus: RemoteBackupStatus?
     /// The project's verification train, a broken base branch or a recent rollback; nil when idle or on older hosts.
     public var verificationTrain: RemoteVerificationTrain?
     public init(id: String, name: String, canCreateChat: Bool? = nil) {
@@ -324,6 +327,61 @@ public struct RemoteAccountLimits: Codable, Sendable, Equatable {
     public var canRefresh: Bool?
     public init(providers: [RemoteAccountLimitProvider], canRefresh: Bool? = nil) {
         self.providers = providers; self.canRefresh = canRefresh
+    }
+}
+/// `SQLiteBackupStatus` for the web client; dates are ISO 8601. It never holds a secret, only whether one is stored.
+public struct RemoteBackupStatus: Codable, Sendable, Equatable {
+    public var running: Bool
+    public var localEnabled: Bool
+    public var remoteEnabled: Bool
+    public var endpoint: String
+    public var bucket: String
+    public var region: String
+    public var prefix: String
+    public var nightlyHour: Int
+    public var credentialsConfigured: Bool
+    public var encryptionKeyConfigured: Bool
+    public var lastBackupAt: String?
+    /// `SQLiteBackupTier` raw value.
+    public var lastBackupTier: String?
+    public var lastCompressedBytes: Int64?
+    public var localCount: Int
+    /// `SQLiteBackupStatus.Remote` raw value. Clients must accept values they do not know.
+    public var remoteStatus: String
+    public var lastRemoteUploadAt: String?
+    public var remoteCount: Int?
+    public var lastError: String?
+    /// True when the Mac and cloud schema accept `RemoteControl.runBackupNow` and `RemoteControl.configureBackup`.
+    public var canControl: Bool?
+    public init(_ status: SQLiteBackupStatus, canControl: Bool? = nil, timestamp: (Date) -> String) {
+        running = status.running; localEnabled = status.localEnabled; remoteEnabled = status.remoteEnabled
+        endpoint = status.endpoint; bucket = status.bucket; region = status.region; prefix = status.prefix; nightlyHour = status.nightlyHour
+        credentialsConfigured = status.credentialsConfigured; encryptionKeyConfigured = status.encryptionKeyConfigured
+        lastBackupAt = status.lastBackupAt.map(timestamp); lastBackupTier = status.lastBackupTier?.rawValue
+        lastCompressedBytes = status.lastCompressedBytes; localCount = status.localCount
+        remoteStatus = status.remoteStatus.rawValue; lastRemoteUploadAt = status.lastRemoteUploadAt.map(timestamp)
+        remoteCount = status.remoteCount; lastError = status.lastError; self.canControl = canControl
+    }
+}
+/// Payload of `RemoteControl.configureBackup`: the whole non-secret configuration.
+public struct RemoteBackupConfig: Codable, Sendable, Equatable {
+    public var localEnabled: Bool
+    public var remoteEnabled: Bool
+    public var endpoint: String
+    public var bucket: String
+    public var region: String
+    public var prefix: String
+    public var nightlyHour: Int
+    public init(_ config: SQLiteBackupConfig) {
+        localEnabled = config.localEnabled; remoteEnabled = config.remoteEnabled; endpoint = config.endpoint; bucket = config.bucket
+        region = config.region; prefix = config.prefix; nightlyHour = config.nightlyHour
+    }
+    /// The normalized configuration to store; an invalid one throws.
+    public func validated() throws -> SQLiteBackupConfig {
+        do {
+            return try SQLiteBackupConfig(localEnabled: localEnabled, remoteEnabled: remoteEnabled, endpoint: endpoint, bucket: bucket,
+                                          region: region, prefix: prefix, nightlyHour: nightlyHour).validated()
+        } catch { throw RemoteFailure.invalidCommand }
     }
 }
 public struct RemoteAppVersion: Codable, Sendable, Equatable {
@@ -2377,6 +2435,18 @@ public struct RemoteCommand: Codable, Identifiable, Sendable {
     public static func archiveChat(owner: String, device: String, project: String, chat: String) throws -> Self {
         try chatControl(RemoteControl.archiveChat, prefix: RemoteControl.archiveChatPrefix, owner: owner, device: device, project: project, chat: chat)
     }
+    /// "Back up now" of the Mac's databases.
+    public static func runBackupNow(owner: String, device: String, project: String) throws -> Self {
+        let control = RemoteControl(action: RemoteControl.runBackupNow)
+        return Self(owner: owner, device: device, project: project, chat: RemoteControl.backupNowChatPrefix, kind: controlKind,
+                    text: String(decoding: try JSONEncoder().encode(control), as: UTF8.self))
+    }
+    /// Replaces the backup settings. Credentials never travel this way.
+    public static func configureBackup(owner: String, device: String, project: String, config: RemoteBackupConfig) throws -> Self {
+        let control = RemoteControl(action: RemoteControl.configureBackup, backupConfig: RemoteBackupConfig(try config.validated()))
+        return Self(owner: owner, device: device, project: project, chat: RemoteControl.backupConfigChatPrefix, kind: controlKind,
+                    text: String(decoding: try JSONEncoder().encode(control), as: UTF8.self))
+    }
     private static func chatControl(_ action: String, prefix: String, owner: String, device: String, project: String, chat: String) throws -> Self {
         Self(owner: owner, device: device, project: project, chat: prefix + chat, kind: controlKind,
              text: String(decoding: try JSONEncoder().encode(RemoteControl(action: action, chat: chat)), as: UTF8.self))
@@ -2493,7 +2563,15 @@ public struct RemoteCommand: Codable, Identifiable, Sendable {
                   (photos ?? []).isEmpty, settings == nil else { throw RemoteFailure.invalidCommand }
         }
         if kind == Self.controlKind {
-            _ = try control()
+            let control = try control()
+            switch control.action {
+            case RemoteControl.runBackupNow:
+                guard chat == RemoteControl.backupNowChatPrefix, control.backupConfig == nil else { throw RemoteFailure.invalidCommand }
+            case RemoteControl.configureBackup:
+                guard chat == RemoteControl.backupConfigChatPrefix, let config = control.backupConfig else { throw RemoteFailure.invalidCommand }
+                _ = try config.validated()
+            default: break
+            }
             guard approval == nil, turn == nil, (photos ?? []).isEmpty, settings == nil else { throw RemoteFailure.invalidCommand }
         }
         let photos = photos ?? []
@@ -2665,6 +2743,14 @@ public struct RemoteControl: Codable, Sendable, Equatable {
     public static let archiveChat = "archive_chat"
     /// Synthetic chat column prefix (`archive-chat:<chatID>`).
     public static let archiveChatPrefix = "archive-chat:"
+    /// Starts a backup of the databases.
+    public static let runBackupNow = "run_backup_now"
+    /// The whole synthetic chat column of `runBackupNow`.
+    public static let backupNowChatPrefix = "backup:now"
+    /// Replaces the backup settings with `backupConfig`.
+    public static let configureBackup = "configure_backup"
+    /// The whole synthetic chat column of `configureBackup`.
+    public static let backupConfigChatPrefix = "backup:config"
     public var action: String
     public var job: String?
     public var card: String?
@@ -2693,8 +2779,10 @@ public struct RemoteControl: Codable, Sendable, Equatable {
     public var proposalID: String?
     /// Target collapsed state for `set_handoff_hidden`.
     public var hidden: Bool?
-    public init(action: String, job: String? = nil, card: String? = nil, cardAction: String? = nil, digest: String? = nil, input: String? = nil, request: String? = nil, itemKey: String? = nil, chat: String? = nil, typing: Bool? = nil, disabled: Bool? = nil, resolved: Bool? = nil, events: [RemoteUIActionEvent]? = nil, eventID: String? = nil, answers: [Int]? = nil, proposalID: String? = nil, hidden: Bool? = nil) {
-        self.action = action; self.job = job; self.card = card; self.cardAction = cardAction; self.digest = digest; self.input = input; self.request = request; self.itemKey = itemKey; self.chat = chat; self.typing = typing; self.disabled = disabled; self.resolved = resolved; self.events = events; self.eventID = eventID; self.answers = answers; self.proposalID = proposalID; self.hidden = hidden
+    /// New settings for `configure_backup`.
+    public var backupConfig: RemoteBackupConfig?
+    public init(action: String, job: String? = nil, card: String? = nil, cardAction: String? = nil, digest: String? = nil, input: String? = nil, request: String? = nil, itemKey: String? = nil, chat: String? = nil, typing: Bool? = nil, disabled: Bool? = nil, resolved: Bool? = nil, events: [RemoteUIActionEvent]? = nil, eventID: String? = nil, answers: [Int]? = nil, proposalID: String? = nil, hidden: Bool? = nil, backupConfig: RemoteBackupConfig? = nil) {
+        self.action = action; self.job = job; self.card = card; self.cardAction = cardAction; self.digest = digest; self.input = input; self.request = request; self.itemKey = itemKey; self.chat = chat; self.typing = typing; self.disabled = disabled; self.resolved = resolved; self.events = events; self.eventID = eventID; self.answers = answers; self.proposalID = proposalID; self.hidden = hidden; self.backupConfig = backupConfig
     }
 }
 public enum RemoteFailure: Error, LocalizedError {

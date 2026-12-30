@@ -382,7 +382,7 @@ struct RemoteChatCacheKey: Equatable {
             var project = RemoteProject(id: selectedProject.id.uuidString, name: selectedProject.name, canCreateChat: canCreateRemoteChat)
             project.canSearchChats = canStartChatSearch ? true : nil
             project.appVersion = appVersion
-            if index == 0 { project.accountLimits = accountLimits }
+            if index == 0 { project.accountLimits = accountLimits; project.backupStatus = remoteBackupStatus() }
             project.models = settingsOptions
             project.newChatModels = newChatModels
             let projectRole = selectedProject.chatRole(roleCatalog)

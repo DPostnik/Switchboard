@@ -382,3 +382,13 @@ private actor SlowBootAgent: AgentIntegration {
     #expect(model.readyForRestart)
     await model.shutdown()
 }
+
+/// A suspended launch resumes inside a main-queue job, and `boot()` never runs under the app's run loop.
+@Test @MainActor func ordinaryLaunchNeverSuspendsBeforeTheAppStarts() async {
+    var otherTaskRan = false
+    let other = Task { @MainActor in otherTaskRan = true }
+    let handled = await AppEntry.runCommand(arguments: ["Switchboard"])
+    #expect(!handled)
+    #expect(!otherTaskRan, "A launch command left the main actor; mark its run(arguments:) @MainActor")
+    await other.value
+}

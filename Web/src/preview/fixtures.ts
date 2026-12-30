@@ -28,6 +28,11 @@ const settings = (model = 'gemini-4-neon', role = 'developer', effort = 'medium'
 const project = (id: string, name: string, search: boolean, attachmentVersion?: number): RemoteProject => ({
   id, name, canCreateChat: true, models, newChatModels: models, settings: settings(), canUseWeb: true, canSearchChats: search, attachmentVersion,
   ...(id === switchboard ? {
+    backupStatus: {
+      running: false, localEnabled: true, remoteEnabled: false, endpoint: '', bucket: '', region: 'auto', prefix: 'switchboard-backups/', nightlyHour: 3,
+      credentialsConfigured: false, encryptionKeyConfigured: false, lastBackupAt: ago(5 * 3600), lastBackupTier: 'daily', lastCompressedBytes: 48_600_000,
+      localCount: 6, remoteStatus: 'disabled', canControl: true,
+    },
     accountLimits: {
       canRefresh: true,
       providers: [

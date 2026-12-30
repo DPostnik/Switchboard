@@ -1,6 +1,7 @@
 // Command construction and validation, mirroring RemoteCommand in MobileRemote.swift.
 // A command ID is generated once; the row is immutable once stored.
 import type { RemoteBacklogActionID,
+  RemoteBackupConfig,
   RemoteChatOptions,
   RemoteChatSettings,
   RemoteCommand,
@@ -132,6 +133,9 @@ export const chatAnswerPrefix = 'chat-answer:'
 /** Synthetic chat column of a `control` command refreshing account limits (`account-limits:<provider|all>`). */
 export const accountLimitsChatPrefix = 'account-limits:'
 export const allAccountLimits = 'all'
+/** The whole synthetic chat columns of the `control` commands about database backups. */
+export const backupNowChat = 'backup:now'
+export const backupConfigChat = 'backup:config'
 /** Synthetic chat columns of the `control` commands about a chat's queue, or a chat whose worktree is gone. */
 export const queueRetryChatPrefix = 'queue-retry:'
 export const queueClearChatPrefix = 'queue-clear:'
@@ -383,6 +387,14 @@ export const commands = {
     const payload = target ? { action: 'refresh_account_limits', input: target } : { action: 'refresh_account_limits' }
     return make(base, accountLimitsChatPrefix + (target || allAccountLimits), 'control', { text: JSON.stringify(payload) })
   },
+  /** Starts a backup of the Mac's databases. */
+  runBackupNow(base: Base): RemoteCommand {
+    return make(base, backupNowChat, 'control', { text: JSON.stringify({ action: 'run_backup_now' }) })
+  },
+  /** Replaces the non-secret backup settings. */
+  configureBackup(base: Base, config: RemoteBackupConfig): RemoteCommand {
+    return make(base, backupConfigChat, 'control', { text: JSON.stringify({ action: 'configure_backup', backupConfig: normalizeBackupConfig(config) }) })
+  },
   /** Requests an immediate live progress digest refresh on the Mac for the observed running turn. */
   refreshProgress(base: Base, chat: string, turnID: string): RemoteCommand {
     return make(base, chat, 'queue', { text: progressRefreshPrefix + turnID })
@@ -539,6 +551,53 @@ function fail(reason: string): never {
   throw new InvalidCommandError(reason)
 }
 
+export type BackupConfigField = 'endpoint' | 'bucket' | 'region' | 'prefix' | 'nightlyHour'
+
+/** Mirrors `SQLiteBackupConfig.normalized()`, but keeps an invalid hour for validation. Copies the known fields only. */
+export function normalizeBackupConfig(config: RemoteBackupConfig): RemoteBackupConfig {
+  const prefix = config.prefix.trim().replace(/^\/+/, '') || 'switchboard-backups/'
+  return {
+    localEnabled: config.localEnabled,
+    remoteEnabled: config.remoteEnabled,
+    endpoint: config.endpoint.trim().replace(/\/+$/, ''),
+    bucket: config.bucket.trim(),
+    region: config.region.trim() || 'auto',
+    prefix: prefix.endsWith('/') ? prefix : prefix + '/',
+    nightlyHour: config.nightlyHour,
+  }
+}
+
+function isHTTPSOrigin(value: string): boolean {
+  const match = /^https:\/\/([a-z0-9.-]{1,253})(?::(\d{1,5}))?$/i.exec(value)
+  if (!match) return false
+  const labels = match[1].split('.')
+  return labels.length >= 2 && labels.every((label) => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i.test(label))
+    && (match[2] === undefined || (Number(match[2]) >= 1 && Number(match[2]) <= 65_535))
+}
+
+/** The first field that `SQLiteBackupConfig.validated()` refuses. An empty endpoint and bucket are allowed while uploads are off. */
+export function invalidBackupField(config: RemoteBackupConfig): BackupConfigField | null {
+  if (!Number.isInteger(config.nightlyHour) || config.nightlyHour < 0 || config.nightlyHour > 23) return 'nightlyHour'
+  const { remoteEnabled, endpoint, bucket, region, prefix } = normalizeBackupConfig(config)
+  if ((remoteEnabled || endpoint) && !isHTTPSOrigin(endpoint)) return 'endpoint'
+  if ((remoteEnabled || bucket) && (!/^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$/.test(bucket) || bucket.includes('..'))) return 'bucket'
+  if (!/^[a-z0-9-]{1,32}$/.test(region)) return 'region'
+  if (!/^[A-Za-z0-9/_.-]{1,128}$/.test(prefix) || prefix.includes('..') || prefix.includes('//')) return 'prefix'
+  return null
+}
+
+const backupConfigTypes: Record<keyof RemoteBackupConfig, string> = {
+  localEnabled: 'boolean', remoteEnabled: 'boolean', endpoint: 'string', bucket: 'string', region: 'string', prefix: 'string', nightlyHour: 'number',
+}
+
+/** Exactly the known fields: anything else, such as a key, must not reach the cloud queue. */
+function isBackupConfig(value: unknown): value is RemoteBackupConfig {
+  if (typeof value !== 'object' || value === null) return false
+  const fields = value as Record<string, unknown>
+  return Object.keys(fields).length === Object.keys(backupConfigTypes).length
+    && Object.entries(backupConfigTypes).every(([key, type]) => typeof fields[key] === type)
+}
+
 function validateOptions(options: RemoteChatOptions | null | undefined): void {
   if (!options || typeof options.model !== 'string') fail('settings.options')
   if (!options.model || utf8Length(options.model) > limits.modelBytes) fail('model')
@@ -582,9 +641,9 @@ export function validateCommand(command: RemoteCommand): void {
     if (total > limits.answersTotalBytes) fail('answers size')
   } else if (answers != null) fail('answers')
   if (kind === 'control') {
-    let action: unknown, input: unknown, chat: unknown, proposalID: unknown, hidden: unknown
+    let action: unknown, input: unknown, chat: unknown, proposalID: unknown, hidden: unknown, backupConfig: unknown
     try {
-      ({ action, input, chat, proposalID, hidden } = (JSON.parse(text) as Record<string, unknown> | null) ?? {})
+      ({ action, input, chat, proposalID, hidden, backupConfig } = (JSON.parse(text) as Record<string, unknown> | null) ?? {})
     } catch {
       fail('control json')
     }
@@ -603,6 +662,9 @@ export function validateCommand(command: RemoteCommand): void {
       const expectedChat = accountLimitsChatPrefix + (typeof input === 'string' ? input : allAccountLimits)
       if (!validTarget || command.chat !== expectedChat) fail('refresh account limits')
     }
+    if (action === 'run_backup_now' && (command.chat !== backupNowChat || backupConfig !== undefined)) fail('run backup')
+    if (action === 'configure_backup' && (command.chat !== backupConfigChat || !isBackupConfig(backupConfig)
+      || invalidBackupField(backupConfig) !== null)) fail('configure backup')
   }
   if (kind === 'interrupt' && !turn) fail('interrupt turn')
   if ((kind === 'queue' || kind === 'interrupt') && approval != null) fail('approval')

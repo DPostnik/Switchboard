@@ -345,34 +345,57 @@ public actor AppStore {
             sqlite3_exec(conn.db, "PRAGMA wal_checkpoint(TRUNCATE)", nil, nil, nil)
             sqlite3_busy_timeout(conn.db, 5000)
 
-            let partial = destination.appendingPathExtension("partial-" + UUID().uuidString)
-            var finished = false
-            defer {
-                if !finished { for suffix in ["", "-journal", "-wal", "-shm"] { try? manager.removeItem(atPath: partial.path + suffix) } }
-            }
-            guard manager.createFile(atPath: partial.path, contents: nil, attributes: [.posixPermissions: 0o600]) else { throw failed }
-            var handle: OpaquePointer?
-            let opened = sqlite3_open(partial.path, &handle)
-            var copyIsOpen = true
-            defer { if copyIsOpen { sqlite3_close(handle) } }
-            guard opened == SQLITE_OK, let copy = handle, let backup = sqlite3_backup_init(copy, "main", conn.db, "main") else { throw failed }
-            var step = SQLITE_OK
-            while step != SQLITE_DONE {
-                guard clock.now < deadline else { sqlite3_backup_finish(backup); throw timedOut }
-                step = sqlite3_backup_step(backup, 1024)
-                switch step {
-                case SQLITE_OK, SQLITE_DONE: break
-                case SQLITE_BUSY, SQLITE_LOCKED: usleep(10_000)
-                default: sqlite3_backup_finish(backup); throw failed
-                }
-            }
-            let copied = sqlite3_backup_finish(backup) == SQLITE_OK
-            copyIsOpen = false
-            guard sqlite3_close(copy) == SQLITE_OK, copied else { throw failed }
-            guard clock.now < deadline else { throw timedOut }
-            guard rename(partial.path, destination.path) == 0 else { throw failed }
-            finished = true
+            try Self.copyPages(of: conn.db, to: destination, deadline: deadline, timedOut: timedOut, failed: failed)
         }
+    }
+
+    /// Copies a database that others may be writing, commits in its write-ahead log included. It reads through its own
+    /// read-only connection; the copy is complete or absent, and an older file at `destination` is replaced only by a complete one.
+    public static func backupSQLiteFile(from source: URL, to destination: URL, timeout: Duration = .seconds(30)) throws {
+        let deadline = ContinuousClock().now + timeout
+        let failed = ClientFailure(L10n.text("Не удалось сделать копию базы \(source.lastPathComponent)", "Could not back up the database \(source.lastPathComponent)"))
+        let timedOut = ClientFailure(L10n.text("Копия базы \(source.lastPathComponent) не готова за отведённое время",
+                                               "The backup of the database \(source.lastPathComponent) took too long"))
+        var handle: OpaquePointer?
+        let opened = sqlite3_open_v2(source.path, &handle, SQLITE_OPEN_READONLY, nil)
+        defer { sqlite3_close(handle) }
+        guard opened == SQLITE_OK, let db = handle else { throw failed }
+        sqlite3_busy_timeout(db, 5000)
+        // One read transaction for the whole copy: otherwise every commit of the app starts the copy again.
+        guard sqlite3_exec(db, "BEGIN; SELECT count(*) FROM sqlite_master", nil, nil, nil) == SQLITE_OK else { throw failed }
+        try copyPages(of: db, to: destination, deadline: deadline, timedOut: timedOut, failed: failed)
+    }
+
+    private static func copyPages(of source: OpaquePointer, to destination: URL, deadline: ContinuousClock.Instant,
+                                  timedOut: ClientFailure, failed: ClientFailure) throws {
+        let clock = ContinuousClock(), manager = FileManager.default
+        let partial = destination.appendingPathExtension("partial-" + UUID().uuidString)
+        var finished = false
+        defer {
+            if !finished { for suffix in ["", "-journal", "-wal", "-shm"] { try? manager.removeItem(atPath: partial.path + suffix) } }
+        }
+        guard manager.createFile(atPath: partial.path, contents: nil, attributes: [.posixPermissions: 0o600]) else { throw failed }
+        var handle: OpaquePointer?
+        let opened = sqlite3_open(partial.path, &handle)
+        var copyIsOpen = true
+        defer { if copyIsOpen { sqlite3_close(handle) } }
+        guard opened == SQLITE_OK, let copy = handle, let backup = sqlite3_backup_init(copy, "main", source, "main") else { throw failed }
+        var step = SQLITE_OK
+        while step != SQLITE_DONE {
+            guard clock.now < deadline else { sqlite3_backup_finish(backup); throw timedOut }
+            step = sqlite3_backup_step(backup, 1024)
+            switch step {
+            case SQLITE_OK, SQLITE_DONE: break
+            case SQLITE_BUSY, SQLITE_LOCKED: usleep(10_000)
+            default: sqlite3_backup_finish(backup); throw failed
+            }
+        }
+        let copied = sqlite3_backup_finish(backup) == SQLITE_OK
+        copyIsOpen = false
+        guard sqlite3_close(copy) == SQLITE_OK, copied else { throw failed }
+        guard clock.now < deadline else { throw timedOut }
+        guard rename(partial.path, destination.path) == 0 else { throw failed }
+        finished = true
     }
 
     /// All old IDs become app IDs without renaming. Existing job JSON references

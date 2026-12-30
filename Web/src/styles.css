@@ -2255,6 +2255,25 @@ button:disabled { cursor: default; }
 .settings-card .version-details { padding: 2px 16px 12px; }
 .settings-sign-out { border-color: transparent; background: var(--problem-wash); color: var(--problem-ink); }
 
+.backup-summary .settings-value, .backup-keys .settings-value { align-items: baseline; }
+.backup-summary .settings-value > span:last-child { min-width: 0; color: var(--ink-soft); }
+.settings-note.backup-problem { align-items: flex-start; background: var(--problem-wash); color: var(--problem-ink); overflow-wrap: anywhere; }
+.backup-problem .icon { flex: none; margin-top: 2px; }
+.backup-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.backup-fields .field { min-width: 0; margin: 0; }
+.backup-field-endpoint { grid-column: 1 / -1; }
+.backup-fields .field-input { min-width: 0; min-height: 40px; }
+.backup-fields .field-input:disabled { opacity: 0.6; }
+.backup-fields .field-input[aria-invalid='true'] { border-color: var(--problem); }
+.backup-error { margin: 0; color: var(--problem-ink); font-size: 13px; }
+.backup-save { align-self: flex-end; }
+.backup-keys summary { color: var(--accent-deep); font-size: 13px; cursor: pointer; }
+.backup-command { display: flex; flex-direction: column; gap: 8px; }
+.backup-command p { margin: 0; color: var(--muted); font-size: 13px; }
+.backup-keys summary + .backup-command { margin-top: 8px; }
+.backup-command-line { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px; border-radius: 10px; background: var(--code); }
+.backup-command-line code { flex: 1 1 200px; min-width: 0; padding: 0 4px; font: 12px/1.5 var(--mono); overflow-wrap: anywhere; user-select: all; }
+
 /* Account limits */
 .limits-page {
   align-self: flex-start; width: 100%; max-width: 720px; display: flex; flex-direction: column; gap: 18px;
@@ -2438,6 +2457,7 @@ button:disabled { cursor: default; }
   .work-bar-main { flex-basis: 100%; }
   .work-detail { padding: 12px; }
   .settings-page { padding: 14px calc(12px + env(safe-area-inset-right)) calc(20px + var(--mobile-bottom-space)) calc(12px + env(safe-area-inset-left)); }
+  .backup-summary .button, .backup-save { width: 100%; min-height: 44px; }
   .limits-page { padding: 14px calc(12px + env(safe-area-inset-right)) calc(20px + var(--mobile-bottom-space)) calc(12px + env(safe-area-inset-left)); }
   .decision-title { font-size: 20px; }
   .overview-tiles { grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); }

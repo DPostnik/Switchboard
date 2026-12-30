@@ -495,6 +495,11 @@ struct ChatRunState: Equatable {
     lazy var planQueue = AutonomyPlanQueueReconciler(model: self)
     lazy var autonomyBacklogExecutor = AutonomyBacklogExecutor(model: self)
     lazy var autonomyDeployment = AutonomyDeploymentCoordinator(model: self)
+    /// Database backups (`WorkspaceModel+Backups.swift`), beside the job store like the ledgers.
+    lazy var sqliteBackupManager = makeSQLiteBackupManager()
+    /// The last known state of the backups; nil until it is read. Its changes publish a new remote snapshot.
+    @Published var sqliteBackupStatus: SQLiteBackupStatus?
+    var sqliteBackupLoop: Task<Void, Never>?
     lazy var autonomySelfCheck = AutonomySelfCheckController(model: self)
     /// Starts a restart into a self-made build; false when another one waits. Set by the app delegate.
     var requestAutonomousWatchdogRestart: ((AutonomousRestart) -> Bool)?
@@ -1098,6 +1103,7 @@ struct ChatRunState: Equatable {
             autonomyBacklogGrooming.start(model: self)
             autonomyBacklogExecutor.start()
             autonomySelfCheck.start()
+            startSQLiteBackups()
         }
         startWatchdogFollowUp()
         photoCleanupTask = Task { [weak self] in
@@ -3091,6 +3097,7 @@ struct ChatRunState: Equatable {
         chromePolicyReadyTask?.cancel(); chromePolicyReadyTask = nil
         photoCleanupTask?.cancel(); photoCleanupTask = nil
         accountLimitsSharing.stop()
+        step("database backup"); await stopSQLiteBackups()
         step("mobile remote"); await mobileRemote.disable()
         for slot in slots.values { slot.historyBackfillTask?.cancel() }
         activityCleanupTask?.cancel()

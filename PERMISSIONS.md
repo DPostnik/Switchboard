@@ -5,7 +5,7 @@ and approvals. Read this file and the relevant topic guide from section 5 before
 these areas, including a one-line fix. If a change makes a statement false, update the doc in the
 same commit.
 
-State described: 2026-12-29. Sections 1–4 are the model; section 5 routes to topic guides
+State described: 2026-12-30. Sections 1–4 are the model; section 5 routes to topic guides
 (`guides/permissions/*.md`). Historical rollout logs live in
 [`guides/archive/permissions-history.md`](guides/archive/permissions-history.md); local design
 notes live in `docs/improvements.md`. Where any older document disagrees with this file, this file
@@ -173,7 +173,7 @@ Do not reopen these without the user. Full specifications live in the topic guid
   or Operator schedule tools) widens `off` to `read` on every provider, only for a role with network.
 - **Secrets, `.env*`, Docker, Keychain:** shared roots opt-in; named Keychain items via mediated
   `security`; Docker via `docker` set socket only; `.env*` closed globally except templates and
-  Developer read-only project dev `.env*`; Hugging Face token files in `protectedHomePaths`.
+  Developer read-only project dev `.env*`; HF tokens in `protectedHomePaths`; SQLite backup keys (`Switchboard.SQLiteBackup`) stay host-only in reserved Keychain, never exposed to agents or Web.
 - **Overview coordinator (2026-12-26):** a strict `Reader` on Claude, Codex and Antigravity, whatever
   role the project has: no shell, file writes (`research/` included), connectors, extra roots, Keychain
   items, proxy credentials or `RoleAddOn` (`Chat.resolvedRole`, `Chat.permissions(in:)`). Keeps

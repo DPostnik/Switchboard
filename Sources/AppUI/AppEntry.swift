@@ -4,12 +4,20 @@ import SwiftUI
 
 public enum AppEntry {
     @MainActor public static func main() async {
-        if RestartCommand.run(arguments: CommandLine.arguments) { return }
-        if await ChromeSessionImportCommand.run(arguments: CommandLine.arguments) { return }
-        if NightlyTestsReport.run(arguments: CommandLine.arguments) { return }
-        if await AutonomySelfCheckCommand.run(arguments: CommandLine.arguments) { return }
+        if await runCommand(arguments: CommandLine.arguments) { return }
         guard LaunchMigration.run() else { return }
         WorkspaceApp.main()
+    }
+
+    /// True when a helper command handled the launch. Every command must be `@MainActor`: a nonisolated one suspends `main()`,
+    /// which then resumes inside a main-queue job, and under `WorkspaceApp.main()` no other MainActor task ever runs.
+    @MainActor static func runCommand(arguments: [String]) async -> Bool {
+        if RestartCommand.run(arguments: arguments) { return true }
+        if await ChromeSessionImportCommand.run(arguments: arguments) { return true }
+        if NightlyTestsReport.run(arguments: arguments) { return true }
+        if await AutonomySelfCheckCommand.run(arguments: arguments) { return true }
+        if await BackupCommand.run(arguments: arguments) { return true }
+        return false
     }
 }
 

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { classifyInsert } from './api'
-import { InvalidAnswerError, InvalidCommandError, allowChatDecision, allowTurnDecision, attentionChatPrefix, attentionResolvePrefix, chatReadPrefix, commandRow, commands, createsChat, crossReviewDismissPrefix, handoffCommandProposalID, handoffDismissPrefix, handoffLaunchPrefix, isAttentionControlText, isChatReadControlText, isCrossReviewDismissControlText, isHandoffControlText, isHandoffDismissText, isHandoffLaunchText, isProgressRefreshControlText, isQueueControlText, isUUID, progressRefreshPrefix, projectSettingsDecision, validateAnswers, validateCommand } from './commands'
-import type { RemoteCommand, RemoteInteraction } from './types'
+import { InvalidAnswerError, InvalidCommandError, allowChatDecision, allowTurnDecision, attentionChatPrefix, attentionResolvePrefix, chatReadPrefix, commandRow, commands, createsChat, crossReviewDismissPrefix, handoffCommandProposalID, handoffDismissPrefix, handoffLaunchPrefix, invalidBackupField, isAttentionControlText, isChatReadControlText, isCrossReviewDismissControlText, isHandoffControlText, isHandoffDismissText, isHandoffLaunchText, isProgressRefreshControlText, isQueueControlText, isUUID, progressRefreshPrefix, projectSettingsDecision, validateAnswers, validateCommand } from './commands'
+import type { RemoteBackupConfig, RemoteCommand, RemoteInteraction } from './types'
 
 const base = { owner: '6f1c2a3b-0000-4000-8000-000000000001', device: '0a1b2c3d-1111-4222-8333-444455556666', project: 'A1B2C3D4-0000-4000-8000-0000000000AA' }
 const approval = '11111111-2222-4333-8444-555555555555'
@@ -536,5 +536,49 @@ describe('handoff plan commands', () => {
 
     invalid({ ...refreshClaude, chat: 'account-limits:codex' })
     invalid(commands.refreshAccountLimits(base, '../bad'))
+  })
+})
+
+describe('backup commands', () => {
+  const config: RemoteBackupConfig = {
+    localEnabled: true, remoteEnabled: true, endpoint: 'https://account.r2.cloudflarestorage.com', bucket: 'my-backups', region: 'auto', prefix: 'switchboard-backups/', nightlyHour: 3,
+  }
+
+  it('builds run_backup_now', () => {
+    const run = commands.runBackupNow(base)
+    expect(run.kind).toBe('control')
+    expect(run.chat).toBe('backup:now')
+    expect(JSON.parse(run.text)).toEqual({ action: 'run_backup_now' })
+    validateCommand(run)
+    invalid({ ...run, chat: 'backup:config' })
+    invalid({ ...run, text: JSON.stringify({ action: 'run_backup_now', backupConfig: config }) })
+  })
+
+  it('normalizes configure_backup like the Mac and sends the known fields only', () => {
+    const typed = { ...config, endpoint: ' https://account.r2.cloudflarestorage.com/ ', bucket: ' my-backups ', region: ' ', prefix: '/mac', secretAccessKey: 'secret' }
+    const configure = commands.configureBackup(base, typed)
+    expect(configure.kind).toBe('control')
+    expect(configure.chat).toBe('backup:config')
+    expect(JSON.parse(configure.text)).toEqual({ action: 'configure_backup', backupConfig: { ...config, prefix: 'mac/' } })
+    validateCommand(configure)
+    invalid({ ...configure, chat: 'backup:now' })
+    invalid({ ...configure, text: JSON.stringify({ action: 'configure_backup' }) })
+    invalid({ ...configure, text: JSON.stringify({ action: 'configure_backup', backupConfig: { ...config, secretAccessKey: 'secret' } }) })
+    invalid({ ...configure, text: JSON.stringify({ action: 'configure_backup', backupConfig: { ...config, nightlyHour: '3' } }) })
+  })
+
+  it('names the field that the Mac would refuse', () => {
+    expect(invalidBackupField(config)).toBeNull()
+    expect(invalidBackupField({ ...config, endpoint: 'https://s3.example.com:9000' })).toBeNull()
+    expect(invalidBackupField({ ...config, remoteEnabled: false, endpoint: '', bucket: '' })).toBeNull()
+    for (const nightlyHour of [-1, 24, 1.5, Number.NaN]) expect(invalidBackupField({ ...config, nightlyHour })).toBe('nightlyHour')
+    for (const endpoint of ['', 'http://a.example.com', 'https://a.example.com/path', 'https://a.example.com?x=1', 'https://a.example.com#x', 'https://user:pass@a.example.com', 'https://*.example.com', 'https://localhost', 'https://a.example.com:0', 'https://a.example.com:70000']) {
+      expect(invalidBackupField({ ...config, endpoint }), endpoint).toBe('endpoint')
+    }
+    expect(invalidBackupField({ ...config, remoteEnabled: false, endpoint: 'nope' })).toBe('endpoint')
+    for (const bucket of ['', 'ab', 'Upper', 'a..b', '-abc', 'abc-', 'a'.repeat(64)]) expect(invalidBackupField({ ...config, bucket }), bucket).toBe('bucket')
+    for (const region of ['US', 'a_b', 'a'.repeat(33)]) expect(invalidBackupField({ ...config, region }), region).toBe('region')
+    for (const prefix of ['a/../b', 'a//b', 'папка', 'a b', 'a'.repeat(128)]) expect(invalidBackupField({ ...config, prefix }), prefix).toBe('prefix')
+    invalid(commands.configureBackup(base, { ...config, nightlyHour: 24 }))
   })
 })

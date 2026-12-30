@@ -165,6 +165,8 @@ export const UIElementID = {
   settingsPushToggle: 'settings.push.toggle',
   settingsRemarqToggle: 'settings.remarq.toggle',
   settingsDeviceSelect: 'settings.device.select',
+  settingsBackupRun: 'settings.backup.run',
+  settingsBackupSave: 'settings.backup.save',
 } as const
 
 const MAX_TOKEN_LEN = 64
