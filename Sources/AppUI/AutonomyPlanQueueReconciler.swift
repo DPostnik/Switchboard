@@ -281,15 +281,21 @@ import Foundation
         }
         .sorted { ($0.value.queuedAt ?? .distantPast, $0.key) < ($1.value.queuedAt ?? .distantPast, $1.key) }.map(\.key)
     }
-    private func gonePlanPredecessorDetail(id: String?, projectID: UUID?) -> String? {
-        guard let id, let projectID, let plan = load(id) else {
+    private func gonePlanPredecessorDetail(id: String?, projectID: UUID?, allowMissing: Bool) -> String? {
+        guard let id, let projectID else {
             return L10n.text("Предыдущий план не найден.", "The previous plan was not found.")
         }
         let control = model.handoffPlanControl(for: id)
+        if control.isWithdrawn {
+            return L10n.text("Предыдущий план отменён, закрыт или заменён.", "The previous plan was cancelled, closed or replaced.")
+        }
+        guard let plan = load(id) else {
+            return allowMissing ? L10n.text("Предыдущий план не найден.", "The previous plan was not found.") : nil
+        }
         guard plan.steps.contains(where: { $0.targetProjectID == projectID }) else {
             return L10n.text("Предыдущий план больше не работает в этом проекте.", "The previous plan no longer works in this project.")
         }
-        guard !control.isWithdrawn, plan.unhandledReplacement(control: control) == nil else {
+        guard plan.unhandledReplacement(control: control) == nil else {
             return L10n.text("Предыдущий план отменён, закрыт или заменён.", "The previous plan was cancelled, closed or replaced.")
         }
         return nil
@@ -306,7 +312,7 @@ import Foundation
         if let chatID = control.queuedAfterChatID {
             return goneChatPredecessorDetail(chatID: chatID, projectID: control.queuedForProjectID)
         }
-        return gonePlanPredecessorDetail(id: control.queuedAfterPlanID, projectID: control.queuedForProjectID)
+        return gonePlanPredecessorDetail(id: control.queuedAfterPlanID, projectID: control.queuedForProjectID, allowMissing: false)
     }
 
     /// Work, a question or an open request holds the chat; a chat that waits for its limit goes on by itself.
@@ -315,7 +321,7 @@ import Foundation
             || model.chatHasBlockingCard(chat.id) || chat.currentTurnCheck?.waits == true || chat.limitResume?.isArmed == true
     }
     func predecessor(id: String?, projectID: UUID?) -> Predecessor {
-        if let gone = gonePlanPredecessorDetail(id: id, projectID: projectID) { return .failed(gone) }
+        if let gone = gonePlanPredecessorDetail(id: id, projectID: projectID, allowMissing: true) { return .failed(gone) }
         guard let id, let plan = load(id) else {
             return .failed(L10n.text("Предыдущий план не найден.", "The previous plan was not found."))
         }
@@ -845,12 +851,12 @@ import Foundation
     }
 
     /// Closes the alerts whose plan is no longer stopped or waiting for that reason.
-    func settleEvents() {
+    private func settleEvents() {
         let now = model.coordinatorAutomation.clock()
         for event in model.autonomyIntake.unsettledOverviewEvents where event.kind == .queueBlocked {
             guard let planID = event.planID, let reason = event.episodeKey.split(separator: ":").last else { continue }
             let planKey = planID.lowercased(), control = model.handoffPlanControl(for: planKey), plan = model.handoffPlan(id: planKey)
-            let isOver = plan == nil || control.isWithdrawn || control.finishedAt != nil
+            let isOver = control.isWithdrawn || control.finishedAt != nil
                 || plan?.unhandledReplacement(control: control) != nil || plan?.isFinished(control: control) == true
             let isUncertain = reason == HandoffPlanPauseReason.uncertainLaunch.rawValue
             let holds = isUncertain && control.stepLaunchStates.values.contains(.uncertain)
@@ -863,7 +869,7 @@ import Foundation
         for event in model.autonomyIntake.overviewEvents where event.resolvedAt == nil && event.kind == .queueWaiting {
             guard let planID = event.planID else { continue }
             let planKey = planID.lowercased(), control = model.handoffPlanControl(for: planKey), plan = model.handoffPlan(id: planKey)
-            let isOver = plan == nil || control.isWithdrawn || control.finishedAt != nil
+            let isOver = control.isWithdrawn || control.finishedAt != nil
                 || plan?.unhandledReplacement(control: control) != nil || plan?.isFinished(control: control) == true
             let sameChat = event.chatID == nil || control.queuedAfterChatID == event.chatID
             let asking: Bool = if !isOver, sameChat, control.queueState == .waiting, case .asking = predecessor(of: planKey) { true } else { false }
@@ -1047,10 +1053,9 @@ extension HandoffPlanControl {
         let now = Date()
         let keys = Set((state.handoffPlanControls ?? [:]).filter { $0.value.needsUserInQueue(now: now) }.map { $0.key.lowercased() })
         guard !keys.isEmpty else { return [] }
-        let staleIDs = Set(overviewUnfinishedPlans().filter(\.isOld).map { $0.id.lowercased() })
         return handoffPlans.filter { plan in
             let key = plan.id.lowercased()
-            guard keys.contains(key), !staleIDs.contains(key) else { return false }
+            guard keys.contains(key) else { return false }
             let control = handoffPlanControl(for: key)
             guard plan.unhandledReplacement(control: control) == nil, !plan.isFinished(control: control) else { return false }
             return control.queueState != nil || plan.steps.contains { isStartedStep($0, of: plan) }

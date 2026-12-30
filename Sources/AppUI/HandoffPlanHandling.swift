@@ -1383,7 +1383,6 @@ enum HandoffModelValidationOutcome: Equatable {
         refreshHandoffProposals()
         reconcileCoordinatorDigests()
         refreshDockBadge()
-        planQueue.settleEvents()
         planQueue.reconcile()
     }
 
@@ -1429,7 +1428,6 @@ enum HandoffModelValidationOutcome: Equatable {
         logHandoffPlanStates()
         mobileRemote.requestPublication(immediate: true)
         refreshDockBadge()
-        planQueue.settleEvents()
         planQueue.reconcile()
         return closable
     }
@@ -1456,7 +1454,6 @@ enum HandoffModelValidationOutcome: Equatable {
         refreshHandoffProposals()
         mobileRemote.requestPublication(immediate: true)
         refreshDockBadge()
-        planQueue.settleEvents()
         planQueue.reconcile()
     }
 
@@ -1932,8 +1929,8 @@ enum HandoffModelValidationOutcome: Equatable {
             if control.pausedReason != .narrowAccessBlocked { control.pausedReason = nil }
         }
         persist()
-        planQueue.settleEvents()
         refreshDockBadge()
+        planQueue.reconcile()
     }
 
     /// `detail` says what exactly is unavailable, refused or awaited; kept only for reasons with `keepsDetail`. A pause by a person
@@ -1957,8 +1954,8 @@ enum HandoffModelValidationOutcome: Equatable {
         }
         persist()
         if !reason.isAutoResumableByQueue {
-            planQueue.settleEvents()
             refreshDockBadge()
+            planQueue.reconcile()
             if reason == .userPaused || reason == .coordinatorPaused { mobileRemote.requestPublication(immediate: true) }
         }
     }

@@ -4,7 +4,7 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
-- Reconcile queued plans immediately when their dependency plan or chat is closed, cancelled, replaced, archived, or deleted, and stop rendering dequeued, unstarted, replaced, or stale plans as waiting in Overview.
+- Reconcile queued plans immediately when their dependency plan is closed, cancelled, or replaced, or when their dependency chat is archived or deleted, and stop rendering dequeued or unstarted plans as waiting in Overview.
 
 - Completed multi-step handoff plans (including plans created outside the Overview coordinator) now build, persist, and surface a readable user-facing final summary in Overview and the plan popover.
 
