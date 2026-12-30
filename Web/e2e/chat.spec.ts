@@ -83,3 +83,35 @@ test('the unsent text of a chat without its worktree starts a new chat', async (
   await expect(page.locator('.transcript').getByText(text)).toBeVisible()
   await expectNoOverflowX(page)
 })
+
+test('a Mermaid diagram opens over the page and zooms', async ({ page }, testInfo) => {
+  await openPreview(page, chatRoute(chats.idle))
+  await page.locator('.mermaid-diagram').click()
+  const viewer = page.getByRole('dialog', { name: 'Mermaid diagram' })
+  const diagram = viewer.locator('.mermaid-lightbox-canvas svg')
+  await expect(diagram).toBeInViewport({ ratio: 1 })
+  const window = page.viewportSize()!
+  expect(await viewer.boundingBox()).toEqual({ x: 0, y: 0, ...window })
+  await captureScreen(page, testInfo, 'mermaid-viewer')
+
+  const before = (await diagram.boundingBox())!
+  const zoomIn = viewer.getByRole('button', { name: 'Zoom in' })
+  for (let step = 0; step < 12; step += 1) await zoomIn.click()
+  await expect(viewer.getByRole('button', { name: 'Reset zoom' })).toHaveText('400%')
+  expect((await diagram.boundingBox())!.width).toBeCloseTo(before.width * 4, 0)
+
+  // The zoomed diagram scrolls to its far edge, and the toolbar stays in place.
+  const body = viewer.locator('.diagram-lightbox-body')
+  const end = await body.evaluate((element) => {
+    element.scrollTo(element.scrollWidth, element.scrollHeight)
+    return { overflows: element.scrollHeight > element.clientHeight, top: element.scrollTop }
+  })
+  expect(end.overflows).toBe(true)
+  expect(end.top).toBeGreaterThan(0)
+  await expect(viewer.getByRole('button', { name: 'Close' })).toBeInViewport({ ratio: 1 })
+
+  await viewer.getByRole('button', { name: 'Reset zoom' }).click()
+  await expect(diagram).toBeInViewport({ ratio: 1 })
+  await page.keyboard.press('Escape')
+  await expect(viewer).toHaveCount(0)
+})

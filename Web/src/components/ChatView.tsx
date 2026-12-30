@@ -48,6 +48,7 @@ import {
 import { mobileSheetQuery } from './ComposerMenus'
 import { ImageLightbox, MessageImages, useMessageImageURLs } from './MessageImages'
 import { findCoordinatorHome, NewConversationButton, NewCoordinatorView, useCoordinatorStart } from './NewCoordinatorView'
+import { useLightboxFocus } from './lightboxFocus'
 import { MermaidBlock } from './MermaidBlock'
 import { hasMermaidFence, splitMarkdownMermaid } from './mermaid'
 import { ProviderIcon, providerOf, type ProviderKind } from './ProviderIcon'
@@ -1131,29 +1132,7 @@ function OpenChat({ engine, state, device, chat, covered, onOpen, onNewChat, onN
 export function DiagramLightbox({ text, onClose }: { text: string; onClose: () => void }) {
   const dialog = useRef<HTMLDivElement>(null)
   const [copied, setCopied] = useState(false)
-  useEffect(() => {
-    const before = document.activeElement as HTMLElement | null
-    dialog.current?.focus()
-    return () => before?.focus?.()
-  }, [])
-  useEffect(() => {
-    const onKeyDown = (event: globalThis.KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        event.preventDefault()
-        event.stopPropagation()
-        onClose()
-      } else if (event.key === 'Tab') {
-        // Focus stays in the dialog.
-        const controls = [...dialog.current?.querySelectorAll<HTMLElement>('button, pre') ?? []]
-        const step = event.shiftKey ? -1 : 1
-        const current = controls.indexOf(document.activeElement as HTMLElement)
-        event.preventDefault()
-        controls[current < 0 ? (step > 0 ? 0 : controls.length - 1) : (current + step + controls.length) % controls.length]?.focus()
-      }
-    }
-    window.addEventListener('keydown', onKeyDown, true)
-    return () => window.removeEventListener('keydown', onKeyDown, true)
-  }, [onClose])
+  useLightboxFocus(dialog, onClose)
   const copy = () => {
     void navigator.clipboard?.writeText(text).then(() => {
       setCopied(true)

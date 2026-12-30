@@ -158,6 +158,17 @@ export function previewTurnDetail(section: RemoteTurnDetailSection, step = '', o
   return { steps: steps.slice(offset, end), offset, totalSteps: steps.length, ...(end < steps.length ? { nextOffset: end } : {}) }
 }
 
+const retentionAnswer = `Done: retention stays at **15 days** after the last activity.
+
+\`\`\`mermaid
+stateDiagram-v2
+  [*] --> Active
+  Active --> Idle: no activity
+  Idle --> Active: new message
+  Idle --> Deleted: 15 days
+  Deleted --> [*]
+\`\`\``
+
 const longAnswer = `## Plan for the sync layer
 
 The web client mirrors the phone: it **reads** the published snapshot and **writes** commands into \`remote_commands\`. Nothing runs in the browser.
@@ -462,7 +473,7 @@ const chats: RemoteChat[] = [
       { id: 'l1', role: 'user', text: 'Explain how the web client keeps in sync with the Mac, with the code and a table of the cloud tables.', at: ago(9000) },
       { id: 'l2', role: 'assistant', text: longAnswer, at: ago(8800), duration: 200 },
       { id: 'l3', role: 'user', text: 'Thanks. Keep the 15-day retention.', at: ago(8000) },
-      { id: 'l4', role: 'assistant', text: 'Done: retention stays at **15 days** after the last activity.', at: ago(7900), duration: 100 },
+      { id: 'l4', role: 'assistant', text: retentionAnswer, at: ago(7900), duration: 100 },
     ],
     totalMessages: previewHistory.length + 4, turnSummaries: [previewTurnSummary('l2'), { id: 'l4', actions: 46, thinking: true, planDone: 2, planTotal: 5 }],
     approvals: [], settings: settings(), web: true, webMessages: 4, context: highContext,

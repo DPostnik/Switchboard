@@ -6,6 +6,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 - Reconcile queued plans immediately when their dependency plan is closed, cancelled, or replaced, or when their dependency chat is archived or deleted, and stop rendering dequeued or unstarted plans as waiting in Overview.
 
+- Fix the Web Mermaid diagram viewer: a click on a diagram opens it over the whole page with readable lines, working zoom and scrolling, instead of a black area inside the message.
+
 - Completed multi-step handoff plans (including plans created outside the Overview coordinator) now build, persist, and surface a readable user-facing final summary in Overview and the plan popover.
 
 - Completed UI feature plans without a video guide now flag the missing guide and offer one-click Record video guide and Not needed actions to append and launch a `feature-video-guide` step.

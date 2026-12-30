@@ -125,21 +125,25 @@ describe('MermaidBlock UI', () => {
     // Expand modal and test zoom controls.
     const expandBtn = buttons().find((b) => b.textContent === s('mermaidExpand'))!
     await act(async () => expandBtn.click())
-    expect(container.querySelector('.lightbox[role="dialog"]')).not.toBeNull()
+    const viewer = document.querySelector('.lightbox[role="dialog"]')
+    // A message clips fixed elements inside it, so the viewer must not be its descendant.
+    expect(viewer?.parentElement).toBe(document.body)
+    expect(viewer?.querySelector('.mermaid-lightbox-canvas svg[data-test="ok"]')).not.toBeNull()
+    expect(document.activeElement).toBe(viewer)
 
-    const zoomIn = container.querySelector<HTMLButtonElement>(`button[aria-label="${s('mermaidZoomIn')}"]`)!
+    const zoomIn = document.querySelector<HTMLButtonElement>(`button[aria-label="${s('mermaidZoomIn')}"]`)!
     await act(async () => zoomIn.click())
-    expect(container.querySelector('.mermaid-zoom-controls')?.textContent).toContain('125%')
+    expect(document.querySelector('.mermaid-zoom-controls')?.textContent).toContain('125%')
 
-    const zoomReset = container.querySelector<HTMLButtonElement>(`button[aria-label="${s('mermaidZoomReset')}"]`)!
+    const zoomReset = document.querySelector<HTMLButtonElement>(`button[aria-label="${s('mermaidZoomReset')}"]`)!
     await act(async () => zoomReset.click())
-    expect(container.querySelector('.mermaid-zoom-controls')?.textContent).toContain('100%')
+    expect(document.querySelector('.mermaid-zoom-controls')?.textContent).toContain('100%')
 
     // Escape closes the modal.
     await act(async () => {
       window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
     })
-    expect(container.querySelector('.lightbox[role="dialog"]')).toBeNull()
+    expect(document.querySelector('.lightbox[role="dialog"]')).toBeNull()
   })
 
   it('shows syntax error notice and raw code on render failure', async () => {

@@ -1,6 +1,8 @@
-import { memo, useEffect, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useRef, useState, type MouseEvent } from 'react'
+import { createPortal } from 'react-dom'
 import { s } from '../i18n/strings'
 import { Icon } from './Icon'
+import { useLightboxFocus } from './lightboxFocus'
 import { renderMermaidDiagram, type MermaidRenderResult } from './mermaid'
 
 function currentIsDark(): boolean {
@@ -22,7 +24,6 @@ export const MermaidBlock = memo(function MermaidBlock({ source, closed, streami
   const [result, setResult] = useState<MermaidRenderResult | null>(null)
   const [showSource, setShowSource] = useState(false)
   const [expanded, setExpanded] = useState(false)
-  const [zoom, setZoom] = useState(1)
   const [copied, setCopied] = useState(false)
   const copyTimer = useRef<number | null>(null)
 
@@ -47,19 +48,6 @@ export const MermaidBlock = memo(function MermaidBlock({ source, closed, streami
     return () => { cancelled = true }
   }, [shouldRenderDiagram, source, isDark])
 
-  useEffect(() => {
-    if (!expanded) return
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        event.preventDefault()
-        event.stopPropagation()
-        setExpanded(false)
-      }
-    }
-    window.addEventListener('keydown', onKeyDown, true)
-    return () => window.removeEventListener('keydown', onKeyDown, true)
-  }, [expanded])
-
   useEffect(() => () => {
     if (copyTimer.current !== null) window.clearTimeout(copyTimer.current)
   }, [])
@@ -72,9 +60,7 @@ export const MermaidBlock = memo(function MermaidBlock({ source, closed, streami
     }, () => {})
   }
 
-  const adjustZoom = (delta: number) => {
-    setZoom((prev) => Math.max(0.25, Math.min(4, Math.round((prev + delta) * 100) / 100)))
-  }
+  const closeViewer = useCallback(() => setExpanded(false), [])
 
   const hasDiagram = shouldRenderDiagram && result?.ok === true
   const renderError = shouldRenderDiagram && result?.ok === false ? result.error : null
@@ -98,7 +84,7 @@ export const MermaidBlock = memo(function MermaidBlock({ source, closed, streami
             <button
               type="button"
               className="mermaid-action"
-              onClick={() => { setZoom(1); setExpanded(true) }}
+              onClick={() => setExpanded(true)}
             >
               {s('mermaidExpand')}
             </button>
@@ -129,11 +115,10 @@ export const MermaidBlock = memo(function MermaidBlock({ source, closed, streami
           tabIndex={0}
           aria-label={s('mermaidExpand')}
           title={s('mermaidExpand')}
-          onClick={() => { setZoom(1); setExpanded(true) }}
+          onClick={() => setExpanded(true)}
           onKeyDown={(event) => {
             if (event.key === 'Enter' || event.key === ' ') {
               event.preventDefault()
-              setZoom(1)
               setExpanded(true)
             }
           }}
@@ -144,81 +129,71 @@ export const MermaidBlock = memo(function MermaidBlock({ source, closed, streami
       )}
 
       {expanded && hasDiagram && (
-        <div
-          className="lightbox"
-          role="dialog"
-          aria-modal="true"
-          aria-label={s('mermaidTitle')}
-          onClick={() => setExpanded(false)}
-        >
-          <div className="lightbox-panel mermaid-lightbox-panel" onClick={(event) => event.stopPropagation()}>
-            <div className="lightbox-head">
-              <span className="lightbox-title ellipsis">{s('mermaidTitle')}</span>
-              <div className="lightbox-actions">
-                <div className="mermaid-zoom-controls">
-                  <button
-                    type="button"
-                    className="image-action"
-                    onClick={() => adjustZoom(-0.25)}
-                    aria-label={s('mermaidZoomOut')}
-                    title={s('mermaidZoomOut')}
-                  >
-                    −
-                  </button>
-                  <button
-                    type="button"
-                    className="image-action"
-                    onClick={() => setZoom(1)}
-                    aria-label={s('mermaidZoomReset')}
-                    title={s('mermaidZoomReset')}
-                  >
-                    {Math.round(zoom * 100)}%
-                  </button>
-                  <button
-                    type="button"
-                    className="image-action"
-                    onClick={() => adjustZoom(0.25)}
-                    aria-label={s('mermaidZoomIn')}
-                    title={s('mermaidZoomIn')}
-                  >
-                    +
-                  </button>
-                </div>
-                <button
-                  type="button"
-                  className="image-action"
-                  onClick={() => setShowSource((value) => !value)}
-                >
-                  {showSource ? s('mermaidDiagram') : s('mermaidSource')}
-                </button>
-                <button type="button" className="image-action" onClick={copySource}>
-                  {copied ? s('copied') : s('copy')}
-                </button>
-                <button
-                  type="button"
-                  className="icon-button"
-                  onClick={() => setExpanded(false)}
-                  aria-label={s('close')}
-                  title={s('close')}
-                >
-                  <Icon name="close" size={16} />
-                </button>
-              </div>
-            </div>
-            <div className="lightbox-body mermaid-lightbox-body">
-              {showSource ? (
-                <pre className="mermaid-lightbox-source"><code>{source}</code></pre>
-              ) : (
-                <div
-                  className="mermaid-lightbox-canvas"
-                  style={{ zoom }}
-                  dangerouslySetInnerHTML={{ __html: result.svg }}
-                />
-              )}
-            </div>
-          </div>
-        </div>
+        <MermaidLightbox
+          svg={result.svg}
+          source={source}
+          showSource={showSource}
+          onToggleSource={() => setShowSource((value) => !value)}
+          copied={copied}
+          onCopy={copySource}
+          onClose={closeViewer}
+        />
       )}
     </div>
   )
 })
+
+/** The diagram in its own view with zoom; a zoomed diagram scrolls in both directions.
+ *  It renders in `body`: `content-visibility` on a message traps and clips fixed elements inside it. */
+function MermaidLightbox({ svg, source, showSource, onToggleSource, copied, onCopy, onClose }: {
+  svg: string
+  source: string
+  showSource: boolean
+  onToggleSource: () => void
+  copied: boolean
+  onCopy: () => void
+  onClose: () => void
+}) {
+  const dialog = useRef<HTMLDivElement>(null)
+  const [zoom, setZoom] = useState(1)
+  useLightboxFocus(dialog, onClose)
+
+  const adjustZoom = (delta: number) => setZoom((prev) => Math.max(0.25, Math.min(4, prev + delta)))
+  const closeOnBackdrop = (event: MouseEvent) => { if (event.target === event.currentTarget) onClose() }
+
+  return createPortal(
+    <div ref={dialog} className="lightbox" role="dialog" aria-modal="true" aria-label={s('mermaidTitle')} tabIndex={-1}>
+      <div className="lightbox-head">
+        <span className="lightbox-title ellipsis">{s('mermaidTitle')}</span>
+        <div className="lightbox-actions">
+          {!showSource && (
+            <div className="mermaid-zoom-controls">
+              <button type="button" className="image-action" onClick={() => adjustZoom(-0.25)} aria-label={s('mermaidZoomOut')} title={s('mermaidZoomOut')}>
+                −
+              </button>
+              <button type="button" className="image-action" onClick={() => setZoom(1)} aria-label={s('mermaidZoomReset')} title={s('mermaidZoomReset')}>
+                {Math.round(zoom * 100)}%
+              </button>
+              <button type="button" className="image-action" onClick={() => adjustZoom(0.25)} aria-label={s('mermaidZoomIn')} title={s('mermaidZoomIn')}>
+                +
+              </button>
+            </div>
+          )}
+          <button type="button" className="image-action" onClick={onToggleSource}>
+            {showSource ? s('mermaidDiagram') : s('mermaidSource')}
+          </button>
+          <button type="button" className="image-action" onClick={onCopy}>{copied ? s('copied') : s('copy')}</button>
+          <button type="button" className="icon-button" onClick={onClose} aria-label={s('close')} title={s('close')}>
+            <Icon name="close" size={16} />
+          </button>
+        </div>
+      </div>
+      <div className="diagram-lightbox-body" tabIndex={0} onClick={closeOnBackdrop}>
+        {showSource
+          ? <pre><code>{source}</code></pre>
+          : <div className="mermaid-lightbox-canvas" style={{ zoom }} dangerouslySetInnerHTML={{ __html: svg }} />}
+      </div>
+    </div>,
+    document.body,
+  )
+}

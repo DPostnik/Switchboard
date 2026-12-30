@@ -1137,14 +1137,9 @@ button.turn-action-row:hover { color: var(--ink); }
   margin: 0 0 8px; padding: 7px 10px; border-radius: 8px; font-size: 12px; line-height: 1.4;
   background: var(--problem-wash); color: var(--problem-ink); border: 1px solid color-mix(in srgb, var(--problem) 25%, transparent);
 }
-.mermaid-lightbox-panel { width: min(1040px, 100%); height: min(760px, calc(100dvh - 40px)); }
-.mermaid-lightbox-body { align-items: flex-start; justify-content: flex-start; }
-.mermaid-lightbox-canvas { margin: auto; padding: 12px; }
+/* The diagram's lines are drawn for the theme's code background, not for the dark viewer. */
+.mermaid-lightbox-canvas { flex: none; margin: auto; padding: 16px; border-radius: 12px; background: var(--code); }
 .mermaid-lightbox-canvas svg { display: block; max-width: none; height: auto; }
-.mermaid-lightbox-source {
-  width: 100%; margin: 0; padding: 14px; border-radius: 8px; background: var(--surface); border: 1px solid var(--border);
-  overflow: auto; font-family: var(--mono); font-size: 13px; line-height: 1.55; white-space: pre-wrap;
-}
 .mermaid-zoom-controls { display: inline-flex; align-items: center; gap: 4px; }
 
 .code-actions { justify-content: flex-end; }
