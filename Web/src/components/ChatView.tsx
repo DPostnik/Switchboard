@@ -43,7 +43,7 @@ import { ProviderIcon, providerOf, type ProviderKind } from './ProviderIcon'
 import { collectInlineImageIndices, copyText, imageRefHash, renderMarkdown, type ChatLinkRender, type InlineImageLookup } from './markdown'
 import { extractMarkdownSection, extractShellCommands, extractWebSources, quoteText, sourcesThreshold, tableMarkdown, tableTSV } from './markdownHelpers'
 import { chatOutgoing, deliveryText, pendingCreations } from './selectors'
-import { ChatContextMenu } from './Sidebar'
+import { ChatContextMenu, chatMenuWidth } from './Sidebar'
 import { SheetModal } from './SheetModal'
 import { Toolbar } from './Toolbar'
 import { useEngineSelector } from './useEngineSelector'
@@ -148,7 +148,7 @@ export function ChatView({ engine, state: stateProp, device, chatID, covered = f
 }
 
 /** The agent's display name and provider mark from the chat's model, as the author line of the Mac transcript. */
-function agentIdentity(device: RemoteDevice, chat: RemoteChat): { name: string; provider: ProviderKind } {
+export function agentIdentity(device: RemoteDevice, chat: Pick<RemoteChat, 'project' | 'agent' | 'settings'>): { name: string; provider: ProviderKind } {
   const project = findProject(device, chat.project)
   const id = chat.settings?.options.model
   const model = id ? [...(project?.models ?? []), ...(project?.newChatModels ?? [])].find((value) => value.id === id) : undefined
@@ -157,6 +157,40 @@ function agentIdentity(device: RemoteDevice, chat: RemoteChat): { name: string; 
     return { name: agentTitle({ agent: chat.agent }), provider }
   }
   return { name: model ? agentTitle(model) : s('agent'), provider }
+}
+
+/** Runs a button inside the rendered Markdown of `messages`; false when the click is not on one. */
+export function runMarkdownAction(event: MouseEvent, messages: readonly TranscriptMessage[], openDiagram: (text: string) => void): boolean {
+  const button = (event.target as HTMLElement).closest<HTMLButtonElement>('button:is([data-copy], [data-copy-section], [data-copy-table], [data-copy-quote], [data-toggle-drawn], [data-open-unwrapped])')
+  if (!button) return false
+  event.preventDefault()
+  const block = button.closest('.code-block')
+  const code = block?.querySelector('pre code')?.textContent ?? ''
+  if (button.dataset.copy) {
+    const commands = button.dataset.copy === 'commands' ? extractShellCommands(block?.querySelector('.code-lang')?.textContent ?? '', code) : null
+    void copyText(commands ?? code, button)
+  } else if (button.dataset.copySection) {
+    const article = button.closest<HTMLElement>('[data-message-id]')
+    const message = messages.find((item) => item.id === article?.dataset.messageId)
+    const index = [...article?.querySelectorAll('.markdown .md-heading') ?? []].indexOf(button.closest('.md-heading')!)
+    if (message && index >= 0) void copyText(extractMarkdownSection(message.text, index), button)
+  } else if (button.dataset.copyTable) {
+    const table = button.closest('.table-block')?.querySelector('table')
+    if (table) void copyText(button.dataset.copyTable === 'md' ? tableMarkdown(table) : tableTSV(table), button)
+  } else if (button.dataset.copyQuote) {
+    const quote = button.closest('.quote-block')?.querySelector('blockquote')
+    if (quote) void copyText(quoteText(quote), button)
+  } else if (button.dataset.toggleDrawn) {
+    const drawn = button.closest<HTMLElement>('.drawn-table-block')
+    if (!drawn) return true
+    const view = drawn.dataset.view === 'code' ? 'table' : 'code'
+    drawn.dataset.view = view
+    // The pressed button is hidden now; the focus goes to the one that switches back.
+    drawn.querySelector<HTMLElement>(`.drawn-${view}-view [data-toggle-drawn]`)?.focus({ preventScroll: true })
+  } else {
+    openDiagram(code)
+  }
+  return true
 }
 
 function OpenChat({ engine, state, device, chat, covered, onOpen, onNewCoordinator }: { engine: EngineLike; state: EngineState; device: RemoteDevice; chat: RemoteChat; covered: boolean; onOpen: (id: string) => void; onNewCoordinator?: () => void }) {
@@ -290,44 +324,9 @@ function OpenChat({ engine, state, device, chat, covered, onOpen, onNewCoordinat
     return all.length > 0 ? all : null
   }, [lightbox, messages])
 
-  /** Buttons inside rendered Markdown. */
-  const onBlockAction = (button: HTMLButtonElement) => {
-    const block = button.closest('.code-block')
-    const code = block?.querySelector('pre code')?.textContent ?? ''
-    if (button.dataset.copy) {
-      const commands = button.dataset.copy === 'commands' ? extractShellCommands(block?.querySelector('.code-lang')?.textContent ?? '', code) : null
-      void copyText(commands ?? code, button)
-    } else if (button.dataset.copySection) {
-      const article = button.closest<HTMLElement>('[data-message-id]')
-      const message = messagesRef.current.find((item) => item.id === article?.dataset.messageId)
-      const index = [...article?.querySelectorAll('.markdown .md-heading') ?? []].indexOf(button.closest('.md-heading')!)
-      if (message && index >= 0) void copyText(extractMarkdownSection(message.text, index), button)
-    } else if (button.dataset.copyTable) {
-      const table = button.closest('.table-block')?.querySelector('table')
-      if (table) void copyText(button.dataset.copyTable === 'md' ? tableMarkdown(table) : tableTSV(table), button)
-    } else if (button.dataset.copyQuote) {
-      const quote = button.closest('.quote-block')?.querySelector('blockquote')
-      if (quote) void copyText(quoteText(quote), button)
-    } else if (button.dataset.toggleDrawn) {
-      const drawn = button.closest<HTMLElement>('.drawn-table-block')
-      if (!drawn) return
-      const view = drawn.dataset.view === 'code' ? 'table' : 'code'
-      drawn.dataset.view = view
-      // The pressed button is hidden now; the focus goes to the one that switches back.
-      drawn.querySelector<HTMLElement>(`.drawn-${view}-view [data-toggle-drawn]`)?.focus({ preventScroll: true })
-    } else {
-      setDiagram(code)
-    }
-  }
-
   const onTranscriptClick = (event: MouseEvent<HTMLDivElement>) => {
+    if (runMarkdownAction(event, messagesRef.current, setDiagram)) return
     const target = event.target as HTMLElement
-    const action = target.closest<HTMLButtonElement>('button:is([data-copy], [data-copy-section], [data-copy-table], [data-copy-quote], [data-toggle-drawn], [data-open-unwrapped])')
-    if (action) {
-      event.preventDefault()
-      onBlockAction(action)
-      return
-    }
     const inlineImage = target.closest('button[data-inline-image]') as HTMLButtonElement | null
     if (inlineImage) {
       event.preventDefault()
@@ -615,15 +614,13 @@ function OpenChat({ engine, state, device, chat, covered, onOpen, onNewCoordinat
       window.removeEventListener('focus', sendHeartbeat)
     }
   }, [engine, device.id, chat.project, chat.id, visible, covered, macOnline, supportsControl, state.connection])
-  const toggleIdleTakeoverOptOut = () => {
-    if (typeof chat.disableIdleTakeover !== 'boolean') return
-    const next = !chat.disableIdleTakeover
-    void engine.perform((owner) => commands.setIdleTakeoverOptOut({ owner, device: device.id, project: chat.project }, chat.id, next))
-  }
   const phone = useMediaQuery(mobileSheetQuery)
-  const [menuOpen, setMenuOpen] = useState(false)
+  /** Where the chat menu opens; null while it is closed. */
+  const [menuPoint, setMenuPoint] = useState<{ x: number; y: number } | null>(null)
+  // An open menu closes on the pointer press, before the click that would open it again.
+  const menuWasOpen = useRef(false)
   const [planOpen, setPlanOpen] = useState(false)
-  const closeMenu = useCallback(() => setMenuOpen(false), [])
+  const closeMenu = useCallback(() => setMenuPoint(null), [])
   const [copiedLink, setCopiedLink] = useState(false)
   const copyTimer = useRef<number | null>(null)
   useEffect(() => {
@@ -667,24 +664,8 @@ function OpenChat({ engine, state, device, chat, covered, onOpen, onNewCoordinat
         )}
         {onNewCoordinator && <NewConversationButton chat={chat} onClick={onNewCoordinator} />}
         {chat.launchedByCoordinator && <span className="handoff-plan-pill" title={s('launchedByCoordinator')}>{s('coordinator')}</span>}
-        {phone ? (
-          <button type="button" className="icon-button" onClick={() => setMenuOpen(true)} aria-haspopup="menu" aria-expanded={menuOpen}
-            aria-label={s('chatActions')} title={s('chatActions')}>
-            <Icon name="more" size={18} />
-          </button>
-        ) : (
+        {!phone && (
           <>
-            {typeof chat.disableIdleTakeover === 'boolean' && (
-              <button
-                type="button"
-                className={'chip' + (chat.disableIdleTakeover ? ' is-elevated' : '')}
-                aria-pressed={chat.disableIdleTakeover}
-                title={chat.disableIdleTakeover ? s('idleTakeoverOptOutOnHint') : s('idleTakeoverOptOutOffHint')}
-                onClick={toggleIdleTakeoverOptOut}
-              >
-                <span className="ellipsis">{s('dontAnswerForMe')}</span>
-              </button>
-            )}
             {detail && <span className="toolbar-detail">{detail}</span>}
             <button
               type="button"
@@ -697,13 +678,22 @@ function OpenChat({ engine, state, device, chat, covered, onOpen, onNewCoordinat
             </button>
           </>
         )}
+        <button type="button" className="icon-button" aria-haspopup="menu" aria-expanded={menuPoint !== null} aria-label={s('chatActions')} title={s('chatActions')}
+          onPointerDown={() => { menuWasOpen.current = menuPoint !== null }}
+          onClick={(event) => {
+            const box = event.currentTarget.getBoundingClientRect()
+            setMenuPoint(menuWasOpen.current ? null : { x: box.right - chatMenuWidth, y: box.bottom + 6 })
+            menuWasOpen.current = false
+          }}>
+          <Icon name="more" size={18} />
+        </button>
       </Toolbar>
       {endedPlan && planOpen && (
         <SheetModal title={s('endedPlan')} onClose={() => setPlanOpen(false)}>
           <HandoffPlanCard engine={engine} device={device} chat={chat} plan={endedPlan} locked={engine.isBlocked(key)} sentCommands={state.commands} lang={currentLang} />
         </SheetModal>
       )}
-      {phone && menuOpen && <ChatContextMenu engine={engine} device={device} chat={chat} point={{ x: 0, y: 0 }} onClose={closeMenu} />}
+      {menuPoint && <ChatContextMenu engine={engine} device={device} chat={chat} point={menuPoint} onClose={closeMenu} />}
       <div className="transcript-wrap">
         <div className="transcript" ref={scroller} onScroll={onScroll} onClick={onTranscriptClick}>
           <div className="column" ref={column}>
@@ -778,7 +768,7 @@ function OpenChat({ engine, state, device, chat, covered, onOpen, onNewCoordinat
 }
 
 /** A text diagram in its own view, where long lines scroll and do not wrap. */
-function DiagramLightbox({ text, onClose }: { text: string; onClose: () => void }) {
+export function DiagramLightbox({ text, onClose }: { text: string; onClose: () => void }) {
   const dialog = useRef<HTMLDivElement>(null)
   const [copied, setCopied] = useState(false)
   useEffect(() => {
@@ -1248,7 +1238,7 @@ const WorkingRow = memo(function WorkingRow({ chat }: { chat: RemoteChat }) {
 })
 
 /** Delivery of a message sent from this browser, under its bubble. With `worktreeMissing` the recovery card holds its text. */
-function Delivery({ engine, state, item, worktreeMissing }: { engine: EngineLike; state: EngineState; item: Outgoing; worktreeMissing: boolean }) {
+export function Delivery({ engine, state, item, worktreeMissing }: { engine: EngineLike; state: EngineState; item: Outgoing; worktreeMissing: boolean }) {
   const phase = deliveryPhase(item, state)
   const { id, text } = item.command
   const blocked = engine.isBlocked(outgoingKey(item)) && !state.receipts.contains(id)
@@ -1342,7 +1332,7 @@ function userText(text: string, links: ChatLinkRender | null): ReactNode {
   })
 }
 
-const Message = memo(function Message({ message, links: allLinks = null, author = null, authorProvider = 'openai', onImageLoad, onOpenImage, original, streaming = false, lang: langProp, delivery }: MessageProps) {
+export const Message = memo(function Message({ message, links: allLinks = null, author = null, authorProvider = 'openai', onImageLoad, onOpenImage, original, streaming = false, lang: langProp, delivery }: MessageProps) {
   const user = message.role === 'user'
   const isAutoReply = user && message.origin === 'coordinatorAutoReply'
   const fromCoordinator = user && (message.origin === 'coordinator' || isAutoReply)

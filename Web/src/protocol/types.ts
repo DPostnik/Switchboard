@@ -520,6 +520,46 @@ export interface RemoteSkillsList {
   truncated?: boolean | null
 }
 
+/** One archived chat of the Archive page. */
+export interface RemoteArchiveChat {
+  id: string
+  project: string
+  title: string
+  /** ISO 8601 time of the last update. */
+  updated: string
+  agent?: string | null
+  /** The part of a message that matches the search; absent when only the title or the project matches. */
+  snippet?: string | null
+  /** A `send` command to this chat restores it and delivers the message. */
+  canSend: boolean
+  /** The Mac accepts `commands.deleteChat` for this chat. */
+  canDelete: boolean
+}
+
+/** One page of archived chats, loaded from the Mac on demand (`archive_list`). */
+export interface RemoteArchiveList {
+  chats: RemoteArchiveChat[]
+  /** Position of the first chat of this page among all matching chats. */
+  offset: number
+  /** All matching chats. */
+  total: number
+  /** `offset` of the next page; absent on the last one. */
+  nextOffset?: number | null
+}
+
+/** One page of an archived chat's messages, loaded from the Mac on demand (`archive_chat`); the chat stays archived. */
+export interface RemoteArchiveChatDetail {
+  chat?: RemoteArchiveChat | null
+  /** Oldest first. */
+  messages: RemoteMessage[]
+  /** Message ID to send as `before` for the previous page; absent when nothing older is left. */
+  before?: string | null
+  /** The chat is not in the archive of a shared project. */
+  notFound?: boolean | null
+  /** The Mac could not read the stored messages. */
+  unavailable?: boolean | null
+}
+
 export interface RemoteTurnProgressStep {
   title: string
   status: 'pending' | 'in_progress' | 'completed' | 'skipped' | 'failed' | string
@@ -889,6 +929,12 @@ export interface RemoteChat {
   backgroundTasks?: RemoteBackgroundTask[] | null
   /** Absent on older hosts. */
   state?: RemoteChatState | null
+  /** The Mac accepts `commands.archiveChat` for this chat now; absent on older hosts and for a chat that is never archived this way. */
+  canArchive?: boolean | null
+  /** The work that keeps the chat out of the archive, in the Mac's language. */
+  archiveBlockReason?: string | null
+  /** The Mac accepts `commands.deleteChat` for this chat now; absent on older hosts and for a chat that is never deleted this way. */
+  canDelete?: boolean | null
 }
 
 export interface RemoteSnapshot {

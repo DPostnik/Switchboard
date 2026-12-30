@@ -205,9 +205,14 @@ import AgentContract
                   let targetChat = state.chats.first(where: {
                       $0.id == targetChatID && $0.projectID.uuidString == command.project && !$0.isArchived && !$0.isCoordinator && !$0.isWakeupAudit
                   }),
-                  case .waiting(let waiting) = chatState(targetChat, chatStateContext()),
-                  waiting == .reply || waiting == .failed || waiting == .coordinatorPaused else { throw RemoteFailure.invalidCommand }
-            clearChatWaiting(targetChatID, resolved: control.resolved ?? true)
+                  case .waiting(let waiting) = chatState(targetChat, chatStateContext()) else { throw RemoteFailure.invalidCommand }
+            switch waiting {
+            case .reply, .failed, .coordinatorPaused:
+                clearChatWaiting(targetChatID, resolved: control.resolved ?? true)
+            case .important where control.resolved != false:
+                guard await resolveChatAttention(targetChatID) else { throw RemoteFailure.uncertain }
+            default: throw RemoteFailure.invalidCommand
+            }
             return "submitted"
         case RemoteControl.answerChatQuestion:
             guard let targetChatID = control.chat, !targetChatID.isEmpty,
@@ -279,10 +284,53 @@ import AgentContract
             return "submitted"
         case RemoteControl.archiveChat:
             let id = try remoteControlChat(command, control, prefix: RemoteControl.archiveChatPrefix)
-            guard isWorktreeMissing(forChat: id), await archiveMissingWorktreeChat(id, source: .remote) else { throw RemoteFailure.invalidCommand }
+            guard let chat = chat(id), !chat.isCoordinator, !chat.isWakeupAudit else { throw RemoteFailure.invalidCommand }
+            if isWorktreeMissing(forChat: id) {
+                guard await archiveMissingWorktreeChat(id, source: .remote) else { throw RemoteFailure.invalidCommand }
+                return "submitted"
+            }
+            guard canArchiveChat(id) else { throw RemoteFailure.invalidCommand }
+            guard await setChatArchived(id, archived: true, revealArchive: false, source: .remote, openRestored: false) else { throw RemoteFailure.uncertain }
+            if chatID == id { leaveRemovedChat() }
+            return "submitted"
+        case RemoteControl.deleteChat:
+            guard control.confirmed == true, let id = control.chat, command.chat == RemoteControl.deleteChatPrefix + id,
+                  state.remoteProjectIDs.contains(command.project),
+                  let chat = chat(id), chat.projectID.uuidString == command.project, canRemoteDeleteChat(chat) else { throw RemoteFailure.invalidCommand }
+            // An unknown result stays unknown: the journal refuses this command again, and nothing here repeats it.
+            guard await deleteChat(id) else { throw RemoteFailure.uncertain }
             return "submitted"
         default: throw RemoteFailure.invalidCommand
         }
+    }
+    /// Whether `RemoteControl.archiveChat` would archive the chat now; nil for a chat it never archives.
+    func canRemoteArchiveChat(_ chat: Chat, worktreeMissing: Bool) -> Bool? {
+        guard !chat.isArchived, !chat.isCoordinator, !chat.isWakeupAudit, !chat.isScheduledRecord else { return nil }
+        guard worktreeMissing else { return canArchiveChat(chat.id) }
+        // The checks of `archiveMissingWorktreeChat`, which does not need the agent.
+        return !isChangingChat(chat.id) && !isSummarizingArchiveChat(chat.id) && !isChatBusy(chat.id)
+            && !pending.contains { $0.threadID == chat.id } && archiveBlockReason(chat.id) == nil
+    }
+    /// A remote delete never stops work, unlike the Mac's own one.
+    func canRemoteDeleteChat(_ chat: Chat) -> Bool {
+        !chat.isCoordinator && !chat.isWakeupAudit && canExplicitlyDeleteChat(chat.id) && !codingWorkerHoldsChat(chat.id)
+            && !isCrossReviewActive(chatID: chat.id) && !activity.hasBackgroundActivity(for: chat.id)
+    }
+    /// An archived chat that a remote message restores before it is delivered.
+    func canRemoteSendToArchivedChat(_ chat: Chat) -> Bool {
+        chat.isArchived && !chat.isScheduledRecord && !chat.isWakeupAudit && chat.chatSearch != true
+            && !isWorktreeMissing(forChat: chat.id) && !isChangingChat(chat.id) && chatIsAvailable(chat.id)
+            && chatConnected(chat.id) && chatAuthenticated(chat.id) && canExplicitlyDeleteChat(chat.id)
+            && !codingWorkerHoldsChat(chat.id) && !queuedMessages.contains { $0.threadID == chat.id }
+            && coordinatorRestoreRefusal(chat.id) == nil
+    }
+    /// Restores the archived chat of a `send` command in the background and lists it on the web again.
+    private func restoreForRemoteSend(_ command: RemoteCommand) async throws {
+        guard let chat = chat(command.chat), chat.projectID.uuidString == command.project, canRemoteSendToArchivedChat(chat),
+              await setChatArchived(chat.id, archived: false, revealArchive: false, source: .send, openRestored: false),
+              let index = chatIndex(chat.id) else { throw RemoteFailure.invalidCommand }
+        state.chats[index].webSince = Date()
+        try await store.save(state)
     }
     /// The shared, active chat that a queue or archive control names. Its agent may be offline.
     private func remoteControlChat(_ command: RemoteCommand, _ control: RemoteControl, prefix: String) throws -> String {
@@ -719,6 +767,7 @@ import AgentContract
                 return "submitted"
             }
         }
+        if command.kind == "send", chat(command.chat)?.takesMessages == false { try await restoreForRemoteSend(command) }
         // Before the connection check: the refusal and the kept text must reach the client also while the agent is offline.
         if ["send", "queue", "interrupt"].contains(command.kind),
            !RemoteCommand.isQueuedMessageActionText(command.text),

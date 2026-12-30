@@ -145,4 +145,24 @@ describe('live text', () => {
       expect(parseLivePacket({ ...packet, ...bad })).toBeNull()
     }
   })
+
+  it('parses archive_list and archive_chat packets and drops broken rows', () => {
+    const packet = { device, phone: '33333333-3333-4333-8333-333333333333', req: 'r1' }
+    const row = { id: 'a-1', project: 'P', title: 'Old', updated: '2026-12-01T00:00:00Z', agent: 'claude', snippet: 'found here', canSend: true, canDelete: false }
+    const list = { ...packet, kind: 'archive_list', project: '' }
+    expect(parseLivePacket({ ...list, data: JSON.stringify({ chats: [row, null, { id: 'x' }], offset: 0, total: 9, nextOffset: 1 }) }))
+      .toEqual({ ...list, detail: { chats: [row], offset: 0, total: 9, nextOffset: 1 } })
+    expect(parseLivePacket({ ...list, data: '{"chats":[],"offset":5,"total":5,"nextOffset":5}' })).toEqual({ ...list, detail: { chats: [], offset: 5, total: 5 } })
+
+    const chat = { ...packet, kind: 'archive_chat', chat: 'a-1' }
+    const message = { id: 'm', role: 'user', text: 'Hi' }
+    expect(parseLivePacket({ ...chat, data: JSON.stringify({ chat: row, messages: [message, { id: 'n' }], before: 'm' }) }))
+      .toEqual({ ...chat, detail: { chat: row, messages: [message], before: 'm' } })
+    expect(parseLivePacket({ ...chat, data: '{"messages":[],"notFound":true}' })).toEqual({ ...chat, detail: { messages: [], notFound: true } })
+
+    for (const bad of [{ data: 'null' }, { data: '{bad' }, { data: '{}' }, { phone: 'p' }, { req: '' }, { device: 'd' }]) {
+      expect(parseLivePacket({ ...list, data: '{"chats":[],"offset":0,"total":0}', ...bad })).toBeNull()
+      expect(parseLivePacket({ ...chat, data: '{"messages":[]}', ...bad })).toBeNull()
+    }
+  })
 })

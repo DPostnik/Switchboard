@@ -1538,7 +1538,7 @@ struct ChatRunState: Equatable {
         composerFocusRequest = UUID()
     }
     /// The selected chat was archived or deleted. Overview keeps its page, or goes back to it from that chat.
-    private func leaveRemovedChat() {
+    func leaveRemovedChat() {
         guard mode == .overview else { newChat(); return }
         clearSelectedChat()
         if !showingPage { openAttention(keepingProject: true) }
@@ -1920,7 +1920,7 @@ struct ChatRunState: Equatable {
         return true
     }
     /// There is one coordinator for all projects, and restoring a chat must not bring a hidden project back for it.
-    private func coordinatorRestoreRefusal(_ id: String) -> String? {
+    func coordinatorRestoreRefusal(_ id: String) -> String? {
         guard let chat = chat(id), chat.isCoordinator else { return nil }
         if coordinator.chat != nil || coordinator.starting {
             return L10n.text("Координатор может быть только один. Сначала начни новый разговор в меню его панели: текущий уйдёт в архив.",
@@ -2007,8 +2007,10 @@ struct ChatRunState: Equatable {
         // Tool bodies of the newly archived chats go after the archive flag is durable; restoring a chat keeps them reduced.
         Task { [weak self] in for id in ids { await self?.reduceArchivedActivity(id) } }
     }
-    func deleteChat(_ id: String) async {
-        guard canExplicitlyDeleteChat(id) else { return }
+    /// True once the chat is deleted at the agent and the change is saved. False after a refusal, or when either result is unknown.
+    @discardableResult
+    func deleteChat(_ id: String) async -> Bool {
+        guard canExplicitlyDeleteChat(id) else { return false }
         deletingChatIDs.insert(id)
         stopCodingWorker(chatID: id, reason: .chatClosed)
         await stoppingWorkers[id]?.task.value
@@ -2026,7 +2028,7 @@ struct ChatRunState: Equatable {
             pauseQueue(id, owner: .user)
             self.error = L10n.text("Не удалось подтвердить удаление чата: ", "Could not confirm chat deletion: ") + error.localizedDescription +
                 (wasPaused ? "" : L10n.text(" Очередь этого чата приостановлена.", " This chat’s queue is paused."))
-            return
+            return false
         }
         forgetTurnCheckpoints(chatID: id)
         mobileRemote.withdrawPushChat(id)
@@ -2077,8 +2079,8 @@ struct ChatRunState: Equatable {
         notices.removeAll { $0.threadID == id }
         removeDeliveredSystemNotifications(Array(notificationIDs))
         if chatID == id { leaveRemovedChat() }
-        do { try await store.saveDeletingChat(state, threadID: id, handoffID: removed?.handoffOrigin?.id) }
-        catch { self.error = L10n.text("Чат удалён у агента, но не удалось сохранить изменения в приложении: ", "The chat was deleted in the agent, but the change could not be saved in the app: ") + error.localizedDescription }
+        do { try await store.saveDeletingChat(state, threadID: id, handoffID: removed?.handoffOrigin?.id); return true }
+        catch { self.error = L10n.text("Чат удалён у агента, но не удалось сохранить изменения в приложении: ", "The chat was deleted in the agent, but the change could not be saved in the app: ") + error.localizedDescription; return false }
     }
     var roleCatalog: AgentRoleCatalog { state.roleCatalog }
     /// The role the selected chat runs with; for a new chat, the role picked for it or the project's chat default.

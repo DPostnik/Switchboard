@@ -296,7 +296,7 @@ describe('messages from the coordinator', () => {
     expect(mergeTranscript([row], [])[0]).not.toHaveProperty('origin')
   })
 
-  it.each(['en', 'ru'] as const)('shows Coordinator auto-reply badge and toggles Don\'t answer for me (%s)', async (lang) => {
+  it.each(['en', 'ru'] as const)('shows the Coordinator auto-reply badge without a Don\'t answer for me button (%s)', async (lang) => {
     setLanguage(lang)
     chats = [{
       id: 'c', project, title: 'c', running: false, approvals: [], disableIdleTakeover: false,
@@ -311,13 +311,9 @@ describe('messages from the coordinator', () => {
     expect(message('auto').querySelector('h3')?.textContent).toBe(s('coordinatorAutoReply'))
     expect(message('own').querySelector('.message-origin')).toBeNull()
 
-    const optOutButton = [...container.querySelectorAll<HTMLButtonElement>('button')].find((btn) => btn.textContent?.includes(s('dontAnswerForMe')))
-    expect(optOutButton).toBeTruthy()
-    expect(optOutButton?.getAttribute('aria-pressed')).toBe('false')
-    await act(async () => { optOutButton?.click() })
-    const sent = [...stored.values()].find((cmd) => cmd.kind === 'control')
-    expect(sent?.chat).toBe('takeover-opt-out:c')
-    expect(JSON.parse(sent!.text)).toEqual({ action: 'set_idle_takeover_opt_out', chat: 'c', disabled: true })
+    // The opt-out is a Mac setting; the web shows its result only.
+    expect(container.textContent).not.toMatch(/Don't answer for me|Не отвечать за меня/)
+    expect(container.querySelector('.toolbar [aria-pressed]')).toBeNull()
   })
 })
 
@@ -456,7 +452,10 @@ describe('clean chat and explicit project of a new chat', () => {
     const tools = container.querySelectorAll<HTMLButtonElement>('.toolbar-trailing button')
     expect([...tools].map((item) => item.getAttribute('aria-label'))).toEqual([s('chatActions')])
     await act(async () => tools[0]!.click())
-    expect(document.querySelector('[role="menu"]')!.textContent).toContain(s('dontAnswerForMe'))
+    const menu = document.querySelector('[role="menu"]')!.textContent
+    expect(menu).toContain(s('copyChatID'))
+    expect(menu).toContain(s('keepFromAutoArchive'))
+    expect(menu).not.toContain("Don't answer for me")
   })
 
   it.each(['en', 'ru'] as const)('shows message timestamps, reply duration, stalled indicator, and progress history timestamps (%s)', async (lang) => {
@@ -806,5 +805,91 @@ describe('answer formatting actions', () => {
     await press('.message-sources-toggle')
     expect([...host.querySelectorAll('.message-sources li')].map((item) => item.textContent)).toEqual(['one.example — One', 'two.example', 'three.example'])
     expect(host.querySelector('.message-sources a')!.getAttribute('rel')).toBe('noopener noreferrer nofollow')
+  })
+})
+
+describe('the chat menu', () => {
+  let stored: Map<string, RemoteCommand>, chats: RemoteChat[], engine: Engine, root: Root, container: HTMLElement
+  const refresh = async () => {
+    await act(() => (engine as unknown as { synchronize(): Promise<void> }).synchronize())
+    await act(async () => root.render(<ChatView engine={engine} device={engine.getState().devices[0]} chatID="c" onOpen={() => {}} />))
+  }
+  const row = (label: string) => [...document.querySelectorAll<HTMLButtonElement>('[role="menu"] button')].find((item) => item.textContent?.includes(label))
+  const open = () => act(async () => container.querySelector<HTMLButtonElement>(`.toolbar [aria-label="${s('chatActions')}"]`)!.click())
+  const show = async (fields: Partial<RemoteChat>) => {
+    chats = [{ ...chat('c', 'Done'), keepActive: false, pinned: false, canArchive: true, canDelete: true, ...fields }]
+    await refresh()
+    await open()
+  }
+  const controls = () => [...stored.values()].filter((item) => item.kind === 'control').map((item) => [item.chat, JSON.parse(item.text)])
+
+  beforeEach(() => {
+    ;(globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+    localStorage.clear()
+    setLanguage('en')
+    stored = new Map()
+    engine = testEngine(() => chats, stored)
+    container = document.body.appendChild(document.createElement('div'))
+    root = createRoot(container)
+  })
+  afterEach(() => { act(() => root.unmount()); container.remove(); setLanguage('en') })
+
+  it('archives any idle chat, and tells why a busy one stays', async () => {
+    await show({ canArchive: false, archiveBlockReason: 'A background task runs' })
+    expect(row(s('archiveChat'))!.disabled).toBe(true)
+    expect(row(s('archiveChat'))!.textContent).toContain('A background task runs')
+    act(() => root.unmount())
+    root = createRoot(container)
+    await show({})
+    await act(async () => row(s('archiveChat'))!.click())
+    expect(controls()).toEqual([['archive-chat:c', { action: 'archive_chat', chat: 'c' }]])
+    expect(document.querySelector('[role="menu"]')).toBeNull()
+  })
+
+  it.each([
+    [{ running: true }, true], [{ canArchive: false, canDelete: false }, true], [{ canArchive: null, canDelete: null }, false],
+  ] as const)('locks archive and delete for %o: %s', async (fields, locked) => {
+    await show(fields)
+    expect([row(s('archiveChat'))!.disabled, row(s('deleteChat'))!.disabled]).toEqual([locked, locked])
+  })
+
+  it.each([
+    ['reply', true, true], ['failed', true, true], ['coordinatorPaused', true, true], ['important', true, false], ['approval', false, false],
+  ])('settles a chat that waits with %s', async (reason, resolves, dismisses) => {
+    await show({ state: { section: 'waiting', reason } })
+    expect([Boolean(row(s('markResolved'))), Boolean(row(s('markNotRelevant')))]).toEqual([resolves, dismisses])
+    if (!resolves) return
+    await act(async () => row(s(dismisses ? 'markNotRelevant' : 'markResolved'))!.click())
+    expect(controls()).toEqual([['chat-waiting:c', { action: 'dismiss_chat_waiting', chat: 'c', resolved: !dismisses }]])
+  })
+
+  it('has no settling actions for a chat that does not wait', async () => {
+    await show({ state: { section: 'done', reason: 'reply' } })
+    expect(row(s('markResolved'))).toBeUndefined()
+    expect(row(s('markNotRelevant'))).toBeUndefined()
+  })
+
+  it.each(['en', 'ru'] as const)('deletes only after a confirmation, and once (%s)', async (lang) => {
+    setLanguage(lang)
+    const sheet = () => document.querySelector('.modal-sheet')
+    const button = (label: string) => [...sheet()!.querySelectorAll<HTMLButtonElement>('button')].find((item) => item.textContent === label)
+    await show({})
+    await act(async () => row(s('deleteChat'))!.click())
+    expect(sheet()!.textContent).toContain(s('deleteChatText'))
+    await act(async () => button(s('cancel'))!.click())
+    expect(sheet()).toBeNull()
+    expect(stored.size).toBe(0)
+
+    await open()
+    await act(async () => row(s('deleteChat'))!.click())
+    await act(async () => button(s('deleteChatConfirm'))!.click())
+    expect(controls()).toEqual([['delete-chat:c', { action: 'delete_chat', chat: 'c', confirmed: true }]])
+    expect(button(s('deletingChat'))!.disabled).toBe(true)
+
+    for (const [id, command] of stored) stored.set(id, { ...command, status: 'uncertain' })
+    await refresh()
+    expect(sheet()!.textContent).toContain(s('deleteChatUncertain'))
+    expect(button(s('deleteChatConfirm'))).toBeUndefined()
+    expect(stored.size).toBe(1)
   })
 })

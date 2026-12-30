@@ -128,3 +128,51 @@ import AgentContract
     let decoded = try JSONDecoder().decode(RemoteSkillsList.self, from: Data(heavy.utf8))
     #expect(decoded.truncated == true && !decoded.skills.isEmpty && decoded.skills.count < 100)
 }
+
+private func archivedChat(_ index: Int = 0, snippet: String? = nil) -> RemoteArchiveChat {
+    RemoteArchiveChat(id: "chat-\(index)", project: "p", title: String(repeating: "t", count: 500), updated: "2026-12-30T00:00:00Z",
+                      agent: "claude", snippet: snippet, canSend: true, canDelete: true)
+}
+
+@Test func remoteArchiveListMovesWhatDoesNotFitToTheNextPage() throws {
+    let last = RemoteArchiveList(chats: [archivedChat()], offset: 50, total: 51)
+    #expect(last.nextOffset == nil && last.chats[0].title.count == RemoteArchiveChat.titleLimit)
+
+    let heavy = RemoteArchiveList(chats: (0..<50).map { archivedChat($0, snippet: String(repeating: "\u{1}", count: 900)) }, offset: 50, total: 200)
+    #expect(heavy.nextOffset == 100)
+    let encoded = heavy.encodedJSON()
+    #expect(encoded.utf8.count <= RemoteArchiveList.maxEncodedBytes)
+    let decoded = try JSONDecoder().decode(RemoteArchiveList.self, from: Data(encoded.utf8))
+    #expect(!decoded.chats.isEmpty && decoded.chats.count < 50 && decoded.total == 200)
+    #expect(decoded.nextOffset == 50 + decoded.chats.count)
+}
+
+@Test func remoteArchiveChatDetailPagesBackThroughEveryMessageWithinOnePacket() throws {
+    let history = (0..<95).map { RemoteMessage(id: "m\($0)", role: $0 % 2 == 0 ? "user" : "assistant", text: String(repeating: "ж", count: 1000)) }
+    var read: [String] = [], cursor: String?, pages = 0
+    repeat {
+        let encoded = RemoteArchiveChatDetail(chat: archivedChat(), history: history, before: cursor).encodedJSON()
+        #expect(encoded.utf8.count <= RemoteArchiveChatDetail.maxEncodedBytes)
+        let page = try JSONDecoder().decode(RemoteArchiveChatDetail.self, from: Data(encoded.utf8))
+        read = page.messages.map(\.id) + read
+        cursor = page.before; pages += 1
+    } while cursor != nil && pages < 100
+    #expect(read == history.map(\.id))
+
+    let unknown = RemoteArchiveChatDetail(chat: archivedChat(), history: history, before: "gone")
+    #expect(unknown.messages.isEmpty && unknown.before == nil)
+
+    let huge = RemoteArchiveChatDetail(chat: archivedChat(), history: [RemoteMessage(id: "big", role: "assistant", text: String(repeating: "\u{1}", count: 50_000))])
+    #expect(huge.messages[0].truncated == true)
+    let cut = try JSONDecoder().decode(RemoteArchiveChatDetail.self, from: Data(huge.encodedJSON().utf8))
+    #expect(cut.messages.count == 1 && cut.messages[0].truncated == true && !cut.messages[0].text.isEmpty)
+}
+
+@Test func remoteDeleteCommandCarriesItsConfirmationAndOlderPayloadsStillDecode() throws {
+    let command = try RemoteCommand.deleteChat(owner: "o", device: "d", project: "p", chat: "c", confirmed: true)
+    let control = try command.control()
+    #expect(command.chat == "delete-chat:c" && control.action == "delete_chat" && control.chat == "c" && control.confirmed == true)
+    #expect(try JSONDecoder().decode(RemoteControl.self, from: Data(#"{"action":"delete_chat","chat":"c"}"#.utf8)).confirmed == nil)
+    let old = try JSONDecoder().decode(RemoteChat.self, from: Data(#"{"id":"c","project":"p","title":"t","running":false,"messages":[],"approvals":[]}"#.utf8))
+    #expect(old.canArchive == nil && old.archiveBlockReason == nil && old.canDelete == nil)
+}

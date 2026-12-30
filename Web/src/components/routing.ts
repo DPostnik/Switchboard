@@ -1,5 +1,7 @@
 /** `none` is the address without a hash: the landing screen, which shows Overview. */
 export type View = { kind: 'none' } | { kind: 'chat'; id: string } | { kind: 'new' } | { kind: 'search' } | { kind: 'overview' } | { kind: 'limits' } | { kind: 'settings' }
+  /** The list of archived chats, or one of them with an `id`. */
+  | { kind: 'archive'; id?: string }
 
 export interface HistoryLike {
   readonly state: unknown
@@ -32,10 +34,13 @@ export function parseHash(hash: string): View {
   if (hash === '#/overview' || hash === '#/attention') return { kind: 'overview' }
   if (hash === '#/limits') return { kind: 'limits' }
   if (hash === '#/settings') return { kind: 'settings' }
-  if (hash.startsWith('#/chat/')) {
+  if (hash === '#/archive') return { kind: 'archive' }
+  for (const kind of ['chat', 'archive'] as const) {
+    const prefix = `#/${kind}/`
+    if (!hash.startsWith(prefix)) continue
     try {
-      const id = decodeURIComponent(hash.slice('#/chat/'.length))
-      if (id) return { kind: 'chat', id }
+      const id = decodeURIComponent(hash.slice(prefix.length))
+      if (id) return { kind, id }
     } catch {
       // Malformed link: show nothing selected.
     }
@@ -51,6 +56,7 @@ export function hashOf(view: View): string {
     case 'overview': return '#/overview'
     case 'limits': return '#/limits'
     case 'settings': return '#/settings'
+    case 'archive': return view.id ? '#/archive/' + encodeURIComponent(view.id) : '#/archive'
     default: return ''
   }
 }

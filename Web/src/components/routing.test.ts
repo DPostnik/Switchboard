@@ -64,6 +64,12 @@ describe('routing', () => {
     expect(hashOf({ kind: 'chat', id: 'abc 123' })).toBe('#/chat/abc%20123')
   })
 
+  it('keeps the archive list and one archived chat apart', () => {
+    for (const view of [{ kind: 'archive' }, { kind: 'archive', id: 'web:a/b' }] as const) expect(parseHash(hashOf(view))).toEqual(view)
+    expect(hashOf({ kind: 'archive', id: 'web:a/b' })).toBe('#/archive/web%3Aa%2Fb')
+    expect(parseHash('#/archive/%')).toEqual({ kind: 'none' })
+  })
+
   it('replaces between views so one back navigation returns to the main menu', () => {
     const browser = createBrowser('/')
     ensureRootHistoryEntry(browser.history, browser.location)

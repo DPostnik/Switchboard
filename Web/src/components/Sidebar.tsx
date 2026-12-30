@@ -2,7 +2,7 @@ import { memo, useCallback, useContext, useEffect, useMemo, useRef, useState, ty
 import { createPortal } from 'react-dom'
 import { language, t } from '../i18n'
 import { s } from '../i18n/strings'
-import { commands } from '../protocol/commands'
+import { archiveChatPrefix, chatWaitingPrefix, commands, deleteChatPrefix } from '../protocol/commands'
 import { chatLinkID, chatReferenceLink, chatReferenceText } from '../protocol/links'
 import { chatState, needsYouCount } from '../protocol/overview'
 import { displayPastedTexts } from '../protocol/pastedText'
@@ -13,9 +13,11 @@ import type { EngineState } from '../sync/engine'
 import { uiActions, UIElementID } from '../telemetry/uiActions'
 import { ChoiceMenu } from './ComposerMenus'
 import type { EngineLike } from './engineLike'
-import { formatDate, formatRelative } from './format'
+import { DeliveryNotice } from './Dock'
+import { commandStatusText, formatDate, formatRelative } from './format'
 import { Icon } from './Icon'
-import { pendingCreations } from './selectors'
+import { latestOwnCommand, pendingCreations } from './selectors'
+import { SheetModal } from './SheetModal'
 import { useEngineSelector } from './useEngineSelector'
 import { useMediaQuery } from './useMediaQuery'
 import type { View } from './Workspace'
@@ -339,6 +341,11 @@ export const Sidebar = memo(function Sidebar({ engine, state: stateProp, device,
         <ChatContextMenu engine={engine} device={device} chat={menuChat} point={menuTarget} onClose={() => setMenuTarget(null)} />
       )}
       <div className="sidebar-footer">
+        <button type="button" className={'nav-row' + (view.kind === 'archive' ? ' selected' : '')} disabled={!device}
+          aria-current={view.kind === 'archive' ? 'page' : undefined} onClick={() => { uiActions.record({ element: UIElementID.navArchive, action: 'click', category: 'navigation' }); onView({ kind: 'archive' }) }}>
+          <Icon name="archive" />
+          <span>{s('archive')}</span>
+        </button>
         <button type="button" className={'nav-row' + (view.kind === 'limits' ? ' selected' : '')} disabled={!device}
           aria-current={view.kind === 'limits' ? 'page' : undefined} onClick={() => { uiActions.record({ element: UIElementID.navLimits, action: 'click', category: 'navigation' }); onView({ kind: 'limits' }) }}>
           <Icon name="chart" />
@@ -551,6 +558,70 @@ const ChatRow = memo(function ChatRow({ chat, detail, unread, selected, active, 
   )
 })
 
+function sameCommandState(a: EngineState, b: EngineState): boolean {
+  return a.commands === b.commands && a.own === b.own && a.receipts === b.receipts && a.undelivered === b.undelivered
+    && a.inFlight === b.inFlight && a.chatErrors === b.chatErrors
+}
+
+const isWaitingForMac = (command: RemoteCommand | undefined): boolean => command?.status === 'pending' || command?.status === 'claimed'
+const isFailed = (command: RemoteCommand | undefined): command is RemoteCommand => command?.status === 'rejected' || command?.status === 'uncertain'
+
+/** Asks before a chat is deleted for good, then shows what the Mac did. A command with an unknown outcome is never sent a second time from here. */
+export function DeleteChatSheet({ engine, device, chat, onClose, onDeleted }: {
+  engine: EngineLike
+  device: RemoteDevice
+  chat: Pick<RemoteChat, 'id' | 'project' | 'title'>
+  onClose: () => void
+  onDeleted: () => void
+}) {
+  const state = useEngineSelector(engine, (value) => value, sameCommandState)
+  const column = deleteChatPrefix + chat.id
+  const key = chatKey(device.id, column)
+  const [sentID, setSentID] = useState<string | null>(null)
+  const latest = latestOwnCommand(state, device.id, column)
+  // An earlier attempt that ended does not count; one that the Mac still has does.
+  const command = isWaitingForMac(latest) || latest?.id === sentID ? latest : undefined
+  const busy = state.inFlight.has(key) || isWaitingForMac(command)
+  const done = command?.status === 'submitted'
+  const failed = command && !busy && !done ? command.status : null
+  const deleted = useRef(onDeleted)
+  deleted.current = onDeleted
+  useEffect(() => { if (done) deleted.current() }, [done])
+
+  const confirm = () => {
+    if (busy || engine.isBlocked(key)) return
+    void engine.perform((owner) => {
+      const value = commands.deleteChat({ owner, device: device.id, project: chat.project }, chat.id, true)
+      // Known before the outcome, so a delivery that is confirmed only later still counts as this attempt.
+      setSentID(value.id)
+      return value
+    })
+  }
+
+  return (
+    <SheetModal title={s('deleteChatTitle')} onClose={onClose} footer={
+      <>
+        <button type="button" className="button" onClick={onClose}>{s(command ? 'close' : 'cancel')}</button>
+        {!failed && (
+          <button type="button" className="button danger" disabled={busy || done || engine.isBlocked(key)} onClick={confirm}>
+            {busy ? s('deletingChat') : s('deleteChatConfirm')}
+          </button>
+        )}
+      </>
+    }>
+      <strong className="delete-chat-name">{chat.title || s('newChat')}</strong>
+      <p>{s('deleteChatText')}</p>
+      {busy && command && <p className="status-line wait" role="status">{commandStatusText(command)}</p>}
+      {failed && <p className="status-line bad" role="alert">{s(failed === 'rejected' ? 'deleteChatRejected' : 'deleteChatUncertain')}</p>}
+      <DeliveryNotice engine={engine} state={state} keyValue={key} />
+    </SheetModal>
+  )
+}
+
+export const chatMenuWidth = 268
+/** Reasons of a waiting chat that the user can settle without an answer (`dismiss_chat_waiting`). */
+const settledReasons = ['reply', 'failed', 'coordinatorPaused']
+
 export function ChatContextMenu({ engine, device, chat, point, onClose }: {
   engine: EngineLike
   device: RemoteDevice
@@ -566,12 +637,29 @@ export function ChatContextMenu({ engine, device, chat, point, onClose }: {
   const supportsActions = typeof chat.keepActive === 'boolean' || typeof chat.pinned === 'boolean'
   const blocked = engine.isBlocked(chatKey(device.id, chat.id))
   const disabled = !supportsActions || blocked
+  const state = useEngineSelector(engine, (value) => value, sameCommandState)
+  const [confirming, setConfirming] = useState(false)
+  const archiving = latestOwnCommand(state, device.id, archiveChatPrefix + chat.id)
+  const settling = latestOwnCommand(state, device.id, chatWaitingPrefix + chat.id)
+  const archiveKey = chatKey(device.id, archiveChatPrefix + chat.id)
+  const waitingKey = chatKey(device.id, chatWaitingPrefix + chat.id)
+  const { section, reason } = chatState(chat)
+  const canDismiss = section === 'waiting' && settledReasons.includes(reason ?? '')
+  const canResolve = canDismiss || (section === 'waiting' && reason === 'important')
+  const cannotSettle = blocked || engine.isBlocked(waitingKey) || isWaitingForMac(settling)
+  const special = chat.coordinator === true || chat.wakeupAudit === true
+  // A Mac that reports `canDelete` leaves `canArchive` out for a chat that it never archives.
+  const archivable = !special && (chat.canArchive != null || chat.canDelete == null)
+  const cannotArchive = blocked || chat.canArchive === false || chat.running || engine.isBlocked(archiveKey) || isWaitingForMac(archiving)
+  const cannotDelete = blocked || chat.canDelete === false || chat.running
 
   useEffect(() => () => {
     if (closeTimer.current !== null) window.clearTimeout(closeTimer.current)
   }, [])
 
   useEffect(() => {
+    // The confirmation closes itself.
+    if (confirming) return
     const onPointerDown = (event: PointerEvent) => {
       if (popover.current?.contains(event.target as Node)) return
       onClose()
@@ -588,7 +676,7 @@ export function ChatContextMenu({ engine, device, chat, point, onClose }: {
       document.removeEventListener('pointerdown', onPointerDown)
       window.removeEventListener('keydown', onKeyDown, true)
     }
-  }, [onClose])
+  }, [onClose, confirming])
 
   const toggleKeepActive = () => {
     if (disabled) return
@@ -606,11 +694,17 @@ export function ChatContextMenu({ engine, device, chat, point, onClose }: {
     onClose()
   }
 
-  const toggleIdleTakeoverOptOut = () => {
-    if (disabled || typeof chat.disableIdleTakeover !== 'boolean') return
-    const next = !chat.disableIdleTakeover
-    uiActions.record({ element: UIElementID.chatIdleTakeoverToggle, action: 'toggle', category: 'chat', project: chat.project, chat: chat.id, outcome: next ? 'on' : 'off' })
-    void engine.perform((owner) => commands.setIdleTakeoverOptOut({ owner, device: device.id, project: chat.project }, chat.id, next))
+  const settle = (resolved: boolean) => {
+    if (cannotSettle) return
+    uiActions.record({ element: UIElementID.overviewWaitingDismiss, action: 'dismiss', category: 'chat', project: chat.project, chat: chat.id, outcome: resolved ? 'resolved' : 'not_relevant' })
+    void engine.perform((owner) => commands.dismissChatWaiting({ owner, device: device.id, project: chat.project }, chat.id, resolved))
+    onClose()
+  }
+
+  const archive = () => {
+    if (cannotArchive) return
+    uiActions.record({ element: UIElementID.chatArchive, action: 'click', category: 'chat', project: chat.project, chat: chat.id })
+    void engine.perform((owner) => commands.archiveChat({ owner, device: device.id, project: chat.project }, chat.id))
     onClose()
   }
 
@@ -626,12 +720,14 @@ export function ChatContextMenu({ engine, device, chat, point, onClose }: {
   let desktopStyle: CSSProperties | undefined
   if (!mobile) {
     const margin = 12
-    const width = 268
-    const estimatedHeight = 270
+    const width = chatMenuWidth
+    const estimatedHeight = canResolve ? 460 : 400
     const left = Math.max(margin, Math.min(point.x, window.innerWidth - width - margin))
     const top = Math.max(margin, Math.min(point.y, window.innerHeight - estimatedHeight - margin))
     desktopStyle = { position: 'fixed', left, top }
   }
+
+  if (confirming) return <DeleteChatSheet engine={engine} device={device} chat={chat} onClose={onClose} onDeleted={onClose} />
 
   const title = chat.title || s('newChat')
   const menu = (
@@ -652,7 +748,20 @@ export function ChatContextMenu({ engine, device, chat, point, onClose }: {
       ) : (
         <div className="composer-popover-head ellipsis">{title}</div>
       )}
-      <div className="composer-popover-list">
+      <div className="composer-popover-list chat-menu-list">
+        {canResolve && (
+          <button type="button" role="menuitem" className="composer-menu-row" disabled={cannotSettle} onClick={() => settle(true)}>
+            <Icon name="checkCircle" size={14} className="composer-menu-row-icon" />
+            <span className="composer-menu-row-text"><span className="composer-menu-row-title">{s('markResolved')}</span></span>
+          </button>
+        )}
+        {canDismiss && (
+          <button type="button" role="menuitem" className="composer-menu-row" disabled={cannotSettle} onClick={() => settle(false)}>
+            <Icon name="minusCircle" size={14} className="composer-menu-row-icon" />
+            <span className="composer-menu-row-text"><span className="composer-menu-row-title">{s('markNotRelevant')}</span></span>
+          </button>
+        )}
+        {canResolve && <div className="composer-popover-divider" role="separator" />}
         <button
           type="button"
           role="menuitemcheckbox"
@@ -682,23 +791,6 @@ export function ChatContextMenu({ engine, device, chat, point, onClose }: {
           </span>
           {chat.pinned === true && <Icon name="check" size={14} className="composer-menu-row-check" />}
         </button>
-        {typeof chat.disableIdleTakeover === 'boolean' && (
-          <button
-            type="button"
-            role="menuitemcheckbox"
-            aria-checked={chat.disableIdleTakeover}
-            className={'composer-menu-row' + (chat.disableIdleTakeover ? ' selected' : '')}
-            disabled={disabled}
-            onClick={toggleIdleTakeoverOptOut}
-          >
-            <Icon name="lock" size={14} className="composer-menu-row-icon" />
-            <span className="composer-menu-row-text">
-              <span className="composer-menu-row-title">{s('dontAnswerForMe')}</span>
-              <span className="composer-menu-row-summary">{s('dontAnswerForMeSummary')}</span>
-            </span>
-            {chat.disableIdleTakeover && <Icon name="check" size={14} className="composer-menu-row-check" />}
-          </button>
-        )}
         <div className="composer-popover-divider" role="separator" />
         <div className="composer-popover-head">{s('forAgents')}</div>
         <button
@@ -723,7 +815,29 @@ export function ChatContextMenu({ engine, device, chat, point, onClose }: {
             <span className="composer-menu-row-title">{copied === 'ref' ? s('copied') : s('copyChatReference')}</span>
           </span>
         </button>
+        {!special && (
+          <>
+            <div className="composer-popover-divider" role="separator" />
+            {archivable && (
+              <button type="button" role="menuitem" className="composer-menu-row" disabled={cannotArchive} onClick={archive}>
+                <Icon name="archive" size={14} className="composer-menu-row-icon" />
+                <span className="composer-menu-row-text">
+                  <span className="composer-menu-row-title">{s('archiveChat')}</span>
+                  {chat.archiveBlockReason && <span className="composer-menu-row-summary">{chat.archiveBlockReason}</span>}
+                </span>
+              </button>
+            )}
+            <button type="button" role="menuitem" className="composer-menu-row danger" disabled={cannotDelete} onClick={() => setConfirming(true)}>
+              <Icon name="trash" size={14} className="composer-menu-row-icon" />
+              <span className="composer-menu-row-text"><span className="composer-menu-row-title">{s('deleteChat')}</span></span>
+            </button>
+          </>
+        )}
       </div>
+      {canResolve && isFailed(settling) && <div className="composer-note bad">{s('settleFailed')}: {commandStatusText(settling)}</div>}
+      {isFailed(archiving) && <div className="composer-note bad">{s('archiveFailed')}: {commandStatusText(archiving)}</div>}
+      <DeliveryNotice engine={engine} state={state} keyValue={waitingKey} />
+      <DeliveryNotice engine={engine} state={state} keyValue={archiveKey} />
       {!supportsActions && <div className="composer-note">{s('updateMacForChatActions')}</div>}
     </div>
   )

@@ -941,6 +941,10 @@ import UniformTypeIdentifiers
             receiveSkillsListRequest(packet)
             return
         }
+        if packet["kind"] == "archive_list" || packet["kind"] == "archive_chat" {
+            receiveArchiveRequest(packet)
+            return
+        }
         guard packet["kind"] == "watch", let phone = packet["phone"], UUID(uuidString: phone) != nil else { return }
         guard packet["device"]?.lowercased() == device.lowercased(), let chat = packet["chat"],
               let record = model?.chat(chat), record.takesMessages, projects.contains(record.projectID.uuidString) else { phoneChats[phone] = nil; return }
@@ -1044,6 +1048,36 @@ import UniformTypeIdentifiers
                   let realtime = self.realtime, realtime.canSendPackets else { return }
             try? await realtime.sendLive(reply.merging(["data": data]) { $1 })
         }
+    }
+    /// Sends a page of the archive, or of one archived chat, to the web client that shows it. Neither is stored in the cloud.
+    private func receiveArchiveRequest(_ packet: [String: String]) {
+        guard realtime?.canSendPackets == true, packet["device"]?.lowercased() == device.lowercased(),
+              let phone = packet["phone"], UUID(uuidString: phone) != nil,
+              let req = packet["req"], !req.isEmpty, req.count <= 64, let kind = packet["kind"] else { return }
+        let reply = ["kind": kind, "device": device, "phone": phone, "req": req]
+        Task { [weak self] in
+            guard let self, let model = self.model,
+                  let answer = await Self.archiveAnswer(packet, phone: phone, model: model, projects: self.projects),
+                  self.enabled, !self.sleeping, let realtime = self.realtime, realtime.canSendPackets else { return }
+            try? await realtime.sendLive(reply.merging(answer) { own, _ in own })
+        }
+    }
+    /// The request's own fields and `data`; nil for an invalid request and for a search that a newer one of this phone replaced.
+    static func archiveAnswer(_ packet: [String: String], phone: String, model: WorkspaceModel, projects: Set<String>) async -> [String: String]? {
+        if packet["kind"] == "archive_chat" {
+            guard let chat = packet["chat"], !chat.isEmpty, chat.count <= 200, (packet["before"]?.count ?? 0) <= 500 else { return nil }
+            let before = packet["before"].flatMap { $0.isEmpty ? nil : $0 }
+            return ["chat": chat, "data": await model.remoteArchiveChatDetail(chat, projects: projects, before: before).encodedJSON()]
+        }
+        var project: String?
+        if let requested = packet["project"], !requested.isEmpty {
+            guard let id = UUID(uuidString: requested)?.uuidString, projects.contains(id) else { return nil }
+            project = id
+        }
+        guard let list = try? await model.remoteArchiveList(projects: projects, project: project, query: packet["query"] ?? "",
+                                                            offset: packet["offset"].flatMap(Int.init) ?? 0,
+                                                            scope: "remote-archive-" + phone.lowercased()) else { return nil }
+        return ["project": packet["project"] ?? "", "data": list.encodedJSON()]
     }
     private func restartLive(_ chat: String) {
         // The packets also answer the phone's request, so it knows that the channel works.
@@ -1151,7 +1185,8 @@ import UniformTypeIdentifiers
                         if command.attachment_ids != nil {
                             guard attachmentsEnabled, attachmentsReady,
                                   command.createsChat || model.state.chats.contains(where: {
-                                      $0.id == command.chat && $0.projectID.uuidString == command.project && $0.takesMessages
+                                      $0.id == command.chat && $0.projectID.uuidString == command.project
+                                          && ($0.takesMessages || command.kind == "send" && model.canRemoteSendToArchivedChat($0))
                                   }) else { throw RemoteFailure.invalidCommand }
                             let local: RemoteCommand
                             do { local = try await RemoteAttachmentInbox.receive(message, api: api) }

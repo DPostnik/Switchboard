@@ -2507,3 +2507,39 @@ button:disabled { cursor: default; }
   .overview-hero .button, .overview-batch .button { width: 100%; min-height: 44px; }
   .toolbar .select-trigger { max-width: 180px; }
 }
+
+/* Archive: the list of archived chats, and one of them for reading */
+.archive-page {
+  align-self: flex-start; width: 100%; min-width: 0; max-width: calc(var(--column) + 48px); margin: 0 auto; display: flex; flex-direction: column; gap: 14px;
+  padding: 20px calc(24px + env(safe-area-inset-right)) calc(28px + var(--mobile-bottom-space)) calc(24px + env(safe-area-inset-left));
+}
+.archive-filters { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.archive-search { flex: 1 1 240px; min-width: 0; margin: 0; }
+.archive-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
+.archive-list[aria-busy='true'] { opacity: 0.55; }
+.archive-row {
+  display: flex; flex-direction: column; gap: 3px; width: 100%; min-width: 0; min-height: 44px; padding: 10px 12px;
+  border: none; border-radius: 10px; background: transparent; color: var(--ink); text-align: left; overflow-wrap: anywhere;
+}
+.archive-row:hover { background: var(--row-hover); }
+.archive-row-title { font-weight: 500; }
+.archive-row-snippet { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; color: var(--ink-soft); font-size: 13px; }
+.archive-row-meta { color: var(--muted); font-size: var(--fs-caption); }
+.archive-more { align-self: center; min-height: 36px; }
+.archive-unreadable { display: flex; flex-direction: column; align-items: center; gap: 10px; }
+/* Real heights, so that the end of the chat and earlier messages keep their place. */
+.archived-chat .message { content-visibility: visible; contain-intrinsic-size: none; }
+.archived-chat .composer-bar { justify-content: flex-end; }
+.delete-chat-name { overflow-wrap: anywhere; }
+.chat-context-popover { max-height: calc(100dvh - 24px); overflow-y: auto; }
+.chat-context-popover .chat-menu-list, .composer-sheet .chat-menu-list { max-height: none; }
+.composer-menu-row:disabled { opacity: 0.5; }
+@media (max-width: 640px) {
+  .archive-page { padding: 12px calc(12px + env(safe-area-inset-right)) calc(24px + var(--mobile-bottom-space)) calc(12px + env(safe-area-inset-left)); }
+  .archive-search { flex-basis: 100%; min-height: 42px; }
+  .archive-search .icon-button { width: 40px; height: 40px; margin-right: -8px; }
+  .archive-filters .select-trigger, .archive-more, .archive-page .empty-actions .button, .archived-chat .empty-actions .button, .archive-unreadable .button { min-height: 42px; }
+  .archived-chat .toolbar .icon-button, .chat .toolbar .icon-button[aria-haspopup='menu'], .archived-chat .round-button { width: 40px; height: 40px; }
+  .chat-menu-list .composer-menu-row, .sidebar-footer .nav-row { min-height: 42px; }
+  .composer-sheet:has(.chat-menu-list) .sheet-header .icon-button, .modal-sheet-head .icon-button { width: 40px; height: 40px; }
+}

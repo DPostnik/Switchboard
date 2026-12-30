@@ -74,6 +74,7 @@ export const UIElementID = {
   screenSearch: 'search',
   screenLimits: 'limits',
   screenSettings: 'settings',
+  screenArchive: 'archive',
 
   // Navigation
   navScreenView: 'nav.screen_view',
@@ -83,6 +84,7 @@ export const UIElementID = {
   navNewChat: 'nav.new_chat',
   navLimits: 'nav.limits',
   navSettings: 'nav.settings',
+  navArchive: 'nav.archive',
   navOverviewTabProjects: 'overview.tab.projects',
   navOverviewTabNeedsYou: 'overview.tab.needs_you',
   navOverviewProject: 'overview.project.open',
@@ -155,6 +157,7 @@ export const UIElementID = {
   chatKeepActiveToggle: 'chat.keep_active.toggle',
   chatIdleTakeoverToggle: 'chat.idle_takeover.toggle',
   chatCopyRef: 'chat.copy_ref',
+  chatArchive: 'chat.archive',
 
   // Search, Limits & Settings
   searchSubmit: 'search.submit',

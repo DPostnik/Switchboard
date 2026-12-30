@@ -3,11 +3,11 @@ import type { EngineLike } from '../components/engineLike'
 import type { AttachmentUpload } from '../protocol/attachment'
 import { commands, isQueueControlText, queueEditFullPrefix, queuePromoteAllPrefix, queuePromotePrefix, queueSendAllNowPrefix, queueSendNowPrefix, validateCommand } from '../protocol/commands'
 import { chatKey, receiptKey } from '../protocol/receipts'
-import type { RemoteBacklogCard, RemoteBackupConfig, RemoteBackupStatus, RemoteChat, RemoteCommand, RemoteDevice, RemoteOverviewCard, RemoteQueuedMessageDetail, RemoteSkillsList, RemoteWorkDetail } from '../protocol/types'
+import type { RemoteArchiveChat, RemoteArchiveChatDetail, RemoteArchiveList, RemoteBacklogCard, RemoteBackupConfig, RemoteBackupStatus, RemoteChat, RemoteCommand, RemoteDevice, RemoteOverviewCard, RemoteQueuedMessageDetail, RemoteSkillsList, RemoteWorkDetail } from '../protocol/types'
 import { mergeTranscript } from '../protocol/messages'
 import { isMessageCommand, retryCommand, trackOutgoing } from '../protocol/outgoing'
 import { idleVoice, settledOutgoing, type EngineState } from '../sync/engine'
-import { previewOwner, previewQueueTexts, previewSkills, previewState } from './fixtures'
+import { previewArchive, previewOwner, previewQueueTexts, previewSkills, previewState } from './fixtures'
 
 /** Backlog actions that start work on the Mac; the others settle the card. */
 const startingActions = new Set(['deliver', 'retry', 'fixMerge', 'resume', 'retryPublish'])
@@ -20,6 +20,10 @@ function afterBacklogAction(card: RemoteBacklogCard, action: string): RemoteBack
     confirmation: null, reasonCode: null, matchedFiles: null, error: null, texts: { ...card.texts, en: { ...card.texts?.en, tag: 'In progress' } },
   }]
 }
+
+/** Smaller than on the Mac, so that the sample archive has a second page. */
+const archivePageSize = 6
+const archiveMessagePage = 10
 
 export class PreviewEngine implements EngineLike {
   readonly owner = previewOwner
@@ -221,6 +225,48 @@ export class PreviewEngine implements EngineLike {
     return previewSkills(agent)
   }
 
+  private archive = previewArchive
+
+  private archiveRow(chat: RemoteChat, query = ''): RemoteArchiveChat {
+    const text = query ? chat.messages.find((message) => message.text.toLowerCase().includes(query))?.text : undefined
+    const at = text ? Math.max(0, text.toLowerCase().indexOf(query) - 40) : 0
+    return {
+      id: chat.id, project: chat.project, title: chat.title, updated: chat.updated ?? '', agent: chat.agent, canSend: chat.worktreeMissing !== true, canDelete: true,
+      ...(text ? { snippet: (at > 0 ? '…' : '') + text.slice(at, at + 140) } : {}),
+    }
+  }
+
+  async fetchArchiveList(_device: string, { project, query = '', offset = 0 }: { project?: string; query?: string; offset?: number } = {}): Promise<RemoteArchiveList> {
+    if (!this.state.macs.size) throw new Error('mac_offline')
+    await new Promise((resolve) => setTimeout(resolve, 250))
+    const words = query.trim().toLowerCase()
+    const matching = this.archive.filter((chat) => (!project || chat.project === project)
+      && (!words || [chat.title, ...chat.messages.map((message) => message.text)].some((text) => text.toLowerCase().includes(words))))
+    const chats = matching.slice(offset, offset + archivePageSize).map((chat) => this.archiveRow(chat, words))
+    const end = offset + chats.length
+    return { chats, offset, total: matching.length, ...(end < matching.length ? { nextOffset: end } : {}) }
+  }
+
+  async fetchArchiveChat(_device: string, id: string, before?: string | null): Promise<RemoteArchiveChatDetail> {
+    if (!this.state.macs.size) throw new Error('mac_offline')
+    await new Promise((resolve) => setTimeout(resolve, 250))
+    const chat = this.archive.find((value) => value.id === id)
+    if (!chat) return { messages: [], notFound: true }
+    const end = before ? Math.max(0, chat.messages.findIndex((message) => message.id === before)) : chat.messages.length
+    const start = Math.max(0, end - archiveMessagePage)
+    const messages = chat.messages.slice(start, end)
+    return { chat: this.archiveRow(chat), messages, ...(start > 0 ? { before: messages[0]!.id } : {}) }
+  }
+
+  /** Puts an archived chat back on the list; false when the archive does not have it. */
+  private restoreArchived(id: string): boolean {
+    const chat = this.archive.find((value) => value.id === id)
+    if (!chat) return false
+    this.archive = this.archive.filter((value) => value !== chat)
+    this.addChat({ ...chat, web: true, updated: new Date().toISOString(), keepActive: false, pinned: false, canArchive: true, canDelete: true, state: { section: 'done' } })
+    return true
+  }
+
   /** Takes one queued message, or all of them, out of the queue and returns the text to send. */
   private takeQueued(chatID: string, id: string | null): string {
     const taken = (this.chat(chatID)?.queue ?? []).filter((item) => id === null || item.id === id)
@@ -237,6 +283,7 @@ export class PreviewEngine implements EngineLike {
     const message = (role: string, text: string) => ({ id: 'preview-' + Math.random().toString(36).slice(2), role, text })
     switch (command.kind) {
       case 'send':
+        this.restoreArchived(command.chat)
         this.updateChat(command.chat, (chat) => ({ ...chat, running: true, runningSince: now, activity: 'Thinking', messages: [...chat.messages, { ...message('user', command.text), id: 'local-user:remote:' + command.id }] }))
         // As on the Mac, the agent's own ID replaces the temporary one.
         setTimeout(() => this.updateChat(command.chat, (chat) => ({ ...chat, messages: chat.messages.map((value) => (value.id === 'local-user:remote:' + command.id ? { ...value, id: 'agent-' + command.id } : value)) })), 1200)
@@ -287,7 +334,7 @@ export class PreviewEngine implements EngineLike {
         })
         break
       case 'restore':
-        this.addChat({
+        if (!this.restoreArchived(command.chat)) this.addChat({
           id: command.chat, project: command.project, title: 'Restored chat', running: false,
           messages: [message('assistant', 'This chat was restored from the archive in the preview.')], approvals: [], web: true,
         })
@@ -329,7 +376,20 @@ export class PreviewEngine implements EngineLike {
           break
         }
         if (action === 'archive_chat' && target) {
-          this.updateChat(target, (chat) => (chat.worktreeMissing ? null : chat))
+          const chat = this.chat(target)
+          if (!chat || chat.running) return this.setStatus(command.id, 'rejected')
+          this.archive = [{ ...chat, updated: now }, ...this.archive]
+          this.updateChat(target, () => null)
+          break
+        }
+        if (action === 'delete_chat' && target) {
+          if (this.chat(target)?.running) return this.setStatus(command.id, 'rejected')
+          this.archive = this.archive.filter((chat) => chat.id !== target)
+          this.updateChat(target, () => null)
+          break
+        }
+        if (action === 'dismiss_chat_waiting' && target) {
+          this.updateChat(target, (chat) => ({ ...chat, state: { section: 'done' } }))
           break
         }
         if (action === 'backlog_action') {

@@ -43,6 +43,9 @@ struct RemoteChatCacheKey: Equatable {
     var canQueue: Bool
     var canInterrupt: Bool
     var state: RemoteChatState
+    var canArchive: Bool?
+    var archiveBlockReason: String?
+    var canDelete: Bool?
 }
 
 @MainActor extension WorkspaceModel {
@@ -228,6 +231,7 @@ struct RemoteChatCacheKey: Equatable {
             let state = remoteState(chat, stateContext)
             let waitReason = queueWaitReason(for: chat.id), worktreeMissing = waitReason == .worktreeMissing
             let work = remoteWorkState(chat, worktreeMissing: worktreeMissing, pending: chatPending, queued: chatQueued, claimed: claimed, run: run ?? ChatRunState())
+            let canArchive = canRemoteArchiveChat(chat, worktreeMissing: worktreeMissing)
             let cacheKey = RemoteChatCacheKey(
                 chat: chat,
                 isWebVisible: isWebVisible,
@@ -259,7 +263,10 @@ struct RemoteChatCacheKey: Equatable {
                 worktreeMissingText: worktreeMissing ? worktreeMissingClearedText[chat.id].map(Self.remoteUnsentText) : nil,
                 canQueue: work.canQueue,
                 canInterrupt: work.canInterrupt,
-                state: state
+                state: state,
+                canArchive: canArchive,
+                archiveBlockReason: canArchive == false ? archiveBlockReason(chat.id) : nil,
+                canDelete: chat.isCoordinator || chat.isWakeupAudit ? nil : canRemoteDeleteChat(chat)
             )
             if useCache, let cached = remoteChatCache[chat.id], cached.key == cacheKey {
                 chats.append(cached.value)
@@ -322,6 +329,9 @@ struct RemoteChatCacheKey: Equatable {
             remote.canQueue = work.canQueue
             remote.canInterrupt = work.canInterrupt
             remote.state = state
+            remote.canArchive = canArchive
+            remote.archiveBlockReason = cacheKey.archiveBlockReason
+            remote.canDelete = cacheKey.canDelete
             if useCache {
                 remoteChatCache[chat.id] = (cacheKey, remote)
             }
@@ -630,6 +640,49 @@ struct RemoteChatCacheKey: Equatable {
     /// Drops the cached full messages of chats the cloud no longer shows.
     func keepWebHistory(_ shown: Set<String>) {
         webHistoryCache = webHistoryCache.filter { shown.contains($0.key) }
+    }
+    // MARK: Archive page
+    /// One page of the shared projects' archived chats, newest first, for the web client that asks. `query` matches the
+    /// title, the project and the messages. Throws `CancellationError` when a newer search in `scope` replaced this one.
+    func remoteArchiveList(projects: Set<String>, project: String?, query: String, offset: Int, scope: String) async throws -> RemoteArchiveList {
+        let query = String(query.trimmingCharacters(in: .whitespacesAndNewlines).prefix(RemoteArchiveList.queryLimit))
+        var snippets: [String: String] = [:]
+        if !query.isEmpty {
+            do {
+                snippets = Dictionary(try await chatSearchIndex.search(query, scope: scope).map { ($0.chatID, $0.snippet) }, uniquingKeysWith: { first, _ in first })
+            } catch is CancellationError { throw CancellationError() } catch {
+                AppLog.remote.error("Archive text search failed, only titles match: \(error.localizedDescription, privacy: .public)")
+            }
+        }
+        // Read after the search: chats may have left the archive meanwhile.
+        let shared = state.projects.filter { !$0.isRemoved && projects.contains($0.id.uuidString) && (project == nil || $0.id.uuidString == project) }
+        let names = Dictionary(shared.map { ($0.id, $0.name) }, uniquingKeysWith: { first, _ in first })
+        let matching = state.chats.filter { chat in
+            guard chat.isArchived, !chat.isWakeupAudit, let name = names[chat.projectID] else { return false }
+            return query.isEmpty || snippets[chat.id] != nil || chat.title.localizedCaseInsensitiveContains(query) || name.localizedCaseInsensitiveContains(query)
+        }.sorted { $0.updated == $1.updated ? $0.id < $1.id : $0.updated > $1.updated }
+        let start = min(max(0, offset), matching.count)
+        return RemoteArchiveList(chats: matching[start...].prefix(RemoteArchiveList.pageSize).map { remoteArchiveChat($0, snippet: snippets[$0.id]) },
+                                 offset: start, total: matching.count)
+    }
+    /// Messages of one archived chat from the store. The chat stays in the archive, and the Mac's open chat stays open.
+    func remoteArchiveChatDetail(_ id: String, projects: Set<String>, before: String?) async -> RemoteArchiveChatDetail {
+        func archived() -> Chat? {
+            chat(id).flatMap { $0.isArchived && !$0.isWakeupAudit && projects.contains($0.projectID.uuidString) ? $0 : nil }
+        }
+        guard archived() != nil else { return RemoteArchiveChatDetail(notFound: true) }
+        let stored = try? await store.recentMessages(conversationID: id, limit: 100_000)
+        guard let chat = archived() else { return RemoteArchiveChatDetail(notFound: true) }
+        let header = remoteArchiveChat(chat)
+        guard let stored else { return RemoteArchiveChatDetail(unavailable: true, chat: header) }
+        return RemoteArchiveChatDetail(chat: header, history: stored.map { RemoteMessage(id: $0.id, role: $0.kind, text: $0.text, origin: $0.origin) },
+                                       before: before)
+    }
+    private func remoteArchiveChat(_ chat: Chat, snippet: String? = nil) -> RemoteArchiveChat {
+        RemoteArchiveChat(id: chat.id, project: chat.projectID.uuidString, title: chat.title,
+                          updated: Self.remoteTimestampFormatter.string(from: chat.updated),
+                          agent: profile(chat.nativeSession?.connection)?.remoteAgent, snippet: snippet,
+                          canSend: canRemoteSendToArchivedChat(chat), canDelete: canRemoteDeleteChat(chat))
     }
     /// Desktop queue identity of a message a phone queued; the suffix is its command ID.
     static let phoneQueuePrefix = "local-user:phone:"

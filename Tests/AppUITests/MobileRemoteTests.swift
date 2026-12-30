@@ -819,6 +819,12 @@ private actor CompactionStubAgent: AgentIntegration {
     private let continuation: AsyncStream<AgentEvent>.Continuation
     private(set) var compactCalls: [AgentSessionReference] = []
     private(set) var submittedPrompts: [String] = []
+    private(set) var archiveCalls: [Bool] = []
+    private(set) var deleteCalls: [AgentSessionReference] = []
+    /// The answer to archiving and deleting is lost.
+    private var losesAnswers = false
+    func loseAnswers(_ lost: Bool) { losesAnswers = lost }
+    private var changeResult: AgentResult<Void> { losesAnswers ? .failed(.init(delivery: .uncertain, diagnostic: "Lost")) : .success(()) }
 
     init(connection: AgentConnectionID, capabilities: Set<AgentCapability>, models: [AgentModelInfo] = [],
          permissions: AgentPermissionSupport = AgentPermissionSupport(roleProfiles: true)) {
@@ -869,8 +875,14 @@ private actor CompactionStubAgent: AgentIntegration {
         return .success(())
     }
     func rename(_ session: AgentSessionReference, title: String, context: AgentContext) async -> AgentResult<Void> { .success(()) }
-    func setArchived(_ archived: Bool, session: AgentSessionReference, context: AgentContext) async -> AgentResult<Void> { .success(()) }
-    func delete(_ session: AgentSessionReference, context: AgentContext) async -> AgentResult<Void> { .success(()) }
+    func setArchived(_ archived: Bool, session: AgentSessionReference, context: AgentContext) async -> AgentResult<Void> {
+        archiveCalls.append(archived)
+        return changeResult
+    }
+    func delete(_ session: AgentSessionReference, context: AgentContext) async -> AgentResult<Void> {
+        deleteCalls.append(session)
+        return changeResult
+    }
     func generate(_ request: AgentGenerationRequest, environment: AgentGenerationEnvironment, willStart: @escaping @Sendable () async throws -> Void) async -> AgentResult<AgentGenerationOutput> {
         .rejected(.unsupported(.isolatedGeneration))
     }
@@ -1791,7 +1803,7 @@ private func storedClient(_ session: Data?) throws -> RemoteAPI {
 
     let paused = try await snapshot("a")
     #expect(paused.queueWaitReasonCode == "queuePaused" && paused.queueWaitingSince != nil && paused.worktreeMissing == nil)
-    // Only a chat whose folder is gone is archived this way, and the chat column must name the same chat.
+    // Without its agent only a chat whose folder is gone is archived, and the chat column must name the same chat.
     await #expect(throws: RemoteFailure.self) { try await model.executeRemote(.archiveChat(owner: owner, device: device, project: id, chat: "a")) }
     var foreign = try RemoteCommand.clearQueue(owner: owner, device: device, project: id, chat: "a")
     foreign.chat = RemoteControl.queueClearChatPrefix + "b"
@@ -1840,4 +1852,206 @@ private func storedClient(_ session: Data?) throws -> RemoteAPI {
     #expect(try JSONDecoder().decode(RemoteProject.self, from: JSONEncoder().encode(refusing)) == refusing)
     #expect(try await projects(requires: []).roleRefusals == nil)
     #expect(try await projects(requires: [.shell, .network], connect: false).roleRefusals == nil)
+}
+
+/// Idle chats of one connected agent, for the chat menu and the Archive page of the web client.
+@MainActor private struct RemoteChatMenuFixture {
+    let folder: URL, model: WorkspaceModel, agent: CompactionStubAgent, project: Project
+    let owner = UUID().uuidString.lowercased(), device = UUID().uuidString.lowercased()
+    var id: String { project.id.uuidString }
+
+    init(_ chats: [String]) async throws {
+        folder = FileManager.default.temporaryDirectory.appendingPathComponent("remote-menu-" + UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        var profile = AgentIntegrationFactory.antigravityProfile
+        profile.installation = nil
+        agent = CompactionStubAgent(connection: profile.connection, capabilities: [.interactiveSessions, .modelDiscovery],
+                                    models: [AgentModelInfo(id: "m", displayName: "M", isDefault: true, defaultEffort: "", efforts: [])])
+        let home = folder.appendingPathComponent("agy")
+        model = WorkspaceModel(agents: [AgentRegistration(profile: profile, integration: agent, home: home, generationHome: home, generationExecutable: nil)],
+                               store: AppStore(file: folder.appendingPathComponent("state.sqlite")),
+                               capabilityLedger: CapabilityLedger(file: folder.appendingPathComponent("ledger.sqlite")),
+                               summaryResources: nil, summaryHome: folder.appendingPathComponent("codex"),
+                               jobStore: JobStore(file: folder.appendingPathComponent("jobs.json")))
+        project = Project(path: folder.path)
+        model.state.projects = [project]
+        model.projectID = project.id
+        model.state.chats = chats.map { name in
+            var chat = Chat(session: AgentSessionReference(connection: profile.connection, nativeID: "native-" + name), projectID: project.id, title: name, model: "m")
+            chat.id = name
+            return chat
+        }
+        await model.connect(profile.connection)
+        try await model.store.save(model.state)
+    }
+    func update(_ chat: String, _ change: (inout Chat) -> Void) {
+        if let index = model.chatIndex(chat) { change(&model.state.chats[index]) }
+    }
+    func archive(_ chat: String) async throws -> String {
+        try await model.executeRemote(.archiveChat(owner: owner, device: device, project: id, chat: chat))
+    }
+    func delete(_ chat: String, confirmed: Bool = true) throws -> RemoteCommand {
+        try .deleteChat(owner: owner, device: device, project: id, chat: chat, confirmed: confirmed)
+    }
+    func dismiss(_ chat: String, resolved: Bool) async throws -> String {
+        try await model.executeRemote(.dismissChatWaiting(owner: owner, device: device, project: id, chat: chat, resolved: resolved))
+    }
+    func close() async {
+        await model.shutdown()
+        try? FileManager.default.removeItem(at: folder)
+    }
+}
+private func isInvalid(_ error: any Error) -> Bool { if case RemoteFailure.invalidCommand = error { true } else { false } }
+private func isUncertain(_ error: any Error) -> Bool { if case RemoteFailure.uncertain = error { true } else { false } }
+
+@Test(.tags(.critical)) @MainActor func remoteArchiveTakesIdleChatsAndRefusesWorkingOnes() async throws {
+    let fixture = try await RemoteChatMenuFixture(["idle", "busy", "background", "coordinator", "lost"])
+    let model = fixture.model
+    model.runs["busy"] = { var run = ChatRunState(); run.running = true; run.turnID = "t"; return run }()
+    model.activity.replaceBackgroundWaits(["background": 1])
+    fixture.update("coordinator") { $0.coordinator = true }
+
+    let chats = Dictionary(uniqueKeysWithValues: await model.remoteSnapshot(projects: [fixture.id]).chats.map { ($0.id, $0) })
+    #expect(chats["idle"]?.canArchive == true && chats["idle"]?.canDelete == true && chats["idle"]?.archiveBlockReason == nil)
+    #expect(chats["busy"]?.canArchive == false && chats["busy"]?.canDelete == false)
+    #expect(chats["background"]?.canArchive == false && chats["background"]?.archiveBlockReason != nil && chats["background"]?.canDelete == false)
+    #expect(chats["coordinator"]?.canArchive == nil && chats["coordinator"]?.canDelete == nil)
+
+    for chat in ["busy", "background", "coordinator"] {
+        await #expect { _ = try await fixture.archive(chat) } throws: { isInvalid($0) }
+        #expect(!model.isArchived(chat))
+    }
+    #expect(await fixture.agent.archiveCalls.isEmpty)
+    model.chatID = "idle"
+    #expect(try await fixture.archive("idle") == "submitted")
+    #expect(model.isArchived("idle") && model.chatID == nil && !model.showingArchive)
+
+    await fixture.agent.loseAnswers(true)
+    await #expect { _ = try await fixture.archive("lost") } throws: { isUncertain($0) }
+    #expect(!model.isArchived("lost"))
+    await fixture.close()
+}
+
+@Test(.tags(.critical)) @MainActor func remoteDeleteNeedsConfirmationAndNeverRepeatsAnUncertainOne() async throws {
+    let fixture = try await RemoteChatMenuFixture(["active", "archived", "busy", "background", "lost"])
+    let model = fixture.model
+    fixture.update("archived") { $0.archived = true }
+    model.runs["busy"] = { var run = ChatRunState(); run.running = true; run.turnID = "t"; return run }()
+    model.activity.replaceBackgroundWaits(["background": 1])
+
+    await #expect { _ = try await model.executeRemote(fixture.delete("active", confirmed: false)) } throws: { isInvalid($0) }
+    var foreign = try fixture.delete("active")
+    foreign.chat = RemoteControl.deleteChatPrefix + "archived"
+    await #expect { _ = try await model.executeRemote(foreign) } throws: { isInvalid($0) }
+    for chat in ["busy", "background"] {
+        await #expect { _ = try await model.executeRemote(fixture.delete(chat)) } throws: { isInvalid($0) }
+    }
+    #expect(await fixture.agent.deleteCalls.isEmpty && model.state.chats.count == 5)
+
+    #expect(try await model.executeRemote(fixture.delete("active")) == "submitted")
+    #expect(try await model.executeRemote(fixture.delete("archived")) == "submitted")
+    #expect(try await model.store.load().chats.map(\.id) == ["busy", "background", "lost"])
+
+    await fixture.agent.loseAnswers(true)
+    let command = try fixture.delete("lost"), journal = RemoteJournal(file: fixture.folder.appendingPathComponent("journal.json"))
+    try await journal.begin(command)
+    await #expect { _ = try await model.executeRemote(command) } throws: { isUncertain($0) }
+    await #expect(throws: RemoteFailure.self) { try await journal.begin(command) }
+    #expect(model.hasChat("lost") && model.runs["lost"]?.queuePaused == true)
+    #expect(await fixture.agent.deleteCalls.map(\.nativeID) == ["native-active", "native-archived", "native-lost"])
+    await fixture.close()
+}
+
+@Test @MainActor func remoteDismissSettlesQuestionsAndImportantMessages() async throws {
+    let fixture = try await RemoteChatMenuFixture(["resolved", "irrelevant", "important"])
+    let model = fixture.model
+    for chat in ["resolved", "irrelevant"] {
+        fixture.update(chat) { $0.turnCheck = TurnCheck(checkedUpdatedAt: $0.updated, waits: true, summary: "Which one?") }
+        #expect(try await fixture.dismiss(chat, resolved: chat == "resolved") == "submitted")
+        #expect(model.chat(chat)?.currentTurnCheck?.waits == false)
+    }
+    #expect(model.chat("resolved")?.resolvedQuestion == "Which one?" && model.chat("irrelevant")?.resolvedQuestion == nil)
+
+    let item = AttentionItem(kind: .blocker, text: "Renew the token", jobID: nil, jobName: "Nightly", runID: nil, threadID: "important", now: Date())
+    model.attention = try await model.attentionStore.update { $0.items = [item] }.0
+    #expect(model.chatState(try #require(model.chat("important")), model.chatStateContext()) == .waiting(.important))
+    await #expect { _ = try await fixture.dismiss("important", resolved: false) } throws: { isInvalid($0) }
+    #expect(model.overviewAttention.count == 1)
+    #expect(try await fixture.dismiss("important", resolved: true) == "submitted")
+    #expect(model.overviewAttention.isEmpty)
+    await fixture.close()
+}
+
+@Test(.tags(.critical)) @MainActor func remoteSendRestoresAnArchivedChatBeforeDelivery() async throws {
+    let fixture = try await RemoteChatMenuFixture(["archived", "search", "gone", "lost", "open"])
+    let model = fixture.model
+    for chat in ["archived", "search", "gone", "lost"] { fixture.update(chat) { $0.archived = true } }
+    fixture.update("search") { $0.chatSearch = true }
+    fixture.update("gone") { $0.worktree = ChatWorktree(path: fixture.folder.appendingPathComponent("gone").path, branch: nil) }
+    model.chatID = "open"
+    func send(_ chat: String) async throws -> String {
+        try await model.executeRemote(RemoteCommand(owner: fixture.owner, device: fixture.device, project: fixture.id, chat: chat, kind: "send", text: "Go on"))
+    }
+    for chat in ["search", "gone"] {
+        await #expect { _ = try await send(chat) } throws: { isInvalid($0) }
+        #expect(model.isArchived(chat))
+    }
+    #expect(await fixture.agent.archiveCalls.isEmpty)
+
+    #expect(try await send("archived") == "submitted")
+    #expect(!model.isArchived("archived") && model.chat("archived")?.webSince != nil && model.chatID == "open")
+    #expect(await fixture.agent.archiveCalls == [false])
+    #expect(await fixture.agent.submittedPrompts.count == 1)
+
+    // The agent did not confirm the restore, so nothing is sent.
+    await fixture.agent.loseAnswers(true)
+    await #expect { _ = try await send("lost") } throws: { isInvalid($0) }
+    #expect(await fixture.agent.submittedPrompts.count == 1)
+    #expect(model.isArchived("lost"))
+    await fixture.close()
+}
+
+@Test @MainActor func remoteArchivePageListsSearchesAndReadsWithoutRestoring() async throws {
+    let fixture = try await RemoteChatMenuFixture(["Budget", "Holiday", "Active", "Audit", "Foreign"])
+    let model = fixture.model, other = Project(path: "/tmp/other-archive")
+    model.state.projects.append(other)
+    let now = Date()
+    for (index, chat) in ["Budget", "Holiday", "Audit", "Foreign"].enumerated() {
+        fixture.update(chat) { $0.archived = true; $0.updated = now.addingTimeInterval(-Double(index) * 60) }
+    }
+    fixture.update("Audit") { $0.autonomyRoleKind = .wakeupAudit }
+    fixture.update("Foreign") { $0.projectID = other.id }
+    let holiday = try #require(model.chat("Holiday"))
+    try await model.store.saveTranscript(AgentTranscriptSnapshot(
+        conversation: ConversationID(holiday.id), source: holiday.nativeSession!, revision: "r0", capturedAt: now, completeness: .complete,
+        items: [AgentTranscriptItem(id: "u", kind: .user, text: "Find a lighthouse"), AgentTranscriptItem(id: "a", kind: .assistant, text: "Found it")]))
+    let infos = model.chatSearchInfos(), blobs = try await model.store.transcriptBlobs(conversationIDs: infos.map(\.id))
+    try await model.chatSearchIndex.index(infos.map { ($0, blobs[$0.id]) })
+
+    let both: Set<String> = [fixture.id, other.id.uuidString], phone = UUID().uuidString
+    func list(_ fields: [String: String], projects: Set<String>) async throws -> RemoteArchiveList? {
+        guard let answer = await MobileRemoteHost.archiveAnswer(fields.merging(["kind": "archive_list"]) { $1 }, phone: phone, model: model, projects: projects) else { return nil }
+        return try JSONDecoder().decode(RemoteArchiveList.self, from: Data(try #require(answer["data"]).utf8))
+    }
+    #expect(try await list([:], projects: both)?.chats.map(\.id) == ["Budget", "Holiday", "Foreign"])
+    #expect(try await list(["project": other.id.uuidString], projects: both)?.chats.map(\.id) == ["Foreign"])
+    #expect(try await list(["offset": "2"], projects: both)?.chats.map(\.id) == ["Foreign"])
+    #expect(try await list(["project": other.id.uuidString], projects: [fixture.id]) == nil)
+    #expect(try await list([:], projects: [fixture.id])?.total == 2)
+    #expect(try await list(["query": "budg"], projects: both)?.chats.map(\.id) == ["Budget"])
+    let found = try #require(try await list(["query": "lighthouse"], projects: both)?.chats.first)
+    #expect(found.id == "Holiday" && found.snippet?.contains("lighthouse") == true && found.canSend && found.canDelete)
+
+    func read(_ chat: String, before: String = "", projects: Set<String>) async throws -> RemoteArchiveChatDetail {
+        let answer = await MobileRemoteHost.archiveAnswer(["kind": "archive_chat", "chat": chat, "before": before], phone: phone, model: model, projects: projects)
+        return try JSONDecoder().decode(RemoteArchiveChatDetail.self, from: Data(try #require(answer?["data"]).utf8))
+    }
+    let detail = try await read("Holiday", projects: both)
+    #expect(detail.messages.map(\.text) == ["Find a lighthouse", "Found it"] && detail.before == nil && detail.chat?.canSend == true)
+    #expect(try await read("Holiday", before: "a", projects: both).messages.map(\.id) == ["u"])
+    #expect(try await read("Foreign", projects: [fixture.id]).notFound == true)
+    #expect(try await read("Active", projects: both).notFound == true)
+    #expect(model.isArchived("Holiday") && model.chatID == nil)
+    #expect(await fixture.agent.archiveCalls.isEmpty)
+    await fixture.close()
 }

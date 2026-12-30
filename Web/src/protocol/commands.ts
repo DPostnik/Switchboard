@@ -142,11 +142,14 @@ export const allAccountLimits = 'all'
 /** The whole synthetic chat columns of the `control` commands about database backups. */
 export const backupNowChat = 'backup:now'
 export const backupConfigChat = 'backup:config'
-/** Synthetic chat columns of the `control` commands about a chat's queue, or a chat whose worktree is gone. */
+/** Synthetic chat columns of the `control` commands about a chat's queue, its archiving and its deletion. */
 export const queueRetryChatPrefix = 'queue-retry:'
 export const queueClearChatPrefix = 'queue-clear:'
 export const archiveChatPrefix = 'archive-chat:'
-const chatControlPrefixes = new Map([['retry_queue', queueRetryChatPrefix], ['clear_queue', queueClearChatPrefix], ['archive_chat', archiveChatPrefix]])
+export const deleteChatPrefix = 'delete-chat:'
+const chatControlPrefixes = new Map([
+  ['retry_queue', queueRetryChatPrefix], ['clear_queue', queueClearChatPrefix], ['archive_chat', archiveChatPrefix], ['delete_chat', deleteChatPrefix],
+])
 export const progressRefreshPrefix = 'progress-refresh:'
 export const crossReviewDismissPrefix = 'cross-review-dismiss:'
 export const handoffDismissPrefix = 'handoff-dismiss:'
@@ -317,9 +320,13 @@ export const commands = {
   clearQueue(base: Base, chat: string): RemoteCommand {
     return make(base, queueClearChatPrefix + chat, 'control', { text: JSON.stringify({ action: 'clear_queue', chat }) })
   },
-  /** Archives a chat whose worktree is gone (`RemoteChat.worktreeMissing`); the Mac refuses it for any other chat. */
+  /** Archives an idle chat (`RemoteChat.canArchive`). */
   archiveChat(base: Base, chat: string): RemoteCommand {
     return make(base, archiveChatPrefix + chat, 'control', { text: JSON.stringify({ action: 'archive_chat', chat }) })
+  },
+  /** Deletes an active or archived chat for good. `confirmed` says that the user confirmed it; the Mac refuses the command without it. */
+  deleteChat(base: Base, chat: string, confirmed: boolean): RemoteCommand {
+    return make(base, deleteChatPrefix + chat, 'control', { text: JSON.stringify({ action: 'delete_chat', chat, confirmed }) })
   },
   /** Protects or unprotects a chat from hourly auto-archiving on the Mac. */
   setKeepActive(base: Base, chat: string, enabled: boolean): RemoteCommand {
@@ -392,7 +399,7 @@ export const commands = {
   startCoordinator(base: Base, text: string, expectedChatID?: string | null): RemoteCommand {
     return make(base, coordinatorStartChat, 'control', { text: coordinatorStartText(text, expectedChatID) })
   },
-  /** Dismisses a waiting chat prompt (`reply`, `failed`, or `coordinatorPaused`) without sending a message. */
+  /** Settles a waiting chat (`reply`, `failed`, `coordinatorPaused`, or `important` with `resolved`) without sending a message to it. */
   dismissChatWaiting(base: Base, chat: string, resolved = true): RemoteCommand {
     return make(base, chatWaitingPrefix + chat, 'control', { text: JSON.stringify({ action: 'dismiss_chat_waiting', chat, resolved }) })
   },
@@ -660,9 +667,9 @@ export function validateCommand(command: RemoteCommand): void {
     if (total > limits.answersTotalBytes) fail('answers size')
   } else if (answers != null) fail('answers')
   if (kind === 'control') {
-    let action: unknown, input: unknown, chat: unknown, proposalID: unknown, hidden: unknown, backupConfig: unknown
+    let action: unknown, input: unknown, chat: unknown, proposalID: unknown, hidden: unknown, backupConfig: unknown, confirmed: unknown
     try {
-      ({ action, input, chat, proposalID, hidden, backupConfig } = (JSON.parse(text) as Record<string, unknown> | null) ?? {})
+      ({ action, input, chat, proposalID, hidden, backupConfig, confirmed } = (JSON.parse(text) as Record<string, unknown> | null) ?? {})
     } catch {
       fail('control json')
     }
@@ -676,6 +683,7 @@ export function validateCommand(command: RemoteCommand): void {
       || typeof hidden !== 'boolean')) fail('handoff hidden')
     const chatPrefix = chatControlPrefixes.get(action)
     if (chatPrefix !== undefined && (typeof chat !== 'string' || chat === '' || command.chat !== chatPrefix + chat)) fail('chat control')
+    if (action === 'delete_chat' && confirmed !== true) fail('unconfirmed delete')
     if (action === 'refresh_account_limits') {
       const validTarget = input === undefined || (typeof input === 'string' && /^[a-z0-9._-]{1,64}$/i.test(input))
       const expectedChat = accountLimitsChatPrefix + (typeof input === 'string' ? input : allAccountLimits)

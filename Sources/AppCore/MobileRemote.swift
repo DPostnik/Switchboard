@@ -806,6 +806,12 @@ public struct RemoteChat: Codable, Identifiable, Sendable, Equatable {
     public var backgroundTasks: [RemoteBackgroundTask]?
     /// Nil on older hosts.
     public var state: RemoteChatState?
+    /// The Mac accepts `RemoteControl.archiveChat` for this chat now; nil on older hosts and for a chat that is never archived this way.
+    public var canArchive: Bool?
+    /// The work that keeps the chat out of the archive, in the Mac's language; nil when none runs.
+    public var archiveBlockReason: String?
+    /// The Mac accepts `RemoteControl.deleteChat` for this chat now; nil on older hosts and for a chat that is never deleted this way.
+    public var canDelete: Bool?
     public static let activityLimit = 160
     public init(id: String, project: String, title: String, running: Bool, messages: [RemoteMessage], approvals: [RemoteApproval], turn: String? = nil) { self.id = id; self.project = project; self.title = title; self.running = running; self.messages = messages; self.approvals = approvals; self.turn = turn; supportsPhotos = true }
     public static var readOnlyNotice: String {
@@ -2015,6 +2021,112 @@ public struct RemoteSkillsList: Codable, Sendable, Equatable {
         return #"{"skills":[],"truncated":true}"#
     }
 }
+/// One archived chat of the web client's Archive page.
+public struct RemoteArchiveChat: Codable, Sendable, Equatable, Identifiable {
+    public static let titleLimit = 200
+    public static let snippetLimit = 300
+    public var id: String
+    public var project: String
+    public var title: String
+    /// ISO 8601 time of the last update.
+    public var updated: String
+    public var agent: String?
+    /// The part of a message that matches the search; nil when only the title or the project matches.
+    public var snippet: String?
+    /// A `send` command to this chat restores it and delivers the message.
+    public var canSend: Bool
+    /// The Mac accepts `RemoteControl.deleteChat` for this chat.
+    public var canDelete: Bool
+    public init(id: String, project: String, title: String, updated: String, agent: String? = nil, snippet: String? = nil,
+                canSend: Bool, canDelete: Bool) {
+        self.id = id; self.project = project; self.title = String(title.prefix(Self.titleLimit)); self.updated = updated
+        self.agent = agent; self.snippet = snippet.map { String($0.prefix(Self.snippetLimit)) }
+        self.canSend = canSend; self.canDelete = canDelete
+    }
+}
+/// On-demand page of archived chats (`kind: "archive_list"`). It never goes to the cloud database.
+public struct RemoteArchiveList: Codable, Sendable, Equatable {
+    public static let pageSize = 50
+    public static let queryLimit = 200
+    public static let maxEncodedBytes = 32 * 1024
+    public var chats: [RemoteArchiveChat]
+    /// Position of the first chat of this page among all matching chats.
+    public var offset: Int
+    /// All matching chats.
+    public var total: Int
+    /// `offset` of the next page; nil on the last one.
+    public var nextOffset: Int?
+    public init(chats: [RemoteArchiveChat], offset: Int, total: Int) {
+        self.chats = chats; self.offset = offset; self.total = total
+        updateNextOffset()
+    }
+    private mutating func updateNextOffset() {
+        let end = offset + chats.count
+        nextOffset = end < total && !chats.isEmpty ? end : nil
+    }
+    /// Moves chats from the end to the next page until this one fits one live packet.
+    public func encodedJSON() -> String {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .withoutEscapingSlashes
+        var list = self
+        while let data = try? encoder.encode(list) {
+            if data.count <= Self.maxEncodedBytes { return String(decoding: data, as: UTF8.self) }
+            guard !list.chats.isEmpty else { break }
+            list.chats.removeLast()
+            list.updateNextOffset()
+        }
+        return #"{"chats":[],"offset":0,"total":0}"#
+    }
+}
+/// On-demand page of one archived chat's messages (`kind: "archive_chat"`). It never goes to the cloud database.
+public struct RemoteArchiveChatDetail: Codable, Sendable, Equatable {
+    public static let pageSize = 40
+    /// Longest text of one message; a longer one is cut and marked `truncated`.
+    public static let textLimit = 12_000
+    public static let maxEncodedBytes = 32 * 1024
+    public var chat: RemoteArchiveChat?
+    /// Oldest first.
+    public var messages: [RemoteMessage]
+    /// Message ID to send as `before` for the previous page; nil when nothing older is left.
+    public var before: String?
+    /// The chat is not in the archive of a shared project.
+    public var notFound: Bool?
+    /// The stored transcript could not be read.
+    public var unavailable: Bool?
+    public init(notFound: Bool? = nil, unavailable: Bool? = nil, chat: RemoteArchiveChat? = nil) {
+        self.chat = chat; messages = []; self.notFound = notFound; self.unavailable = unavailable
+    }
+    /// The latest messages of `history` (oldest first), or the ones that precede the message `before`. An unknown `before` gives no messages.
+    public init(chat: RemoteArchiveChat, history: [RemoteMessage], before cursor: String? = nil) {
+        self.init(chat: chat)
+        let end = cursor.map { id in history.firstIndex { $0.id == id } ?? 0 } ?? history.count
+        let page = history[..<end].suffix(Self.pageSize)
+        messages = page.map { message in
+            guard message.text.count > Self.textLimit else { return message }
+            var cut = message
+            cut.text = RemoteMessage.clip(message.text, limit: Self.textLimit); cut.truncated = true
+            return cut
+        }
+        if page.startIndex > 0 { before = messages.first?.id }
+    }
+    /// Moves the oldest messages to the previous page until this one fits one live packet; a single longer message is cut.
+    public func encodedJSON() -> String {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .withoutEscapingSlashes
+        var detail = self
+        while let data = try? encoder.encode(detail) {
+            if data.count <= Self.maxEncodedBytes { return String(decoding: data, as: UTF8.self) }
+            if detail.messages.count > 1 {
+                detail.messages.removeFirst()
+                detail.before = detail.messages.first?.id
+            } else if let text = detail.messages.first?.text, text.count > 1 {
+                detail.messages[0].text = RemoteMessage.clip(text, limit: text.count / 2)
+                detail.messages[0].truncated = true
+            } else { break }
+        }
+        return #"{"messages":[],"unavailable":true}"#
+    }
+}
 /// Web client chats (`docs/web-client-plan.md`). Their full text lives in `remote_web_messages`; the cloud keeps a chat
 /// for `retention` after its last activity, the Mac keeps it for good.
 public enum WebChats {
@@ -2495,7 +2607,7 @@ public struct RemoteCommand: Codable, Identifiable, Sendable {
         return Self(owner: owner, device: device, project: project, chat: RemoteControl.autonomyEventChatPrefix + eventID, kind: controlKind,
                     text: String(decoding: try JSONEncoder().encode(control), as: UTF8.self))
     }
-    /// Dismisses a waiting chat prompt (`reply`, `failed`, or `coordinatorPaused`) without sending a message to the chat.
+    /// Settles a waiting chat (`reply`, `failed`, `coordinatorPaused`, or `important` with `resolved`) without sending a message to it.
     public static func dismissChatWaiting(owner: String, device: String, project: String, chat: String, resolved: Bool = true) throws -> Self {
         let control = RemoteControl(action: RemoteControl.dismissChatWaiting, chat: chat, resolved: resolved)
         return Self(owner: owner, device: device, project: project, chat: RemoteControl.chatWaitingPrefix + chat, kind: controlKind,
@@ -2534,9 +2646,15 @@ public struct RemoteCommand: Codable, Identifiable, Sendable {
     public static func clearQueue(owner: String, device: String, project: String, chat: String) throws -> Self {
         try chatControl(RemoteControl.clearQueue, prefix: RemoteControl.queueClearChatPrefix, owner: owner, device: device, project: project, chat: chat)
     }
-    /// Archives a chat whose worktree is gone (`RemoteChat.worktreeMissing`).
+    /// Archives an idle chat (`RemoteChat.canArchive`).
     public static func archiveChat(owner: String, device: String, project: String, chat: String) throws -> Self {
         try chatControl(RemoteControl.archiveChat, prefix: RemoteControl.archiveChatPrefix, owner: owner, device: device, project: project, chat: chat)
+    }
+    /// Deletes a chat for good (`RemoteChat.canDelete`). `confirmed` says that the user confirmed it; the Mac refuses the command without it.
+    public static func deleteChat(owner: String, device: String, project: String, chat: String, confirmed: Bool) throws -> Self {
+        let control = RemoteControl(action: RemoteControl.deleteChat, chat: chat, confirmed: confirmed)
+        return Self(owner: owner, device: device, project: project, chat: RemoteControl.deleteChatPrefix + chat, kind: controlKind,
+                    text: String(decoding: try JSONEncoder().encode(control), as: UTF8.self))
     }
     /// "Back up now" of the Mac's databases.
     public static func runBackupNow(owner: String, device: String, project: String) throws -> Self {
@@ -2834,7 +2952,7 @@ public struct RemoteControl: Codable, Sendable, Equatable {
     /// Synthetic chat column prefix, followed by `newCoordinatorChat`.
     public static let coordinatorChatPrefix = "coordinator:"
     public static let newCoordinatorChat = "new"
-    /// Dismisses a waiting chat prompt (`reply`, `failed`, `coordinatorPaused`) from Overview / Decisions modal.
+    /// Settles a waiting chat (`reply`, `failed`, `coordinatorPaused`, or `important` unless `resolved` is false) from Overview, Decisions or the chat menu.
     public static let dismissChatWaiting = "dismiss_chat_waiting"
     /// Synthetic chat column prefix for dismissing a waiting chat (`chat-waiting:<chatID>`).
     public static let chatWaitingPrefix = "chat-waiting:"
@@ -2855,10 +2973,14 @@ public struct RemoteControl: Codable, Sendable, Equatable {
     public static let clearQueue = "clear_queue"
     /// Synthetic chat column prefix (`queue-clear:<chatID>`).
     public static let queueClearChatPrefix = "queue-clear:"
-    /// Archives `chat`, whose worktree is gone, also while its agent is offline.
+    /// Archives `chat`, which must be idle. A chat whose worktree is gone is archived also while its agent is offline.
     public static let archiveChat = "archive_chat"
     /// Synthetic chat column prefix (`archive-chat:<chatID>`).
     public static let archiveChatPrefix = "archive-chat:"
+    /// Deletes `chat`, active or archived, for good; it needs `confirmed`.
+    public static let deleteChat = "delete_chat"
+    /// Synthetic chat column prefix (`delete-chat:<chatID>`).
+    public static let deleteChatPrefix = "delete-chat:"
     /// Starts a backup of the databases.
     public static let runBackupNow = "run_backup_now"
     /// The whole synthetic chat column of `runBackupNow`.
@@ -2877,7 +2999,7 @@ public struct RemoteControl: Codable, Sendable, Equatable {
     public var request: String?
     /// `AutonomyBacklogWorkItem.itemKey`.
     public var itemKey: String?
-    /// Target chat ID for `presence_heartbeat`, `set_idle_takeover_opt_out`, `dismiss_chat_waiting`, `answer_chat_question`, `retry_queue`, `clear_queue`, or `archive_chat`; the replaced chat for `start_coordinator`.
+    /// Target chat ID for `presence_heartbeat`, `set_idle_takeover_opt_out`, `dismiss_chat_waiting`, `answer_chat_question`, `retry_queue`, `clear_queue`, `archive_chat`, or `delete_chat`; the replaced chat for `start_coordinator`.
     public var chat: String?
     /// True when the remote user is actively typing in `chat`.
     public var typing: Bool?
@@ -2897,8 +3019,10 @@ public struct RemoteControl: Codable, Sendable, Equatable {
     public var hidden: Bool?
     /// New settings for `configure_backup`.
     public var backupConfig: RemoteBackupConfig?
-    public init(action: String, job: String? = nil, card: String? = nil, cardAction: String? = nil, digest: String? = nil, input: String? = nil, request: String? = nil, itemKey: String? = nil, chat: String? = nil, typing: Bool? = nil, disabled: Bool? = nil, resolved: Bool? = nil, events: [RemoteUIActionEvent]? = nil, eventID: String? = nil, answers: [Int]? = nil, proposalID: String? = nil, hidden: Bool? = nil, backupConfig: RemoteBackupConfig? = nil) {
-        self.action = action; self.job = job; self.card = card; self.cardAction = cardAction; self.digest = digest; self.input = input; self.request = request; self.itemKey = itemKey; self.chat = chat; self.typing = typing; self.disabled = disabled; self.resolved = resolved; self.events = events; self.eventID = eventID; self.answers = answers; self.proposalID = proposalID; self.hidden = hidden; self.backupConfig = backupConfig
+    /// The user confirmed `delete_chat`.
+    public var confirmed: Bool?
+    public init(action: String, job: String? = nil, card: String? = nil, cardAction: String? = nil, digest: String? = nil, input: String? = nil, request: String? = nil, itemKey: String? = nil, chat: String? = nil, typing: Bool? = nil, disabled: Bool? = nil, resolved: Bool? = nil, events: [RemoteUIActionEvent]? = nil, eventID: String? = nil, answers: [Int]? = nil, proposalID: String? = nil, hidden: Bool? = nil, backupConfig: RemoteBackupConfig? = nil, confirmed: Bool? = nil) {
+        self.action = action; self.job = job; self.card = card; self.cardAction = cardAction; self.digest = digest; self.input = input; self.request = request; self.itemKey = itemKey; self.chat = chat; self.typing = typing; self.disabled = disabled; self.resolved = resolved; self.events = events; self.eventID = eventID; self.answers = answers; self.proposalID = proposalID; self.hidden = hidden; self.backupConfig = backupConfig; self.confirmed = confirmed
     }
 }
 public enum RemoteFailure: Error, LocalizedError {

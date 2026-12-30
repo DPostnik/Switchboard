@@ -2162,3 +2162,32 @@ describe('Engine skills of the composer', () => {
     }
   })
 })
+
+describe('Engine archive requests', () => {
+  it('sends text fields only and gives each answer to its own request', async () => {
+    const engine = new Engine({} as SupabaseClient, OWNER)
+    const requests: Record<string, string>[] = []
+    Object.assign(engine, {
+      voiceSubscribed: true,
+      voiceChannel: { send: async ({ payload }: { payload: Record<string, string> }) => { requests.push(payload); return 'ok' } },
+      state: { ...engine.getState(), macs: new Map([[DEVICE, null]]) },
+    })
+    const receive = (request: Record<string, string>, detail: object) => (engine as unknown as { receiveLive(payload: unknown): void })
+      .receiveLive({ ...request, data: JSON.stringify(detail) })
+
+    const list = engine.fetchArchiveList(DEVICE, { project: PROJECT, query: 'deploy', offset: 50 })
+    const chat = engine.fetchArchiveChat(DEVICE, 'chat-1', 'm-9')
+    expect(requests).toMatchObject([
+      { kind: 'archive_list', device: DEVICE, project: PROJECT, query: 'deploy', offset: '50' }, { kind: 'archive_chat', device: DEVICE, chat: 'chat-1', before: 'm-9' },
+    ])
+    receive(requests[1]!, { messages: [], notFound: true })
+    receive(requests[0]!, { chats: [], offset: 50, total: 50 })
+    expect(await chat).toEqual({ messages: [], notFound: true })
+    expect(await list).toEqual({ chats: [], offset: 50, total: 50 })
+
+    const all = engine.fetchArchiveList(DEVICE, { project: '', query: '', offset: 0 })
+    expect(Object.keys(requests[2]!).sort()).toEqual(['device', 'kind', 'phone', 'req'])
+    receive({ ...requests[2]!, project: '' }, { chats: [], offset: 0, total: 0 })
+    expect((await all).total).toBe(0)
+  })
+})

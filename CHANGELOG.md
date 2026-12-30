@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Add Mac-parity chat menu and Archive page to Switchboard Web: archive any idle chat, permanently delete chats behind confirmation (refused while working, never auto-retried on uncertain outcome), mark waiting chats as Resolved or Not relevant, remove "Don't answer for me" from the Web chat menu, and browse, filter, search (via the Mac index on demand), read without restoring, or send a message to auto-restore archived chats.
+
 - Improve the Web composer and Mac host: per-chat unsent drafts survive reloads and clear only after a confirmed send, `/` opens the project's skills on demand, photos place numbered markers in the text, any ordinary file up to 128 MB can be attached once the new cloud migration is applied, the verify build switch is hidden in Web, and a new chat explains when the agent refuses the selected role.
 
 - Format answers on the Web as on the Mac: copy a section, a quote, a table (Markdown or TSV) or only the commands of a shell block, open text diagrams unwrapped, read drawn tables as real tables, and expand the list of sources.

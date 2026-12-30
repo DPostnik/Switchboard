@@ -3,7 +3,7 @@
 // the text (`at`, in UTF-16 units) and its `run`; a newer run repeats a message from the start or begins the next one.
 import { isUUID } from './commands'
 import type { TranscriptMessage } from './messages'
-import type { RemoteBackgroundTask, RemoteChat, RemoteQueuedMessageDetail, RemoteSkillItem, RemoteSkillsList, RemoteSubagent, RemoteWorkDetail, WebMessage } from './types'
+import type { RemoteArchiveChat, RemoteArchiveChatDetail, RemoteArchiveList, RemoteBackgroundTask, RemoteChat, RemoteMessage, RemoteQueuedMessageDetail, RemoteSkillItem, RemoteSkillsList, RemoteSubagent, RemoteWorkDetail, WebMessage } from './types'
 
 interface LivePart {
   at: number
@@ -72,6 +72,25 @@ export interface LiveSkillsPacket {
   detail: RemoteSkillsList
 }
 
+export interface LiveArchiveListPacket {
+  kind: 'archive_list'
+  device: string
+  /** The requested project; empty for all projects. */
+  project: string
+  phone: string
+  req: string
+  detail: RemoteArchiveList
+}
+
+export interface LiveArchiveChatPacket {
+  kind: 'archive_chat'
+  device: string
+  chat: string
+  phone: string
+  req: string
+  detail: RemoteArchiveChatDetail
+}
+
 export type LivePacket =
   | LiveTextPacket
   | (LiveActivity & { kind: 'activity'; device: string; chat: string })
@@ -79,6 +98,8 @@ export type LivePacket =
   | LiveWorkDetailPacket
   | LiveQueueDetailPacket
   | LiveSkillsPacket
+  | LiveArchiveListPacket
+  | LiveArchiveChatPacket
 
 export interface LiveText {
   message: string
@@ -128,11 +149,64 @@ function parseSkills(payload: Record<string, unknown>): LiveSkillsPacket | null 
   }
 }
 
+function parseArchiveRow(value: unknown): RemoteArchiveChat | null {
+  const row = value as Partial<RemoteArchiveChat> | null
+  if (typeof row?.id !== 'string' || !row.id || typeof row.project !== 'string') return null
+  return {
+    id: row.id, project: row.project,
+    title: typeof row.title === 'string' ? row.title : '',
+    updated: typeof row.updated === 'string' ? row.updated : '',
+    ...(typeof row.agent === 'string' ? { agent: row.agent } : {}),
+    ...(typeof row.snippet === 'string' && row.snippet ? { snippet: row.snippet } : {}),
+    canSend: row.canSend === true, canDelete: row.canDelete === true,
+  }
+}
+
+const isCount = (value: unknown): value is number => Number.isSafeInteger(value) && (value as number) >= 0
+
+function parseArchive(kind: 'archive_list' | 'archive_chat', payload: Record<string, unknown>): LiveArchiveListPacket | LiveArchiveChatPacket | null {
+  const { device, project, chat, phone, req, data } = payload
+  if (typeof device !== 'string' || !isUUID(device) || typeof phone !== 'string' || !isUUID(phone)) return null
+  if (typeof req !== 'string' || !req || req.length > 64) return null
+  if (typeof data !== 'string' || data.length > maxLiveJSONBytes) return null
+  const target = { device: device.toLowerCase(), phone: phone.toLowerCase(), req }
+  try {
+    const value = JSON.parse(data) as Record<string, unknown> | null
+    if (!value || typeof value !== 'object') return null
+    if (kind === 'archive_list') {
+      const { chats, offset, total, nextOffset } = value
+      if (!Array.isArray(chats) || !isCount(offset) || !isCount(total)) return null
+      return {
+        kind, ...target, project: typeof project === 'string' ? project : '',
+        // A next page at or before this one would load the same chats for ever.
+        detail: { chats: chats.flatMap((row) => parseArchiveRow(row) ?? []), offset, total, ...(isCount(nextOffset) && nextOffset > offset ? { nextOffset } : {}) },
+      }
+    }
+    if (typeof chat !== 'string' || !chat || !Array.isArray(value.messages)) return null
+    const header = parseArchiveRow(value.chat)
+    const messages = (value.messages as (RemoteMessage | null)[]).filter((message): message is RemoteMessage =>
+      typeof message?.id === 'string' && typeof message.role === 'string' && typeof message.text === 'string')
+    return {
+      kind, ...target, chat,
+      detail: {
+        ...(header ? { chat: header } : {}), messages,
+        ...(typeof value.before === 'string' && value.before ? { before: value.before } : {}),
+        ...(value.notFound === true ? { notFound: true } : {}),
+        ...(value.unavailable === true ? { unavailable: true } : {}),
+      },
+    }
+  } catch {
+    return null
+  }
+}
+
 /** Parses a `live` broadcast of the Mac; malformed or unknown payloads return null. */
 export function parseLivePacket(payload: unknown): LivePacket | null {
   if (!payload || typeof payload !== 'object') return null
-  // It belongs to a project, not to a chat.
-  if ((payload as Record<string, unknown>).kind === 'skills_list') return parseSkills(payload as Record<string, unknown>)
+  const fields = payload as Record<string, unknown>
+  // These do not belong to a chat on the list.
+  if (fields.kind === 'skills_list') return parseSkills(fields)
+  if (fields.kind === 'archive_list' || fields.kind === 'archive_chat') return parseArchive(fields.kind, fields)
   const { device, chat, kind, text, message, run, at, done, turn, tool, data, phone, req, target, id } = payload as Record<string, unknown>
   if (typeof device !== 'string' || !isUUID(device) || typeof chat !== 'string' || !chat) return null
   const targetChat = { device: device.toLowerCase(), chat }

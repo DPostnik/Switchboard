@@ -224,7 +224,8 @@ const overview: RemoteOverview = {
 }
 
 /** As the Mac decides it, with a one-line summary where the chat has an answer. */
-function withState(chat: RemoteChat): RemoteChat {
+function withState(value: RemoteChat): RemoteChat {
+  const chat: RemoteChat = { canArchive: !value.running, canDelete: !value.running, keepActive: false, pinned: false, ...value }
   if (chat.state) return chat
   const summary = chat.messages.findLast((message) => message.role === 'assistant')?.text.split('\n')[0].replace(/[*`#]/g, '').slice(0, 160)
   const state: RemoteChatState = chat.approvals.length > 0 || (chat.handoffs ?? []).length > 0 ? { section: 'waiting', reason: 'approval' }
@@ -385,6 +386,35 @@ const chats: RemoteChat[] = [
     approvals: [], worktreeMissing: true, queueWaitReasonCode: 'worktreeMissing', worktreeMissingText: 'Add a filter by project to the search page.',
     settings: settings(), web: true, webMessages: 2,
   },
+]
+
+/** Archived chats, newest first; the first one has more than one page of messages. */
+export const previewArchive: RemoteChat[] = [
+  {
+    id: 'chat-archived-1', project: switchboard, title: 'Supabase migration remote_web', running: false, agent: 'claude', updated: ago(6 * 86_400),
+    messages: Array.from({ length: 12 }, (_, index) => [
+      { id: `ar-u${index}`, role: 'user', text: `Step ${index + 1}: check table ${index + 1} of the migration.` },
+      { id: `ar-a${index}`, role: 'assistant', text: `Table ${index + 1} is ready.\n\n- the policy allows only the owner;\n- rows expire after **15 days**.\n\n\`\`\`sql\nselect count(*) from remote_web_${index + 1};\n\`\`\`` },
+    ]).flat(),
+    approvals: [],
+  },
+  {
+    id: 'chat-archived-2', project: switchboard, title: 'Preview deployments and env keys', running: false, agent: 'codex', updated: ago(11 * 86_400),
+    messages: [
+      { id: 'av-1', role: 'user', text: 'Настрой деплой предпросмотра на Vercel и проверь ключи окружения.' },
+      { id: 'av-2', role: 'assistant', text: 'Preview deployments work. The keys come from the project settings, and none is stored in the repository.' },
+    ],
+    approvals: [],
+  },
+  ...['Weekly search report', 'Очистка старых заметок в общей базе знаний проекта и проверка всех внутренних ссылок после переноса', 'Import of meeting notes', 'Fix the broken links',
+    'Rename the topics', 'Summary of the last interview', 'Backup of the wiki'].map((title, index): RemoteChat => ({
+    id: 'chat-archived-' + (index + 3), project: index === 6 ? archiveSite : wiki, title, running: false, agent: 'claude', updated: ago((14 + index * 5) * 86_400),
+    messages: [
+      { id: `ax-${index}-1`, role: 'user', text: title },
+      { id: `ax-${index}-2`, role: 'assistant', text: 'Done. The result is in the project folder.' },
+    ],
+    approvals: [],
+  })),
 ]
 
 export const previewDevice: RemoteDevice = {

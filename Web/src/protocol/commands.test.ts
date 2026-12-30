@@ -499,6 +499,17 @@ describe('handoff plan commands', () => {
     invalid(make(base, ''))
   })
 
+  it('sends delete_chat only with a confirmation', () => {
+    const command = commands.deleteChat(base, 'chat-1', true)
+    expect([command.kind, command.chat]).toEqual(['control', 'delete-chat:chat-1'])
+    expect(JSON.parse(command.text)).toEqual({ action: 'delete_chat', chat: 'chat-1', confirmed: true })
+    validateCommand(command)
+    invalid(commands.deleteChat(base, 'chat-1', false))
+    invalid({ ...command, text: JSON.stringify({ action: 'delete_chat', chat: 'chat-1' }) })
+    invalid({ ...command, chat: 'delete-chat:chat-2' })
+    invalid({ ...command, chat: 'archive-chat:chat-1' })
+  })
+
   it('validates presence_heartbeat and set_idle_takeover_opt_out control commands', () => {
     const hb = commands.presenceHeartbeat(base, 'chat-1', true)
     expect(hb.kind).toBe('control')
