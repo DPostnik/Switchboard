@@ -391,6 +391,32 @@ private struct OverviewDeckArrowKeys: NSViewRepresentable {
 
 // MARK: Rows
 
+/// The cloud backup cannot go on without the user.
+private struct OverviewBackupAlertRow: View {
+    let model: WorkspaceModel
+    let code: BackupRemoteErrorCode
+    @Environment(\.openSettings) private var openSettings
+
+    var body: some View {
+        OverviewActionRow {
+            VStack(alignment: .leading, spacing: .ui(4)) {
+                OverviewRowHeader(tag: OverviewTag(title: L10n.text("Резервные копии", "Backups"), tone: .problem), caption: "Google Drive", chat: nil)
+                Text(verbatim: code.text).font(.ui(.body).weight(.semibold)).foregroundStyle(AppPalette.ink).textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+                Text(L10n.text("Облачные копии не обновляются, пока проблема не решена.", "Cloud backups do not update until this is fixed."))
+                    .font(.ui(.callout)).foregroundStyle(AppPalette.inkSoft).fixedSize(horizontal: false, vertical: true)
+            }
+        } buttons: {
+            Button(L10n.text("Открыть настройки копий", "Open backup settings")) {
+                model.pendingSettingsTarget = AppSettingsTarget(tab: .advanced, advancedPanel: .system, anchor: "advanced.backups")
+                openSettings()
+            }
+            .buttonStyle(AppButtonStyle(kind: .primary, compact: true)).fixedSize()
+        }
+        .accessibilityLabel(code.text)
+    }
+}
+
 /// One item on a card or in the deck, with everything the user can do about it.
 struct OverviewCategoryRow: View {
     @ObservedObject var model: WorkspaceModel
@@ -407,6 +433,7 @@ struct OverviewCategoryRow: View {
         case .autoReady(let entry): AutonomyAutoReadyRow(model: model, executor: model.autonomyBacklogExecutor, entry: entry)
         case .done(let entry): doneRow(entry, now: Date()).padding(.vertical, .ui(6))
         case .event(let event): settledEventRow(event).padding(.vertical, .ui(6))
+        case .backupAlert(let code): OverviewBackupAlertRow(model: model, code: code)
         }
     }
 

@@ -790,9 +790,9 @@ function fail(reason: string): never {
   throw new InvalidCommandError(reason)
 }
 
-export type BackupConfigField = 'endpoint' | 'bucket' | 'region' | 'prefix' | 'nightlyHour'
+export type BackupConfigField = 'endpoint' | 'bucket' | 'region' | 'prefix' | 'nightlyHour' | 'googleDriveRootPath' | 'remoteRetentionDays'
 
-/** Mirrors `SQLiteBackupConfig.normalized()`, but keeps an invalid hour for validation. Copies the known fields only. */
+/** Mirrors `SQLiteBackupConfig.normalized()`, but keeps invalid numbers for validation. Copies the known fields only, and the optional ones only when they are set. */
 export function normalizeBackupConfig(config: RemoteBackupConfig): RemoteBackupConfig {
   const prefix = config.prefix.trim().replace(/^\/+/, '') || 'switchboard-backups/'
   return {
@@ -803,6 +803,9 @@ export function normalizeBackupConfig(config: RemoteBackupConfig): RemoteBackupC
     region: config.region.trim() || 'auto',
     prefix: prefix.endsWith('/') ? prefix : prefix + '/',
     nightlyHour: config.nightlyHour,
+    ...(config.remoteProvider != null && { remoteProvider: config.remoteProvider }),
+    ...(config.googleDriveRootPath != null && { googleDriveRootPath: config.googleDriveRootPath.replace(/^[\s/]+|[\s/]+$/g, '') || 'Switchboard' }),
+    ...(config.remoteRetentionDays != null && { remoteRetentionDays: config.remoteRetentionDays }),
   }
 }
 
@@ -814,27 +817,35 @@ function isHTTPSOrigin(value: string): boolean {
     && (match[2] === undefined || (Number(match[2]) >= 1 && Number(match[2]) <= 65_535))
 }
 
-/** The first field that `SQLiteBackupConfig.validated()` refuses. An empty endpoint and bucket are allowed while uploads are off. */
+/** The first field that `SQLiteBackupConfig.validated()` refuses. An empty endpoint and bucket are allowed while S3 uploads are off. */
 export function invalidBackupField(config: RemoteBackupConfig): BackupConfigField | null {
   if (!Number.isInteger(config.nightlyHour) || config.nightlyHour < 0 || config.nightlyHour > 23) return 'nightlyHour'
-  const { remoteEnabled, endpoint, bucket, region, prefix } = normalizeBackupConfig(config)
-  if ((remoteEnabled || endpoint) && !isHTTPSOrigin(endpoint)) return 'endpoint'
-  if ((remoteEnabled || bucket) && (!/^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$/.test(bucket) || bucket.includes('..'))) return 'bucket'
+  const { remoteEnabled, endpoint, bucket, region, prefix, remoteProvider, googleDriveRootPath, remoteRetentionDays } = normalizeBackupConfig(config)
+  if (remoteRetentionDays != null && (!Number.isInteger(remoteRetentionDays) || remoteRetentionDays < 1 || remoteRetentionDays > 3650)) return 'remoteRetentionDays'
+  const needsS3 = remoteEnabled && remoteProvider !== 'google_drive'
+  if ((needsS3 || endpoint) && !isHTTPSOrigin(endpoint)) return 'endpoint'
+  if ((needsS3 || bucket) && (!/^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$/.test(bucket) || bucket.includes('..'))) return 'bucket'
   if (!/^[a-z0-9-]{1,32}$/.test(region)) return 'region'
   if (!/^[A-Za-z0-9/_.-]{1,128}$/.test(prefix) || prefix.includes('..') || prefix.includes('//')) return 'prefix'
+  if (googleDriveRootPath != null && (!/^[\p{L}\p{N}/_. -]{1,128}$/u.test(googleDriveRootPath)
+    || googleDriveRootPath.split('/').some((folder) => ['', '.', '..'].includes(folder)))) return 'googleDriveRootPath'
   return null
 }
 
-const backupConfigTypes: Record<keyof RemoteBackupConfig, string> = {
+type BackupDriveField = 'remoteProvider' | 'googleDriveRootPath' | 'remoteRetentionDays'
+const backupConfigTypes: Record<Exclude<keyof RemoteBackupConfig, BackupDriveField>, string> = {
   localEnabled: 'boolean', remoteEnabled: 'boolean', endpoint: 'string', bucket: 'string', region: 'string', prefix: 'string', nightlyHour: 'number',
 }
+const backupDriveTypes: Record<BackupDriveField, string> = { remoteProvider: 'string', googleDriveRootPath: 'string', remoteRetentionDays: 'number' }
 
-/** Exactly the known fields: anything else, such as a key, must not reach the cloud queue. */
+/** Only the known fields: anything else, such as a key, must not reach the cloud queue. */
 function isBackupConfig(value: unknown): value is RemoteBackupConfig {
   if (typeof value !== 'object' || value === null) return false
   const fields = value as Record<string, unknown>
-  return Object.keys(fields).length === Object.keys(backupConfigTypes).length
-    && Object.entries(backupConfigTypes).every(([key, type]) => typeof fields[key] === type)
+  const types: Record<string, string> = { ...backupConfigTypes, ...backupDriveTypes }
+  return Object.keys(backupConfigTypes).every((key) => Object.hasOwn(fields, key))
+    && Object.entries(fields).every(([key, field]) => Object.hasOwn(types, key) && typeof field === types[key])
+    && (fields.remoteProvider === undefined || fields.remoteProvider === 's3' || fields.remoteProvider === 'google_drive')
 }
 
 function validateOptions(options: RemoteChatOptions | null | undefined): void {

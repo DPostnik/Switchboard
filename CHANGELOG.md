@@ -4,6 +4,14 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Add backup settings on the Mac (Settings → Advanced → System & data): Google Drive or S3/R2, sign-in to Google Drive through `rclone`, a connection test, and retention days.
+
+- Export the recovery key of the encrypted backups on the Mac only, to a private file or the clipboard; the web client sees only whether it was exported.
+
+- Choose the backup storage in the web settings and see the `rclone`, Google Drive, and recovery key status there.
+
+- Show an expired Google Drive sign-in, an exceeded quota, or a missing `rclone` in Overview on the Mac and in a banner on the web.
+
 - Show why a parked batch waits (pending app restart, busy verification queue, startup, paused autonomy, missing access) instead of "Ready to release" with a disabled button, on the Mac and the Web.
 
 - Hide the release pool banner on the Web while the restart banner already covers it, and name the build or restart that is in progress.

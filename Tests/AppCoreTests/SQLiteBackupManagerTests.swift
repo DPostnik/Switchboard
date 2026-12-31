@@ -541,8 +541,85 @@ struct SQLiteBackupManagerTests {
             #expect(throws: SQLiteBackupConfig.ValidationError.googleDriveRootPath, "\(path)") { try SQLiteBackupConfig(googleDriveRootPath: path).validated() }
         }
         #expect(throws: SQLiteBackupConfig.ValidationError.remoteRetentionDays) { try SQLiteBackupConfig(remoteRetentionDays: 0).validated() }
-        // The payload of the web client knows only S3.
-        #expect(throws: RemoteFailure.self) { try RemoteBackupConfig(SQLiteBackupConfig(remoteEnabled: true)).validated() }
+    }
+
+    @Test func theWebSettingsKeepWhatOnlyTheMacKnows() throws {
+        let drive = SQLiteBackupConfig(remoteEnabled: true, rcloneRemoteName: "mine", googleDriveRootPath: "Mac", remoteRetentionDays: 30, keyExportConfirmedKeyID: "k")
+        var payload = RemoteBackupConfig(drive)
+        #expect(try payload.validated().remoteProvider == .googleDrive)
+        payload.googleDriveRootPath = "/Other/"; payload.remoteRetentionDays = 7
+        var expected = drive; expected.googleDriveRootPath = "Other"; expected.remoteRetentionDays = 7
+        #expect(try payload.validated(merging: drive) == expected)
+        #expect(!String(decoding: try JSONEncoder().encode(payload), as: UTF8.self).contains("keyExport"))
+        payload.remoteRetentionDays = 0
+        #expect(throws: RemoteFailure.self) { try payload.validated(merging: drive) }
+
+        // An older client sends no Google Drive fields.
+        var old = try JSONDecoder().decode(RemoteBackupConfig.self, from: Data(#"{"localEnabled":true,"remoteEnabled":true,"endpoint":"","bucket":"","region":"auto","prefix":"switchboard-backups/","nightlyHour":5}"#.utf8))
+        expected = drive; expected.nightlyHour = 5
+        #expect(try old.validated(merging: drive) == expected)
+        #expect(throws: RemoteFailure.self) { try old.validated() }
+        old.endpoint = "https://a.example.com"; old.bucket = "abc"
+        let s3 = try old.validated(merging: drive)
+        #expect(s3.remoteProvider == .s3 && s3.keyExportConfirmedKeyID == "k" && s3.rcloneRemoteName == "mine")
+    }
+
+    @Test func aConnectionTestUpdatesTheStatus() async throws {
+        try await withFolder { root in
+            let fake = try FakeRclone(in: root), manager = driveManager(root, fake, Vault()), config = SQLiteBackupConfig(remoteEnabled: true)
+            try fake.set("fail", "1 couldn't fetch token: invalid_grant")
+            await #expect(throws: SQLiteBackupError.remote(.authRequired)) { try await manager.testConnection(config: config) }
+            try Data("[switchboard-gdrive]\n".utf8).write(to: root.appendingPathComponent("rclone.conf"))
+            var status = await manager.status(config: config)
+            #expect(status.lastErrorCode == .authRequired && status.lastError != nil && status.remoteStatus == .error)
+            // An error of one storage says nothing about another.
+            #expect(await manager.status(config: remoteConfig("a.example.com")).lastErrorCode == nil)
+            try fake.clear("fail")
+            status = try await manager.testConnection(config: config)
+            #expect(status.lastErrorCode == nil && status.lastError == nil && status.remoteStatus == .ok && fake.names("Switchboard/backups") == [])
+            // Before uploads are turned on.
+            #expect(try await manager.testConnection(config: .default).remoteStatus == .disabled)
+            await #expect(throws: SQLiteBackupConfig.ValidationError.endpoint) { try await manager.testConnection(config: SQLiteBackupConfig(remoteProvider: .s3)) }
+        }
+    }
+
+    @Test func theStatusTellsAboutDriveAndTheExportedKey() async throws {
+        try await withFolder { root in
+            let fake = try FakeRclone(in: root), vault = Vault(), manager = driveManager(root, fake, vault)
+            var config = SQLiteBackupConfig(remoteEnabled: true, remoteRetentionDays: 30)
+            var status = await manager.status(config: config)
+            #expect(status.rcloneInstalled == true && status.googleDriveConfigured == false && status.keyExportConfirmed == false && status.remoteRetentionDays == 30)
+
+            // A key is not made beside archives that need a lost one.
+            try fake.add("Switchboard/backups/" + archive("2026-12-20"))
+            await #expect(throws: SQLiteBackupError.keyRecreationRefused) { try await manager.exportEncryptionKeyForConfirmation(config: config) }
+            #expect(vault[.encryptionKey] == nil)
+            vault[.encryptionKey] = Data(repeating: 7, count: 32)
+            let key = try await manager.exportEncryptionKeyForConfirmation(config: config)
+            #expect(Data(base64Encoded: key.base64) == Data(repeating: 7, count: 32))
+            config.keyExportConfirmedKeyID = key.keyID
+            #expect(await manager.status(config: config).keyExportConfirmed == true)
+            vault[.encryptionKey] = Data(repeating: 8, count: 32)
+            status = await manager.status(config: config)
+            #expect(status.keyExportConfirmed == false)
+            let sent = String(decoding: try JSONEncoder().encode(RemoteBackupStatus(status) { _ in "" }), as: UTF8.self)
+            #expect(sent.contains("keyExportConfirmed") && !sent.contains(key.keyID) && !sent.contains("KeyID") && !sent.contains(key.base64))
+
+            let missing = SQLiteBackupManager(dataRoot: root, keychain: vault.keychain, rcloneExecutables: [], appVersion: "1")
+            status = await missing.status(config: config)
+            #expect(status.rcloneInstalled == false && status.lastErrorCode == .rcloneNotInstalled && status.lastError != nil)
+            config.remoteEnabled = false
+            #expect(await missing.status(config: config).lastErrorCode == nil)
+            _ = try? await missing.testConnection(config: config)
+            // rclone is there now: the old result does not count.
+            #expect(await manager.status(config: config).lastErrorCode == nil)
+        }
+    }
+
+    @Test func anOldStatusFileIsStillRead() throws {
+        let old = #"{"running":false,"localEnabled":true,"remoteEnabled":true,"endpoint":"","bucket":"","region":"auto","prefix":"p/","nightlyHour":3,"credentialsConfigured":false,"encryptionKeyConfigured":false,"localCount":1,"remoteStatus":"ok"}"#
+        let status = try JSONDecoder().decode(SQLiteBackupStatus.self, from: Data(old.utf8))
+        #expect(status.localCount == 1 && status.rcloneInstalled == nil && status.keyExportConfirmed == nil)
     }
 
     // MARK: settings, Keychain and commands

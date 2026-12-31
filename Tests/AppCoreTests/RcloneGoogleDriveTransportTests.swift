@@ -35,7 +35,17 @@ struct FakeRclone {
             digest = 'corrupt' if (home / 'corrupt').exists() else hashlib.md5(data).hexdigest()
             return {'Path': file.name, 'Name': file.name, 'Size': len(data), 'IsDir': False, 'ID': 'x', 'Hashes': {'md5': digest}}
         def missing(status): print('ERROR : not found', file=sys.stderr); sys.exit(status)
-        if args[0] == 'lsjson':
+        if args[:2] == ['config', 'create']:
+            # Like rclone: the remote is written anew, and saved before the sign-in ends.
+            values = dict(item.split('=', 1) for item in args[4:] if '=' in item and not item.startswith('--'))
+            text = '[' + args[2] + ']\ntype = ' + args[3] + '\n' + ''.join(f'{key} = {value}\n' for key, value in values.items())
+            config = pathlib.Path(args[args.index('--config') + 1])
+            config.write_text(text)
+            if (home / 'hang-sign-in').exists():
+                (home / 'pid.tmp').write_text(str(os.getpid())); os.replace(home / 'pid.tmp', home / 'pid'); time.sleep(60)
+            if (home / 'no-token').exists(): sys.exit(0)
+            config.write_text(text + 'token = {"access_token":"t"}\n'); os.chmod(config, 0o644)
+        elif args[0] == 'lsjson':
             path = local(args[1])
             if not path.exists(): missing(3)
             if '--stat' in args: print(json.dumps(entry(path)))
@@ -174,6 +184,71 @@ struct RcloneGoogleDriveTransportTests {
             #expect(!SQLiteBackupError.rclone(1).localizedDescription.contains("someone"))
             #expect(BackupRemoteErrorCode.allCases.map(\.rawValue) == ["auth_required", "network", "quota_exceeded", "rclone_not_installed", "checksum_mismatch", "keychain_unavailable"])
             #expect(BackupRemoteErrorCode(SQLiteBackupError.keychain(-25308)) == .keychainUnavailable)
+        }
+    }
+
+    private func connect(_ root: URL, _ fake: FakeRclone, id: String = "", secret: String = "", timeout: TimeInterval = 60) async throws {
+        try await RcloneGoogleDriveTransport.connectInteractive(remoteName: "switchboard-gdrive", dataRoot: root, clientID: id, clientSecret: secret,
+                                                                executables: [fake.executable], timeout: timeout)
+    }
+
+    @Test func theSignInUsesOnlyTheIsolatedSettings() async throws {
+        try await withFake { root, fake in
+            let config = root.appendingPathComponent("rclone.conf")
+            await #expect(throws: SQLiteBackupError.remote(.rcloneNotInstalled)) {
+                try await RcloneGoogleDriveTransport.connectInteractive(remoteName: "switchboard-gdrive", dataRoot: root, executables: [])
+            }
+            #expect(!RcloneGoogleDriveTransport.isInstalled(executables: []) && RcloneGoogleDriveTransport.isInstalled(executables: [fake.executable]))
+            #expect(!FileManager.default.fileExists(atPath: config.path))
+
+            try await connect(root, fake)
+            #expect(RcloneGoogleDriveTransport.isConfigured(remoteName: "switchboard-gdrive", dataRoot: root))
+            #expect(try FileManager.default.attributesOfItem(atPath: config.path)[.posixPermissions] as? Int == 0o600)
+            try await connect(root, fake, id: " own-id ", secret: "own-secret")
+            // The saved client stays when the fields are empty.
+            try await connect(root, fake)
+            let calls = try fake.calls(), start = ["config", "create", "switchboard-gdrive", "drive", "scope=drive", "config_is_local=true"]
+            let own = start + ["client_id=own-id", "client_secret=own-secret", "--config"]
+            #expect(calls.map { Array($0.args.prefix(9)) } == [start + ["config_shared_client_id=true", "--config", config.path], own, own])
+            for call in calls {
+                #expect(call.args.contains("--ask-password=false") && call.env["RCLONE_CONFIG"] == config.path && call.env["PATH"] == "/usr/bin:/bin:/usr/sbin:/sbin")
+                #expect(call.env.keys.filter { $0.hasPrefix("RCLONE_") } == ["RCLONE_CONFIG"])
+            }
+        }
+    }
+
+    @Test func aFailedSignInKeepsThePreviousOne() async throws {
+        try await withFake { root, fake in
+            let config = root.appendingPathComponent("rclone.conf"), previous = "[switchboard-gdrive]\ntype = drive\ntoken = old\n"
+            try Data(previous.utf8).write(to: config)
+            func isUntouched() throws -> Bool { try String(contentsOf: config, encoding: .utf8) == previous }
+
+            // rclone can end with success and no sign-in.
+            try fake.set("no-token")
+            await #expect(throws: SQLiteBackupError.remote(.authRequired)) { try await connect(root, fake) }
+            #expect(try isUntouched())
+            try fake.set("hang-sign-in")
+            await #expect(throws: SQLiteBackupError.remote(.network)) { try await connect(root, fake, timeout: 0.5) }
+            #expect(try isUntouched())
+
+            let pidFile = fake.folder.appendingPathComponent("pid")
+            try? FileManager.default.removeItem(at: pidFile)
+            let task = Task { try await connect(root, fake) }
+            for _ in 0..<1200 where !FileManager.default.fileExists(atPath: pidFile.path) { try await Task.sleep(for: .milliseconds(25)) }
+            let child = try #require(Int32(String(contentsOf: pidFile, encoding: .utf8)))
+            task.cancel()
+            await #expect(throws: CancellationError.self) { try await task.value }
+            #expect(kill(child, 0) == -1 && errno == ESRCH)
+            #expect(try isUntouched())
+
+            let own = root.appendingPathComponent("own.conf"), before = try fake.calls().count
+            try FileManager.default.moveItem(at: config, to: own)
+            try FileManager.default.createSymbolicLink(at: config, withDestinationURL: own)
+            await #expect(throws: SQLiteBackupError.remote(.authRequired)) { try await connect(root, fake) }
+            try FileManager.default.removeItem(at: config)
+            try FileManager.default.linkItem(at: own, to: config)
+            await #expect(throws: SQLiteBackupError.remote(.authRequired)) { try await connect(root, fake) }
+            #expect(try fake.calls().count == before && isUntouched())
         }
     }
 

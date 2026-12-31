@@ -745,6 +745,16 @@ public struct RemoteBackupStatus: Codable, Sendable, Equatable {
     public var lastError: String?
     /// True when the Mac and cloud schema accept `RemoteControl.runBackupNow` and `RemoteControl.configureBackup`.
     public var canControl: Bool?
+    /// `SQLiteBackupRemoteProvider` raw value. This and the fields below are absent on older hosts.
+    public var remoteProvider: String?
+    public var googleDriveRootPath: String?
+    public var remoteRetentionDays: Int?
+    /// `BackupRemoteErrorCode` raw value. Clients must accept values they do not know.
+    public var lastErrorCode: String?
+    public var rcloneInstalled: Bool?
+    public var googleDriveConfigured: Bool?
+    /// Only whether the user has the current recovery key, never the key or its ID.
+    public var keyExportConfirmed: Bool?
     public init(_ status: SQLiteBackupStatus, canControl: Bool? = nil, timestamp: (Date) -> String) {
         running = status.running; localEnabled = status.localEnabled; remoteEnabled = status.remoteEnabled
         endpoint = status.endpoint; bucket = status.bucket; region = status.region; prefix = status.prefix; nightlyHour = status.nightlyHour
@@ -753,6 +763,9 @@ public struct RemoteBackupStatus: Codable, Sendable, Equatable {
         lastCompressedBytes = status.lastCompressedBytes; localCount = status.localCount
         remoteStatus = status.remoteStatus.rawValue; lastRemoteUploadAt = status.lastRemoteUploadAt.map(timestamp)
         remoteCount = status.remoteCount; lastError = status.lastError; self.canControl = canControl
+        remoteProvider = status.remoteProvider?.rawValue; googleDriveRootPath = status.googleDriveRootPath
+        remoteRetentionDays = status.remoteRetentionDays; lastErrorCode = status.lastErrorCode?.rawValue
+        rcloneInstalled = status.rcloneInstalled; googleDriveConfigured = status.googleDriveConfigured; keyExportConfirmed = status.keyExportConfirmed
     }
 }
 /// Payload of `RemoteControl.configureBackup`: the whole non-secret configuration.
@@ -764,18 +777,26 @@ public struct RemoteBackupConfig: Codable, Sendable, Equatable {
     public var region: String
     public var prefix: String
     public var nightlyHour: Int
+    /// Absent, like the two fields below, in a command of an older client, which knows only S3.
+    public var remoteProvider: SQLiteBackupRemoteProvider?
+    public var googleDriveRootPath: String?
+    public var remoteRetentionDays: Int?
     public init(_ config: SQLiteBackupConfig) {
         localEnabled = config.localEnabled; remoteEnabled = config.remoteEnabled; endpoint = config.endpoint; bucket = config.bucket
         region = config.region; prefix = config.prefix; nightlyHour = config.nightlyHour
+        remoteProvider = config.remoteProvider; googleDriveRootPath = config.googleDriveRootPath; remoteRetentionDays = config.remoteRetentionDays
     }
-    /// The normalized configuration to store; an invalid one throws.
-    public func validated() throws -> SQLiteBackupConfig {
-        do {
-            return try SQLiteBackupConfig(localEnabled: localEnabled, remoteEnabled: remoteEnabled, endpoint: endpoint, bucket: bucket,
-                                          region: region, prefix: prefix, nightlyHour: nightlyHour,
-                                          // This payload has no Google Drive settings, so an upload it turns on means S3.
-                                          remoteProvider: remoteEnabled ? .s3 : nil).validated()
-        } catch { throw RemoteFailure.invalidCommand }
+    /// The normalized configuration to store; an invalid one throws. What the payload does not have stays as in `existing`.
+    public func validated(merging existing: SQLiteBackupConfig? = nil) throws -> SQLiteBackupConfig {
+        var config = existing ?? .default
+        // An older client means S3 when it sends another bucket, or turns uploads on where nothing is stored yet.
+        let changesS3 = endpoint != config.endpoint || bucket != config.bucket
+        config.remoteProvider = remoteProvider ?? (changesS3 || (existing == nil && remoteEnabled) ? .s3 : config.remoteProvider)
+        config.localEnabled = localEnabled; config.remoteEnabled = remoteEnabled; config.endpoint = endpoint; config.bucket = bucket
+        config.region = region; config.prefix = prefix; config.nightlyHour = nightlyHour
+        if let googleDriveRootPath { config.googleDriveRootPath = googleDriveRootPath }
+        if let remoteRetentionDays { config.remoteRetentionDays = remoteRetentionDays }
+        do { return try config.validated() } catch { throw RemoteFailure.invalidCommand }
     }
 }
 public struct RemoteAppVersion: Codable, Sendable, Equatable {

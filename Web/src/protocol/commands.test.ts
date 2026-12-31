@@ -658,6 +658,20 @@ describe('backup commands', () => {
     for (const prefix of ['a/../b', 'a//b', 'папка', 'a b', 'a'.repeat(128)]) expect(invalidBackupField({ ...config, prefix }), prefix).toBe('prefix')
     invalid(commands.configureBackup(base, { ...config, nightlyHour: 24 }))
   })
+
+  it('takes Google Drive without a bucket and never a secret', () => {
+    const drive: RemoteBackupConfig = { ...config, endpoint: '', bucket: '', remoteProvider: 'google_drive', googleDriveRootPath: 'Switchboard', remoteRetentionDays: 14 }
+    const configure = commands.configureBackup(base, { ...drive, googleDriveRootPath: ' /Switchboard/ ', keyExportConfirmedKeyID: 'k' } as RemoteBackupConfig)
+    expect(JSON.parse(configure.text)).toEqual({ action: 'configure_backup', backupConfig: drive })
+    validateCommand(configure)
+    for (const extra of [{ secretAccessKey: 'x' }, { keyExportConfirmedKeyID: 'k' }, { encryptionKey: 'k' }, { rcloneRemoteName: 'x' }, { remoteProvider: 'ftp' }, { remoteRetentionDays: '14' }, { googleDriveRootPath: null }]) {
+      invalid({ ...configure, text: JSON.stringify({ action: 'configure_backup', backupConfig: { ...drive, ...extra } }) })
+    }
+    expect(invalidBackupField({ ...drive, remoteProvider: 's3' })).toBe('endpoint')
+    for (const remoteRetentionDays of [0, 3651, 1.5, Number.NaN]) expect(invalidBackupField({ ...drive, remoteRetentionDays })).toBe('remoteRetentionDays')
+    for (const googleDriveRootPath of ['a/../b', 'a//b', '..', 'a:b', 'a,b', 'a'.repeat(129)]) expect(invalidBackupField({ ...drive, googleDriveRootPath }), googleDriveRootPath).toBe('googleDriveRootPath')
+    expect(invalidBackupField({ ...drive, googleDriveRootPath: 'Мой Mac/Копии' })).toBeNull()
+  })
 })
 
 describe('plan steps, plan queue, events and loaded cards', () => {

@@ -5,6 +5,7 @@ import { commands, flushPoolPrefix, hostHealthDismissPrefix, hostNoticeDismissPr
 import type { MacRestart } from '../protocol/realtime'
 import type { RemoteCommand, RemoteDevice, RemoteHostHealthAlert, RemoteReadyPoolSummary } from '../protocol/types'
 import { uiActions, UIElementID } from '../telemetry/uiActions'
+import { backupAttentionCodes, backupErrorText } from './backupErrors'
 import { ControlNotice, useControlCommand } from './ControlNotice'
 import type { EngineLike } from './engineLike'
 import { formatClockTime, formatFullDateTime } from './format'
@@ -14,13 +15,15 @@ import { useEngineSelector } from './useEngineSelector'
 
 type Base = { owner: string; device: string; project: string }
 
-/** What the Mac reports outside the chats: a crash loop of a macOS service, the error and the warning of its window, then the release pool. */
+/** What the Mac reports outside the chats: a crash loop of a macOS service, the error and the warning of its window, stopped cloud backups, then the release pool. */
 export function HostBanners({ engine, device, restart }: { engine: EngineLike; device: RemoteDevice; restart?: MacRestart | null }) {
   const { projects } = device.snapshot
   const sick = projects.find((project) => project.hostHealthAlert)
   const noticed = projects.find((project) => project.hostNotices)
   const { error, warning } = noticed?.hostNotices ?? {}
   const health = sick?.hostHealthAlert
+  const backup = projects.find((project) => project.backupStatus)?.backupStatus
+  const backupCode = backup?.remoteEnabled ? backupAttentionCodes.find((code) => code === backup.lastErrorCode) : undefined
   const pooled = projects.find(({ readyPool }) => readyPool && (readyPool.readyCount > 0 || readyPool.phaseCode !== 'idle'))
   return (
     <>
@@ -41,6 +44,16 @@ export function HostBanners({ engine, device, restart }: { engine: EngineLike; d
           make={(base) => commands.dismissHostNotice(base, 'warning', warning)}>
           <span className="host-banner-text">{warning}</span>
         </HostBanner>
+      )}
+      {backupCode && (
+        <div className="banner host-banner backup-banner problem" role="alert">
+          <Icon name="warning" />
+          <div className="banner-body">
+            <strong>{s('backupAlertTitle')}</strong>
+            <span>{s(backupErrorText.get(backupCode)!)}</span>
+            <span className="host-banner-text">{s('backupAlertHint')}</span>
+          </div>
+        </div>
       )}
       {pooled?.readyPool && !(restart && onlyWaitsForRestart(pooled.readyPool)) && <ReleasePoolBanner key={'pool' + device.id + pooled.id} engine={engine} device={device.id} project={pooled.id} pool={pooled.readyPool} />}
     </>

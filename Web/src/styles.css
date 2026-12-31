@@ -2663,7 +2663,7 @@ button.turn-action-row:hover { color: var(--ink); }
 .backup-problem .icon { flex: none; margin-top: 2px; }
 .backup-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
 .backup-fields .field { min-width: 0; margin: 0; }
-.backup-field-endpoint { grid-column: 1 / -1; }
+.backup-field-endpoint, .backup-field-provider { grid-column: 1 / -1; }
 .backup-fields .field-input { min-width: 0; min-height: 40px; }
 .backup-fields .field-input:disabled { opacity: 0.6; }
 .backup-fields .field-input[aria-invalid='true'] { border-color: var(--problem); }
@@ -2671,7 +2671,7 @@ button.turn-action-row:hover { color: var(--ink); }
 .backup-save { align-self: flex-end; }
 .backup-keys summary { color: var(--accent-deep); font-size: 13px; cursor: pointer; }
 .backup-command { display: flex; flex-direction: column; gap: 8px; }
-.backup-command p { margin: 0; color: var(--muted); font-size: 13px; }
+.backup-command p, .backup-mac-only { margin: 0; color: var(--muted); font-size: 13px; }
 .backup-keys summary + .backup-command { margin-top: 8px; }
 .backup-command-line { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px; border-radius: 10px; background: var(--code); }
 .backup-command-line code { flex: 1 1 200px; min-width: 0; padding: 0 4px; font: 12px/1.5 var(--mono); overflow-wrap: anywhere; user-select: all; }

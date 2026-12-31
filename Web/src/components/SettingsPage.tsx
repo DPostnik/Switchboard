@@ -5,13 +5,14 @@ import { formatBytes } from '../protocol/attachments'
 import { commands, invalidBackupField, normalizeBackupConfig, type BackupConfigField } from '../protocol/commands'
 import { autonomyTarget, watchdogTarget } from '../protocol/directTransport'
 import { remoteEditors } from '../protocol/remoteEditors'
-import type { RemoteAutonomyState, RemoteBackupConfig, RemoteBackupStatus, RemoteCommand, RemoteDevice } from '../protocol/types'
+import type { BackupProvider, RemoteAutonomyState, RemoteBackupConfig, RemoteBackupStatus, RemoteCommand, RemoteDevice } from '../protocol/types'
 import type { WebPushController } from '../protocol/webPush'
 import { isRemarqEnabled, setRemarqEnabled, subscribeRemarq } from '../remarq'
 import type { Connection } from '../sync/engine'
 import { uiActions, UIElementID } from '../telemetry/uiActions'
 import { ChoiceMenu } from './ComposerMenus'
 import { CopyLine, sshProblem } from './DevServersStrip'
+import { backupErrorText } from './backupErrors'
 import { DirectConfirmDialog } from './DirectActionsContext'
 import { useDirectBridge, type DirectBridge } from './DirectBridgeContext'
 import type { EngineLike } from './engineLike'
@@ -323,6 +324,7 @@ function Autonomy({ engine, lang, device, project, online, autonomy }: {
 
 /** What the Mac keeps in each place: 5 daily and 2 weekly archives. */
 const backupRetention = 7
+const installRcloneCommand = 'brew install rclone'
 const setCredentialsCommand = '/Applications/Switchboard.app/Contents/MacOS/Switchboard --backup-set-credentials'
 
 const backupRemoteText = new Map<string, StringKey>([
@@ -332,13 +334,9 @@ const backupRemoteText = new Map<string, StringKey>([
 const backupRemoteTone = new Map([['not_configured', 'wait'], ['uploading', 'wait'], ['ok', 'ok'], ['error', 'bad']])
 const backupFieldError: Record<BackupConfigField, StringKey> = {
   endpoint: 'backupErrorEndpoint', bucket: 'backupErrorBucket', region: 'backupErrorRegion', prefix: 'backupErrorPrefix', nightlyHour: 'backupErrorHour',
+  googleDriveRootPath: 'backupErrorDriveFolder', remoteRetentionDays: 'backupErrorRetention',
 }
 const backupHours = Array.from({ length: 24 }, (_, hour) => hour)
-
-function backupConfigOf(status: RemoteBackupStatus): RemoteBackupConfig {
-  const { localEnabled, remoteEnabled, endpoint, bucket, region, prefix, nightlyHour } = status
-  return { localEnabled, remoteEnabled, endpoint, bucket, region, prefix, nightlyHour }
-}
 
 const noSubscription = () => () => {}
 
@@ -395,8 +393,10 @@ function BackupSummary({ engine, device, project, enabled, status }: BackupPartP
   const now = useNow(30_000)
   const run = useMacCommand(engine)
   const running = status.running || run.busy
+  const isDrive = status.remoteProvider === 'google_drive'
+  const errorText = backupErrorText.get(status.lastErrorCode ?? '')
   const last = formatRelative(status.lastBackupAt, now)
-  const tone = status.lastError || status.remoteStatus === 'error' ? 'bad' : status.running || !last ? 'wait' : 'ok'
+  const tone = status.lastError || status.lastErrorCode || status.remoteStatus === 'error' ? 'bad' : status.running || !last ? 'wait' : 'ok'
   const tier = status.lastBackupTier === 'daily' ? s('backupTierDaily') : status.lastBackupTier === 'weekly' ? s('backupTierWeekly') : null
   const uploaded = formatRelative(status.lastRemoteUploadAt, now)
   const details = [
@@ -405,7 +405,7 @@ function BackupSummary({ engine, device, project, enabled, status }: BackupPartP
   ].filter(Boolean).join(' · ')
   const remoteDetails = [
     uploaded ? t(`загружено ${uploaded}`, `uploaded ${uploaded}`) : null,
-    status.remoteCount != null ? t(`в облаке ${status.remoteCount} / ${backupRetention}`, `${status.remoteCount} / ${backupRetention} in the cloud`) : null,
+    status.remoteCount != null ? isDrive ? t(`в облаке ${status.remoteCount}`, `${status.remoteCount} in the cloud`) : t(`в облаке ${status.remoteCount} / ${backupRetention}`, `${status.remoteCount} / ${backupRetention} in the cloud`) : null,
   ].filter(Boolean).join(' · ')
 
   const start = () => {
@@ -430,13 +430,13 @@ function BackupSummary({ engine, device, project, enabled, status }: BackupPartP
           {s('backupRunNow')}
         </button>
       </div>
-      <Row title={s('backupRemote')} detail={remoteDetails || undefined}>
+      <Row title={isDrive ? 'Google Drive' : s('backupRemote')} detail={remoteDetails || undefined}>
         <span className="settings-value backup-remote-status">
           <span className={'dot ' + (backupRemoteTone.get(status.remoteStatus) ?? 'off')} aria-hidden="true" />
-          {s(backupRemoteText.get(status.remoteStatus) ?? 'backupRemoteUnknown')}
+          {isDrive && status.remoteStatus === 'not_configured' ? s('backupDriveNotConnected') : s(backupRemoteText.get(status.remoteStatus) ?? 'backupRemoteUnknown')}
         </span>
       </Row>
-      {status.lastError && <Problem text={status.lastError} />}
+      {(errorText || status.lastError) && <Problem text={errorText ? s(errorText) : status.lastError!} />}
       {run.failed && <Problem text={s('backupRunFailed')} />}
     </>
   )
@@ -453,7 +453,7 @@ function Problem({ text }: { text: string }) {
 
 function BackupSettings({ engine, device, project, enabled, online, status }: BackupPartProps & { online: boolean }) {
   const id = useId()
-  const stored = backupConfigOf(status)
+  const stored = normalizeBackupConfig(status)
   const storedKey = JSON.stringify(stored)
   /** Edits that the Mac does not have yet. */
   const [draft, setDraft] = useState<RemoteBackupConfig | null>(null)
@@ -466,6 +466,8 @@ function BackupSettings({ engine, device, project, enabled, online, status }: Ba
   const dirty = draft !== null && key !== storedKey && !accepted
   const invalid = draft ? invalidBackupField(config) : null
   const locked = !enabled || save.busy
+  const isDrive = config.remoteProvider === 'google_drive'
+  const remoteTitle = s(isDrive ? 'backupDriveTitle' : 'backupRemoteTitle')
 
   useEffect(() => {
     setDraft((current) => (current && [storedKey, sentKey].includes(JSON.stringify(normalizeBackupConfig(current))) ? null : current))
@@ -482,10 +484,10 @@ function BackupSettings({ engine, device, project, enabled, online, status }: Ba
     setSentKey(JSON.stringify(next))
     void save.send((owner) => commands.configureBackup({ owner, device, project }, next))
   }
-  const text = (field: 'endpoint' | 'bucket' | 'region' | 'prefix', label: StringKey, placeholder: string) => (
+  const text = (field: 'endpoint' | 'bucket' | 'region' | 'prefix' | 'googleDriveRootPath', label: StringKey, placeholder: string) => (
     <label className={'field backup-field-' + field}>
       <span>{s(label)}</span>
-      <input className="field-input" type={field === 'endpoint' ? 'url' : 'text'} value={config[field]} placeholder={placeholder} disabled={locked}
+      <input className="field-input" type={field === 'endpoint' ? 'url' : 'text'} value={config[field] ?? ''} placeholder={placeholder} disabled={locked}
         autoCapitalize="none" autoCorrect="off" autoComplete="off" spellCheck={false}
         aria-invalid={invalid === field} aria-describedby={invalid === field ? id : undefined}
         onChange={(event) => change({ [field]: event.target.value })} />
@@ -497,18 +499,41 @@ function BackupSettings({ engine, device, project, enabled, online, status }: Ba
       <Row title={s('backupLocalTitle')} detail={s('backupLocalHint')}>
         <Switch label={s('backupLocalTitle')} on={config.localEnabled} disabled={locked} onClick={() => change({ localEnabled: !config.localEnabled })} />
       </Row>
-      <Row title={s('backupRemoteTitle')} detail={s('backupRemoteHint')}>
-        <Switch label={s('backupRemoteTitle')} on={config.remoteEnabled} disabled={locked} onClick={() => change({ remoteEnabled: !config.remoteEnabled })} />
+      <Row title={remoteTitle} detail={s('backupRemoteHint')}>
+        <Switch label={remoteTitle} on={config.remoteEnabled} disabled={locked} onClick={() => change({ remoteEnabled: !config.remoteEnabled })} />
       </Row>
       <form className="settings-block" noValidate onSubmit={(event) => {
         event.preventDefault()
         submit()
       }}>
         <div className="backup-fields">
-          {text('endpoint', 'backupEndpoint', 'https://<account>.r2.cloudflarestorage.com')}
-          {text('bucket', 'backupBucket', 'my-backups')}
-          {text('region', 'backupRegion', 'auto')}
-          {text('prefix', 'backupPrefix', 'switchboard-backups/')}
+          {config.remoteProvider != null && (
+            <label className="field backup-field-provider">
+              <span>{s('backupProvider')}</span>
+              <select className="field-input" value={config.remoteProvider} disabled={locked} onChange={(event) => change({ remoteProvider: event.target.value as BackupProvider })}>
+                <option value="google_drive">Google Drive (rclone)</option>
+                <option value="s3">S3 / R2</option>
+              </select>
+            </label>
+          )}
+          {isDrive ? (
+            <>
+              {text('googleDriveRootPath', 'backupDriveFolder', 'Switchboard')}
+              <label className="field backup-field-remoteRetentionDays">
+                <span>{s('backupRetentionDays')}</span>
+                <input className="field-input" type="number" inputMode="numeric" min={1} max={3650} disabled={locked} placeholder="14"
+                  value={config.remoteRetentionDays || ''} aria-invalid={invalid === 'remoteRetentionDays'} aria-describedby={invalid === 'remoteRetentionDays' ? id : undefined}
+                  onChange={(event) => change({ remoteRetentionDays: Number(event.target.value) })} />
+              </label>
+            </>
+          ) : (
+            <>
+              {text('endpoint', 'backupEndpoint', 'https://<account>.r2.cloudflarestorage.com')}
+              {text('bucket', 'backupBucket', 'my-backups')}
+              {text('region', 'backupRegion', 'auto')}
+              {text('prefix', 'backupPrefix', 'switchboard-backups/')}
+            </>
+          )}
           <label className="field">
             <span>{s('backupHour')}</span>
             <select className="field-input" value={config.nightlyHour} disabled={locked} onChange={(event) => change({ nightlyHour: Number(event.target.value) })}>
@@ -527,26 +552,35 @@ function BackupSettings({ engine, device, project, enabled, online, status }: Ba
   )
 }
 
-/** The keys are entered on the Mac only; the site knows whether they are stored. */
+/** Keys and sign-ins are entered on the Mac only; the site knows whether they are there. */
 function BackupKeys({ status }: { status: RemoteBackupStatus }) {
-  const command = <BackupKeysCommand />
+  const isDrive = status.remoteProvider === 'google_drive'
+  const command = <BackupCommand hint={s('backupKeysHint')} command={setCredentialsCommand} />
+  const line = (label: string, on: boolean, yes: StringKey, no: StringKey) => (
+    <span className="settings-value">
+      <span className={'dot ' + (on ? 'ok' : 'off')} aria-hidden="true" />
+      <span>{label}: {s(on ? yes : no)}</span>
+    </span>
+  )
   return (
     <div className="settings-block backup-keys">
-      <strong>{s('backupKeychain')}</strong>
-      <span className="settings-value">
-        <span className={'dot ' + (status.credentialsConfigured ? 'ok' : 'off')} aria-hidden="true" />
-        <span>{s('backupAccessKeys')}: {s(status.credentialsConfigured ? 'backupKeyStored' : 'backupKeyMissing')}</span>
-      </span>
-      <span className="settings-value">
-        <span className={'dot ' + (status.encryptionKeyConfigured ? 'ok' : 'off')} aria-hidden="true" />
-        <span>{s('backupEncryptionKey')}: {s(status.encryptionKeyConfigured ? 'backupEncryptionStored' : 'backupEncryptionMissing')}</span>
-      </span>
-      {status.credentialsConfigured ? <details><summary>{s('backupKeysReplace')}</summary>{command}</details> : command}
+      <strong>{s(isDrive ? 'backupOnMac' : 'backupKeychain')}</strong>
+      {isDrive ? (
+        <>
+          {line('rclone', status.rcloneInstalled === true, 'backupRcloneInstalled', 'backupRcloneMissing')}
+          {line('Google Drive', status.googleDriveConfigured === true, 'backupDriveConnected', 'backupDriveDisconnected')}
+        </>
+      ) : line(s('backupAccessKeys'), status.credentialsConfigured, 'backupKeyStored', 'backupKeyMissing')}
+      {line(s('backupEncryptionKey'), status.encryptionKeyConfigured, 'backupEncryptionStored', 'backupEncryptionMissing')}
+      {status.keyExportConfirmed != null && line(s('backupRecoveryKey'), status.keyExportConfirmed, 'backupRecoveryConfirmed', 'backupRecoveryMissing')}
+      {isDrive ? status.rcloneInstalled === false && <BackupCommand hint={s('backupRcloneHint')} command={installRcloneCommand} />
+        : status.credentialsConfigured ? <details><summary>{s('backupKeysReplace')}</summary>{command}</details> : command}
+      {(isDrive || status.keyExportConfirmed === false) && <p className="backup-mac-only">{s(isDrive ? 'backupMacOnlyDrive' : 'backupMacOnlyKey')}</p>}
     </div>
   )
 }
 
-function BackupKeysCommand() {
+function BackupCommand({ hint, command }: { hint: string; command: string }) {
   const [copied, setCopied] = useState(false)
   useEffect(() => {
     if (!copied) return
@@ -555,11 +589,11 @@ function BackupKeysCommand() {
   }, [copied])
   return (
     <div className="backup-command">
-      <p>{s('backupKeysHint')}</p>
+      <p>{hint}</p>
       <div className="backup-command-line">
-        <code>{setCredentialsCommand}</code>
+        <code>{command}</code>
         <button type="button" className="button" aria-label={copied ? s('copied') : s('backupCopyCommand')}
-          onClick={() => void navigator.clipboard?.writeText(setCredentialsCommand).then(() => setCopied(true)).catch(() => {})}>
+          onClick={() => void navigator.clipboard?.writeText(command).then(() => setCopied(true)).catch(() => {})}>
           <Icon name={copied ? 'check' : 'copy'} size={14} />
           {copied ? s('copied') : s('copy')}
         </button>

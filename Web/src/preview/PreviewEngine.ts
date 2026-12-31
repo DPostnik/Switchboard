@@ -22,6 +22,8 @@ function afterBacklogAction(card: RemoteBacklogCard, action: string): RemoteBack
   }]
 }
 
+const hasBackupStorage = (status: RemoteBackupStatus) => (status.remoteProvider === 'google_drive' ? status.googleDriveConfigured === true : status.credentialsConfigured)
+
 /** Smaller than on the Mac, so that the sample archive has a second page. */
 const archivePageSize = 6
 const archiveMessagePage = 10
@@ -476,10 +478,10 @@ export class PreviewEngine implements EngineLike {
       case 'control': {
         const { action, job, card, cardAction, chat: target, digest: seen, backupConfig, hidden, eventID, proposalID, model, effort, projectOnly, scope, enabled, input } = JSON.parse(command.text) as { scope?: string; enabled?: boolean; input?: string; model?: string; effort?: string; projectOnly?: boolean; eventID?: string; proposalID?: string; hidden?: boolean; backupConfig?: RemoteBackupConfig; action: string; job?: string; card?: string; cardAction?: string; chat?: string; digest?: string }
         if (action === 'run_backup_now') {
-          this.updateBackup((status) => ({ ...status, running: true, lastError: null }))
+          this.updateBackup((status) => ({ ...status, running: true, lastError: null, lastErrorCode: null }))
           setTimeout(() => this.updateBackup((status) => {
             const at = new Date().toISOString()
-            const uploaded = status.remoteEnabled && status.credentialsConfigured
+            const uploaded = status.remoteEnabled && hasBackupStorage(status)
             return {
               ...status, running: false, lastBackupAt: at, lastBackupTier: 'daily', localCount: Math.min(7, status.localCount + 1),
               ...(uploaded ? { encryptionKeyConfigured: true, remoteStatus: 'ok', lastRemoteUploadAt: at, remoteCount: Math.min(7, (status.remoteCount ?? 0) + 1) } : {}),
@@ -489,7 +491,7 @@ export class PreviewEngine implements EngineLike {
         }
         if (action === 'configure_backup' && backupConfig) {
           this.updateBackup((status) => ({
-            ...status, ...backupConfig, remoteStatus: !backupConfig.remoteEnabled ? 'disabled' : status.credentialsConfigured ? 'ok' : 'not_configured',
+            ...status, ...backupConfig, remoteStatus: !backupConfig.remoteEnabled ? 'disabled' : hasBackupStorage({ ...status, ...backupConfig }) ? 'ok' : 'not_configured',
           }))
           break
         }

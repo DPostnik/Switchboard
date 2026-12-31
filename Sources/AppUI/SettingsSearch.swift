@@ -409,6 +409,15 @@ enum AppSettingsCatalog {
                 keywords: ["данные", "data", "папка", "folder", "хранилище", "storage", "база", "sqlite"]
             ),
             .init(
+                id: "advanced.backups",
+                target: .init(tab: .advanced, advancedPanel: .system, anchor: "advanced.backups"),
+                title: L10n.text("Резервные копии", "Backups"),
+                subtitle: L10n.text("Ночные дампы, Google Drive или S3 / R2, ключ восстановления", "Nightly backups, Google Drive or S3 / R2, recovery key"),
+                location: "\(advanced) → \(AdvancedSettings.Panel.system.title)",
+                icon: "externaldrive.badge.timemachine",
+                keywords: ["бэкап", "backup", "дамп", "копия", "google drive", "rclone", "s3", "r2", "облако", "cloud", "ключ восстановления", "recovery key", "восстановление", "restore"]
+            ),
+            .init(
                 id: "advanced.processes",
                 target: .init(tab: .advanced, advancedPanel: .system, anchor: "advanced.processes"),
                 title: L10n.text("Процессы завершённых чатов", "Processes of finished chats"),

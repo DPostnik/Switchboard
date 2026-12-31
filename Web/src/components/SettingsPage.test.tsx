@@ -240,6 +240,45 @@ describe('SettingsPage backups', () => {
     await show({ ...backup, bucket: 'changed-on-mac' })
     expect(container.querySelector<HTMLInputElement>('.backup-field-bucket input')!.value).toBe('changed-on-mac')
   })
+
+  const drive: RemoteBackupStatus = {
+    ...backup, endpoint: '', bucket: '', credentialsConfigured: false, remoteProvider: 'google_drive', googleDriveRootPath: 'Switchboard', remoteRetentionDays: 14,
+    rcloneInstalled: true, googleDriveConfigured: true, keyExportConfirmed: true,
+  }
+
+  it('shows Google Drive, its typed errors and what only the Mac can do', async () => {
+    await show(drive)
+    expect(container.querySelector('.backup-field-endpoint')).toBeNull()
+    expect(container.querySelector<HTMLInputElement>('.backup-field-remoteRetentionDays input')!.value).toBe('14')
+    const keys = () => container.querySelector('.backup-keys')!.textContent
+    for (const text of ['rclone: installed', 'Google Drive: connected', 'Recovery key export: confirmed', 'Connect Google Drive and export the recovery key on the Mac']) expect(keys()).toContain(text)
+    expect(keys()).not.toContain('brew install rclone')
+    expect(container.textContent).toContain('4 in the cloud')
+
+    await show({ ...drive, rcloneInstalled: false, googleDriveConfigured: false, keyExportConfirmed: false, remoteStatus: 'not_configured', lastErrorCode: 'rclone_not_installed', lastError: 'Не найден rclone' })
+    for (const text of ['rclone: not found', 'brew install rclone', 'Google Drive: not connected', 'Recovery key export: not confirmed']) expect(keys()).toContain(text)
+    expect(container.querySelector('.backup-problem')!.textContent).toContain('rclone was not found on the Mac')
+    expect(container.querySelector('.backup-remote-status')!.textContent).toBe('Not connected')
+    await show({ ...drive, lastErrorCode: 'from_the_future', lastError: 'Something new' })
+    expect(container.querySelector('.backup-problem')!.textContent).toBe('Something new')
+  })
+
+  it('switches the storage and saves the Google Drive settings', async () => {
+    await show({ ...drive, ...backup, remoteProvider: 's3' })
+    await act(async () => {
+      const select = container.querySelector<HTMLSelectElement>('.backup-field-provider select')!
+      select.value = 'google_drive'
+      select.dispatchEvent(new Event('change', { bubbles: true }))
+    })
+    expect(container.querySelector('.backup-field-bucket')).toBeNull()
+    await type('remoteRetentionDays', '0')
+    expect(container.querySelector('.backup-error')!.textContent).toContain('Retention')
+    expect(saveButton().disabled).toBe(true)
+    await type('remoteRetentionDays', '30')
+    await type('googleDriveRootPath', '/My Mac/')
+    await act(async () => saveButton().click())
+    expect(JSON.parse(engine.state.commands[0]!.text).backupConfig).toMatchObject({ remoteProvider: 'google_drive', googleDriveRootPath: 'My Mac', remoteRetentionDays: 30, bucket: 'my-backups' })
+  })
 })
 
 describe('SettingsPage automatic summary', () => {

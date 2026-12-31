@@ -360,6 +360,8 @@ export interface RemoteAccountLimits {
   canRefresh?: boolean | null
 }
 
+export type BackupProvider = 's3' | 'google_drive'
+
 /** The non-secret backup settings, sent whole by `configure_backup`. Keys never travel this way. */
 export interface RemoteBackupConfig {
   localEnabled: boolean
@@ -371,6 +373,11 @@ export interface RemoteBackupConfig {
   prefix: string
   /** 0–23, in the time zone of the Mac. */
   nightlyHour: number
+  /** Absent, like the two fields below, on older hosts, which know only S3. */
+  remoteProvider?: BackupProvider | null
+  googleDriveRootPath?: string | null
+  /** 1–3650, for the archives in Google Drive only. */
+  remoteRetentionDays?: number | null
 }
 
 export interface RemoteBackupStatus extends RemoteBackupConfig {
@@ -390,6 +397,12 @@ export interface RemoteBackupStatus extends RemoteBackupConfig {
   lastRemoteUploadAt?: string | null
   remoteCount?: number | null
   lastError?: string | null
+  /** Kind of `lastError`, such as `auth_required`; a newer Mac can send codes this client does not know. */
+  lastErrorCode?: string | null
+  rcloneInstalled?: boolean | null
+  googleDriveConfigured?: boolean | null
+  /** Whether the user has exported the current recovery key on the Mac. */
+  keyExportConfirmed?: boolean | null
   /** True when the Mac and cloud schema accept `run_backup_now` and `configure_backup`. */
   canControl?: boolean | null
 }

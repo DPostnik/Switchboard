@@ -93,6 +93,8 @@ struct AdvancedSettings: View {
             AppSettingsPage(scrollTo: scrollTarget, scrollTrigger: scrollTrigger) {
                 DataSettings()
                     .settingsAnchor("advanced.data", highlighted: highlightedAnchor)
+                BackupSettingsView(model: model)
+                    .settingsAnchor("advanced.backups", highlighted: highlightedAnchor)
                 OrphanProcessSettings(controller: model.orphanProcesses)
                     .settingsAnchor("advanced.processes", highlighted: highlightedAnchor)
                 AboutSettings()

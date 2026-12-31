@@ -16,19 +16,66 @@ public struct RcloneGoogleDriveTransport: BackupRemoteTransport {
     /// `config` must be validated. Tests replace `executables` and the timeouts.
     public init(config: SQLiteBackupConfig, dataRoot: URL, executables: [URL] = homebrewPaths,
                 metadataTimeout: TimeInterval = 180, transferTimeout: TimeInterval = 3600) throws {
-        guard let executable = executables.first(where: { FileManager.default.isExecutableFile(atPath: $0.path) }) else {
-            throw SQLiteBackupError.remote(.rcloneNotInstalled)
-        }
-        self.executable = executable
+        executable = try Self.installed(executables)
         configFile = dataRoot.appendingPathComponent(Self.configFileName)
         root = config.rcloneRemoteName + ":" + config.googleDriveRootPath
         self.metadataTimeout = metadataTimeout; self.transferTimeout = transferTimeout
     }
 
+    public static func isInstalled(executables: [URL] = homebrewPaths) -> Bool { (try? installed(executables)) != nil }
+    private static func installed(_ executables: [URL]) throws -> URL {
+        guard let executable = executables.first(where: { FileManager.default.isExecutableFile(atPath: $0.path) }) else {
+            throw SQLiteBackupError.remote(.rcloneNotInstalled)
+        }
+        return executable
+    }
+
     /// True when the app-owned settings have the remote. It does not prove that the sign-in is still valid.
-    static func isConfigured(remoteName: String, dataRoot: URL) -> Bool {
+    public static func isConfigured(remoteName: String, dataRoot: URL) -> Bool {
         guard let text = try? String(contentsOf: dataRoot.appendingPathComponent(configFileName), encoding: .utf8) else { return false }
-        return text.split(whereSeparator: \.isNewline).contains { $0.trimmingCharacters(in: .whitespaces) == "[\(remoteName)]" }
+        return section(remoteName, in: text) != nil
+    }
+    /// The values of one remote, or nil without it.
+    private static func section(_ remoteName: String, in text: String) -> [String: String]? {
+        let lines = text.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }
+        guard let start = lines.firstIndex(of: "[\(remoteName)]") else { return nil }
+        var values: [String: String] = [:]
+        for line in lines[(start + 1)...].prefix(while: { !$0.hasPrefix("[") }) {
+            let parts = line.split(separator: "=", maxSplits: 1).map { $0.trimmingCharacters(in: .whitespaces) }
+            if parts.count == 2 { values[parts[0]] = parts[1] }
+        }
+        return values
+    }
+
+    // MARK: sign-in
+
+    /// Signs in to Google in the browser and saves the remote in the app-owned settings. A failure or a cancellation leaves
+    /// the previous sign-in. Without a new client ID the saved one stays, because rclone writes the remote anew.
+    public static func connectInteractive(remoteName: String, dataRoot: URL, clientID: String = "", clientSecret: String = "",
+                                          executables: [URL] = homebrewPaths, timeout: TimeInterval = 600) async throws {
+        let executable = try installed(executables), configFile = dataRoot.appendingPathComponent(configFileName)
+        let previous = try openConfigFile(configFile).readToEnd() ?? Data()
+        var client = [clientID, clientSecret].map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+        if client == ["", ""], let saved = section(remoteName, in: String(decoding: previous, as: UTF8.self)) {
+            client = ["client_id", "client_secret"].map { saved[$0] ?? "" }
+        }
+        var arguments = ["config", "create", remoteName, "drive", "scope=drive", "config_is_local=true"]
+        // rclone 1.76 asks before it uses its shared client ID. The default answer ends without a sign-in and with exit code 0.
+        if client[0].isEmpty { arguments.append("config_shared_client_id=true") }
+        arguments += zip(["client_id", "client_secret"], client).filter { !$1.isEmpty }.map { $0 + "=" + $1 }
+        do {
+            _ = try await run(arguments, executable: executable, configFile: configFile, timeout: timeout)
+            let text = String(decoding: try openConfigFile(configFile).readToEnd() ?? Data(), as: UTF8.self)
+            guard isConfigured(remoteName: remoteName, dataRoot: dataRoot), section(remoteName, in: text)?["token"]?.isEmpty == false else {
+                throw SQLiteBackupError.remote(.authRequired)
+            }
+        } catch {
+            if let file = try? openConfigFile(configFile) {
+                try file.truncate(atOffset: 0)
+                try file.write(contentsOf: previous)
+            }
+            throw error
+        }
     }
 
     // MARK: operations
@@ -93,11 +140,14 @@ public struct RcloneGoogleDriveTransport: BackupRemoteTransport {
 
     // MARK: process
 
-    /// Standard output, or nil when the object is missing and `missingAllowed`.
     private func run(_ arguments: [String], timeout: TimeInterval, missingAllowed: Bool = false) async throws -> Data? {
+        try await Self.run(arguments, executable: executable, configFile: configFile, timeout: timeout, missingAllowed: missingAllowed)
+    }
+    /// Standard output, or nil when the object is missing and `missingAllowed`.
+    private static func run(_ arguments: [String], executable: URL, configFile: URL, timeout: TimeInterval, missingAllowed: Bool = false) async throws -> Data? {
         try Task.checkCancellation()
-        try prepareConfigFile()
-        return try await Self.withScratch { folder in
+        try openConfigFile(configFile).close()
+        return try await withScratch { folder in
             // Files instead of pipes: a full pipe would block rclone.
             let files = ["out", "err"].map { folder.appendingPathComponent($0) }
             for file in files { try Data().write(to: file) }
@@ -115,7 +165,7 @@ public struct RcloneGoogleDriveTransport: BackupRemoteTransport {
             let deadline = ContinuousClock.now + .seconds(timeout)
             while child.isRunning {
                 guard !Task.isCancelled, ContinuousClock.now < deadline else {
-                    await Self.stop(child)
+                    await stop(child)
                     try Task.checkCancellation()
                     throw SQLiteBackupError.remote(.network)
                 }
@@ -124,8 +174,8 @@ public struct RcloneGoogleDriveTransport: BackupRemoteTransport {
             let status = child.terminationStatus
             guard status != 0 else { return try Data(contentsOf: files[0]) }
             let message = String(decoding: try Data(contentsOf: files[1]).suffix(64 * 1024), as: UTF8.self)
-            if let code = Self.errorCode(status: status, message: message) { throw SQLiteBackupError.remote(code) }
-            if missingAllowed, Self.notFound.contains(status) { return nil }
+            if let code = errorCode(status: status, message: message) { throw SQLiteBackupError.remote(code) }
+            if missingAllowed, notFound.contains(status) { return nil }
             // Only the exit code: the message may hold paths or account names.
             throw SQLiteBackupError.rclone(status)
         }
@@ -142,14 +192,15 @@ public struct RcloneGoogleDriveTransport: BackupRemoteTransport {
     }
 
     /// Creates the private settings file, or closes it to others. A link could lead to the user's own rclone settings.
-    private func prepareConfigFile() throws {
+    private static func openConfigFile(_ configFile: URL) throws -> FileHandle {
         let descriptor = open(configFile.path, O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0o600)
         guard descriptor >= 0 else { throw SQLiteBackupError.remote(.authRequired) }
-        defer { close(descriptor) }
+        let file = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
         var info = stat()
         guard fstat(descriptor, &info) == 0, info.st_mode & S_IFMT == S_IFREG, info.st_nlink == 1, fchmod(descriptor, 0o600) == 0 else {
             throw SQLiteBackupError.remote(.authRequired)
         }
+        return file
     }
 
     private static func withScratch<T>(_ body: (URL) async throws -> T) async throws -> T {

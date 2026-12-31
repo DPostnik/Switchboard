@@ -91,6 +91,11 @@ Retained until 7-day Wave 7 soak completes (Wave 4A-4):
     sets it to `0600`, and refuses a link. The app data folder is refused as a root for agents (`PERMISSIONS.md`, invariant 3).
   - Every run gets `--config <dataRoot>/rclone.conf` and a new environment with the same `RCLONE_CONFIG`; other
     `RCLONE_*` variables are not inherited. The user's `~/.config/rclone/rclone.conf` is never read or changed.
+  - Only the user starts the sign-in: "Connect Google Drive" in the Mac settings runs `rclone config create` with the same
+    settings file and environment. A failure or a cancellation restores the previous file.
+  - The recovery key leaves the Keychain only by an action of the user on the Mac: the export in the settings (a `0600` file
+    or the clipboard) or `--backup-export-key` in a Terminal window.
+    The web client gets `keyExportConfirmed`, never the key or its ID.
   - Deletes go to the Drive trash (`--drive-use-trash=true`). Rotation touches only `<root>/backups/`, never `<root>/sessions/`.
   - A missing encryption key is not replaced when the user has exported one, a chat has a cold session, or
     Drive already holds encrypted archives (`keyRecreationRefused`).

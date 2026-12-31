@@ -40,6 +40,7 @@ enum OverviewCategoryItem: Identifiable {
     case waiting(OverviewWaitingGroup.Entry), unread(OverviewChat), run(AutonomyBacklogRunsView.Item)
     case duplicate(AutonomyBacklogDuplicateWarning), autoReady(AutonomyAutoReadyEntry)
     case done(OverviewDoneEntry), event(OverviewAutonomyEvent)
+    case backupAlert(BackupRemoteErrorCode)
 
     var id: String {
         switch self {
@@ -50,6 +51,7 @@ enum OverviewCategoryItem: Identifiable {
         case .autoReady(let entry): "auto-ready:" + entry.id
         case .done(let entry): "done:" + entry.id
         case .event(let event): "event:\(event.id)"
+        case .backupAlert(let code): "backup:" + code.rawValue
         }
     }
     var projectID: UUID? {
@@ -61,6 +63,7 @@ enum OverviewCategoryItem: Identifiable {
         case .autoReady(let entry): entry.projectID
         case .done(let entry): entry.projectID
         case .event(let event): event.projectID
+        case .backupAlert: nil
         }
     }
 }
@@ -93,9 +96,10 @@ struct OverviewCategories {
 
     init(waiting: [OverviewWaitingGroup.Entry] = [], unread: [OverviewChat] = [], runs: [AutonomyBacklogRunsView.Item] = [], duplicates: [AutonomyBacklogDuplicateWarning] = [],
          autoReady: [AutonomyAutoReadyEntry] = [], done: [OverviewDoneEntry] = [], events: [OverviewAutonomyEvent] = [], workingChatProjects: [UUID] = [],
-         backlogDecisions: Int = 0, incidentDecisions: Int = 0) {
+         backlogDecisions: Int = 0, incidentDecisions: Int = 0, backupAlert: BackupRemoteErrorCode? = nil) {
         self.workingChatProjects = workingChatProjects
         self.backlogDecisions = backlogDecisions; self.incidentDecisions = incidentDecisions
+        if let backupAlert { items[.attention] = [.backupAlert(backupAlert)] }
         for entry in waiting { items[OverviewCategory(entry.item), default: []].append(.waiting(entry)) }
         for item in runs { items[OverviewCategory(item), default: []].append(.run(item)) }
         items[.attention, default: []] += duplicates.map { .duplicate($0) }
@@ -154,6 +158,7 @@ extension WorkspaceModel {
             done: overviewRecentDone(now: now).filter { shows($0.projectID) },
             events: autonomyIntake.overviewEvents.filter { shows($0.projectID) },
             workingChatProjects: chats.compactMap { if case .inProgress = $0.state { $0.chat.projectID } else { nil } },
-            backlogDecisions: decisions.count - incidents, incidentDecisions: incidents)
+            backlogDecisions: decisions.count - incidents, incidentDecisions: incidents,
+            backupAlert: projectID == nil ? backupAttentionCode : nil)
     }
 }

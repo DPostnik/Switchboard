@@ -1505,3 +1505,9 @@ func aChatLinkOpensOnlyAnExistingChat(prefix: String, fromOverview: Bool) async 
     let foldExpanded = fittingHeight(OverviewFold(isExpanded: true, toggle: {}) { Text("Header") } trailing: {} content: { Text("Row 1\nRow 2") })
     #expect(foldCollapsed > 0 && foldExpanded > foldCollapsed)
 }
+
+@Test func aStoppedCloudBackupNeedsAttention() {
+    let categories = OverviewCategories(backupAlert: .authRequired)
+    #expect(categories.shown(needsUser: true) == [.attention] && categories.items(.attention).map(\.id) == ["backup:auth_required"])
+    #expect(OverviewCategories().count(.attention) == 0)
+}

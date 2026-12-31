@@ -9,10 +9,12 @@ extension WorkspaceModel {
     /// A failed backup is not tried again at every check.
     private static let backupRetryDelay: TimeInterval = 3600
 
-    private var sqliteBackupConfig: SQLiteBackupConfig { state.sqliteBackup ?? .default }
+    var currentBackupConfig: SQLiteBackupConfig { state.sqliteBackup ?? .default }
+
+    private var backupDataRoot: URL { jobStore.file.deletingLastPathComponent() }
 
     func makeSQLiteBackupManager() -> SQLiteBackupManager {
-        SQLiteBackupManager(dataRoot: jobStore.file.deletingLastPathComponent(), appVersion: AppVersion.current.label) { [weak self] status in
+        SQLiteBackupManager(dataRoot: backupDataRoot, appVersion: AppVersion.current.label) { [weak self] status in
             Task { @MainActor in self?.showBackupStatus(status) }
         }
     }
@@ -25,13 +27,13 @@ extension WorkspaceModel {
     func startSQLiteBackups() {
         guard sqliteBackupLoop == nil else { return }
         sqliteBackupLoop = Task { [weak self] in
-            await self?.refreshBackupStatus()
+            await self?.refreshBackupStatusNow()
             var lastAttempt: Date?
             while !Task.isCancelled {
                 do { try await Task.sleep(for: Self.backupCheckInterval) } catch { return }
                 guard let self else { return }
-                await refreshBackupStatus()
-                let now = Date(), config = sqliteBackupConfig
+                await refreshBackupStatusNow()
+                let now = Date(), config = currentBackupConfig
                 guard config.localEnabled || config.remoteEnabled, let status = sqliteBackupStatus, !status.running,
                       lastAttempt.map({ now.timeIntervalSince($0) >= Self.backupRetryDelay }) ?? true,
                       SQLiteBackupSchedule.isDue(last: status.lastBackupAt, now: now, hour: config.nightlyHour) else { continue }
@@ -49,16 +51,16 @@ extension WorkspaceModel {
         await sqliteBackupManager.cancel()
     }
 
-    private func refreshBackupStatus() async { showBackupStatus(await sqliteBackupManager.status(config: sqliteBackupConfig)) }
+    func refreshBackupStatusNow() async { showBackupStatus(await sqliteBackupManager.status(config: currentBackupConfig)) }
 
     private func backUpDatabases() async {
         do {
-            let status = try await sqliteBackupManager.runBackup(config: sqliteBackupConfig, preSnapshotFlush: { [weak self] in await self?.flushForBackup() })
+            let status = try await sqliteBackupManager.runBackup(config: currentBackupConfig, preSnapshotFlush: { [weak self] in await self?.flushForBackup() })
             showBackupStatus(status)
             AppLog.lifecycle.notice("Database backup finished: \(status.lastBackupTier?.rawValue ?? "-", privacy: .public), cloud \(status.remoteStatus.rawValue, privacy: .public)")
             // `.ok` after a run: the storage lists the new archive.
             if status.remoteStatus == .ok { await store.cleanupPreV3BackupIfEligible(verifiedRemoteBackup: true) }
-        } catch { await refreshBackupStatus() }
+        } catch { await refreshBackupStatusNow() }
     }
     /// Items that wait in memory go into the backup too.
     private func flushForBackup() async {
@@ -69,6 +71,47 @@ extension WorkspaceModel {
         await autonomyIntake.flush()
     }
 
+    // MARK: Settings on this Mac
+
+    /// A cloud backup problem that waits for the user.
+    var backupAttentionCode: BackupRemoteErrorCode? {
+        guard let status = sqliteBackupStatus, status.remoteEnabled, let code = status.lastErrorCode,
+              [.authRequired, .quotaExceeded, .rcloneNotInstalled].contains(code) else { return nil }
+        return code
+    }
+    func updateBackupConfig(_ change: (inout SQLiteBackupConfig) -> Void) async throws {
+        var config = currentBackupConfig
+        change(&config)
+        state.sqliteBackup = try config.validated()
+        try await store.save(state)
+        await refreshBackupStatusNow()
+    }
+    /// The status has the result, also of a failure.
+    func runBackupNow() async {
+        guard !shuttingDown, currentBackupConfig.localEnabled || currentBackupConfig.remoteEnabled else { return }
+        await backUpDatabases()
+    }
+    func testBackupConnection() async throws { showBackupStatus(try await sqliteBackupManager.testConnection(config: currentBackupConfig)) }
+    /// Waits for the sign-in in the browser, then checks the storage, which also clears an old `auth_required`.
+    func connectGoogleDrive(clientID: String, clientSecret: String) async throws {
+        do {
+            try await RcloneGoogleDriveTransport.connectInteractive(remoteName: currentBackupConfig.validated().rcloneRemoteName, dataRoot: backupDataRoot,
+                                                                    clientID: clientID, clientSecret: clientSecret)
+        } catch {
+            await refreshBackupStatusNow()
+            throw error
+        }
+        try await testBackupConnection()
+    }
+    /// For the user of this Mac only: never give the result to a log, an agent or the web client.
+    func exportBackupRecoveryKey() async throws -> (base64: String, keyID: String) {
+        let key = try await sqliteBackupManager.exportEncryptionKeyForConfirmation(config: currentBackupConfig)
+        await refreshBackupStatusNow()
+        return key
+    }
+    /// Call it only after the user has saved or copied the key.
+    func confirmBackupKeyExported(keyID: String) async throws { try await updateBackupConfig { $0.keyExportConfirmedKeyID = keyID } }
+
     // MARK: Remote client
 
     func remoteBackupStatus() -> RemoteBackupStatus? {
@@ -76,14 +119,13 @@ extension WorkspaceModel {
     }
     /// Starts the backup and returns; the snapshot shows its progress and result.
     func runRemoteBackupNow() throws {
-        guard !shuttingDown, sqliteBackupConfig.localEnabled || sqliteBackupConfig.remoteEnabled else { throw RemoteFailure.invalidCommand }
+        guard !shuttingDown, currentBackupConfig.localEnabled || currentBackupConfig.remoteEnabled else { throw RemoteFailure.invalidCommand }
         AppLog.remote.notice("Remote client starts a database backup")
-        Task { await backUpDatabases() }
+        Task { await runBackupNow() }
     }
     func configureRemoteBackup(_ config: RemoteBackupConfig) async throws {
-        state.sqliteBackup = try config.validated()
-        try await store.save(state)
-        await refreshBackupStatus()
+        let merged = try config.validated(merging: state.sqliteBackup)
+        try await updateBackupConfig { $0 = merged }
     }
 }
 

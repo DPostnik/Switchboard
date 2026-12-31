@@ -44,7 +44,8 @@ const project = (id: string, name: string, search: boolean, attachmentVersion?: 
     backupStatus: {
       running: false, localEnabled: true, remoteEnabled: false, endpoint: '', bucket: '', region: 'auto', prefix: 'switchboard-backups/', nightlyHour: 3,
       credentialsConfigured: false, encryptionKeyConfigured: false, lastBackupAt: ago(5 * 3600), lastBackupTier: 'daily', lastCompressedBytes: 48_600_000,
-      localCount: 6, remoteStatus: 'disabled', canControl: true,
+      localCount: 6, remoteStatus: 'disabled', canControl: true, remoteProvider: 's3', googleDriveRootPath: 'Switchboard', remoteRetentionDays: 14,
+      rcloneInstalled: true, googleDriveConfigured: false, keyExportConfirmed: false,
     },
     accountLimits: {
       canRefresh: true,

@@ -52,6 +52,23 @@ it('shows what the Mac reports and dismisses each notice with what the user saw'
   ])
 })
 
+it('shows a cloud backup that waits for the user', () => {
+  const show = (value: Partial<NonNullable<RemoteProject['backupStatus']>>) => {
+    const [device] = engine.getState().devices
+    const projects = device!.snapshot.projects.map((project) => (project.backupStatus ? { ...project, backupStatus: { ...project.backupStatus, ...value } } : project))
+    patch({ devices: [{ ...device!, snapshot: { ...device!.snapshot, projects } }] })
+  }
+  const banner = () => host.querySelector('.backup-banner')
+  for (const [lastErrorCode, text] of [['auth_required', 'backupCodeAuth'], ['quota_exceeded', 'backupCodeQuota'], ['rclone_not_installed', 'backupCodeRclone']] as const) {
+    show({ remoteEnabled: true, lastErrorCode })
+    expect(banner()!.textContent).toContain(s(text))
+  }
+  show({ lastErrorCode: 'network' })
+  expect(banner()).toBeNull()
+  show({ remoteEnabled: false, lastErrorCode: 'auth_required' })
+  expect(banner()).toBeNull()
+})
+
 describe('release pool', () => {
   const digest = 'a'.repeat(64)
   const showPool = (value: Partial<RemoteReadyPoolSummary>) => {
