@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Exclude rebuildable chat-index.sqlite from new SQLite backups while keeping legacy archives restorable.
+
 - Release pool: resolve merge conflicts automatically via a narrowed `batchIntegrator` agent (without `github` or `apple-signing`) with post-integration diff/zone re-gating and mandatory manual live check.
 
 - Release pool: add compact status strip and "Build batch (N)" / "Restart now" button to Mac sidebar, Project Verification window, and Web (with `poolDigest` CAS and restart confirmation via `flushVerificationPool`).

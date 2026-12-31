@@ -205,13 +205,17 @@ public struct SQLiteBackupManifest: Codable, Equatable, Sendable {
 /// A USTAR archive in one gzip member (RFC 1952) that holds `manifest.json` and the databases. Files are streamed.
 public enum SQLiteBackupArchive {
     public static let manifestName = "manifest.json"
-    public static let databaseNames = ["metadata.sqlite", ChatSearchIndex.fileName, "capability-ledger.sqlite", AutonomyLedger.fileName]
+    /// Databases written into new backups. `ChatSearchIndex.fileName` is omitted because it is a rebuildable cache.
+    public static let backupDatabaseNames = ["metadata.sqlite", "capability-ledger.sqlite", AutonomyLedger.fileName]
+    /// All database names accepted when restoring an archive (including legacy archives that contain `chat-index.sqlite`)
+    /// and checked for conflicts in the restore target folder.
+    public static let knownDatabaseNames = backupDatabaseNames + [ChatSearchIndex.fileName]
     private static let block = 512, chunk = 1 << 20
     private static let manifestLimit = 1 << 20
 
     enum Content { case data(Data), file(URL) }
 
-    /// `databases` are complete copies, named as in `databaseNames`.
+    /// `databases` are complete copies, named as in `knownDatabaseNames`.
     static func create(at archive: URL, databases: [URL], createdAt: Date, tier: SQLiteBackupTier, appVersion: String) throws {
         let entries = try databases.map { url in
             let (size, digest) = try measure(url)
@@ -328,7 +332,7 @@ public enum SQLiteBackupArchive {
             throw SQLiteBackupError.archive("tar header")
         }
         let name = text(0..<100)
-        guard header[156] == 0x30 || header[156] == 0, text(345..<500).isEmpty, name == manifestName || databaseNames.contains(name) else {
+        guard header[156] == 0x30 || header[156] == 0, text(345..<500).isEmpty, name == manifestName || knownDatabaseNames.contains(name) else {
             throw SQLiteBackupError.archive("unexpected entry")
         }
         return (name, size)
@@ -866,7 +870,7 @@ public actor SQLiteBackupManager {
         let manager = FileManager.default
         try manager.createDirectory(at: staging, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
         var copies: [URL] = []
-        for name in SQLiteBackupArchive.databaseNames {
+        for name in SQLiteBackupArchive.backupDatabaseNames {
             let source = root.appendingPathComponent(name)
             guard manager.fileExists(atPath: source.path) else { continue }
             let copy = staging.appendingPathComponent(name)
@@ -907,7 +911,7 @@ public actor SQLiteBackupManager {
         }
         return try await Self.offload { [key] in
             let manager = FileManager.default
-            for name in SQLiteBackupArchive.databaseNames.flatMap({ [$0, $0 + "-wal", $0 + "-shm", $0 + "-journal"] })
+            for name in SQLiteBackupArchive.knownDatabaseNames.flatMap({ [$0, $0 + "-wal", $0 + "-shm", $0 + "-journal"] })
             where manager.fileExists(atPath: folder.appendingPathComponent(name).path) {
                 throw SQLiteBackupError.destinationNotEmpty(name)
             }

@@ -58,7 +58,7 @@ struct SQLiteBackupManagerTests {
         try await withFolder { root in
             var writers: [OpaquePointer] = []
             defer { writers.forEach { sqlite3_close($0) } }
-            for name in SQLiteBackupArchive.databaseNames {
+            for name in SQLiteBackupArchive.knownDatabaseNames {
                 let db = try open(root.appendingPathComponent(name))
                 writers.append(db)
                 try run(db, "PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0; CREATE TABLE t (v INTEGER)")
@@ -81,9 +81,10 @@ struct SQLiteBackupManagerTests {
 
             let target = root.appendingPathComponent("restored", isDirectory: true)
             let manifest = try await manager.restore(archiveURL: manager.backupsDirectory.appendingPathComponent(name), to: target)
-            #expect(manifest.appVersion == "1.2.3" && manifest.createdAt == "2026-12-28T03:00:00Z" && manifest.databases.count == 4)
-            #expect(names(target) == SQLiteBackupArchive.databaseNames.sorted())
-            for name in SQLiteBackupArchive.databaseNames {
+            #expect(manifest.appVersion == "1.2.3" && manifest.createdAt == "2026-12-28T03:00:00Z" && manifest.databases.count == SQLiteBackupArchive.backupDatabaseNames.count)
+            #expect(names(target) == SQLiteBackupArchive.backupDatabaseNames.sorted())
+            #expect(!names(target).contains(ChatSearchIndex.fileName))
+            for name in SQLiteBackupArchive.backupDatabaseNames {
                 #expect(try text(target.appendingPathComponent(name), "PRAGMA integrity_check") == "ok")
                 #expect(try text(target.appendingPathComponent(name), "SELECT count(*) || ':' || max(v) FROM t") == "200:199")
             }
@@ -91,6 +92,77 @@ struct SQLiteBackupManagerTests {
             await #expect(throws: SQLiteBackupError.destinationNotEmpty("metadata.sqlite")) {
                 try await manager.restore(archiveURL: manager.backupsDirectory.appendingPathComponent(name), to: target)
             }
+        }
+    }
+
+    @Test func legacyArchiveWithChatIndexRemainsRestorable() async throws {
+        try await withFolder { root in
+            for name in SQLiteBackupArchive.knownDatabaseNames {
+                try makeDatabase(root, name)
+            }
+            let archive = root.appendingPathComponent("legacy.tar.gz")
+            let databases = SQLiteBackupArchive.knownDatabaseNames.map { root.appendingPathComponent($0) }
+            try SQLiteBackupArchive.create(at: archive, databases: databases, createdAt: date("2026-12-28T03:00:00Z"), tier: .daily, appVersion: "1.0.0")
+
+            let manager = SQLiteBackupManager(dataRoot: root, keychain: Vault().keychain, appVersion: "1.2.3")
+            let target = root.appendingPathComponent("restored", isDirectory: true)
+            let manifest = try await manager.restore(archiveURL: archive, to: target)
+            #expect(manifest.databases.map(\.name).sorted() == SQLiteBackupArchive.knownDatabaseNames.sorted())
+            #expect(names(target) == SQLiteBackupArchive.knownDatabaseNames.sorted())
+            for name in SQLiteBackupArchive.knownDatabaseNames {
+                #expect(try text(target.appendingPathComponent(name), "PRAGMA integrity_check") == "ok")
+                #expect(try text(target.appendingPathComponent(name), "SELECT v FROM t") == name)
+            }
+        }
+    }
+
+    @Test func restoreRefusesStaleChatIndexInTargetFolder() async throws {
+        try await withFolder { root in
+            try makeDatabase(root, "metadata.sqlite")
+            try makeDatabase(root, ChatSearchIndex.fileName)
+            let manager = SQLiteBackupManager(dataRoot: root, keychain: Vault().keychain, appVersion: "1.2.3")
+            try await manager.runBackup(config: .default, now: date("2026-12-28T03:00:00Z"))
+            let archive = manager.backupsDirectory.appendingPathComponent("switchboard-backup-daily-2026-12-28T030000Z.tar.gz")
+
+            let target = root.appendingPathComponent("restored", isDirectory: true)
+            try FileManager.default.createDirectory(at: target, withIntermediateDirectories: true)
+            try makeDatabase(target, ChatSearchIndex.fileName)
+
+            await #expect(throws: SQLiteBackupError.destinationNotEmpty(ChatSearchIndex.fileName)) {
+                try await manager.restore(archiveURL: archive, to: target)
+            }
+            #expect(names(target) == [ChatSearchIndex.fileName])
+        }
+    }
+
+    @Test func chatSearchIndexRebuildsCleanlyAfterRestoreWithoutIndex() async throws {
+        try await withFolder { root in
+            try makeDatabase(root, "metadata.sqlite")
+            try makeDatabase(root, ChatSearchIndex.fileName)
+            let manager = SQLiteBackupManager(dataRoot: root, keychain: Vault().keychain, appVersion: "1.2.3")
+            try await manager.runBackup(config: .default, now: date("2026-12-28T03:00:00Z"))
+            let archive = manager.backupsDirectory.appendingPathComponent("switchboard-backup-daily-2026-12-28T030000Z.tar.gz")
+
+            let target = root.appendingPathComponent("restored", isDirectory: true)
+            let manifest = try await manager.restore(archiveURL: archive, to: target)
+            #expect(manifest.databases.map(\.name) == ["metadata.sqlite"])
+            #expect(!names(target).contains(ChatSearchIndex.fileName))
+
+            let indexURL = target.appendingPathComponent(ChatSearchIndex.fileName)
+            let index = ChatSearchIndex(file: indexURL)
+            let chat = ChatSearchIndex.ChatInfo(
+                id: "chat-1", projectID: "proj-1", project: "Switchboard", projectPath: "/tmp/switchboard",
+                title: "Restored chat", agent: "claude", archived: false, updated: try date("2026-12-28T03:00:00Z"),
+                summary: "Summary", session: nil
+            )
+            let initialPlan = try await index.plan([chat])
+            #expect(initialPlan.content == ["chat-1"] && initialPlan.metadata.isEmpty && initialPlan.removed.isEmpty)
+
+            try await index.index([(info: chat, transcript: nil)])
+            let rebuiltPlan = try await index.plan([chat])
+            #expect(rebuiltPlan.isEmpty)
+            #expect(FileManager.default.fileExists(atPath: indexURL.path))
+            #expect(try text(indexURL, "PRAGMA integrity_check") == "ok")
         }
     }
 
