@@ -1182,7 +1182,7 @@ enum AutonomyGit {
             let base = try await AutonomyGit.main(in: repository), session = session
             try await withWorkFolder { folder async throws(AutonomyVerificationFailure) in
                 let scripts = folder.appendingPathComponent("source", isDirectory: true)
-                try await Self.extract(["scripts", "app-identity.json"], of: base, from: repository, to: scripts)
+                try await Self.extractVerificationScripts(of: base, from: repository, to: scripts)
                 let workspace = Workspace(stage: .build, path: repository, reads: [folder.path], workerID: Self.workerID()), queue = Self.queueArguments(scripts, repository)
                 // Each step may find its work already done.
                 for train in Set(tasks().compactMap(\.train_id)) where Self.isPlainName(train) && !train.hasPrefix("-") {

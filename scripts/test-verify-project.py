@@ -768,6 +768,60 @@ class SlotReclaimTests(unittest.TestCase):
                 self.assertIn('--claim-expired', ''.join(str(call.args[0]) for call in stdout.write.call_args_list), command)
 
 
+class BatchTargetTests(unittest.TestCase):
+    A, B = {'claudeSession': 'a'}, {'claudeSession': 'b'}
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        from verification_queue import VerificationQueue
+        self.queue = VerificationQueue(self.temp.name)
+        self.addCleanup(self.queue.close)
+
+    def batch(self, name, requester, needs_live=True):
+        self.queue.submit(dict(id=name, base='base', snapshot_id=name, checks=[dict(kind='build')], needs_live=needs_live), requester=requester)
+        return self.queue.execute_next(lambda *args: 0, caller_requester=requester)['id']
+
+    def cli(self, *args):
+        env = {k: v for k, v in os.environ.items() if k not in ('ANTIGRAVITY_CONVERSATION_ID', 'CODEX_THREAD_ID')}
+        env.update(SWITCHBOARD_AGENT_KIND='claude', CLAUDE_CODE_SESSION_ID='a')
+        return subprocess.run([sys.executable, '-B', str(Path(module.__file__).resolve()), '--state-dir', self.temp.name, *args],
+                              capture_output=True, text=True, env=env)
+
+    def test_latest_is_the_newest_fitting_batch_of_the_caller(self):
+        latest = lambda action, requester: module.resolve_batch_id(self.queue, action, None, True, requester, time.time())
+        live, verified = self.batch('live', self.A), self.batch('verified', self.A, needs_live=False)
+        other = self.batch('other', self.B)
+        self.assertEqual([latest(action, self.A) for action in ('install', 'confirm-live', 'publish')], [verified, live, verified])
+        self.assertEqual(latest('confirm-live', self.B), other)
+        for action, requester in (('publish', self.B), ('install', None), ('confirm-live', {'claudeSession': 'c'})):
+            with self.assertRaisesRegex(ValueError, 'has no batch'):
+                latest(action, requester)
+        # The slot makes a batch the caller's own, whoever submitted it.
+        self.queue.acquire_slot({'claudeSession': 'c'}, 'C', batch_id=other)
+        self.assertEqual(latest('confirm-live', {'claudeSession': 'c'}), other)
+
+    def test_a_command_takes_either_a_batch_or_latest(self):
+        for command in (['install'], ['confirm-live', '--note', 'ok'], ['publish', '--expected-remote-base', 'x']):
+            for extra in ([], ['some-batch', '--latest']):
+                result = self.cli(*command, *extra)
+                self.assertEqual((result.returncode, 'takes either BATCH_ID or --latest' in result.stderr), (1, True), result.stderr)
+            self.assertIn('this chat has no batch', self.cli(*command, '--latest').stderr)
+        # An option before the batch, and `--note` as another name of `--check`.
+        batch = self.batch('live', self.A)
+        self.assertIn('requires every task verified', self.cli('publish', '--expected-remote-base', 'x', batch).stderr)
+        self.assertIn('does not hold the active install lease', self.cli('confirm-live', '--latest', '--note', 'ok').stderr)
+
+    def test_outputs_name_their_batch(self):
+        self.queue.submit(dict(id='plain', base='base', snapshot_id='plain', checks=[dict(kind='build')]), requester=self.A)
+        runner = lambda *args: 0
+        runner.resolve_identity = None
+        with patch.object(module, 'make_runner', return_value=runner):
+            code, payload = module.handle_run(self.queue, Path(self.temp.name), Path(self.temp.name), False, self.A, None, time.time(), emit_output=False)
+        self.assertEqual((code, payload['batch_id']), (0, payload['id']))
+        self.assertEqual(json.loads(self.cli('status', '--batch', payload['id']).stdout)['batch_id'], payload['id'])
+
+
 class CancelTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()

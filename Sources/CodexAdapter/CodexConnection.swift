@@ -142,6 +142,7 @@ struct CodexReplyTooLarge: LocalizedError, Sendable {
         }
         // An app-server serves multiple chats, so only the instance label applies (swept at quit and next launch).
         environment.merge(ProcessLabels.environment()) { _, new in new }
+        environment[ProcessLabels.agentKindKey] = "codex"
         child.environment = environment
         child.currentDirectoryURL = home
         child.standardInput = stdin; child.standardOutput = stdout; child.standardError = stderr

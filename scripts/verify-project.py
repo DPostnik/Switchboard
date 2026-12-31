@@ -538,6 +538,7 @@ def batch_detail_output(queue, batch_id, now, install_lease=None):
     return {
         'compactVersion': 1,
         'view': 'batch',
+        'batch_id': batch_id,
         'batch': batch,
         'tasks': [t for t in tasks if t is not None],
         'release_slot': queue.release_slot(now),
@@ -935,7 +936,7 @@ def handle_submit_files(queue, repo, state_dir, args, requester, directives, now
         emit(response)
         return 0
     code, run_payload = handle_run(queue, repo, state_dir, False, requester, directives, time.time(), emit_output=False)
-    emit({'task': response, 'run': run_payload, 'omitted_dirty_files': omitted_dirty})
+    emit({'batch_id': (run_payload or {}).get('batch_id'), 'task': response, 'run': run_payload, 'omitted_dirty_files': omitted_dirty})
     return code
 
 
@@ -1030,7 +1031,7 @@ def handle_submit_commits(queue, repo, state_dir, args, requester, directives):
         emit(response)
         return 0
     code, run_payload = handle_run(queue, repo, state_dir, False, requester, directives, time.time(), emit_output=False)
-    emit({'stack': response, 'run': run_payload})
+    emit({'batch_id': (run_payload or {}).get('batch_id'), 'stack': response, 'run': run_payload})
     return code
 
 
@@ -1053,6 +1054,35 @@ def add_check_flags(command):
     live_choice.add_argument('--no-live', action='store_true',
                              help='app code without a live check: only when the running app cannot show the change; install and restart still apply')
     command.add_argument('--run', action='store_true')
+
+
+def add_batch_target(command):
+    command.add_argument('batch_id', nargs='?', default=None)
+    command.add_argument('--latest', action='store_true', help='the newest batch of this chat that is ready for this command, instead of BATCH_ID')
+
+
+# The batch states that each command with `--latest` accepts.
+LATEST_STATUSES = {'install': ('awaiting_live', 'verified', 'published'), 'confirm-live': ('awaiting_live',), 'publish': ('verified',)}
+
+
+def resolve_batch_id(queue, action, batch_id, latest, requester, now):
+    """BATCH_ID as given, or for `--latest` the newest fitting batch that the caller submitted or holds in the release slot."""
+    if latest == (batch_id is not None):
+        raise ValueError(f'{action} takes either BATCH_ID or --latest')
+    if not latest:
+        return batch_id
+    slot = queue.release_slot(now)
+    held = slot['batch_id'] if queue._same_owner(slot, requester) else None
+
+    def is_callers(task_id):
+        owner = queue.task_requester(task_id)
+        return shares_session(owner, requester) if requester else owner is None
+
+    for batch in reversed(queue.projection(now=now)['batches']):
+        if batch['status'] in LATEST_STATUSES[action] and (
+                batch['id'] == held or any(map(is_callers, queue.batch(batch['id'])['spec'].get('task_ids', [])))):
+            return batch['id']
+    raise ValueError(f"{action} --latest: this chat has no batch with the status {' or '.join(LATEST_STATUSES[action])}")
 
 
 def main():
@@ -1121,9 +1151,9 @@ def main():
     mark_cmd.add_argument('--state', required=True, choices=sorted(TRAIN_MARKABLE))
     mark_cmd.add_argument('--detail', default=None)
     live = subs.add_parser('confirm-live')
-    live.add_argument('batch_id')
+    add_batch_target(live)
     live.add_argument('evidence', nargs='?', type=Path, default=None)
-    live.add_argument('--check', dest='checks', action='append', default=[], help='observed live verification check (repeatable)')
+    live.add_argument('--check', '--note', dest='checks', action='append', default=[], help='observed live verification check (repeatable)')
     live.add_argument('--verified-by', default=None, help='verifier identifier (defaults to current chat requester)')
     live.add_argument('--pid', type=int, default=None, help='explicit Switchboard PID override')
     live.add_argument('--claim-expired', action='store_true', help=claim_help)
@@ -1135,12 +1165,12 @@ def main():
     cancel.add_argument('target_id', metavar='TASK_OR_BATCH_ID')
     cancel.add_argument('--reason', default=None, help='optional cancellation note')
     install = subs.add_parser('install')
-    install.add_argument('batch_id')
+    add_batch_target(install)
     install.add_argument('--take-over', action='store_true',
                          help='install even while another batch holds the installed bundle; only with the user')
     install.add_argument('--claim-expired', action='store_true', help=claim_help)
     publish = subs.add_parser('publish')
-    publish.add_argument('batch_id')
+    add_batch_target(publish)
     publish.add_argument('messages', nargs='?', type=Path, default=None, help='JSON map of task IDs to commit messages; default: the messages stored at submission')
     publish.add_argument('--message', default=None, help='single-task commit message (alternative to messages.json)')
     publish.add_argument('--expected-remote-base', required=True)
@@ -1167,6 +1197,8 @@ def main():
     now = time.time()
     directives = read_host_directives(args.state_dir, now=now)
     try:
+        if args.action in LATEST_STATUSES:
+            args.batch_id = resolve_batch_id(queue, args.action, args.batch_id, args.latest, requester, now)
         if args.action == 'submit':
             task = json.loads(args.manifest.read_text())
             patch = Path(task['patch'])
@@ -1183,8 +1215,7 @@ def main():
             if code:
                 sys.exit(code)
         elif args.action == 'status':
-            if directives:
-                queue.reconcile_directives(directives, now=now)
+            queue.reconcile_directives(directives, now=now)
             lease = lease_view(queue, now)
             if args.batch_id is not None:
                 emit(batch_detail_output(queue, args.batch_id, now=now, install_lease=lease))
@@ -1200,8 +1231,7 @@ def main():
             else:
                 emit(compact_status_output(queue, now=now, requester=requester, directives=directives, install_lease=lease))
         elif args.action == 'plan':
-            if directives:
-                queue.reconcile_directives(directives, now=now)
+            queue.reconcile_directives(directives, now=now)
             emit(queue.plan_batch(caller_requester=requester))
         elif args.action == 'wait':
             code = handle_wait(queue, args.repo, args.title, args.non_live, requester, directives, now, worktree=args.worktree, fetch=args.fetch,
@@ -1222,12 +1252,10 @@ def main():
         elif args.action == 'dequeue':
             emit(queue.dequeue_waitlist(entry_id=args.entry_id, requester=requester, now=now, directives=directives))
         elif args.action == 'cancel':
-            if directives:
-                queue.reconcile_directives(directives, now=now)
+            queue.reconcile_directives(directives, now=now)
             emit(cancel_target(queue, args.target_id, args.reason, now))
         elif args.action == 'recover':
-            if directives:
-                queue.reconcile_directives(directives, now=now)
+            queue.reconcile_directives(directives, now=now)
             emit(queue.recover())
         elif args.action == 'prune':
             emit(queue.prune_batches(keep_recent=args.keep, max_age_days=args.max_age_days, now=now, dry_run=args.dry_run))
@@ -1259,7 +1287,7 @@ def main():
                 queue.prune_batches(now=time.time())
             except Exception:
                 pass
-            emit(published)
+            emit(dict(published, batch_id=args.batch_id))
             if published['state'] in ('publish_conflict', 'escalated'):
                 sys.exit(1)
         elif args.action == 'reconcile':
@@ -1281,7 +1309,7 @@ def main():
                     report_installed_app(args.repo, args.state_dir, args.batch_id, result)
                 elif result['state'] != 'publish_conflict':
                     queue.advance_slot_stage(args.batch_id, 'publishing', now=time.time(), requester=requester)
-                emit(result)
+                emit(dict(result, batch_id=args.batch_id))
         elif args.action == 'sync-local':
             from verification_snapshot import sync_local_branch_safe
             result = sync_local_branch_safe(
@@ -1409,8 +1437,7 @@ def handle_run(queue, repo, state_dir, drain, requester, directives, now, emit_o
         return value
     observer_active = bool(directives and directives.get('_observer_active'))
     restart_pending = bool(directives and directives.get('_restart_pending'))
-    if directives:
-        queue.reconcile_directives(directives, now=now)
+    queue.reconcile_directives(directives, now=now)
     if any(t['status'] == 'base_broken' for t in queue.status()):
         queue.requeue_base_broken(head_commit(repo))
     # Inspect queued tasks for this caller to know if live verification is requested.
@@ -1456,7 +1483,7 @@ def handle_run(queue, repo, state_dir, drain, requester, directives, now, emit_o
                 queue.advance_slot_stage(result['id'], 'fixing', now=finished_now, requester=requester)
             elif result['status'] == 'planned':
                 queue.advance_slot_stage(result['id'], 'preparing', now=finished_now, requester=requester)
-        last_result = out(result)
+        last_result = out(result and dict(result, batch_id=result['id']))
         if not drain or result is None or result['status'] not in ('verified', 'awaiting_live'):
             break
     try:
@@ -1712,8 +1739,8 @@ def previous_attempts(marker):
 
 
 from verification_queue import (CHECK_LANES, CancelRefused, HOST_DIRECTIVES_FRESH_SECONDS, INSTALL_LEASE_LIMIT_SECONDS, MAX_TRAIN_SKIPS,
-                                MAX_TRAIN_WAIT_SECONDS, SlotDisplaced, TRAIN_MARKABLE, VerificationConflict, VerificationDeferred,
-                                canonical, normalize_checks, run_lanes)
+                                MAX_TRAIN_WAIT_SECONDS, STALE_RESTART_WAIT, SlotDisplaced, TRAIN_MARKABLE, VerificationConflict, VerificationDeferred,
+                                canonical, normalize_checks, run_lanes, shares_session)
 
 
 class InstallRefused(ValueError):
@@ -1728,21 +1755,22 @@ def minutes(seconds):
     return f'{int(seconds // 60)} min'
 
 
-def lease_view(queue, now, limit=INSTALL_LEASE_LIMIT_SECONDS):
+def lease_view(queue, now):
     """The install lease as `status` shows it, or None when no batch was installed through the queue."""
     lease = queue.install_lease(now)
     if lease is None:
         return None
-    expired = lease['age_seconds'] >= limit
+    expired = now >= lease['expires_at']
     return dict(lease, holds=lease['active'] and not expired, expired=lease['active'] and expired,
-                limit_seconds=limit, expires_in_seconds=max(0.0, limit - lease['age_seconds']) if lease['active'] else 0.0)
+                limit_seconds=lease['expires_at'] - lease['installed_at'],
+                expires_in_seconds=max(0.0, lease['expires_at'] - now) if lease['active'] else 0.0)
 
 
-def claim_install_lease(queue, batch_id, now, take_over=False, limit=INSTALL_LEASE_LIMIT_SECONDS):
+def claim_install_lease(queue, batch_id, now, take_over=False):
     """Refuse an install of a different batch while the holder waits for live confirmation.
 
     Returns who was displaced (expired lease or explicit take-over), or None. Must run under the executor lock."""
-    lease = lease_view(queue, now, limit)
+    lease = lease_view(queue, now)
     if lease is None or lease['batch_id'] == batch_id or not lease['active']:
         return None
     displaced = dict(batch_id=lease['batch_id'], installed_at=lease['installed_at'],
@@ -1755,7 +1783,7 @@ def claim_install_lease(queue, batch_id, now, take_over=False, limit=INSTALL_LEA
     reason = (f"install refused: batch {lease['batch_id']} holds the installed bundle (tasks: {tasks}; installed "
               f"{minutes(lease['age_seconds'])} ago; waiting for {lease['waiting_for']}). Wait, or let its chat finish "
               f"with confirm-live (success) or fail-live (observed failure), or with the user's approval run install {batch_id} --take-over; "
-              f"the lease expires {minutes(limit)} after install")
+              f"the lease expires {minutes(lease['limit_seconds'])} after install")
     raise InstallRefused(dict(state='refused', batch_id=batch_id, reason=reason, holder=lease,
                               options=['wait', 'holder runs confirm-live or fail-live',
                                        f'install {batch_id} --take-over (explicit, with the user)']))
@@ -1780,7 +1808,9 @@ def claim_pending_restart(queue, repo, batch_id, now, take_over=False, directive
     The live-confirmation lease does not cover this: a restart can wait after its holder was confirmed. Returns the
     holder that an explicit take-over displaces, or None. Must run under the executor lock."""
     lease = lease_view(queue, now)
-    other = lease is not None and lease['batch_id'] != batch_id
+    # Nobody waits any more for the build of a batch whose restart wait ran out.
+    other = (lease is not None and lease['batch_id'] != batch_id
+             and (queue.batch(lease['batch_id']) or {}).get('status') != STALE_RESTART_WAIT)
     pending = repo / f'build/.pending/{BUNDLE}'
     pending_exists = pending.exists() or pending.is_symlink()
     restart_pending = is_fresh_directives(directives, now) and directives.get('_restart_pending') is True
@@ -1895,6 +1925,8 @@ def install_batch(queue, repo, state_dir, batch_id, take_over=False, now=time.ti
     """Publish bundle locally once; stage beside a live bundle that promotes on exit, else retain old bundle."""
     with queue.executor():
         ts = now()
+        # First of all: a restart wait that ran out gives up its lease, which would otherwise refuse this install.
+        queue.reconcile_directives(directives, now=ts)
 
         def claim_bundle():
             lease_holder = claim_install_lease(queue, batch_id, ts, take_over)
@@ -2845,8 +2877,7 @@ def handle_train_run(queue, repo, state_dir, requester, directives, train_id=Non
         if emit_output:
             emit(payload)
         return code, payload
-    if directives:
-        queue.reconcile_directives(directives, now=clock())
+    queue.reconcile_directives(directives, now=clock())
     config = host_resources.load_config()
     observer_active = bool(directives and directives.get('_observer_active'))
     if directives and directives.get('_restart_pending'):
@@ -2902,7 +2933,7 @@ def handle_train_run(queue, repo, state_dir, requester, directives, train_id=Non
         queue.prune_batches(now=time.time())
     except Exception:
         pass
-    payload = {'state': train['state'], 'train': queue._public_train(train), 'batch': queue.batch(train['batch_id']) if train['batch_id'] else None}
+    payload = {'state': train['state'], 'batch_id': train['batch_id'], 'train': queue._public_train(train), 'batch': queue.batch(train['batch_id']) if train['batch_id'] else None}
     if train['state'] == 'awaiting_install':
         payload['next'] = f"python3 scripts/verify-project.py install {train['batch_id']}"
     return finish(2 if train['state'] == 'infra_requeue' else 0, payload)

@@ -93,6 +93,7 @@ public enum AntigravityProfile {
         // Keeps OAuth tokens in `<gemini-dir>/antigravity-cli/antigravity-oauth-token` instead of the shared login Keychain,
         // so nono workers can run with the Keychain closed and without touching the user's own `agy` login.
         result["AGY_CLI_FORCE_FILE_TOKEN_STORAGE"] = "true"
+        result[ProcessLabels.agentKindKey] = "antigravity"
         return result
     }
 

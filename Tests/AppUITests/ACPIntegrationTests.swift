@@ -788,7 +788,7 @@ private func waitFor(_ condition: @escaping () async -> Bool) async throws {
         "AGY_ADC_AUTH": "true", "AGY_CLI_DISABLE_AUTO_UPDATE": "false", "GEMINI_API_KEY": "k", "GOOGLE_GEMINI_BASE_URL": "https://example.test",
         "GOOGLE_CLOUD_PROJECT": "p", "CI": "1", "HOME": "/Users/me", "PATH": "/usr/bin:relative", "LANG": "en_US.UTF-8"])
     #expect(environment["AGY_CLI_DISABLE_AUTO_UPDATE"] == "true")
-    #expect(environment["AGY_CLI_FORCE_FILE_TOKEN_STORAGE"] == "true")
+    #expect(environment["AGY_CLI_FORCE_FILE_TOKEN_STORAGE"] == "true" && environment[ProcessLabels.agentKindKey] == "antigravity")
     #expect(environment.keys.filter {
         ($0.hasPrefix("AGY_") && $0 != "AGY_CLI_DISABLE_AUTO_UPDATE" && $0 != "AGY_CLI_FORCE_FILE_TOKEN_STORAGE")
             || $0.hasPrefix("GEMINI_") || $0.hasPrefix("GOOGLE_") || $0 == "CI"

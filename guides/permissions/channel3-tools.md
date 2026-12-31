@@ -449,7 +449,13 @@ Transport and formatting flags (excluded from functional gate checks): `--chat`,
   enforcing `restart_pending == false`, matching `install_lease`, and
   `process_started_at >= install_lease.installed_at`; app writes heavy job counts (`heavyJobCount`,
   `weightedHeavySlotsUsed`, `externalHeavyJobCount`, `memoryPressure`, no commands) to
-  `host-directives.json`. Running build check (channel 3) compares running build with `main` via
+  `host-directives.json`. Each provider process gets `SWITCHBOARD_AGENT_KIND` (`claude`, `codex` or
+  `antigravity`; `ProcessLabels.agentKindKey`), so `capture_requester` and `RestartContinuation.requesterInfo`
+  read only the session ID of that agent and ignore IDs inherited from the chat that started the app; the
+  relaunched app gets none of these variables. It is a label, not an authority: an agent can change its own
+  environment, and the variable grants nothing. The app also writes `lastRestartAt` there, which starts the
+  15-minute live check; the 45-minute cap of a restart wait counts only from the queue's own `stage_updated_at`.
+  Running build check (channel 3) compares running build with `main` via
   read-only git in the app's own project and may queue one fixed RU/EN continuation per `main` tip
   to the chat that moved `main` (never grants tools/rights/approvals, never after stopped/failed
   turns, never builds/installs/restarts; accepted limits: `status.json` is agent-writable, manual

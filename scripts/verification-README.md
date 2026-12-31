@@ -172,7 +172,9 @@ while the verified batch prepares its commits and push. A failed live check is r
 live tasks `blocked`, releases their hold, and prevents publication. Invalid or incomplete evidence
 keeps tasks awaiting live verification; a restart or an idle chat is not verification. Other final
 states (`published`, `failed`, `cancelled`, `interrupted`, `conflict`) do not hold either. A lease
-older than 15 minutes (`INSTALL_LEASE_LIMIT_SECONDS`) no longer blocks (paused while Switchboard reports `restartPending: true`), so an abandoned chat cannot block
+older than 15 minutes (`INSTALL_LEASE_LIMIT_SECONDS`) no longer blocks. While its batch waits for the restart, also with the app down, the
+time stands still; it starts again when the app reports `lastRestartAt`. After 45 minutes (`RESTART_WAIT_HARD_CAP_SECONDS`) without that the batch
+ends as `stale_restart_wait` and frees the lease and the slot, so an abandoned chat cannot block
 everyone; the next install says it took over the stale lease. `install BATCH_ID --take-over` installs
 anyway and records the displaced batch in the lease and in `install-attempt.json`; it is never automatic
 and needs the user's approval, because the displaced chat's `confirm-live` can no longer match.

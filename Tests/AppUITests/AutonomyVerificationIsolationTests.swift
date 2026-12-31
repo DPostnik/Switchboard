@@ -740,6 +740,31 @@ private let realHelper: ExternalSandboxHelper? = {
         await fixture.finish()
     }
 
+    /// The queue script imports `host_locks.py`, which reads `host_resources.py`; without them no command of the discard ran.
+    @Test func aDiscardedTrainRunsTheQueueScriptWithItsRuntime() async throws {
+        #expect(Runner.requiredScriptPaths == ["scripts", "app-identity.json"])
+        #expect(Set(Runner.optionalScriptPaths) == ["ChatDirectoryRuntime/host_locks.py", "ChatDirectoryRuntime/host_resources.py"])
+        let fixture = try await RunnerFixture(), repair = fixture.repair, train = UUID().uuidString, name = Runner.trainTask(train, UUID())
+        try repair.write("ChatDirectoryRuntime/host_resources.py", "LIMIT = 4\n")
+        try repair.write("ChatDirectoryRuntime/host_locks.py", "from pathlib import Path\nexec((Path(__file__).parent / 'host_resources.py').read_text())\n")
+        try repair.write("scripts/verify-project.py", """
+        import importlib.util, sys
+        from pathlib import Path
+        spec = importlib.util.spec_from_file_location('host_locks', Path(__file__).resolve().parent.parent / 'ChatDirectoryRuntime/host_locks.py')
+        host_locks = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(host_locks)
+        state = Path(sys.argv[sys.argv.index('--state-dir') + 1])
+        with open(state / 'discarded', 'a') as log:
+            log.write(f"{host_locks.LIMIT} {' '.join(sys.argv[5:])}\\n")
+
+        """)
+        _ = try await repair.commit("queue script with its runtime")
+        try writeTasks([(name, #""status":"queued","train_id":"q1""#)], fixture)
+        await fixture.runner.discardTrain(train)
+        #expect(fixture.text("discarded") == "4 mark-train-state q1 --state cancelled\n4 cancel \(name)\n")
+        await fixture.finish()
+    }
+
     // MARK: The real sandbox
 
     @Test(.enabled(if: realHelper != nil, "nono cannot start inside another sandbox"))

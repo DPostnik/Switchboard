@@ -229,7 +229,7 @@ private func quoted(_ value: String) -> String { "'" + value.replacingOccurrence
     try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
     defer { try? FileManager.default.removeItem(at: home) }
     var environment = ClaudeProfile.environment(home: home)
-    #expect(environment[ProcessLabels.instanceKey] == ProcessLabels.instance)
+    #expect(environment[ProcessLabels.instanceKey] == ProcessLabels.instance && environment[ProcessLabels.agentKindKey] == "claude")
     #expect(environment[ProcessLabels.ownerKey] == String(ProcessInfo.processInfo.processIdentifier))
     environment.merge(ProcessLabels.environment(chat: chat)) { _, new in new }
     let wire = ClaudeWire()

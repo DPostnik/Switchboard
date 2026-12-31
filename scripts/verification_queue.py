@@ -21,7 +21,7 @@ import uuid
 CURRENT_SCHEMA_VERSION = 3
 KINDS = frozenset(('build', 'native-tests', 'web-build', 'web-tests', 'verification-tests'))
 TERMINAL = frozenset(('verified', 'published', 'failed', 'cancelled', 'interrupted', 'blocked', 'conflict',
-                      'stale', 'reverted', 'escalated'))
+                      'stale', 'reverted', 'escalated', 'stale_restart_wait'))
 REBINDABLE_TERMINAL = TERMINAL - frozenset(('verified', 'published'))
 SLOT_STAGES = frozenset(('reserved', 'preparing', 'building', 'fixing', 'awaiting_install', 'awaiting_restart', 'publishing'))
 REBIND_TARGET_STAGES = frozenset(('preparing', 'building', 'fixing', 'awaiting_install'))
@@ -48,9 +48,12 @@ _V3_COLUMNS = {
               ('skip_count', 'INTEGER NOT NULL DEFAULT 0'), ('eligible_wait_seconds', 'REAL NOT NULL DEFAULT 0.0'),
               ('eligible_since', 'REAL'), ('wake_sent_at', 'REAL'), ('train_id', 'TEXT')),
     'release_slot': (('slot_kind', "TEXT NOT NULL DEFAULT 'solo'"), ('participant_requesters_json', 'TEXT'), ('train_id', 'TEXT'),
-                     ('train_leader', 'TEXT'), ('reclaim_reason', 'TEXT')),
+                     ('train_leader', 'TEXT'), ('reclaim_reason', 'TEXT'), ('restart_paused_at', 'REAL')),
 }
 INSTALL_LEASE_LIMIT_SECONDS = 15 * 60
+# How long a batch may wait for the app restart, counted from `stage_updated_at` and never from `host-directives.json`.
+RESTART_WAIT_HARD_CAP_SECONDS = 45 * 60
+STALE_RESTART_WAIT = 'stale_restart_wait'
 DEFAULT_PRUNE_KEEP_RECENT = 20
 DEFAULT_PRUNE_MAX_AGE_DAYS = 7.0
 ORPHAN_BATCH_GRACE_SECONDS = 3600.0
@@ -77,6 +80,7 @@ REQUESTER_ENV = (
     ('CLAUDE_CODE_SESSION_ID', 'claudeSession'),
     ('CODEX_THREAD_ID', 'codexThread'),
 )
+AGENT_KIND_KEYS = {'antigravity': 'antigravityConversation', 'claude': 'claudeSession', 'codex': 'codexThread'}
 
 
 def normalize_requester(requester):
@@ -98,14 +102,24 @@ def requester_key(requester):
     return canonical(norm) if norm else None
 
 
+def shares_session(left, right):
+    """Whether two requesters name one chat. One common key is enough: a record may also hold session IDs that its
+    process inherited from the chat that started the app."""
+    return bool((normalize_requester(left) or {}).items() & (normalize_requester(right) or {}).items())
+
+
 def streak_key(requester):
     return requester_key(requester) or 'manual'
 
 
 def capture_requester(environ=None):
+    """The chat session of this process. The agent that the app names is the only one asked: other IDs are inherited."""
     env = os.environ if environ is None else environ
+    own_key = AGENT_KIND_KEYS.get(env.get('SWITCHBOARD_AGENT_KIND'))
     raw = {}
     for env_key, key in REQUESTER_ENV:
+        if own_key not in (None, key):
+            continue
         value = env.get(env_key)
         if isinstance(value, str) and value.strip():
             raw[key] = value.strip()
@@ -341,17 +355,32 @@ class VerificationQueue:
     def _migrate_if_needed(self):
         version = self.db.execute('PRAGMA user_version').fetchone()[0]
         if version >= CURRENT_SCHEMA_VERSION:
+            if self._missing_columns():
+                with self.transaction():
+                    self._add_columns_tx()
             return
         now = time.time()
         # One transaction for both steps: its commit writes status.json, which reads the v3 columns.
         with self.transaction():
             version = self.db.execute('PRAGMA user_version').fetchone()[0]
+            self._add_columns_tx()
             if version < 2:
                 existing = self.db.execute('SELECT 1 FROM release_slot WHERE singleton=1').fetchone()
                 if existing is None:
                     self._synthesize_slot_from_v1_tx(now)
             if version < 3:
                 self._migrate_to_v3_tx()
+
+    def _missing_columns(self):
+        missing = []
+        for table, columns in _V3_COLUMNS.items():
+            existing = {row['name'] for row in self.db.execute(f'PRAGMA table_info({table})')}
+            missing += [(table, name, declaration) for name, declaration in columns if name not in existing]
+        return missing
+
+    def _add_columns_tx(self):
+        for table, name, declaration in self._missing_columns():
+            self.db.execute(f'ALTER TABLE {table} ADD COLUMN {name} {declaration}')
 
     def _migrate_to_v3_tx(self):
         self.db.execute('''CREATE TABLE IF NOT EXISTS train_runs (
@@ -362,11 +391,6 @@ class VerificationQueue:
             participant_confirmations_json TEXT, detail TEXT, created_at REAL NOT NULL, updated_at REAL NOT NULL)''')
         self.db.execute('''CREATE TABLE IF NOT EXISTS base_health (
             head_sha TEXT PRIMARY KEY, status TEXT NOT NULL, checked_at REAL NOT NULL, detail TEXT)''')
-        for table, columns in _V3_COLUMNS.items():
-            existing = {row['name'] for row in self.db.execute(f'PRAGMA table_info({table})')}
-            for name, declaration in columns:
-                if name not in existing:
-                    self.db.execute(f'ALTER TABLE {table} ADD COLUMN {name} {declaration}')
         self.db.execute('PRAGMA user_version = 3')
 
     def _synthesize_slot_from_v1_tx(self, now):
@@ -399,10 +423,16 @@ class VerificationQueue:
                     return
 
     def _write_slot_row_tx(self, values):
-        """The v3 columns are omitted: a new row belongs to one chat until a train binds it."""
+        """The train columns are omitted: a new row belongs to one chat until a train binds it."""
+        stage, stage_updated_at = values[6], values[8]
         self.db.execute('''INSERT OR REPLACE INTO release_slot (singleton, slot_id, generation, holder_requester, holder_title,
-            batch_id, reserved_entry_id, stage, acquired_at, stage_updated_at, expires_at, displaced)
-            VALUES (1,?,?,?,?,?,?,?,?,?,?,?)''', values)
+            batch_id, reserved_entry_id, stage, acquired_at, stage_updated_at, expires_at, displaced, restart_paused_at)
+            VALUES (1,?,?,?,?,?,?,?,?,?,?,?,?)''', (*values, self._restart_pause(stage, stage_updated_at)))
+
+    @staticmethod
+    def _restart_pause(stage, now):
+        """`restart_paused_at` of a slot that enters `stage`: its time stands still until the app has restarted."""
+        return now if stage == 'awaiting_restart' else None
 
     def _generation_tx(self):
         row = self.db.execute('SELECT slot_generation FROM queue_meta WHERE singleton=1').fetchone()
@@ -417,7 +447,8 @@ class VerificationQueue:
         if row is None:
             return None
         expires_at = row['expires_at']
-        expired = bool(expires_at is not None and now >= expires_at)
+        deadline = self._slot_deadline(row)
+        expired = bool(deadline is not None and now >= deadline)
         return dict(
             slot_id=row['slot_id'],
             generation=row['generation'],
@@ -436,7 +467,15 @@ class VerificationQueue:
             train_id=row['train_id'],
             train_leader=json.loads(row['train_leader']) if row['train_leader'] else None,
             reclaim_reason=row['reclaim_reason'],
+            restart_paused_at=row['restart_paused_at'],
         )
+
+    @staticmethod
+    def _slot_deadline(slot):
+        """When the slot expires: `expires_at`, or the hard cap while it waits for the restart."""
+        if slot['stage'] == 'awaiting_restart' and slot['restart_paused_at'] is not None:
+            return slot['stage_updated_at'] + RESTART_WAIT_HARD_CAP_SECONDS
+        return slot['expires_at']
 
     def release_slot(self, now=None):
         now = time.time() if now is None else float(now)
@@ -469,11 +508,16 @@ class VerificationQueue:
         """Whether `requester` holds the slot. Every participant holds the slot of a train; `lead` accepts only its leader."""
         if slot is None:
             return False
-        slot_key = requester_key(slot['holder_requester'])
-        caller_key = requester_key(requester)
-        if slot_key == caller_key:
-            return True
-        return not lead and caller_key is not None and caller_key in map(requester_key, slot['participant_requesters'] or ())
+        if normalize_requester(requester) is None:
+            return normalize_requester(slot['holder_requester']) is None
+        return shares_session(slot['holder_requester'], requester) or (
+            not lead and any(shares_session(participant, requester) for participant in slot['participant_requesters'] or ()))
+
+    def _drop_waiting_tx(self, requester, kind=None):
+        """Remove the waitlist entries of a chat; returns their IDs."""
+        ids = [entry['id'] for entry in self.waitlist(kind) if shares_session(entry['requester'], requester)]
+        self.db.executemany('DELETE FROM waitlist WHERE id=?', [(entry_id,) for entry_id in ids])
+        return ids
 
     def _reserve_next_tx(self, now, preferred_entry_id=None):
         head = None
@@ -511,7 +555,8 @@ class VerificationQueue:
             )
             states = [r[0] for r in self.db.execute('SELECT status FROM tasks WHERE batch_id=?', (batch_id,))]
             if states and 'blocked' in states:
-                self.db.execute('UPDATE batches SET status=?, detail=? WHERE id=?', ('blocked', detail, batch_id))
+                status = STALE_RESTART_WAIT if reason == STALE_RESTART_WAIT else 'blocked'
+                self.db.execute('UPDATE batches SET status=?, detail=? WHERE id=?', (status, detail, batch_id))
                 self._follow_batch_tx(batch_id, 'failed', detail, now)
             lease = self.db.execute('SELECT batch_id FROM install_lease WHERE singleton=1').fetchone()
             if lease and lease['batch_id'] == batch_id and not keep_install_lease:
@@ -536,25 +581,32 @@ class VerificationQueue:
         """Why another chat may take `slot` over ('expired' or 'orphaned'), or None while its holder keeps it."""
         if slot['stage'] == 'building':
             return None
-        if slot['stage'] in ('awaiting_restart', 'reserved') and directives and directives.get('_restart_pending'):
+        directives = directives or {}
+        if slot['stage'] == 'awaiting_restart' and slot.get('restart_paused_at') is not None:
+            return 'expired' if now >= VerificationQueue._slot_deadline(slot) else None
+        restart_pending = directives.get('_restart_pending')
+        if slot['stage'] in ('awaiting_restart', 'reserved') and restart_pending:
+            return None
+        busy = directives.get('busyChatRequesters')
+        holder_busy = VerificationQueue._holder_is_busy(slot, busy)
+        if (slot['stage'] == 'awaiting_install' and (restart_pending or (directives.get('_app_alive') and holder_busy))
+                and now < slot['stage_updated_at'] + BUSY_HARD_CAP_SECONDS):
             return None
         if slot['expires_at'] is not None and now >= slot['expires_at']:
             return 'expired'
-        if not claim_expired or not slot['holder_requester'] or not directives or not directives.get('_observer_active'):
+        if not claim_expired or not slot['holder_requester'] or not directives.get('_observer_active'):
             return None
-        busy = directives.get('busyChatRequesters')
-        if not isinstance(busy, list):
-            return None
-        # The app lists one session key per entry; a holder may have recorded several.
+        return 'orphaned' if isinstance(busy, list) and not holder_busy else None
+
+    @staticmethod
+    def _holder_is_busy(slot, busy):
+        """Whether the app lists the holder, or a participant of its train, among the busy chats."""
         holders = [slot['holder_requester'], *(slot.get('participant_requesters') or ())]
-        if any(holder.items() & (normalize_requester(r) or {}).items() for r in busy for holder in holders):
-            return None
-        return 'orphaned'
+        return isinstance(busy, list) and any(shares_session(holder, r) for r in busy for holder in holders)
 
     def _insert_slot_tx(self, requester, title, batch_id, stage, now, displaced=None):
         norm = normalize_requester(requester)
-        if norm:
-            self.db.execute("DELETE FROM waitlist WHERE kind='live' AND requester_key=?", (canonical(norm),))
+        self._drop_waiting_tx(norm, 'live')
         gen = self._bump_generation_tx()
         ttl = STAGE_TTL_SECONDS[stage]
         self._write_slot_row_tx(
@@ -598,7 +650,11 @@ class VerificationQueue:
             return self._insert_slot_tx(requester, task['spec'].get('title', task['id']), batch['id'], stage, now, displaced)
 
     def _reconcile_directives_tx(self, directives, now):
-        """Apply Switchboard App's outbound host-directives.json inside an open transaction."""
+        """End a restart wait that is too old, then apply Switchboard App's outbound host-directives.json. Runs inside an
+        open transaction. The cap needs no directives, because the app may be the one that is gone."""
+        slot = self.release_slot(now)
+        if slot and slot['restart_paused_at'] is not None and slot['stage'] == 'awaiting_restart' and slot['expired']:
+            self._displace_slot_tx(STALE_RESTART_WAIT, 'restart_wait_cap', now)
         if not directives:
             return
         removed = directives.get('removedWaitlistIds')
@@ -670,26 +726,33 @@ class VerificationQueue:
                 self._bump_generation_tx()
                 self._reserve_next_tx(now, preferred_entry_id=preferred)
 
-        # Pause awaiting_restart and reserved TTL while app reports a pending restart.
+        # The restart happened: the time for the live check starts now.
         slot = self.release_slot(now)
+        restarted_at = directives.get('lastRestartAt')
+        if (slot and slot['stage'] == 'awaiting_restart' and slot['restart_paused_at'] is not None
+                and directives.get('_app_alive') and not directives.get('_restart_pending')
+                and isinstance(restarted_at, (int, float)) and restarted_at > slot['stage_updated_at']):
+            self.db.execute('UPDATE release_slot SET expires_at=?, restart_paused_at=NULL WHERE singleton=1',
+                            (max(slot['expires_at'] or 0.0, now + INSTALL_LEASE_LIMIT_SECONDS),))
+            slot = self.release_slot(now)
+
+        # Pause awaiting_restart and reserved TTL while app reports a pending restart.
         if slot and slot['stage'] in ('awaiting_restart', 'reserved') and directives.get('_restart_pending'):
             paused_exp = max(slot['expires_at'] or 0.0, now + STAGE_TTL_SECONDS[slot['stage']])
             self.db.execute('UPDATE release_slot SET expires_at=? WHERE singleton=1', (paused_exp,))
 
-        # Extend reserved/preparing/fixing TTL while host reports the holder chat is actively busy (capped).
-        busy_list = directives.get('busyChatRequesters')
-        if slot and isinstance(busy_list, list) and slot['holder_requester']:
-            busy_keys = {requester_key(r) for r in busy_list if normalize_requester(r)}
-            holder_keys = {requester_key(r) for r in (slot['holder_requester'], *(slot['participant_requesters'] or ()))}
-            if holder_keys & busy_keys:
-                if slot['stage'] == 'reserved':
-                    new_exp = max(slot['expires_at'] or 0.0, slot['stage_updated_at'] + BUSY_RESERVED_TTL_SECONDS)
-                    self.db.execute('UPDATE release_slot SET expires_at=? WHERE singleton=1', (new_exp,))
-                elif slot['stage'] in ('preparing', 'fixing'):
-                    cap = slot['stage_updated_at'] + BUSY_HARD_CAP_SECONDS
-                    target = min(now + STAGE_TTL_SECONDS[slot['stage']], cap)
-                    new_exp = max(slot['expires_at'] or 0.0, target)
-                    self.db.execute('UPDATE release_slot SET expires_at=? WHERE singleton=1', (new_exp,))
+        # Extend the TTL while host reports the holder chat is actively busy, or a restart keeps it from installing (capped).
+        if slot:
+            busy = slot['holder_requester'] and self._holder_is_busy(slot, directives.get('busyChatRequesters'))
+            if busy and slot['stage'] == 'reserved':
+                new_exp = max(slot['expires_at'] or 0.0, slot['stage_updated_at'] + BUSY_RESERVED_TTL_SECONDS)
+                self.db.execute('UPDATE release_slot SET expires_at=? WHERE singleton=1', (new_exp,))
+            elif (busy and slot['stage'] in ('preparing', 'fixing', 'awaiting_install')
+                    or slot['stage'] == 'awaiting_install' and directives.get('_restart_pending')):
+                cap = slot['stage_updated_at'] + BUSY_HARD_CAP_SECONDS
+                target = min(now + STAGE_TTL_SECONDS[slot['stage']], cap)
+                new_exp = max(slot['expires_at'] or 0.0, target)
+                self.db.execute('UPDATE release_slot SET expires_at=? WHERE singleton=1', (new_exp,))
 
         # Honor host reservation when slot is empty (or expired reserved) and preferred entry is waiting.
         slot = self.release_slot(now)
@@ -701,8 +764,6 @@ class VerificationQueue:
                 self._reserve_next_tx(now, preferred_entry_id=preferred)
 
     def reconcile_directives(self, directives, now=None):
-        if not directives:
-            return
         now = time.time() if now is None else float(now)
         with self.transaction():
             self._reconcile_directives_tx(directives, now)
@@ -758,16 +819,13 @@ class VerificationQueue:
                     self._bump_generation_tx()
                     self._reserve_next_tx(now)
             elif requester is not None:
-                rkey = requester_key(requester)
-                if rkey:
-                    rows = self.db.execute('SELECT id FROM waitlist WHERE requester_key=?', (rkey,)).fetchall()
-                    ids = [r['id'] for r in rows]
-                    removed = self.db.execute('DELETE FROM waitlist WHERE requester_key=?', (rkey,)).rowcount
-                    slot = self.release_slot(now)
-                    if slot and slot['stage'] == 'reserved' and slot['reserved_entry_id'] in ids:
-                        self.db.execute('DELETE FROM release_slot')
-                        self._bump_generation_tx()
-                        self._reserve_next_tx(now)
+                ids = self._drop_waiting_tx(requester)
+                removed = len(ids)
+                slot = self.release_slot(now)
+                if slot and slot['stage'] == 'reserved' and slot['reserved_entry_id'] in ids:
+                    self.db.execute('DELETE FROM release_slot')
+                    self._bump_generation_tx()
+                    self._reserve_next_tx(now)
             return {'removed': removed, 'waitlist': self.waitlist()}
 
     def _can_rebind_slot_tx(self, slot, requester, new_batch_id, new_stage, now):
@@ -786,8 +844,7 @@ class VerificationQueue:
             task_ids = new_batch['spec'].get('task_ids') or []
             if not task_ids:
                 return False
-            caller_key = canonical(norm)
-            if any(requester_key(self.task_requester(tid)) != caller_key for tid in task_ids):
+            if not all(shares_session(self.task_requester(tid), norm) for tid in task_ids):
                 return False
             if new_batch['status'] not in _REBIND_COMPATIBLE_BATCH_STATUSES.get(new_stage, frozenset()):
                 return False
@@ -841,11 +898,15 @@ class VerificationQueue:
                         new_batch = batch_id if batch_id is not None else slot['batch_id']
                     if slot['reserved_entry_id']:
                         self.db.execute('DELETE FROM waitlist WHERE id=?', (slot['reserved_entry_id'],))
-                    if norm:
-                        self.db.execute("DELETE FROM waitlist WHERE kind='live' AND requester_key=?", (canonical(norm),))
+                    self._drop_waiting_tx(norm, 'live')
+                    # Asking again for a slot that waits for the restart must not move the cap of that wait.
+                    waits = slot['restart_paused_at'] is not None and target_stage == slot['stage'] == 'awaiting_restart'
+                    entered_at = slot['stage_updated_at'] if waits else now
+                    paused_at = slot['restart_paused_at'] if target_stage == slot['stage'] else self._restart_pause(target_stage, now)
                     self.db.execute(
-                        'UPDATE release_slot SET stage=?, batch_id=?, reserved_entry_id=NULL, holder_title=?, stage_updated_at=?, expires_at=? WHERE singleton=1',
-                        (target_stage, new_batch, title or slot['holder_title'], now, new_exp),
+                        '''UPDATE release_slot SET stage=?, batch_id=?, reserved_entry_id=NULL, holder_title=?, stage_updated_at=?, expires_at=?,
+                           restart_paused_at=? WHERE singleton=1''',
+                        (target_stage, new_batch, title or slot['holder_title'], entered_at, new_exp, paused_at),
                     )
                     return {'state': 'acquired', 'slot': self.release_slot(now), 'displaced': None}
                 reclaim = self.reclaim_reason(slot, now, directives, claim_expired)
@@ -864,7 +925,7 @@ class VerificationQueue:
             head = self.db.execute(
                 "SELECT * FROM waitlist WHERE kind='live' AND status='waiting' ORDER BY queued_at, id LIMIT 1"
             ).fetchone()
-            if head is not None and (norm is None or head['requester_key'] != canonical(norm)):
+            if head is not None and not shares_session(json.loads(head['requester']), norm):
                 reserved = self._reserve_next_tx(now, preferred_entry_id=head['id'])
                 if allow_enqueue and norm:
                     entry, pos = self._enqueue_waitlist_tx(norm, title, 'live', now)
@@ -873,15 +934,18 @@ class VerificationQueue:
             return {'state': 'acquired', 'slot': self._insert_slot_tx(norm, title, batch_id, stage, now, displaced),
                     'displaced': displaced}
 
+    @staticmethod
+    def _was_displaced(batch):
+        return bool(batch and batch['status'] in ('blocked', STALE_RESTART_WAIT) and (batch['detail'] or '').startswith('Slot displaced:'))
+
     def check_slot_ownership(self, batch_id, requester=None, now=None, directives=None, require_slot_for_live=True,
                              claim_expired=False):
         """CAS check before install/confirm-live/publish/fail-live/reconcile. Raises SlotDisplaced on mismatch, unless
         the other holder's slot is reclaimable (`reclaim_reason`); then `batch_id` takes the slot."""
         now = time.time() if now is None else float(now)
-        if directives:
-            self.reconcile_directives(directives, now)
+        self.reconcile_directives(directives, now)
         batch = self.batch(batch_id) if batch_id else None
-        if batch and batch['status'] == 'blocked' and (batch.get('detail') or '').startswith('Slot displaced:'):
+        if self._was_displaced(batch):
             raise SlotDisplaced({'state': 'displaced', 'batch_id': batch_id, 'reason': batch['detail']})
         slot = self.release_slot(now)
         is_live = bool(batch and batch['spec'].get('needs_live'))
@@ -921,8 +985,8 @@ class VerificationQueue:
                     return slot
             ttl = STAGE_TTL_SECONDS[new_stage]
             self.db.execute(
-                'UPDATE release_slot SET stage=?, batch_id=?, stage_updated_at=?, expires_at=? WHERE singleton=1',
-                (new_stage, batch_id, now, (now + ttl) if ttl is not None else None),
+                'UPDATE release_slot SET stage=?, batch_id=?, stage_updated_at=?, expires_at=?, restart_paused_at=? WHERE singleton=1',
+                (new_stage, batch_id, now, (now + ttl) if ttl is not None else None, self._restart_pause(new_stage, now)),
             )
             return self.release_slot(now)
 
@@ -996,11 +1060,11 @@ class VerificationQueue:
             batch = self.batch(batch_id)
             if batch is None:
                 raise KeyError(batch_id)
-            was_displaced = batch['status'] == 'blocked' and (batch['detail'] or '').startswith('Slot displaced:')
+            was_displaced = self._was_displaced(batch)
             if batch['status'] not in ('awaiting_live', 'verified') and not was_displaced:
                 raise SlotDisplaced({'state': 'unusable', 'batch_id': batch_id, 'reason': f"batch {batch_id} is {batch['status']}"})
             lease = self.install_lease(now)
-            if lease and lease['active'] and lease['batch_id'] != batch_id and lease['age_seconds'] < INSTALL_LEASE_LIMIT_SECONDS:
+            if lease and lease['active'] and lease['batch_id'] != batch_id and now < lease['expires_at']:
                 raise SlotDisplaced({'state': 'busy', 'batch_id': batch_id, 'install_lease': lease,
                                      'reason': f"installed batch {lease['batch_id']} still waits for its live confirmation"})
             slot, displaced = self.release_slot(now), None
@@ -1041,7 +1105,8 @@ class VerificationQueue:
         A holder keeps the lease only while a task awaits live confirmation. Successful or failed
         live verification ends the hold; publication uses the archived snapshot and saved evidence,
         not the installed bundle. Restart and chat completion alone do not change task state.
-        Expiry is the caller's policy."""
+        `expires_at` follows the slot of the batch while that waits for the restart and its live check; what an expired
+        lease permits is the caller's policy."""
         row = self.db.execute('SELECT * FROM install_lease WHERE singleton=1').fetchone()
         if row is None:
             return None
@@ -1049,7 +1114,11 @@ class VerificationQueue:
         tasks = [self.status(task_id) for task_id in (batch['spec']['task_ids'] if batch else [])]
         pending = [t for t in tasks if t and t['status'] == 'awaiting_live']
         waiting_for = 'live confirmation' if pending else None
-        return dict(batch_id=row['batch_id'], installed_at=row['installed_at'],
+        expires_at = row['installed_at'] + INSTALL_LEASE_LIMIT_SECONDS
+        slot = self.release_slot(now)
+        if slot and slot['batch_id'] == row['batch_id'] and slot['stage'] == 'awaiting_restart':
+            expires_at = max(expires_at, self._slot_deadline(slot) or 0.0)
+        return dict(batch_id=row['batch_id'], installed_at=row['installed_at'], expires_at=expires_at,
                     age_seconds=max(0.0, now - row['installed_at']), active=bool(pending), waiting_for=waiting_for,
                     tasks=[dict(id=t['id'], title=t['spec'].get('title', t['id']), status=t['status']) for t in tasks if t],
                     displaced=json.loads(row['displaced']) if row['displaced'] else None)
@@ -1642,10 +1711,12 @@ class VerificationQueue:
                   'train_leader': leader, 'holder_requester': leader, 'reclaim_reason': train['reclaim_reason'], **changes}
         if stage is not None:
             ttl = STAGE_TTL_SECONDS[stage]
-            fields.update(stage=stage, stage_updated_at=now, expires_at=(now + ttl) if ttl is not None else None)
+            fields.update(stage=stage, stage_updated_at=now, expires_at=(now + ttl) if ttl is not None else None,
+                          restart_paused_at=self._restart_pause(stage, now))
         self.db.execute(f"UPDATE release_slot SET {','.join(k + '=?' for k in fields)} WHERE singleton=1", tuple(fields.values()))
         # A participant is served by the train and does not wait for a turn of its own.
-        self.db.executemany("DELETE FROM waitlist WHERE kind='live' AND requester_key=?", [(requester_key(r),) for r in participants])
+        for participant in participants:
+            self._drop_waiting_tx(participant, 'live')
 
     def _set_train_slot_tx(self, train_id, now, stage, batch_id=None):
         """Move the slot that `train_id` still holds to `stage`."""
@@ -1952,8 +2023,8 @@ class VerificationQueue:
             confirmations = dict(train['participant_confirmations'])
             confirmations[caller or 'manual'] = dict(evidence, at=now)
             self._update_train_tx(train_id, now, participant_confirmations=confirmations)
-            lease = self.db.execute('SELECT * FROM install_lease WHERE singleton=1').fetchone()
-            expired = lease and lease['batch_id'] == train['batch_id'] and now - lease['installed_at'] >= INSTALL_LEASE_LIMIT_SECONDS
+            lease = self.install_lease(now)
+            expired = lease and lease['batch_id'] == train['batch_id'] and now >= lease['expires_at']
             if caller is None or (leads and (everyone or expired)):
                 return []
             return [r for r in participants if requester_key(r) not in confirmations]

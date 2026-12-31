@@ -196,6 +196,7 @@ enum ClaudeProfile {
         result.merge(AgentZshEnvironment.environment()) { _, new in new }
         // Instance label for the orphan sweeper; chat launches add the chat label on top.
         result.merge(ProcessLabels.environment()) { _, new in new }
+        result[ProcessLabels.agentKindKey] = "claude"
         return result
     }
     /// The profile's CLAUDE.md with the user's global rules (often a symlink to ~/.claude/CLAUDE.md).

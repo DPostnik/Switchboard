@@ -439,6 +439,18 @@ class VerificationIntegrationTests(unittest.TestCase):
         (self.repo / 'build/.pending/Switchboard.app').mkdir(parents=True)
         self.assert_refusal(self.refused(second, at=later), second, first)
 
+    def test_a_restart_wait_that_ran_out_does_not_refuse_the_next_install(self):
+        from verification_queue import RESTART_WAIT_HARD_CAP_SECONDS as cap
+        first, second = self.lease_fixture()
+        self.queue.acquire_slot({'claudeSession': 'a'}, 'first', now=self.clock, stage='awaiting_restart', batch_id=first['id'])
+        pending = self.repo / 'build/.pending/Switchboard.app'
+        pending.mkdir(parents=True)
+        with self.assertRaises(project.SlotDisplaced):
+            self.install(second, at=cap - 1)
+        self.install(second, at=cap)
+        self.assertEqual((self.queue.batch(first['id'])['status'], pending.exists()), ('stale_restart_wait', False))
+        self.assertEqual(self.installed_build_info(), self.archived_build_info(second))
+
     def test_staged_bundle_of_another_batch_refuses_install_until_take_over(self):
         first, second = self.confirmed_first()
         pending = self.repo / 'build/.pending/Switchboard.app'

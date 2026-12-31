@@ -42,11 +42,14 @@ struct RestartContinuation: Codable, Equatable {
     var chatIDs: [String]
     var requestedAt: Date
 
-    /// Session IDs the agents export to their commands; read by the requesting CLI process.
+    private static let keyOfAgentKind = ["claude": claudeSessionKey, "codex": codexThreadKey, "antigravity": antigravityConversationKey]
+    /// Session IDs the agents export to their commands; read by the requesting CLI process. A named agent is the only one asked,
+    /// because the other IDs may be inherited from the chat that started the app.
     static func requesterInfo(environment: [String: String]) -> [String: String] {
         var info: [String: String] = [:]
+        let ownKey = environment[ProcessLabels.agentKindKey].flatMap { keyOfAgentKind[$0] }
         for profile in requesterOrder {
-            if let requester = profile.restartRequester, let id = environment[requester.environment], valid(id) { info[requester.key] = id }
+            if let requester = profile.restartRequester, ownKey == nil || requester.key == ownKey, let id = environment[requester.environment], valid(id) { info[requester.key] = id }
         }
         return info
     }
@@ -190,6 +193,12 @@ struct PlannedRestartIntent: Codable, Equatable {
     var awakeSince: Date?
     private var lastTick: Date?
 
+    /// Names the agent whose command started this app. The relaunched app would hand them to every agent it starts.
+    nonisolated static let inheritedAgentVariables = ["CLAUDE_CODE_SESSION_ID", "ANTIGRAVITY_CONVERSATION_ID", "CODEX_THREAD_ID", ProcessLabels.agentKindKey]
+    nonisolated static func sanitizedRelaunchEnvironment(_ environment: [String: String]) -> [String: String] {
+        environment.filter { !inheritedAgentVariables.contains($0.key) }
+    }
+
     // Positional arguments keep bundle paths out of shell source. Never kill or reopen a live owner.
     // When a verified build is staged beside the bundle (`<dir>/.pending/<name>`), promote it only after
     // the running process exits so macOS never sees a live app's bundle replaced on disk.
@@ -214,6 +223,7 @@ struct PlannedRestartIntent: Codable, Equatable {
         fi
     fi
     if [ "${3:-open}" != "swap-only" ]; then
+        unset \(inheritedAgentVariables.joined(separator: " "))
         /usr/bin/open "$2"
     fi
     """
@@ -501,6 +511,7 @@ struct PlannedRestartIntent: Codable, Equatable {
         helper.arguments = ["-c", Self.helperScript, AppIdentity.relaunchArgv0,
                             String(ProcessInfo.processInfo.processIdentifier), bundle.path,
                             mode.rawValue]
+        helper.environment = Self.sanitizedRelaunchEnvironment(ProcessInfo.processInfo.environment)
         helper.standardInput = FileHandle.nullDevice
         helper.standardOutput = FileHandle.nullDevice
         helper.standardError = FileHandle.nullDevice

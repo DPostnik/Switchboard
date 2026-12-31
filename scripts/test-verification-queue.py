@@ -304,8 +304,9 @@ class ReleaseSlotAndWaitlistTests(unittest.TestCase):
         self.queue.advance_slot_stage(batch['id'], 'awaiting_restart', now=self.t + 10, requester=self.req_a)
         self.queue.record_install_lease(batch['id'], self.t + 10)
 
-        # Expire after 15 minutes (INSTALL_LEASE_LIMIT_SECONDS) and take over with B.
-        later = self.t + 10 + module.INSTALL_LEASE_LIMIT_SECONDS + 1
+        # The app restarts; the live check then has 15 minutes (INSTALL_LEASE_LIMIT_SECONDS), after which B takes over.
+        self.queue.reconcile_directives({'_app_alive': True, 'lastRestartAt': self.t + 20}, now=self.t + 30)
+        later = self.t + 30 + module.INSTALL_LEASE_LIMIT_SECONDS + 1
         b = self.queue.acquire_slot(self.req_b, 'Task B', now=later)
         self.assertEqual(b['state'], 'acquired')
         self.assertEqual(b['displaced']['batch_id'], batch['id'])
@@ -327,6 +328,139 @@ class ReleaseSlotAndWaitlistTests(unittest.TestCase):
         b = self.queue.acquire_slot(self.req_b, 'Task B', now=later, directives=directives)
         self.assertEqual(b['state'], 'queued')
         self.assertEqual(self.queue.release_slot(later)['batch_id'], batch['id'])
+
+    def write_directives(self, alive_at, **extra):
+        path = Path(self.temp.name) / 'host-directives.json'
+        path.write_text(json.dumps({'schemaVersion': 1, 'appPid': 7, 'supportsQueueWake': True, 'observerAliveAt': alive_at, **extra}))
+
+    def read_directives(self, now, alive=True):
+        return module.read_host_directives(self.temp.name, now=now, pid_alive=lambda pid: alive)
+
+    def awaiting(self, stage):
+        """Chat A holds the slot in `stage` from `self.t` with an installed batch."""
+        self.queue.acquire_slot(self.req_a, 'Task A', now=self.t)
+        self.task('a-live', requester=self.req_a, needs_live=True)
+        batch = self.queue.execute_next(lambda *args: 0, caller_requester=self.req_a)['id']
+        self.queue.advance_slot_stage(batch, stage, now=self.t, requester=self.req_a)
+        self.queue.record_install_lease(batch, self.t)
+        return batch
+
+    def test_restart_wait_survives_a_stopped_app_and_stale_directives(self):
+        batch = self.awaiting('awaiting_restart')
+        self.write_directives(self.t, restartPending=True)
+        later = self.t + module.INSTALL_LEASE_LIMIT_SECONDS + 60
+        stale, stopped = self.read_directives(later), self.read_directives(self.t + 30, alive=False)
+        self.assertEqual((stale['_app_alive'], stopped['_app_alive']), (False, False))
+        for directives in (None, stale, stopped):
+            with self.subTest(directives=directives):
+                answer = self.queue.acquire_slot(self.req_b, 'Task B', now=later, directives=directives, claim_expired=True)
+                self.assertEqual(answer['state'], 'queued')
+                slot = self.queue.release_slot(later)
+                self.assertEqual((slot['batch_id'], slot['expired']), (batch, False))
+                self.assertEqual(self.queue.status('a-live')['status'], 'awaiting_live')
+
+    def test_install_wait_survives_a_pending_restart_and_a_busy_holder_up_to_the_cap(self):
+        for name, live in (('pending', {'restartPending': True}), ('busy', {'busyChatRequesters': [self.req_a]})):
+            with self.subTest(name):
+                self.tearDown()
+                self.setUp()
+                batch = self.awaiting('awaiting_install')
+                self.write_directives(self.t + 9 * 60, **live)
+                self.queue.reconcile_directives(self.read_directives(self.t + 9 * 60), now=self.t + 9 * 60)
+                # Eleven minutes after the build the app is down, so its directives prove nothing any more.
+                at = self.t + 11 * 60 + 1
+                self.assertEqual(self.queue.acquire_slot(self.req_b, 'Task B', now=at, directives=self.read_directives(at, alive=False))['state'], 'queued')
+                self.assertEqual(self.queue.release_slot(at)['batch_id'], batch)
+                capped = self.t + module.BUSY_HARD_CAP_SECONDS
+                self.write_directives(capped, **live)
+                self.assertEqual(self.queue.reclaim_reason(self.queue.release_slot(capped), capped, self.read_directives(capped)), 'expired')
+
+    def test_live_check_time_starts_when_the_app_has_restarted(self):
+        batch = self.awaiting('awaiting_restart')
+        at = self.t + 40 * 60
+        self.assertEqual(self.queue.release_slot(self.t)['restart_paused_at'], self.t)
+        # Neither a restart before the installation nor one that is still pending ends the pause.
+        for extra in ({'lastRestartAt': self.t}, {'lastRestartAt': self.t + 1, 'restartPending': True}, {'lastRestartAt': 'soon'}):
+            self.write_directives(at, **extra)
+            self.queue.reconcile_directives(self.read_directives(at), now=at)
+            self.assertIsNotNone(self.queue.release_slot(at)['restart_paused_at'], extra)
+        self.assertEqual(self.queue.install_lease(at)['expires_at'], self.t + module.RESTART_WAIT_HARD_CAP_SECONDS)
+        self.write_directives(at, lastRestartAt=at - 5)
+        self.queue.reconcile_directives(self.read_directives(at), now=at)
+        slot, limit = self.queue.release_slot(at), at + module.INSTALL_LEASE_LIMIT_SECONDS
+        self.assertEqual((slot['restart_paused_at'], slot['expires_at'], slot['expired']), (None, limit, False))
+        self.assertEqual((self.queue.install_lease(at)['expires_at'], project.lease_view(self.queue, limit - 1)['holds']), (limit, True))
+        self.assertTrue(project.lease_view(self.queue, limit)['expired'])
+        self.queue.check_slot_ownership(batch, requester=self.req_a, now=limit - 1)
+        self.queue.advance_slot_stage(batch, 'publishing', now=limit - 1, requester=self.req_a)
+        self.assertIsNone(self.queue.release_slot(limit)['restart_paused_at'])
+
+    def test_restart_wait_ends_at_the_cap(self):
+        cap = module.RESTART_WAIT_HARD_CAP_SECONDS
+        for name, directives in (('no app', None), ('pending', {'_app_alive': True, '_restart_pending': True}),
+                                 ('late restart', {'_app_alive': True, 'lastRestartAt': self.t + cap - 1})):
+            with self.subTest(name):
+                self.tearDown()
+                self.setUp()
+                batch = self.awaiting('awaiting_restart')
+                # The holder asks again, which must not move the cap.
+                self.queue.acquire_slot(self.req_a, 'Task A', now=self.t + 60)
+                waiting = self.queue.acquire_slot(self.req_b, 'Task B', now=self.t + cap - 1)['entry']
+                generation = self.queue.release_slot(self.t)['generation']
+                self.queue.reconcile_directives(directives, now=self.t + cap)
+                task = self.queue.status('a-live')
+                self.assertEqual((self.queue.batch(batch)['status'], task['status'], task['detail']),
+                                 ('stale_restart_wait', 'blocked', 'Slot displaced: stale_restart_wait'))
+                self.assertIsNone(self.queue.install_lease(self.t + cap))
+                slot = self.queue.release_slot(self.t + cap)
+                self.assertEqual((slot['stage'], slot['reserved_entry_id'], slot['restart_paused_at']), ('reserved', waiting['id'], None))
+                self.assertGreater(slot['generation'], generation)
+                with self.assertRaises(module.SlotDisplaced):
+                    self.queue.check_slot_ownership(batch, requester=self.req_a, now=self.t + cap)
+
+    def test_a_confirmed_batch_keeps_its_state_at_the_cap(self):
+        batch = self.awaiting('awaiting_restart')
+        self.queue.transition('a-live', 'verified')
+        at = self.t + module.RESTART_WAIT_HARD_CAP_SECONDS
+        self.queue.reconcile_directives(None, now=at)
+        self.assertEqual((self.queue.batch(batch)['status'], self.queue.release_slot(at)), ('verified', None))
+
+    def test_the_agent_kind_names_the_only_session_of_a_requester(self):
+        env = {'CLAUDE_CODE_SESSION_ID': 'c', 'ANTIGRAVITY_CONVERSATION_ID': 'a', 'CODEX_THREAD_ID': 'x'}
+        capture = lambda kind: module.capture_requester({**env, 'SWITCHBOARD_AGENT_KIND': kind})
+        self.assertEqual([capture(kind) for kind in ('claude', 'antigravity', 'codex')],
+                         [{'claudeSession': 'c'}, {'antigravityConversation': 'a'}, {'codexThread': 'x'}])
+        self.assertIsNone(module.capture_requester({'CLAUDE_CODE_SESSION_ID': 'c', 'SWITCHBOARD_AGENT_KIND': 'codex'}))
+        everything = {'claudeSession': 'c', 'antigravityConversation': 'a', 'codexThread': 'x'}
+        self.assertEqual([module.capture_requester(env), capture('future')], [everything, everything])
+
+    def test_a_holder_recorded_with_an_inherited_session_keeps_its_slot_and_its_turn(self):
+        inherited = {'claudeSession': 'of-another-chat'}
+        old_a, old_b = {**self.req_a, **inherited}, {**self.req_b, 'codexThread': 'old'}
+        self.queue.acquire_slot(old_a, 'Task A', now=self.t)
+        self.task('a-live', requester=old_a, needs_live=True)
+        batch = self.queue.plan_batch(caller_requester=old_a)['id']
+        self.assertEqual(self.queue.acquire_slot(self.req_a, 'Task A', now=self.t + 1, stage='building', batch_id=batch)['slot']['batch_id'], batch)
+        busy = {'_app_alive': True, 'busyChatRequesters': [self.req_a]}
+        self.queue.advance_slot_stage(batch, 'fixing', now=self.t + 1, requester=self.req_a)
+        self.queue.reconcile_directives(busy, now=self.t + 12 * 60)
+        self.assertFalse(self.queue.release_slot(self.t + 12 * 60)['expired'])
+        self.assertEqual(self.queue.acquire_slot(old_b, 'Task B', now=self.t + 2)['state'], 'queued')
+        self.assertEqual(self.queue.release_slot_cmd(requester=self.req_a, now=self.t + 3)['next_slot']['stage'], 'reserved')
+        self.assertEqual(self.queue.acquire_slot(self.req_c, 'Task C', now=self.t + 4)['state'], 'queued')
+        self.assertEqual(self.queue.acquire_slot(self.req_b, 'Task B', now=self.t + 5)['state'], 'acquired')
+        self.assertEqual([w['requester'] for w in self.queue.waitlist()], [self.req_c])
+        self.assertEqual(self.queue.dequeue_waitlist(requester={**self.req_c, 'claudeSession': 'inherited'}, now=self.t + 6)['removed'], 1)
+
+    def test_an_older_v3_database_gets_the_new_column(self):
+        self.awaiting('awaiting_restart')
+        self.queue.db.execute('ALTER TABLE release_slot DROP COLUMN restart_paused_at')
+        for _ in range(2):
+            self.queue.close()
+            self.queue = module.VerificationQueue(self.temp.name)
+            slot = self.queue.release_slot(self.t)
+            self.assertEqual((slot['stage'], slot['restart_paused_at']), ('awaiting_restart', None))
+            self.assertEqual(self.queue.db.execute('PRAGMA user_version').fetchone()[0], 3)
 
     def test_busy_holder_extends_preparing_up_to_hard_cap(self):
         self.queue.acquire_slot(self.req_a, 'Task A', now=self.t)
@@ -726,7 +860,7 @@ class ReleaseSlotAndWaitlistTests(unittest.TestCase):
             'queue_meta': 'singleton slot_generation',
             'release_slot': 'singleton slot_id generation holder_requester holder_title batch_id reserved_entry_id stage '
                             'acquired_at stage_updated_at expires_at displaced slot_kind participant_requesters_json '
-                            'train_id train_leader reclaim_reason',
+                            'train_id train_leader reclaim_reason restart_paused_at',
             'results': 'identity batch_id',
             'state_times': 'entity updated started finished',
             'task_requesters': 'task_id requester',
@@ -797,6 +931,7 @@ class AutonomousSlotTests(unittest.TestCase):
         for now in (1010, 1310, 1610):
             self.assertEqual(self.queue.renew_slot(batch, ttl=900, now=now)['slot']['expires_at'], now + 900)
         self.refused('displaced', self.queue.renew_slot, batch, requester=self.CHAT, now=1611)
+        self.queue.reconcile_directives({'_app_alive': True, 'lastRestartAt': 1700}, now=1700)
         # The Mac slept past the limit and nobody took the slot.
         self.assertTrue(self.queue.release_slot(9000)['expired'])
         self.assertFalse(self.queue.renew_slot(batch, now=9000)['slot']['expired'])
@@ -805,7 +940,7 @@ class AutonomousSlotTests(unittest.TestCase):
         batch = self.build('auto')
         self.queue.claim_autonomous_restart(batch, now=1010)
         manual = self.build('manual', self.CHAT, now=5000)
-        self.assertEqual(self.queue.batch(batch)['status'], 'blocked')
+        self.assertEqual(self.queue.batch(batch)['status'], 'stale_restart_wait')
         self.refused('displaced', self.queue.renew_slot, batch, now=5001)
         self.refused('busy', self.queue.claim_autonomous_restart, batch, now=5001)
         self.queue.release_slot_for_batch(manual, requester=self.CHAT, now=5002)

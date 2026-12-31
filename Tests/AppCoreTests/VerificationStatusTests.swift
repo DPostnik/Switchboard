@@ -155,3 +155,17 @@ import AppCore
         #expect(VerificationStatus.title(status, language: .russian) != VerificationStatus.title(status, language: .english), "\(status)")
     }
 }
+
+@Test func aSlotThatWaitsForTheRestartExpiresOnlyAtTheCap() throws {
+    func slot(_ stage: String, paused: String) throws -> VerificationStatus.ReleaseSlot {
+        try JSONDecoder().decode(VerificationStatus.ReleaseSlot.self, from: Data(#"{"slot_id":"s","generation":1,"holder_title":"T","stage":"\#(stage)","acquired_at":0,"stage_updated_at":1000,"expires_at":1900,"restart_paused_at":\#(paused)}"#.utf8))
+    }
+    let waiting = try slot("awaiting_restart", paused: "1000"), cap = 1000 + 45 * 60.0
+    #expect(!waiting.isExpired(at: Date(timeIntervalSince1970: cap - 1)) && waiting.isExpired(at: Date(timeIntervalSince1970: cap)))
+    #expect(waiting.remainingSeconds(at: Date(timeIntervalSince1970: 1900)) == 30 * 60)
+    for other in [try slot("awaiting_restart", paused: "null"), try slot("publishing", paused: "1000")] {
+        #expect(other.isExpired(at: Date(timeIntervalSince1970: 1900)))
+    }
+    #expect(VerificationStatus.title("stale_restart_wait", language: .english) == "The restart did not come in time, submit it again")
+    #expect(VerificationStatus.title("stale_restart_wait", language: .russian) == "Не дождалось перезапуска, нужна новая заявка")
+}

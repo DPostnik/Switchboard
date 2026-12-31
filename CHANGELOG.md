@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Harden the verification queue and restart lifecycle: keep `awaiting_restart` slots and install leases paused across app exits up to a 45-minute hard cap with automatic `stale_restart_wait` and `.pending` cleanup, isolate agent session IDs via `SWITCHBOARD_AGENT_KIND` and sanitized relaunch environments, re-check queue state before emitting wakeups, fix `discardTrain` script extraction, and add `--note`, `--latest`, and top-level `batch_id` to `verify-project.py`.
+
 - Three more color themes on the Mac and in Switchboard Web: Dusk Paper (a dim light theme for the evening), Forest Dusk and One Dark Pro.
 
 - Web: serialize and coalesce chat role and add-on updates, wait for Mac confirmation before sending a message, keep a selection that failed to apply and retry it on the next send, and show an alert whenever a waiting message is not sent.

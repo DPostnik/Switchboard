@@ -940,3 +940,118 @@ func aTrainWithoutItsLeaderIsContinued(_ state: String) throws {
     #expect(started == 1)
     open.yield()
 }
+
+// MARK: - Restart wait and the last look before a wake
+
+private let waitEntry = "11111111-1111-1111-1111-111111111111", waitSlot = "22222222-2222-2222-2222-222222222222"
+/// Chat `holder` holds the slot of batch `b` since 1000, and chat `next` waits.
+private func restartWait(_ stage: String = "awaiting_restart", paused: String = "1000", batch: String = "awaiting_live", waiter: String = "next", kind: String = "live",
+                         slotBatch: String = "b") throws -> VerificationStatus {
+    try decodeStatus(#"""
+    {"schemaVersion":1,"slot_generation":4,"tasks":[],"batches":[{"id":"b","status":"\#(batch)","created_at":1,"finished_at":3700}],
+     "release_slot":{"slot_id":"\#(waitSlot)","generation":4,"holder_requester":{"claudeSession":"holder"},"holder_title":"T","batch_id":"\#(slotBatch)","stage":"\#(stage)",
+                     "acquired_at":1000,"stage_updated_at":1000,"expires_at":1900,"restart_paused_at":\#(paused)},
+     "waitlist":[{"id":"\#(waitEntry)","kind":"\#(kind)","requester":{"claudeSession":"\#(waiter)"},"title":"Next","queued_at":10,"attempts":0,"status":"waiting"}]}
+    """#)
+}
+
+@Test func aRestartThatDoesNotComeEndsTheWaitOnce() throws {
+    var state = VerificationHostProjectState()
+    state.lastAppPid = 7
+    let cap = 1000 + 45 * 60.0, status = try restartWait()
+    // Past 15 minutes the slot still belongs to its holder.
+    let early = evaluateTrain(status, state, now: cap - 1, appPid: 7)
+    #expect(early.wakes.isEmpty && early.staleRestarts.isEmpty && early.updatedState.forceReleasedSlots.isEmpty)
+    #expect(evaluateTrain(status, state, now: cap, executorLocked: true, appPid: 7).staleRestarts.isEmpty)
+    // Also while the restart is still requested.
+    let ended = evaluateTrain(status, state, now: cap, appPid: 7, restartRequested: true)
+    #expect(ended.updatedState.forceReleasedSlots.map(\.reason) == ["stale_restart_wait"] && ended.directivesChanged)
+    #expect(ended.staleRestarts == [.init(batchID: "b", endedAt: nil)])
+    let after = try reloaded(ended.updatedState)
+    #expect(evaluateTrain(status, after, now: cap + 5, appPid: 7).staleRestarts.isEmpty)
+    // The queue applied it: the app has already cleaned up.
+    #expect(evaluateTrain(try restartWait("reserved", paused: "null", batch: "stale_restart_wait"), after, now: cap + 9, appPid: 7).staleRestarts.isEmpty)
+    // The app did restart, so nothing is stale.
+    state.lastRestartAt = 1200
+    #expect(evaluateTrain(status, state, now: cap, appPid: 7).staleRestarts.isEmpty)
+}
+
+@Test func aBatchThatTheQueueEndedIsCleanedUpOnceAndNeverForAnotherInstallation() throws {
+    let ended = try restartWait("reserved", paused: "null", batch: "stale_restart_wait")
+    let first = evaluateTrain(ended, now: 3800)
+    #expect(first.staleRestarts == [.init(batchID: "b", endedAt: 3700)])
+    #expect(evaluateTrain(ended, try reloaded(first.updatedState), now: 3900).staleRestarts.isEmpty)
+    #expect(evaluateTrain(try restartWait(batch: "stale_restart_wait", slotBatch: "c"), now: 1100).staleRestarts.isEmpty)
+}
+
+@Test func aBundleStagedAfterTheBatchEndedStays() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent("pending-\(UUID().uuidString)")
+    let bundle = root.appendingPathComponent("build/.pending/\(AppIdentity.bundleName)")
+    try FileManager.default.createDirectory(at: bundle, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let now = Date().timeIntervalSince1970
+    VerificationQueueIO.removePendingBundle(projectPath: root.path, stagedBefore: now - 60)
+    #expect(FileManager.default.fileExists(atPath: bundle.path))
+    VerificationQueueIO.removePendingBundle(projectPath: root.path, stagedBefore: now + 60)
+    #expect(!FileManager.default.fileExists(atPath: bundle.path))
+}
+
+@Test func theDirectivesNameTheRestart() throws {
+    let status = try restartWait()
+    var state = VerificationHostProjectState()
+    state.lastAppPid = 1
+    let restarted = evaluateTrain(status, state, now: 1200, appPid: 2)
+    #expect(restarted.directivesChanged && restarted.updatedState.lastRestartAt == 1200)
+    #expect(!evaluateTrain(status, restarted.updatedState, now: 1210, appPid: 2).directivesChanged)
+    let directives = VerificationHostDirectives(appPid: 2, observerAliveAt: 1200, restartPending: false, busyChatRequesters: [], forceReleasedSlots: [],
+                                                removedWaitlistIds: [], demotedWaitlistIds: [], lastRestartAt: 1200)
+    let json = try #require(try JSONSerialization.jsonObject(with: JSONEncoder().encode(directives)) as? [String: Any])
+    #expect(json["lastRestartAt"] as? Double == 1200)
+}
+
+@Test func theChatThatHoldsTheSlotIsNotWoken() throws {
+    for kind in ["live", "non_live"] {
+        #expect(evaluateTrain(try restartWait("publishing", paused: "null", waiter: "holder", kind: kind), now: 5000).wakes.isEmpty)
+        #expect(evaluateTrain(try restartWait("publishing", paused: "null", kind: kind), now: 5000).wakes.map(\.chatID) == ["next"])
+    }
+}
+
+@Test func aWakeIsCheckedAgainAndForgottenWhenNobodyNeedsIt() throws {
+    let open = try restartWait("reserved", paused: "null"), decision = evaluateTrain(open, now: 1100), wake = try #require(decision.wakes.first)
+    func needed(_ wake: VerificationWakeDecision.Action, _ status: VerificationStatus) -> Bool {
+        VerificationQueuePolicy.isStillNeeded(wake, status: status, hostState: decision.updatedState, now: 1100, pidIsAlive: { $0 == 42 }, chatIDOf: { $0["claudeSession"] })
+    }
+    #expect(needed(wake, open))
+    // Another chat took the slot, the chat itself took it, or the entry is gone.
+    #expect(try !needed(wake, restartWait("building", paused: "null")) && !needed(wake, restartWait()))
+    #expect(try !needed(wake, decodeStatus(#"{"schemaVersion":1,"tasks":[]}"#)))
+    var state = decision.updatedState
+    #expect(state.reservedWaitlist != nil && state.deliveredWakes.count == 1)
+    VerificationQueuePolicy.forget(wake, projectID: "p", in: &state)
+    #expect(state.reservedWaitlist == nil && state.deliveredWakes.isEmpty && state.lastWakeByChat.isEmpty)
+    #expect(evaluateTrain(open, state, now: 1110).wakes == [wake])
+
+    func slot(_ stage: String) -> String {
+        #"{"slot_id":"s","generation":1,"batch_id":"batch-1","holder_title":"Train","stage":"\#(stage)","acquired_at":900,"stage_updated_at":1000,"slot_kind":"train","train_id":"train-1"}"#
+    }
+    func action(_ kind: String, _ entry: String, _ key: String) -> VerificationWakeDecision.Action {
+        .init(chatID: "s1", entryID: entry, kind: kind, localID: "verification-wake:p:" + key, message: "")
+    }
+    let confirm = action("train_live_confirm", "train-1", "train:train-1:x:live_confirm")
+    #expect(try needed(confirm, trainStatus("awaiting_restart", slot: slot("awaiting_restart"))) && !needed(confirm, trainStatus("publishing", slot: slot("publishing"))))
+    #expect(try !needed(confirm, trainStatus("published")))
+    let resume = action("train_continuation", "train-1", "train:train-1:continue:1")
+    #expect(try needed(resume, trainStatus("running", leader: 7)) && !needed(resume, trainStatus("running", leader: 42)) && !needed(resume, trainStatus("published")))
+    let outcome = action("train_outcome", "a", "train:train-1:a:failed")
+    #expect(try needed(outcome, trainStatus("running", tasks: #"[{"id":"a","status":"failed"}]"#)) && !needed(outcome, trainStatus("running", tasks: #"[{"id":"a","status":"queued"}]"#)))
+    var told = VerificationHostProjectState(deliveredWakes: ["train:train-1:a:failed": 1])
+    VerificationQueuePolicy.forget(outcome, projectID: "p", in: &told)
+    #expect(told.deliveredWakes.isEmpty)
+}
+
+@Test func theLiveCheckOfATrainHasItsFullTimeAfterALateRestart() throws {
+    let slot = #"{"slot_id":"s","generation":1,"batch_id":"batch-1","holder_title":"Train","stage":"awaiting_restart","acquired_at":900,"stage_updated_at":1000,"expires_at":1900,"restart_paused_at":1000,"slot_kind":"train","train_id":"train-1","participant_requesters":[{"claudeSession":"s1"}]}"#
+    let status = try trainStatus("awaiting_restart", slot: slot)
+    #expect(evaluateTrain(status, now: 2210, appPid: 2, startedAt: 2200).wakes.map(\.kind) == ["train_live_confirm"])
+    #expect(evaluateTrain(status, now: 3100, appPid: 2, startedAt: 2200).wakes.map(\.kind) == ["train_live_ttl"])
+}

@@ -7,6 +7,8 @@ public enum ProcessLabels {
     public static let instanceKey = "SWITCHBOARD_INSTANCE"
     public static let chatKey = "SWITCHBOARD_CHAT_ID"
     public static let ownerKey = "SWITCHBOARD_OWNER_PID"
+    /// Which agent runs a command. `scripts/verification_queue.py` then ignores session IDs inherited from another agent.
+    public static let agentKindKey = "SWITCHBOARD_AGENT_KIND"
     /// One value per build or test run that holds a heavy slot; its lock files name it too.
     public static let buildToken = "SWITCHBOARD_BUILD_TOKEN"
     /// One value per app (or test) process.

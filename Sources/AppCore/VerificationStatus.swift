@@ -74,15 +74,21 @@ public struct VerificationStatus: Decodable, Equatable, Sendable {
         public let train_id: String?
         public let train_leader: [String: String]?
         public let reclaim_reason: String?
+        /// Set while the slot waits for the app restart; its time then stands still, up to the cap.
+        public let restart_paused_at: Double?
+        /// `RESTART_WAIT_HARD_CAP_SECONDS` of the queue.
+        public static let restartWaitCapSeconds: Double = 45 * 60
+        public var waitsForRestart: Bool { stage == "awaiting_restart" && restart_paused_at != nil }
+        private var deadline: Double? { waitsForRestart ? stage_updated_at + Self.restartWaitCapSeconds : expires_at }
         public func isExpired(at now: Date = Date()) -> Bool {
-            if let expires_at, expires_at.isFinite {
-                return now.timeIntervalSince1970 >= expires_at
+            if let deadline, deadline.isFinite {
+                return now.timeIntervalSince1970 >= deadline
             }
             return expired ?? false
         }
         public func remainingSeconds(at now: Date = Date()) -> Int? {
-            guard let expires_at, expires_at.isFinite else { return nil }
-            let delta = expires_at - now.timeIntervalSince1970
+            guard let deadline, deadline.isFinite else { return nil }
+            let delta = deadline - now.timeIntervalSince1970
             guard delta.isFinite else { return nil }
             return Int(max(0, min(delta, 315_576_000_000)))
         }
@@ -156,6 +162,7 @@ public struct VerificationStatus: Decodable, Equatable, Sendable {
         case "stale": pair = ("Устарело, нужна новая заявка", "Out of date, submit it again")
         case "reverted": pair = ("Возвращена прежняя сборка", "Previous build restored")
         case "escalated": pair = ("Нужно решение пользователя", "Needs the user's decision")
+        case "stale_restart_wait": pair = ("Не дождалось перезапуска, нужна новая заявка", "The restart did not come in time, submit it again")
         case "legacy_build_running": pair = ("Ожидает окончания другой сборки", "Waiting for another build to end")
         default: pair = ("Неизвестное состояние", "Unknown status")
         }

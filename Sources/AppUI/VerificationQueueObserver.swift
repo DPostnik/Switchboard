@@ -86,6 +86,8 @@ struct VerificationHostDirectives: Codable, Equatable, Sendable {
     /// `HostMemoryPressure`.
     var memoryPressure: String?
     var rolledBackBatches: [RolledBackBatch] = []
+    /// When this app first ran with a new PID. The queue starts the time for the live check from it.
+    var lastRestartAt: Double?
 }
 
 struct VerificationHostProjectState: Codable, Equatable, Sendable {
@@ -107,6 +109,8 @@ struct VerificationHostProjectState: Codable, Equatable, Sendable {
     var lastTrainContinuationAt: [String: Double] = [:]
     var runningBuild: RunningBuildMemory?
     var rolledBackBatches: [VerificationHostDirectives.RolledBackBatch] = []
+    /// Batches that waited too long for a restart and whose staged build was already taken away.
+    var staleRestartBatches: [String] = []
 }
 extension VerificationHostProjectState {
     /// A file of another build may lack a field; one missing field must not lose the state of every project.
@@ -123,7 +127,8 @@ extension VerificationHostProjectState {
                   lastRestartAt: try values.decodeIfPresent(Double.self, forKey: .lastRestartAt),
                   lastTrainContinuationAt: try values.decodeIfPresent([String: Double].self, forKey: .lastTrainContinuationAt) ?? [:],
                   runningBuild: try values.decodeIfPresent(RunningBuildMemory.self, forKey: .runningBuild),
-                  rolledBackBatches: try values.decodeIfPresent([VerificationHostDirectives.RolledBackBatch].self, forKey: .rolledBackBatches) ?? [])
+                  rolledBackBatches: try values.decodeIfPresent([VerificationHostDirectives.RolledBackBatch].self, forKey: .rolledBackBatches) ?? [],
+                  staleRestartBatches: try values.decodeIfPresent([String].self, forKey: .staleRestartBatches) ?? [])
     }
 }
 
@@ -296,14 +301,16 @@ enum VerificationQueueIO {
         return Data(SHA256.hash(data: data)) == signature.contentDigest
     }
 
-    /// Removes `<project>/build/.pending/Switchboard.app` safely when the user cancels an `awaiting_restart` slot.
-    static func removePendingBundle(projectPath: String) {
+    /// Removes `<project>/build/.pending/Switchboard.app` safely when an `awaiting_restart` slot ends without a restart.
+    /// A build staged after `stagedBefore` belongs to a later installation and stays.
+    static func removePendingBundle(projectPath: String, stagedBefore: TimeInterval? = nil) {
         Perf.recordMainThreadIO("VerificationQueueIO.removePendingBundle")
         let projectReal = realpathString(projectPath)
         guard !projectReal.isEmpty else { return }
         let pendingDir = URL(fileURLWithPath: projectPath).appendingPathComponent("build/.pending", isDirectory: true)
         var st = stat()
         guard lstat(pendingDir.path, &st) == 0, (st.st_mode & S_IFMT) == S_IFDIR else { return }
+        if let stagedBefore, TimeInterval(st.st_mtimespec.tv_sec) > stagedBefore { return }
         let pendingReal = realpathString(pendingDir.path)
         guard pendingReal.hasPrefix(projectReal + "/build/") else { return }
         let app = pendingDir.appendingPathComponent(AppIdentity.bundleName)
@@ -352,7 +359,14 @@ struct VerificationWakeDecision: Equatable, Sendable {
         let reason: String
         let batchID: String?
     }
+    /// A batch that waited too long for a restart: its staged build must not load later.
+    struct StaleRestart: Equatable, Sendable {
+        let batchID: String?
+        /// When the queue ended the batch; nil when the app ends it.
+        let endedAt: TimeInterval?
+    }
     var updatedState: VerificationHostProjectState
+    var staleRestarts: [StaleRestart] = []
     var trainContinuations: [TrainContinuation] = []
     var wakes: [Action] = []
     var incidents: [Incident] = []
@@ -400,6 +414,60 @@ enum VerificationQueuePolicy {
         return ([status.active_train].compactMap(\.self) + (status.train_runs ?? [])).filter { isPlainName($0.id) && seen.insert($0.id).inserted }
     }
 
+    static let staleRestartWait = "stale_restart_wait"
+    private static let endedBatchStates: Set<String> = ["verified", "published", "failed", "cancelled", "blocked", "conflict", "reverted", "escalated", staleRestartWait]
+    private static func hasEnded(_ batchID: String?, in status: VerificationStatus) -> Bool {
+        (status.batches ?? []).contains { $0.id == batchID && endedBatchStates.contains($0.status) }
+    }
+    /// The app already released this slot, but the queue has not applied it yet.
+    private static func isReleased(_ slot: VerificationStatus.ReleaseSlot, _ state: VerificationHostProjectState) -> Bool {
+        state.forceReleasedSlots.contains { $0.slot_id == slot.slot_id } || state.rolledBackBatches.contains { $0.batch_id == slot.batch_id }
+    }
+    private static func isOpen(_ slot: VerificationStatus.ReleaseSlot, _ state: VerificationHostProjectState, now: TimeInterval) -> Bool {
+        if isReleased(slot, state) || slot.stage == "reserved" { return true }
+        return slot.stage != "building" && slot.isExpired(at: Date(timeIntervalSince1970: now))
+    }
+    private static func holdsSlot(_ chatID: String, status: VerificationStatus, state: VerificationHostProjectState, chatIDOf: ([String: String]) -> String?) -> Bool {
+        guard let slot = status.release_slot, slot.stage != "reserved", !isReleased(slot, state) else { return false }
+        return slot.holder_requester.flatMap(chatIDOf) == chatID
+    }
+
+    /// Whether the queue, read again right before the send, still needs this wake.
+    static func isStillNeeded(
+        _ wake: VerificationWakeDecision.Action, status: VerificationStatus, hostState state: VerificationHostProjectState, now: TimeInterval,
+        pidIsAlive: (Int32) -> Bool = VerificationQueuePolicy.pidIsAlive, chatIDOf: ([String: String]) -> String?
+    ) -> Bool {
+        switch wake.kind {
+        case "live", "non_live":
+            guard (status.waitlist ?? []).contains(where: { $0.id == wake.entryID && $0.kind == wake.kind && $0.status == "waiting" }),
+                  !holdsSlot(wake.chatID, status: status, state: state, chatIDOf: chatIDOf) else { return false }
+            return wake.kind == "non_live" || status.release_slot.map { isOpen($0, state, now: now) } ?? true
+        case "train_live_confirm", "train_live_ttl":
+            guard let slot = status.release_slot, slot.stage == "awaiting_restart", (slot.train_id ?? status.active_train?.id) == wake.entryID else { return false }
+            return !isReleased(slot, state) && !hasEnded(slot.batch_id, in: status)
+        case "train_outcome":
+            return status.tasks.contains { $0.id == wake.entryID && wake.localID.hasSuffix(":\($0.id):\($0.status)") }
+        case "train_continuation":
+            guard let train = trains(in: status).first(where: { $0.id == wake.entryID }) else { return false }
+            return (train.state == "collecting" || checkingTrainStates.contains(train.state)) && !(train.leader_pid.map(pidIsAlive) ?? false)
+        default:
+            return true
+        }
+    }
+    /// Takes back the record of a wake that was not sent, so a later need for it is not mistaken for an ignored wake.
+    static func forget(_ wake: VerificationWakeDecision.Action, projectID: String, in state: inout VerificationHostProjectState) {
+        let token = String(wake.localID.dropFirst("verification-wake:".count))
+        if token.hasSuffix(":retry") {
+            state.graceRewakes.removeValue(forKey: String(token.dropLast(":retry".count)))
+        } else {
+            state.deliveredWakes.removeValue(forKey: token)
+            // The keys of a train name no project.
+            state.deliveredWakes.removeValue(forKey: String(token.dropFirst(projectID.count + 1)))
+            if state.reservedWaitlist?.entry_id == wake.entryID { state.reservedWaitlist = nil }
+        }
+        state.lastWakeByChat.removeValue(forKey: "\(projectID):\(wake.chatID)")
+    }
+
     private static func evaluateTrains(
         _ trains: [VerificationStatus.TrainRun], projectID: String, status: VerificationStatus, state: inout VerificationHostProjectState,
         decision: inout VerificationWakeDecision, now: TimeInterval, executorLocked: Bool, pidIsAlive: (Int32) -> Bool,
@@ -442,7 +510,7 @@ enum VerificationQueuePolicy {
 
         guard let slot = status.release_slot, slot.slot_kind == "train", slot.stage == "awaiting_restart", let train = trains.first(where: { $0.id == (slot.train_id ?? status.active_train?.id) }),
               ["awaiting_install", "awaiting_restart"].contains(train.state), let batch = slot.batch_id ?? train.batch_id, isPlainName(batch),
-              !state.forceReleasedSlots.contains(where: { $0.slot_id == slot.slot_id }), !state.rolledBackBatches.contains(where: { $0.batch_id == batch }),
+              !isReleased(slot, state), !hasEnded(batch, in: status),
               // The app started after the installation, so it runs the new build.
               let restarted = state.lastRestartAt, restarted >= slot.stage_updated_at else { return }
         let confirmed = Set((train.participant_confirmations ?? [:]).keys.map { key in
@@ -450,7 +518,8 @@ enum VerificationQueuePolicy {
         })
         let missing = (slot.participant_requesters ?? []).filter { !confirmed.contains(participantKey($0)) }
         guard !missing.isEmpty else { return }
-        guard now < slot.expires_at ?? slot.stage_updated_at + participantConfirmationSeconds else {
+        // Until the queue has seen the restart, `expires_at` still counts from the installation.
+        guard now < (slot.waitsForRestart ? restarted + participantConfirmationSeconds : slot.expires_at) ?? slot.stage_updated_at + participantConfirmationSeconds else {
             return wake("train:\(train.id):leader:live_ttl_expired", requester: slot.train_leader ?? train.leader_requester, entryID: train.id, kind: "train_live_ttl",
                         message: VerificationWake.trainConfirmationExpiredMessage(trainID: train.id, batchID: batch))
         }
@@ -536,6 +605,25 @@ enum VerificationQueuePolicy {
             state.lastAppPid = appPid
         }
 
+        if state.lastRestartAt != hostState.lastRestartAt { decision.directivesChanged = true }
+
+        // End a wait for a restart that did not come. The staged build goes too, once per batch: it would refuse the next installation.
+        if let slot = status.release_slot, VerificationStatus.isValidUUID(slot.slot_id), !executorLocked, slot.waitsForRestart,
+           slot.isExpired(at: Date(timeIntervalSince1970: now)), (state.lastRestartAt ?? 0) <= slot.stage_updated_at, !isReleased(slot, state) {
+            state.forceReleasedSlots.append(.init(slot_id: slot.slot_id, reason: staleRestartWait, at: now))
+            decision.directivesChanged = true
+            if let batch = slot.batch_id { state.staleRestartBatches.append(batch) }
+            decision.staleRestarts.append(.init(batchID: slot.batch_id, endedAt: nil))
+        }
+        let batches = status.batches ?? []
+        state.staleRestartBatches.removeAll { id in !batches.contains { $0.id == id } }
+        for batch in batches where batch.status == staleRestartWait && !state.staleRestartBatches.contains(batch.id) {
+            state.staleRestartBatches.append(batch.id)
+            // Another installation already waits for the restart, so the staged build and the request are not of this batch.
+            if status.release_slot?.stage == "awaiting_restart" { continue }
+            decision.staleRestarts.append(.init(batchID: batch.id, endedAt: batch.finished_at ?? now))
+        }
+
         // Detect dead `building` slot when executor.lock has been free for >= 10 s.
         if let slot = status.release_slot,
            VerificationStatus.isValidUUID(slot.slot_id),
@@ -571,6 +659,7 @@ enum VerificationQueuePolicy {
                     }
                     continue
                 }
+                if holdsSlot(resolved.chatID, status: status, state: state, chatIDOf: { resolveChat($0)?.chatID }) { continue }
                 let wakeKey = "\(projectID):nonlive:\(entry.id)"
                 let localID = "verification-wake:\(projectID):nonlive:\(entry.id)"
                 let rateKey = "\(projectID):\(resolved.chatID)"
@@ -598,10 +687,7 @@ enum VerificationQueuePolicy {
         }
 
         // 2. Check whether the live release slot is open (free, reserved, expired, or force-released).
-        let slotForceReleased = status.release_slot.map { slot in
-            state.forceReleasedSlots.contains(where: { $0.slot_id == slot.slot_id })
-                || state.rolledBackBatches.contains(where: { $0.batch_id == slot.batch_id })
-        } ?? false
+        let slotForceReleased = status.release_slot.map { isReleased($0, state) } ?? false
         let slotBusyHolder: Bool = {
             guard let slot = status.release_slot,
                   slot.stage == "preparing" || slot.stage == "fixing",
@@ -612,11 +698,7 @@ enum VerificationQueuePolicy {
         }()
         let slotCanWakeLive: Bool = {
             guard let slot = status.release_slot else { return true }
-            if slotForceReleased { return true }
-            if slot.stage == "reserved" { return true }
-            if slot.stage == "building" { return false }
-            if slotBusyHolder { return false }
-            return slot.isExpired(at: Date(timeIntervalSince1970: now))
+            return isOpen(slot, state, now: now) && (slotForceReleased || !slotBusyHolder)
         }()
 
         guard slotCanWakeLive else {
@@ -649,6 +731,7 @@ enum VerificationQueuePolicy {
                 }
                 continue
             }
+            if holdsSlot(resolved.chatID, status: status, state: state, chatIDOf: { resolveChat($0)?.chatID }) { continue }
             let wakeKey = "\(projectID):\(effectiveGen):\(entry.id)"
             let localID = "verification-wake:\(projectID):\(effectiveGen):\(entry.id)"
             if let wokenAt = state.deliveredWakes[wakeKey] {
@@ -871,7 +954,7 @@ enum VerificationQueuePolicy {
     /// A chat runs the command inside its own boundary. The app does not run it itself: the scripts of the project and `status.json`
     /// are writable for every agent, and the stage with the signing identity may not run tests of a candidate (PERMISSIONS.md, V2).
     lazy var continueTrain: @MainActor (Project, VerificationWakeDecision.TrainContinuation) async -> Void = { [weak self] project, continuation in
-        self?.wakeTrainMember(project, continuation)
+        await self?.wakeTrainMember(project, continuation)
     }
     private var inFlightTrainContinuations: Set<String> = []
 
@@ -1018,6 +1101,7 @@ enum VerificationQueuePolicy {
             var incidentsToReport: [VerificationWakeDecision.Incident] = []
             var orphanedCleanups: [VerificationWakeDecision.OrphanedWaitlistCleanup] = []
             var trainContinuations: [VerificationWakeDecision.TrainContinuation] = []
+            var staleRestarts: [VerificationWakeDecision.StaleRestart] = []
 
             if let status {
                 let decision = VerificationQueuePolicy.evaluate(
@@ -1050,6 +1134,7 @@ enum VerificationQueuePolicy {
                 incidentsToReport = decision.incidents
                 orphanedCleanups = decision.orphanedWaitlistCleanups
                 trainContinuations = decision.trainContinuations
+                staleRestarts = decision.staleRestarts
             }
 
             if stateDirty {
@@ -1079,18 +1164,37 @@ enum VerificationQueuePolicy {
                     weightedHeavySlotsUsed: load?.slots,
                     externalHeavyJobCount: load?.external,
                     memoryPressure: load?.pressure.rawValue,
-                    rolledBackBatches: projectState.rolledBackBatches
+                    rolledBackBatches: projectState.rolledBackBatches,
+                    lastRestartAt: projectState.lastRestartAt
                 )
                 let rev = nextDirectivesRevision(for: path)
                 await writeHostDirectives(projectPath: path, directives: directives, revision: rev)
                 lastHeartbeatAt[path] = now
             }
 
+            for stale in staleRestarts {
+                AppLog.lifecycle.notice("Verification batch \(stale.batchID ?? "-", privacy: .public) waited too long for a restart; its staged build is removed")
+                if model.restartRequested { onCancelPendingRestart?() }
+                await onIOQueue { VerificationQueueIO.removePendingBundle(projectPath: path, stagedBefore: stale.endedAt) }
+            }
             for cleanup in orphanedCleanups {
                 AppLog.lifecycle.notice("Removed orphaned verification waitlist entry \(cleanup.entryID, privacy: .public) (\(cleanup.kind, privacy: .public), title: \(cleanup.title, privacy: .public)) for unavailable/archived chat")
             }
-            for wake in wakesToDeliver {
-                deliverWake(wake, in: model)
+            if !wakesToDeliver.isEmpty {
+                // The queue moved on while the state above was stored; an unreadable status sends nothing.
+                let fresh = await onIOQueue { VerificationQueueIO.readStatus(projectPath: path).status }
+                let needed = wakesToDeliver.filter { wake in
+                    !model.restartRequested && fresh.map { isStillNeeded(wake, status: $0, hostState: projectState, in: model) } == true
+                }
+                for wake in needed { deliverWake(wake, in: model) }
+                if needed.count < wakesToDeliver.count {
+                    for wake in wakesToDeliver where !needed.contains(wake) { VerificationQueuePolicy.forget(wake, projectID: projectKey, in: &projectState) }
+                    hostState.projects[projectKey] = projectState
+                    hostStateRevision &+= 1
+                    await persistHostState(hostState, revision: hostStateRevision)
+                    // The next pass writes the directives without the reservation.
+                    lastHeartbeatAt[path] = nil
+                }
             }
             for incident in incidentsToReport {
                 model.autonomyIntake.verificationWakeUnclaimed(
@@ -1120,6 +1224,12 @@ enum VerificationQueuePolicy {
         await checkRunningBuild(in: model)
     }
 
+    private func isStillNeeded(_ wake: VerificationWakeDecision.Action, status: VerificationStatus, hostState: VerificationHostProjectState,
+                               in model: WorkspaceModel) -> Bool {
+        VerificationQueuePolicy.isStillNeeded(wake, status: status, hostState: hostState, now: Date().timeIntervalSince1970,
+                                              chatIDOf: { RestartContinuation.chatID(requestedBy: $0, in: model.state.chats) })
+    }
+
     func startContinuation(_ continuation: VerificationWakeDecision.TrainContinuation, _ project: Project) {
         guard inFlightTrainContinuations.insert(continuation.trainID).inserted else { return }
         AppLog.lifecycle.notice("Verification train \(continuation.trainID, privacy: .public) needs a leader: \(continuation.reason, privacy: .public)")
@@ -1129,17 +1239,21 @@ enum VerificationQueuePolicy {
         }
     }
     /// The leader's chat, or else the first available participant.
-    private func wakeTrainMember(_ project: Project, _ continuation: VerificationWakeDecision.TrainContinuation) {
-        guard let model, !model.restartRequested, let status = snapshots[project.path]?.status,
+    private func wakeTrainMember(_ project: Project, _ continuation: VerificationWakeDecision.TrainContinuation) async {
+        let path = project.path, fresh = await onIOQueue { VerificationQueueIO.readStatus(projectPath: path).status }
+        guard let model, !model.restartRequested, let status = fresh,
               let train = (status.train_runs ?? []).first(where: { $0.id == continuation.trainID }) ?? status.active_train, train.id == continuation.trainID else { return }
         let requesters = [train.leader_requester].compactMap(\.self) + status.tasks.filter { train.task_ids.contains($0.id) }.compactMap(\.requester)
         let chatID = requesters.lazy.compactMap { RestartContinuation.chatID(requestedBy: $0, in: model.state.chats) }.first { id in
             model.chat(id).map { $0.projectID == project.id && !$0.isArchived } == true && model.chatIsAvailable(id)
         }
         guard let chatID else { return AppLog.lifecycle.error("Verification train \(train.id, privacy: .public) has no available chat to continue it") }
-        deliverWake(.init(chatID: chatID, entryID: train.id, kind: "train_continuation",
-                          localID: "verification-wake:\(project.id.uuidString):train:\(train.id):continue:\(Int(Date().timeIntervalSince1970))",
-                          message: VerificationWake.trainContinuationMessage(continuation)), in: model)
+        let wake = VerificationWakeDecision.Action(
+            chatID: chatID, entryID: train.id, kind: "train_continuation",
+            localID: "verification-wake:\(project.id.uuidString):train:\(train.id):continue:\(Int(Date().timeIntervalSince1970))",
+            message: VerificationWake.trainContinuationMessage(continuation))
+        guard isStillNeeded(wake, status: status, hostState: hostState.projects[project.id.uuidString] ?? .init(), in: model) else { return }
+        deliverWake(wake, in: model)
     }
 
     /// A finished turn may have moved `main` past the running build.

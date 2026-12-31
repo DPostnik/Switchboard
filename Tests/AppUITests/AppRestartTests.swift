@@ -97,6 +97,25 @@ import AppTranscript
     #expect(!FileManager.default.fileExists(atPath: marker.path))
 }
 
+@Test func theRelaunchedAppInheritsNoAgentSession() throws {
+    let sessions = ["CLAUDE_CODE_SESSION_ID": "c", "ANTIGRAVITY_CONVERSATION_ID": "a", "CODEX_THREAD_ID": "x", "SWITCHBOARD_AGENT_KIND": "claude"]
+    let environment = sessions.merging(["PATH": "/usr/bin:/bin", "HOME": "/h"]) { old, _ in old }
+    #expect(AppRestartController.sanitizedRelaunchEnvironment(environment) == ["PATH": "/usr/bin:/bin", "HOME": "/h"])
+    // The variable that each agent exports is on the list.
+    #expect(AgentIntegrationFactory.profiles.compactMap(\.restartRequester?.environment).allSatisfy(AppRestartController.inheritedAgentVariables.contains))
+
+    // The helper drops them by itself too. Its first argument names no process, so it opens the app at once.
+    let helper = Process(), output = Pipe()
+    helper.executableURL = URL(fileURLWithPath: "/bin/sh")
+    helper.arguments = ["-c", AppRestartController.helperScript.replacingOccurrences(of: "/usr/bin/open \"$2\"", with: "/usr/bin/env"),
+                        "test-environment", "none", "/nonexistent/App.app", "reopen-only"]
+    helper.environment = environment; helper.standardOutput = output
+    try helper.run()
+    let text = String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+    helper.waitUntilExit()
+    #expect(text.contains("HOME=/h") && !sessions.keys.contains { text.contains($0) })
+}
+
 @Test(.tags(.critical)) func restartContinuationMapsOnlyMatchingUnarchivedChats() {
     let project = UUID()
     let claude = Chat(session: .init(connection: .appClaude, nativeID: "claude-1"), projectID: project, title: "c", model: "")
@@ -114,6 +133,11 @@ import AppTranscript
     let agInfo = RestartContinuation.requesterInfo(environment: ["ANTIGRAVITY_CONVERSATION_ID": "ag-1"])
     #expect(agInfo == [RestartContinuation.antigravityConversationKey: "ag-1"])
     #expect(RestartContinuation.chatID(requestedBy: agInfo, in: chats) == antigravity.id)
+    // The named agent is the only one asked, also when it exported nothing itself.
+    let inherited = ["CLAUDE_CODE_SESSION_ID": "claude-1", "CODEX_THREAD_ID": "thread-1", ProcessLabels.agentKindKey: "codex"]
+    #expect(RestartContinuation.requesterInfo(environment: inherited) == [RestartContinuation.codexThreadKey: "thread-1"])
+    #expect(RestartContinuation.requesterInfo(environment: inherited.merging([ProcessLabels.agentKindKey: "antigravity"]) { _, new in new }).isEmpty)
+    #expect(RestartContinuation.requesterInfo(environment: inherited.merging([ProcessLabels.agentKindKey: "future"]) { _, new in new }).count == 2)
     // A session ID never matches a chat of the other agent, an archived chat or an unknown session.
     #expect(RestartContinuation.chatID(requestedBy: [RestartContinuation.codexThreadKey: "claude-1"], in: chats) == nil)
     #expect(RestartContinuation.chatID(requestedBy: [RestartContinuation.antigravityConversationKey: "claude-1"], in: chats) == nil)
