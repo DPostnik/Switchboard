@@ -56,6 +56,8 @@ extension WorkspaceModel {
             let status = try await sqliteBackupManager.runBackup(config: sqliteBackupConfig, preSnapshotFlush: { [weak self] in await self?.flushForBackup() })
             showBackupStatus(status)
             AppLog.lifecycle.notice("Database backup finished: \(status.lastBackupTier?.rawValue ?? "-", privacy: .public), cloud \(status.remoteStatus.rawValue, privacy: .public)")
+            // `.ok` after a run: the storage lists the new archive.
+            if status.remoteStatus == .ok { await store.cleanupPreV3BackupIfEligible(verifiedRemoteBackup: true) }
         } catch { await refreshBackupStatus() }
     }
     /// Items that wait in memory go into the backup too.

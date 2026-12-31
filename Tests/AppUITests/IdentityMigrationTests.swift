@@ -64,7 +64,7 @@ private func legacyState() -> SavedState {
     }
     let store = AppStore(file: file)
     let migrated = try await store.load()
-    #expect(migrated.identityVersion == 2)
+    #expect(migrated.identityVersion == 3)
     #expect(migrated.chats[0].id == "legacy")
     #expect(migrated.chats[0].nativeSession == AgentSessionReference(connection: .originalCodex, nativeID: "legacy"))
     #expect(migrated.defaultConnection == .originalCodex)
@@ -99,9 +99,12 @@ private func legacyState() -> SavedState {
         let restoredSummary = try rawRead(db, "archiveSummary:legacy")
         #expect(restoredApp == appBytes)
         #expect(restoredSummary == summaryBytes)
+        var statement: OpaquePointer?; defer { sqlite3_finalize(statement) }
+        #expect(sqlite3_prepare_v2(db, "SELECT 1 FROM sqlite_master WHERE name='chats'", -1, &statement, nil) == SQLITE_OK)
+        #expect(sqlite3_step(statement) == SQLITE_DONE)
         #expect(sqlite3_exec(db, "DROP TRIGGER fail_migration", nil, nil, nil) == SQLITE_OK)
     }
-    #expect(try await AppStore(file: file).load().identityVersion == 2)
+    #expect(try await AppStore(file: file).load().identityVersion == 3)
 }
 
 @Test func persistedConnectionsWithCollidingNativeIDsRemainDistinct() async throws {
@@ -218,6 +221,7 @@ private func legacyState() -> SavedState {
     let original = try JSONEncoder().encode(state)
     try identityDB(file) { try rawPut($0, "app", original) }
     await #expect(throws: ClientFailure.self) { try await AppStore(file: file).load() }
+    #expect(!FileManager.default.fileExists(atPath: AppStore(file: file).preV3BackupURL.path))
     try identityDB(file) { db in
         let after = try rawRead(db, "app"); #expect(after == original)
         var current = SavedState()

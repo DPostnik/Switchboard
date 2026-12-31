@@ -851,20 +851,209 @@ private func threeChats() -> SavedState {
     }
 }
 
-@Test(.tags(.critical)) func aVersion2DatabaseStaysAtVersion2() async throws {
+/// The file as a build before version 3 left it.
+private func writeV2(_ file: URL, _ state: SavedState) throws {
+    try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+    var row = state; row.identityVersion = 2
+    try withRawDatabase(file) { db in
+        #expect(sqlite3_exec(db, "PRAGMA journal_mode=WAL; CREATE TABLE IF NOT EXISTS state (key TEXT PRIMARY KEY, value BLOB NOT NULL)", nil, nil, nil) == SQLITE_OK)
+        try putState(db, "app", JSONEncoder().encode(row))
+    }
+}
+private func chatTable(_ file: URL) throws -> String? {
+    try withRawDatabase(file) { try rawText($0, "SELECT group_concat(name) FROM (SELECT name FROM sqlite_master WHERE name IN ('chats','idx_chats_seq') ORDER BY name)") }
+}
+
+@Test(.tags(.critical)) func aNewDatabaseStartsAtVersion3() async throws {
     let file = temporaryStoreFile()
     defer { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
     let store = AppStore(file: file)
     var state = threeChats()
-    // Even a state that came from a version 3 database.
-    state.identityVersion = 3
+    // A caller's state of version 2 does not lower the database.
+    #expect(state.identityVersion == 2)
     try await store.save(state)
+    #expect(try chatRows(file) == ["a:1", "b:2", "c:3"])
+    #expect(try chatTable(file) == "chats,idx_chats_seq")
     state.chats[0].title = "Edited"
     try await store.save(state)
     state.chats.removeLast()
     try await store.saveDeletingChat(state, threadID: "c")
     let raw = try storedApp(file)
-    #expect(raw.identityVersion == 2 && raw.chats == state.chats)
-    #expect(try withRawDatabase(file) { try rawText($0, "SELECT name FROM sqlite_master WHERE name='chats'") } == nil)
-    #expect(try await AppStore(file: file).load().identityVersion == 2)
+    #expect(raw.identityVersion == 3 && raw.chats.isEmpty)
+    let reopened = try await AppStore(file: file).load()
+    #expect(reopened.identityVersion == 3 && reopened.chats == state.chats)
+    #expect(!FileManager.default.fileExists(atPath: store.preV3BackupURL.path))
+}
+
+@Test(.tags(.critical)) func aVersion2DatabaseMovesItsChatsIntoTheTableAndKeepsACopy() async throws {
+    let file = temporaryStoreFile()
+    defer { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
+    var fixture = threeChats(); fixture.model = "kept-model"
+    try writeV2(file, fixture)
+    let store = AppStore(file: file), migrated = try await store.load()
+    #expect(migrated.identityVersion == 3 && migrated.chats == fixture.chats && migrated.model == "kept-model")
+    #expect(try chatRows(file) == ["a:1", "b:2", "c:3"])
+    #expect(try chatTable(file) == "chats,idx_chats_seq")
+    #expect(try storedApp(file).identityVersion == 3)
+    #expect(try storedApp(file).chats.isEmpty)
+    #expect(try await store.hasOpenTransaction() == false)
+
+    let copy = store.preV3BackupURL
+    #expect(copy.lastPathComponent == "metadata.sqlite.pre-v3")
+    #expect((try FileManager.default.attributesOfItem(atPath: copy.path)[.posixPermissions] as? NSNumber)?.intValue == 0o600)
+    #expect(try storedApp(copy).identityVersion == 2)
+    #expect(try storedApp(copy).chats == fixture.chats)
+    #expect(try chatTable(copy) == nil)
+    #expect(try FileManager.default.contentsOfDirectory(atPath: file.deletingLastPathComponent().path).allSatisfy { !$0.contains(".partial-") })
+    #expect(try await AppStore(file: file).load().chats == fixture.chats)
+
+    // An older build put version 2 back: rows of the table that it does not know do not return.
+    fixture.chats.removeFirst()
+    try writeV2(file, fixture)
+    #expect(try await AppStore(file: file).load().chats == fixture.chats)
+    #expect(try chatRows(file) == ["b:1", "c:2"])
+}
+
+@Test(.tags(.critical)) func aMigrationWithoutSpaceOrCopyOrCommitLeavesVersion2Untouched() async throws {
+    let file = temporaryStoreFile()
+    defer { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
+    let fixture = threeChats()
+    try writeV2(file, fixture)
+    func isUntouched() throws -> Bool {
+        let stored = try storedApp(file), table = try chatTable(file)
+        return stored.identityVersion == 2 && stored.chats == fixture.chats && table == nil
+    }
+    let full = AppStore(file: file, availableSpace: { _ in 256 * 1024 * 1024 }), copy = full.preV3BackupURL
+    await #expect(throws: ClientFailure.self) { try await full.load() }
+    await #expect(throws: ClientFailure.self) { try await full.save(SavedState()) }
+    await #expect(throws: ClientFailure.self) { try await AppStore(file: file, availableSpace: { _ in nil }).load() }
+    #expect(try isUntouched())
+    #expect(!FileManager.default.fileExists(atPath: copy.path))
+
+    // A folder with content in place of the copy cannot be replaced.
+    try FileManager.default.createDirectory(at: copy.appendingPathComponent("kept"), withIntermediateDirectories: true)
+    await #expect(throws: ClientFailure.self) { try await AppStore(file: file).load() }
+    #expect(try isUntouched())
+    try FileManager.default.removeItem(at: copy)
+
+    // The `app` row is the last write of the transaction.
+    try withRawDatabase(file) { db in
+        #expect(sqlite3_exec(db, "CREATE TRIGGER fail_app BEFORE UPDATE ON state WHEN NEW.key='app' BEGIN SELECT RAISE(ABORT, 'fixture'); END", nil, nil, nil) == SQLITE_OK)
+    }
+    await #expect(throws: ClientFailure.self) { try await AppStore(file: file).load() }
+    #expect(try isUntouched())
+    try withRawDatabase(file) { #expect(sqlite3_exec($0, "DROP TRIGGER fail_app", nil, nil, nil) == SQLITE_OK) }
+
+    // Exactly the required space is enough.
+    let bytes = await AppStore(file: file).databaseFileBytes()
+    #expect(try await AppStore(file: file, availableSpace: { _ in 2 * bytes + 256 * 1024 * 1024 }).load().identityVersion == 3)
+}
+
+@Test(.tags(.critical)) func theCopyBeforeVersion3IsDeletedByAgeOrAfterAVerifiedRemoteBackup() async throws {
+    let file = temporaryStoreFile()
+    defer { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
+    try writeV2(file, threeChats())
+    let store = AppStore(file: file), copy = store.preV3BackupURL
+    func exists() -> Bool { FileManager.default.fileExists(atPath: copy.path) }
+    _ = try await store.load()
+    #expect(await store.cleanupPreV3BackupIfEligible() == false)
+    #expect(exists())
+    #expect(await store.cleanupPreV3BackupIfEligible(verifiedRemoteBackup: true))
+    #expect(!exists())
+    #expect(await store.cleanupPreV3BackupIfEligible(verifiedRemoteBackup: true) == false)
+
+    // Opening a version 3 database deletes only an old copy.
+    let made = Date(timeIntervalSince1970: 1_800_000_000)
+    func putCopy() throws {
+        try Data("copy".utf8).write(to: copy)
+        try FileManager.default.setAttributes([.modificationDate: made], ofItemAtPath: copy.path)
+    }
+    try putCopy()
+    _ = try await AppStore(file: file, now: { made + AppStore.preV3BackupMaxAge - 1 }).load()
+    #expect(exists())
+    _ = try await AppStore(file: file, now: { made + AppStore.preV3BackupMaxAge }).load()
+    #expect(!exists())
+
+    // While the database is not at version 3, the copy stays.
+    try putCopy()
+    try writeV2(file, threeChats())
+    #expect(await store.cleanupPreV3BackupIfEligible(verifiedRemoteBackup: true, maxAge: 0) == false)
+    #expect(await AppStore(file: file, availableSpace: { _ in 0 }).cleanupPreV3BackupIfEligible(verifiedRemoteBackup: true) == false)
+    #expect(exists())
+}
+
+@Test(.tags(.critical)) func writeCountersFollowOnlyCommittedChangesOfEachRow() async throws {
+    let file = temporaryStoreFile()
+    defer { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
+    try writeV2(file, threeChats())
+    let store = AppStore(file: file)
+    var expected = [0, 0, 0]
+    func expectAdded(_ app: Int, _ upserts: Int, _ deletes: Int, line: Int = #line) async {
+        expected = [expected[0] + app, expected[1] + upserts, expected[2] + deletes]
+        let counts = [await store.appSettingsWriteCount, await store.chatRowUpsertCount, await store.chatRowDeleteCount]
+        #expect(counts == expected, "line \(line)")
+    }
+    var state = try await store.load()
+    await expectAdded(0, 0, 0)
+    try await store.save(state)
+    await expectAdded(0, 0, 0)
+    state.chats[1].title = "Edited"
+    try await store.save(state)
+    await expectAdded(0, 1, 0)
+    state.model = "other-model"
+    try await store.save(state)
+    await expectAdded(1, 0, 0)
+    state.chats[0].archived = true
+    try await store.saveArchivingChat(state, summary: nil)
+    await expectAdded(0, 1, 0)
+    state.chats[1].title = "Digest"
+    try await store.saveCoordinatorDigestDelivery(state: state, coordinatorChatID: "b", digests: [])
+    await expectAdded(0, 1, 0)
+    state.chats[2].title = "Moved"
+    try await store.save(state, movingTranscriptOf: "c", to: try #require(state.chats[2].nativeSession))
+    await expectAdded(0, 1, 0)
+
+    // A rolled back write counts nothing, whichever statement fails.
+    try withRawDatabase(file) { db in
+        #expect(sqlite3_exec(db, """
+            CREATE TRIGGER fail_chat BEFORE UPDATE ON chats WHEN NEW.id='c' BEGIN SELECT RAISE(ABORT, 'fixture'); END;
+            CREATE TRIGGER fail_digest BEFORE INSERT ON state WHEN NEW.key='coordinatorDigests:c' BEGIN SELECT RAISE(ABORT, 'fixture'); END;
+            """, nil, nil, nil) == SQLITE_OK)
+    }
+    var refused = state
+    refused.model = "refused"; refused.chats[2].title = "Refused"; refused.chats.removeFirst()
+    await #expect(throws: ClientFailure.self) { try await store.save(refused) }
+    await #expect(throws: ClientFailure.self) { try await store.saveDeletingChat(refused, threadID: "a") }
+    refused = state; refused.chats[0].title = "Refused"
+    await #expect(throws: ClientFailure.self) { try await store.saveCoordinatorDigestDelivery(state: refused, coordinatorChatID: "c", digests: []) }
+    await expectAdded(0, 0, 0)
+    #expect(try await store.load().chats == state.chats)
+
+    // A deletion leaves the neighbours and their numbers alone.
+    state.chats.removeAll { $0.id == "a" }
+    try await store.saveDeletingChat(state, threadID: "a")
+    await expectAdded(0, 0, 1)
+    state.chats.removeAll { $0.id == "b" }
+    state.chats.append(Chat(id: "d", projectID: UUID(), title: "D", model: "model"))
+    try await store.save(state)
+    await expectAdded(0, 1, 1)
+    #expect(try chatRows(file) == ["c:3", "d:4"])
+}
+
+@Test(.tags(.critical)) func twoConnectionsAddingChatsAtOnceLoseNoRows() async throws {
+    let file = temporaryStoreFile()
+    defer { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
+    try writeV2(file, threeChats())
+    // Both may start the migration; the second one finds version 3 under the write lock.
+    let first = AppStore(file: file), second = AppStore(file: file)
+    async let one = first.load(), two = second.load()
+    let loaded = try await [one, two]
+    #expect(loaded[0].chats == loaded[1].chats && loaded[0].chats.count == 3)
+    for index in 0..<10 {
+        _ = try await savedChat(index.isMultiple(of: 2) ? first : second, id: "new-\(index)")
+    }
+    #expect(try chatRows(file) == ["a:1", "b:2", "c:3"] + (0..<10).map { "new-\($0):\($0 + 4)" })
+    #expect(await first.chatRowUpsertCount == 5)
+    #expect(await second.chatRowUpsertCount == 5)
+    #expect(await first.chatRowDeleteCount == 0)
 }

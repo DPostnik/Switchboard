@@ -4,6 +4,10 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Migrate `metadata.sqlite` atomically from v2 to v3 (`chats` table) with a free-space precheck and `metadata.sqlite.pre-v3` backup (auto-cleaned after 14 days on v3 or a verified remote backup).
+
+- Write only modified chat rows in transactional diffs without rewriting `state['app']`, and track committed `appSettingsWriteCount`, `chatRowUpsertCount`, and `chatRowDeleteCount`.
+
 - Render Mermaid diagrams inside Web Markdown document previews with zoom lightbox and syntax-error fallback, and add Web/Mac document preview tests.
 
 - Store chat transcripts compressed, and compress the transcripts of all existing chats in the background after launch.
