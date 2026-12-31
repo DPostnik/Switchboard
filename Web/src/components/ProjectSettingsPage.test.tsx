@@ -320,6 +320,27 @@ describe('ProjectSettingsPage', () => {
     expect(container.textContent).toContain(s('projectSettingsNothing'))
   })
 
+  it.each(['en', 'ru'] as const)('lists SSH targets read-only with a Mac-only note (%s)', async (lang) => {
+    setLanguage(lang)
+    await show(page({ sshTargets: ['ci@build.example.com', ' deploy@web.example.com:2222 ', ' '] }))
+    const group = [...container.querySelectorAll('.settings-group')].find((item) => item.querySelector('h2')?.textContent === s('projectSSHTargets'))!
+    expect([...group.querySelectorAll('.settings-row strong')].map((item) => item.textContent)).toEqual(['ci@build.example.com', 'deploy@web.example.com:2222'])
+    expect(group.querySelector('.settings-hint')!.textContent).toBe(s('projectSSHTargetsMacOnly'))
+    expect(group.querySelector('button, input, select, [role="switch"]')).toBeNull()
+
+    await search('2222')
+    expect(titles()).toEqual([s('projectSSHTargets')])
+    expect(container.textContent).not.toContain('ci@build.example.com')
+    expect(container.textContent).not.toContain(s('projectSettingsNothing'))
+    await search(s('projectSSHTargets'))
+    expect(container.textContent).toContain('ci@build.example.com')
+  })
+
+  it.each([undefined, null, [], [' ']])('hides the SSH section without targets (%j)', async (sshTargets) => {
+    await show(page({ sshTargets }))
+    expect(titles()).not.toContain(s('projectSSHTargets'))
+  })
+
   it.each(['en', 'ru'] as const)('narrows but shows no folders on the cloud site (%s)', async (lang) => {
     setLanguage(lang)
     await show(page(), false)

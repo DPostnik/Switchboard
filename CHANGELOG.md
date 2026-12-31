@@ -10,6 +10,12 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 - Added the SSH targets section in Mac Project Settings with validation and key/passphrase/`known_hosts` status badges.
 
+- Add `addSSHTargets` and `removeSSHTargets` support to settings proposals with Mac-only approval for additions, remote-exec/egress warnings, and an active SSH chat counter.
+
+- Show read-only SSH targets (`user@host[:port]`, without key names) in Web project settings and one-way SSH turn-off in the Web role menu.
+
+- Extend `access-review` to audit unused SSH targets and chats with active SSH access.
+
 - Fixed: stopping a background task or turn of Claude, Codex or Antigravity inside the external boundary now also ends its `gh`, `git` and other mediated commands; before, they kept running after the task was reported as stopped.
 
 - Fixed: a chat could fail to start when several chats started at the same moment.

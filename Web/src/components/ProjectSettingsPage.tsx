@@ -2,7 +2,7 @@ import { Fragment, useState } from 'react'
 import { folderRemoveLabel, folderWriteLabel, s, type StringKey } from '../i18n/strings'
 import { autonomyModePrefix, commands, projectAutonomyModes, projectNarrowPrefix, type NarrowingOperation } from '../protocol/commands'
 import { projectActionTarget, type DirectDangerousAction, type DirectExecuteActionResponse } from '../protocol/directTransport'
-import { findProject } from '../protocol/snapshot'
+import { findProject, projectSSHTargets } from '../protocol/snapshot'
 import type { ProjectAutonomyMode, RemoteDevice, RemoteProject } from '../protocol/types'
 import { addOnSummary, addOnTitle, ChoiceMenu } from './ComposerMenus'
 import { useControlCommand } from './ControlNotice'
@@ -114,6 +114,7 @@ function Settings({ engine, device, project, online, warning, onDialog, onDismis
   const showAddFolder = direct && matches(s('projectFolders'), s('folderGrant'))
   const catalog = device.snapshot.projects.find((item) => item.accessPresetCatalog != null)?.accessPresetCatalog ?? []
   const presets = catalog.filter((item) => matches(s('projectAccessSets'), item.name))
+  const sshTargets = projectSSHTargets(project).filter((target) => matches(s('projectSSHTargets'), target))
   const showFolders = showRoot || folders.length > 0 || showAddFolder
 
   /** Undefined on an older Mac, and for a mode that this page does not know. */
@@ -217,7 +218,14 @@ function Settings({ engine, device, project, online, warning, onDialog, onDismis
         </Group>
       )}
 
-      {!showRole && !showAutonomy && addOns.length === 0 && !showFolders && presets.length === 0 && <p className="settings-hint" role="status">{s('projectSettingsNothing')}</p>}
+      {sshTargets.length > 0 && (
+        <Group title={s('projectSSHTargets')}>
+          {sshTargets.map((target) => <Row key={target} title={target}>{null}</Row>)}
+          <div className="settings-block"><p className="settings-hint">{s('projectSSHTargetsMacOnly')}</p></div>
+        </Group>
+      )}
+
+      {!showRole && !showAutonomy && addOns.length === 0 && !showFolders && presets.length === 0 && sshTargets.length === 0 && <p className="settings-hint" role="status">{s('projectSettingsNothing')}</p>}
 
       <div className="project-settings-status">
         {warning && (

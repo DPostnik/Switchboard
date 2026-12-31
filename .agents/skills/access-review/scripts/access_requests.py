@@ -300,18 +300,22 @@ def collect(args):
                             # Named Keychain items: each one's secret is readable by the project's agents. Names only;
                             # the app state never holds a secret value.
                             **({'keychainItems': [keychain_label(item) for item in p['keychainItems']]} if p.get('keychainItems') else {}),
+                            # `user@host[:port]` only: the key file name stays in the app.
+                            **({'sshTargets': [ssh_label(target) for target in p['sshTargets']]} if p.get('sshTargets') else {}),
                             **({'proxyCredentials': [f"{c['name']} ({c['upstream']} -> {c['envVar']})" for c in p['proxyCredentials']]} if p.get('proxyCredentials') else {}),
                             **({'allowedDomains': p['allowedDomains']} if p.get('allowedDomains') else {}),
                             **({'grantOrigins': {k: format_origin(v) for k, v in p['grantOrigins'].items()}} if p.get('grantOrigins') else {}),
                             **({'sandbox': False} if p.get('commandSandbox') is False else {})}
                 for p in projects.values() if not selected or p['id'] == selected}
     unused = unused_grants(rows, projects, selected)
+    ssh = ssh_chats(projects, chats, selected)
     return {'version': 2, 'since': local(since.timestamp()), 'requests': sum(totals.values()), 'records': records,
             'interruptions': sum(g['interruptions'] for g in kept) + sum(g['interruptions'] for g in one_off.values()),
             'legacyRequests': sum(g['legacyRequests'] for g in kept) + sum(g['legacyRequests'] for g in one_off.values()),
             'groups': result, 'oneOff': one_off, 'settings': settings,
             **({'coordinatorDecisions': coordinator} if coordinator else {}),
             **({'unusedGrants': unused} if unused else {}),
+            **({'sshChats': ssh} if ssh else {}),
             **({'unknownValues': dict(unknown)} if unknown else {}),
             **({'warning': 'app sources not found: access-set coverage and value checks skipped'} if catalog is None else {})}
 
@@ -335,7 +339,7 @@ def coordinator_decisions(rows, projects, chats, selected):
 
 
 def unused_grants(rows, projects, selected):
-    """Per-project extra folders, custom trusted commands and Keychain items with zero observed ledger uses in the window."""
+    """Per-project extra folders, custom trusted commands, Keychain items and SSH targets with zero observed ledger uses in the window."""
     used = collections.defaultdict(set)
     for row in rows:
         if row['decision'] in ('denied', 'hookDenied', 'unsupportedTool', 'wouldDeny'):
@@ -369,6 +373,10 @@ def unused_grants(rows, projects, selected):
                 account = str(item.get('account', '') or '')
                 if service and service in target and (not account or account in target):
                     used[project_id].add('keychain:' + keychain_label(item))
+            for item in project.get('sshTargets') or []:
+                # The whole destination: `ci@host` is not a use of `ci@host.example.com` or of `my-ci@host`.
+                if re.search(r'(?<![\w.-])' + re.escape(ssh_destination(item)) + r'(?![\w-]|\.\w)', target):
+                    used[project_id].add('ssh:' + ssh_destination(item))
     result = {}
     for project in projects.values():
         if selected and project['id'] != selected:
@@ -399,6 +407,13 @@ def unused_grants(rows, projects, selected):
                 if key in origins:
                     entry['origin'] = format_origin(origins[key])
                 entries.append(entry)
+        for item in project.get('sshTargets') or []:
+            key = 'ssh:' + ssh_destination(item)
+            if key not in seen:
+                entry = {'kind': 'ssh', 'grant': ssh_label(item)}
+                if key in origins:
+                    entry['origin'] = format_origin(origins[key])
+                entries.append(entry)
         if entries:
             result[project['name']] = entries
     return result
@@ -408,6 +423,25 @@ def keychain_label(item):
     """`service` or `service (account)`, as the app shows it (`KeychainItemRule.label`)."""
     service = str(item.get('service', ''))
     return service + (f" ({item['account']})" if item.get('account') else '')
+
+
+def ssh_destination(target):
+    """`user@host`, which identifies a target (`SSHTargetRule.destination`)."""
+    return f"{target.get('user', '')}@{target.get('host', '')}"
+
+
+def ssh_label(target):
+    """`user@host[:port]`, as the app shows it (`SSHTargetRule.label`); never the key file name."""
+    return ssh_destination(target) + (f":{target['port']}" if target.get('port') else '')
+
+
+def ssh_chats(projects, chats, selected):
+    """Chats that keep `RoleAddOn.ssh` on: it stays on for every later message until the user turns it off."""
+    return [{'project': (projects.get(chat.get('projectID')) or {}).get('name') or chat.get('projectID') or '(none)',
+             'chat': 'switchboard-chat:' + chat['id'], 'title': (chat.get('title') or '')[:60]}
+            for chat in chats.values()
+            if 'ssh' in (chat.get('roleAddOns') or []) and not chat.get('archived') and not chat.get('scheduledRecord')
+            and (not selected or chat.get('projectID') == selected)]
 
 
 def format_origin(origin):
@@ -514,6 +548,13 @@ def markdown(report):
     if granted:
         lines += ['', "## Keychain items (each one's secret is readable by the project's agents)"]
         lines += [f"- {name}: " + '; '.join(f'`{label}`' for label in items) for name, items in sorted(granted.items())]
+    targets = {name: s['sshTargets'] for name, s in report['settings'].items() if s.get('sshTargets')}
+    if targets:
+        lines += ['', '## SSH targets']
+        lines += [f"- {name}: " + '; '.join(f'`{label}`' for label in items) for name, items in sorted(targets.items())]
+    if report.get('sshChats'):
+        lines += ['', '## Chats with active SSH access']
+        lines += [f"- {item['project']}: {item['chat']} «{item['title']}»" for item in report['sshChats']]
     unused = report.get('unusedGrants') or {}
     if unused:
         lines += ['', '## Unused grants in this window (candidates to remove)']

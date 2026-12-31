@@ -37,7 +37,7 @@ public struct RemoteSettingsProposals {
             let details = review.remoteDetails(boundaryNotes: entries[index].notes)
             entries[index].published = true
             result.append(RemoteApproval(id: entries[index].handle, details: String(details.prefix(RemoteApproval.detailsLimit)),
-                canAllow: !review.projects.isEmpty && review.skipped.isEmpty && details.count <= RemoteApproval.detailsLimit,
+                canAllow: !review.projects.isEmpty && review.allowsRemoteApproval && review.skipped.isEmpty && details.count <= RemoteApproval.detailsLimit,
                 projectSettings: true))
         }
         return result
@@ -48,12 +48,14 @@ public struct RemoteSettingsProposals {
         guard let identifier = UUID(uuidString: handle),
               let index = entries.firstIndex(where: { UUID(uuidString: $0.handle) == identifier && $0.chat == chat && $0.published }),
               entries[index].projects.allSatisfy({ sharedProjects.contains($0.id.uuidString) }),
-              !allow || (entries[index].review.skipped.isEmpty && entries[index].review.remoteDetails(boundaryNotes: entries[index].notes).count <= RemoteApproval.detailsLimit) else { return nil }
+              !allow || (entries[index].review.allowsRemoteApproval && entries[index].review.skipped.isEmpty && entries[index].review.remoteDetails(boundaryNotes: entries[index].notes).count <= RemoteApproval.detailsLimit) else { return nil }
         return entries.remove(at: index).review
     }
 }
 
 extension SettingsProposalReview {
+    fileprivate var allowsRemoteApproval: Bool { projects.allSatisfy { SSHTargetRule.allowsRemoteProposalApproval(adding: $0.addSSHTargets) } }
+
     /// Full effective diff, with persistent scope stated explicitly. Text supplied by an agent remains literal data.
     public func remoteDetails(language: AppLanguage = L10n.language, boundaryNotes: [SettingsProposalBoundaryNote] = []) -> String {
         func text(_ ru: String, _ en: String) -> String { L10n.text(ru, en, language: language) }
@@ -80,6 +82,10 @@ extension SettingsProposalReview {
             for note in boundaryNotes where note.projectID == diff.projectID { lines += [note.text(language: language)] }
             for item in diff.addKeychainItems { lines += [KeychainItemRule.addLine(item, language: language)] }
             for item in diff.removeKeychainItems { lines += [KeychainItemRule.removeLine(item, language: language)] }
+            // The key file name never leaves the Mac.
+            for target in diff.addSSHTargets { lines += [text("! SSH-цель: ", "! SSH target: ") + SSHTargetRule.label(target)] }
+            if !diff.addSSHTargets.isEmpty { lines += ["! " + SSHTargetRule.macOnlyApprovalNotice(language: language)] }
+            for target in diff.removeSSHTargets { lines += ["− " + SSHTargetRule.removeLine(target, language: language)] }
             for command in diff.removeCommands { lines += [text("− Команда вне песочницы: ", "− Command outside the sandbox: ") + command] }
         }
         if !skipped.isEmpty { lines += ["", text("Пропущено; проверь запрос на Mac:", "Skipped; review the request on Mac:")] + skipped }

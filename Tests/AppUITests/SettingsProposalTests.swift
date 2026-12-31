@@ -682,6 +682,65 @@ private func keychainReview(_ project: Project, add: [AgentPermissionProfile.Key
     #expect(many.projects.first?.addKeychainItems.count == KeychainItemRule.maximumPerChange && many.skipped.isEmpty)
 }
 
+// MARK: - SSH targets
+
+private typealias SSHTarget = AgentPermissionProfile.SSHTarget
+private func sshReview(_ project: Project, add: [SSHTarget] = [], remove: [SSHTarget] = []) -> (SettingsProposalReview, SavedState) {
+    var state = SavedState(); state.projects = [project]
+    var change = SettingsProposal.Change(project: project.path)
+    change.addSSHTargets = add; change.removeSSHTargets = remove
+    return (SettingsProposalReview(id: "s.json", proposal: .init(chat: "c", reason: "deploy", changes: [change]), state: state), state)
+}
+
+@Test func sshTargetProposalsAreCheckedDeduplicatedAndApplied() throws {
+    let known = SSHTarget(host: "build.example.com", user: "ci", keyName: "id_ci"), new = SSHTarget(host: "new.example.com", user: "ci", keyName: "id_ci", port: 2222)
+    var project = Project(path: "/tmp/ssh-project"); project.accessPresets = []; project.sshTargets = [known]
+    var (review, state) = sshReview(project, add: [
+        .init(host: " BUILD.example.com", user: "ci", keyName: "id_ci", port: 22),  // already there
+        .init(host: "build.example.com", user: "ci", keyName: "id_other"),          // the same destination with another key
+        new, new, .init(host: "new.example.com", user: "ci", keyName: "id_ci"),       // the last one: another port
+        .init(host: "bad host", user: "ci", keyName: "id_ci")])
+    let diff = try #require(review.projects.first)
+    #expect(diff.addSSHTargets == [new] && diff.removeSSHTargets.isEmpty && diff.changesAccess && !diff.isEmpty)
+    #expect(review.skipped.count == 3 && review.skipped.filter { $0.contains(SSHTargetRule.Rejection.duplicate.message()) }.count == 2)
+    let now = Date(timeIntervalSince1970: 1_765_000_000)
+    let added = state.apply(review, now: now)
+    #expect(added && state.projects[0].sshTargets == [known, new])
+    #expect(state.projects[0].grantOrigins == [GrantOrigin.sshTargetKey(new): GrantOrigin(addedAt: now, source: "proposal", chatID: "c", reason: "deploy")])
+    #expect(sshReview(state.projects[0], add: [new]).0.changesNothing)
+
+    // A new key for the same destination needs the removal in the same request; the removal's own key does not matter.
+    let rekeyed = SSHTarget(host: "build.example.com", user: "ci", keyName: "id_other")
+    (review, state) = sshReview(state.projects[0], add: [rekeyed], remove: [rekeyed, .init(host: "absent.example.com", user: "ci", keyName: "id_ci")])
+    #expect(review.projects.first?.removeSSHTargets == [known] && review.projects.first?.addSSHTargets == [rekeyed] && review.skipped.isEmpty)
+    let replaced = state.apply(review)
+    #expect(replaced && state.projects[0].sshTargets == [new, rekeyed])
+
+    (review, state) = sshReview(state.projects[0], remove: [new, rekeyed])
+    #expect(review.projects.first?.changesAccess == true)
+    let removed = state.apply(review)
+    #expect(removed && state.projects[0].sshTargets == nil && state.projects[0].grantOrigins == nil)
+}
+
+@Test func sshTargetsStopAtTheProjectAndChangeLimits() {
+    func targets(_ prefix: String, _ count: Int) -> [SSHTarget] { (1...count).map { .init(host: "\(prefix)\($0).example.com", user: "ci", keyName: "id_ci") } }
+    var project = Project(path: "/tmp/ssh-limits"); project.accessPresets = []
+    #expect(sshReview(project, add: targets("n", 12)).0.projects.first?.addSSHTargets == targets("n", SSHTargetRule.maximumPerChange))
+    project.sshTargets = targets("s", SSHTargetRule.maximumPerProject - 1)
+    let (review, _) = sshReview(project, add: targets("n", 3))
+    #expect(review.projects.first?.addSSHTargets == targets("n", 1) && review.skipped == [SSHTargetRule.Rejection.limit.message()])
+}
+
+@Test func sshProposalLinesNameTheKeyAndTheRiskInBothLanguages() {
+    let target = SSHTarget(host: "build.example.com", user: "ci", keyName: "id_ci", port: 2222)
+    for language in [AppLanguage.russian, .english] {
+        let line = SSHTargetRule.addLine(target, language: language)
+        #expect(line.contains("ci@build.example.com:2222") && line.contains("id_ci"))
+        #expect(SSHTargetRule.activeChatsLine(0, language: language) == nil && SSHTargetRule.activeChatsLine(3, language: language)?.contains("3") == true)
+    }
+    #expect(SSHTargetRule.remoteExecutionWarning(language: .english).contains("allowed domains") && SSHTargetRule.remoteExecutionWarning(language: .russian).contains("доменов"))
+}
+
 @Test func agentInstructionsExplainKeychainItemsWithoutTheSecret() {
     let rule = SettingsProposalInbox.keychainItemRule()
     #expect(SettingsProposalInbox.instructions().contains(rule))

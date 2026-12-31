@@ -83,6 +83,29 @@ public enum SSHTargetRule {
     /// `user@host[:port]`, without the key.
     public static func label(_ target: Target) -> String { destination(target) + (target.port.map { ":\($0)" } ?? "") }
 
+    // MARK: - Settings proposal lines
+
+    /// Names the key file, so only for the Mac; the web client gets `label`.
+    public static func addLine(_ target: Target, language: AppLanguage = L10n.language) -> String {
+        L10n.text("SSH-цель: \(label(target)), ключ \(target.keyName)", "SSH target: \(label(target)), key \(target.keyName)", language: language)
+    }
+    public static func removeLine(_ target: Target, language: AppLanguage = L10n.language) -> String {
+        L10n.text("Убрать SSH-цель (доступ сужается): ", "Remove SSH target (access gets narrower): ", language: language) + label(target)
+    }
+    public static func remoteExecutionWarning(language: AppLanguage = L10n.language) -> String {
+        L10n.text("Чаты с включённым SSH смогут выполнять команды на этом хосте и передавать туда данные. Проверка команд и список разрешённых доменов на это не действуют.",
+                  "Chats with SSH turned on will be able to run commands on this host and send data to it. Command inspection and the allowed domains list do not apply to this.", language: language)
+    }
+    /// nil when no chat of the project has SSH on.
+    public static func activeChatsLine(_ count: Int, language: AppLanguage = L10n.language) -> String? {
+        guard count > 0 else { return nil }
+        return L10n.text("Активных чатов проекта с включённым SSH: \(count). Они получат новые цели со следующего сообщения.",
+                         "Active project chats with SSH turned on: \(count). They get the new targets from the next message.", language: language)
+    }
+    public static func macOnlyApprovalNotice(language: AppLanguage = L10n.language) -> String {
+        L10n.text("Добавление SSH-целей подтверждается только на Mac.", "Adding SSH targets is confirmed only on the Mac.", language: language)
+    }
+
     // MARK: - Rules for the outer layers
 
     /// Whether the user may turn on `RoleAddOn.ssh` in a chat with this role. Turning it off is always possible.

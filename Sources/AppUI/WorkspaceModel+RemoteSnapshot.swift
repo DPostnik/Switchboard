@@ -501,6 +501,8 @@ struct RemoteChatCacheKey: Equatable {
             project.newChatModels = newChatModels
             let projectRole = selectedProject.chatRole(roleCatalog)
             project.accessPresets = selectedProject.resolvedAccessPresets.map(\.id)
+            let sshTargets = SSHTargetRule.remoteSummary(selectedProject.sshTargets ?? [])
+            project.sshTargets = sshTargets.isEmpty ? nil : sshTargets
             project.narrowerProjectRoles = roleCatalog.interactive.filter { ProjectAccessChangePolicy.isStrictlyNarrowerRole(from: projectRole, to: $0) }.map(\.id)
             project.settings = RemoteChatSettings(options: RemoteChatOptions(model: selection.model, effort: selection.effort),
                 projectAccess: RemoteAccessMode(rawValue: projectRole.legacyAccessMode.rawValue)!, canEdit: !newChatModels.isEmpty,

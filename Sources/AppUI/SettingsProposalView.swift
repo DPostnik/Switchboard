@@ -3,6 +3,18 @@ import AppCore
 import AgentContract
 import AppTranscript
 
+extension WorkspaceModel {
+    /// Unarchived chats with SSH on, for each project that `review` gives new SSH targets.
+    func activeSSHChatCounts(for review: SettingsProposalReview) -> [UUID: Int] {
+        var result: [UUID: Int] = [:]
+        for diff in review.projects where !diff.addSSHTargets.isEmpty {
+            guard let project = state.projects.first(where: { $0.id == diff.projectID }) else { continue }
+            result[project.id] = state.chats.count { !$0.isArchived && $0.projectID == project.id && $0.resolvedAddOns(in: project, catalog: roleCatalog).contains(.ssh) }
+        }
+        return result
+    }
+}
+
 /// Review of project settings an agent proposed. Nothing changes until the user presses Apply; Reject removes the proposal.
 struct SettingsProposalView: View {
     @ObservedObject var model: WorkspaceModel
@@ -32,7 +44,8 @@ struct SettingsProposalView: View {
                             .font(.ui(.caption)).foregroundStyle(AppPalette.muted).fixedSize(horizontal: false, vertical: true)
                         SettingsProposalBoundarySummary(notes: model.settingsProposalBoundaryNotes[review.id] ?? [])
                     }
-                    SettingsProposalChanges(review: review, notes: model.settingsProposalBoundaryNotes[review.id] ?? [])
+                    SettingsProposalChanges(review: review, notes: model.settingsProposalBoundaryNotes[review.id] ?? [],
+                                            activeSSHChatCounts: model.activeSSHChatCounts(for: review))
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, .ui(22)).padding(.vertical, .ui(20))
@@ -60,6 +73,8 @@ struct SettingsProposalChanges: View {
     let review: SettingsProposalReview
     /// `WorkspaceModel.settingsProposalBoundaryNotes` for this review.
     var notes: [SettingsProposalBoundaryNote] = []
+    /// `WorkspaceModel.activeSSHChatCounts(for:)`, by project.
+    var activeSSHChatCounts: [UUID: Int] = [:]
 
     var body: some View {
         if let enabled = review.semanticMemory { line(enabled ? "+" : "−", SettingsProposalReview.semanticMemoryLine(enabled)) }
@@ -110,6 +125,12 @@ struct SettingsProposalChanges: View {
             // The secret of an added item becomes readable by the project's agents: warning weight, exact service as data.
             ForEach(diff.addKeychainItems, id: \.self) { line("+", KeychainItemRule.addLine($0), warning: true) }
             ForEach(diff.removeKeychainItems, id: \.self) { line("−", KeychainItemRule.removeLine($0)) }
+            ForEach(diff.addSSHTargets, id: \.self) { line("+", SSHTargetRule.addLine($0), warning: true) }
+            if !diff.addSSHTargets.isEmpty {
+                line("!", SSHTargetRule.remoteExecutionWarning(), warning: true)
+                if let active = SSHTargetRule.activeChatsLine(activeSSHChatCounts[diff.projectID] ?? 0) { line("!", active, warning: true) }
+            }
+            ForEach(diff.removeSSHTargets, id: \.self) { line("−", SSHTargetRule.removeLine($0)) }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, .ui(12)).padding(.vertical, .ui(10))
@@ -172,7 +193,8 @@ struct SettingsProposalCard: View {
                     if let reason = review.reason {
                         Text(reason).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
                     }
-                    SettingsProposalChanges(review: review, notes: model.settingsProposalBoundaryNotes[review.id] ?? [])
+                    SettingsProposalChanges(review: review, notes: model.settingsProposalBoundaryNotes[review.id] ?? [],
+                                            activeSSHChatCounts: model.activeSSHChatCounts(for: review))
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             }.frame(height: 180)

@@ -18,6 +18,9 @@ public struct SettingsProposal: Codable, Sendable {
         /// Named Keychain items (`KeychainItemRule`): exact service and optional account, never a pattern.
         public var addKeychainItems: [AgentPermissionProfile.KeychainItem]?
         public var removeKeychainItems: [AgentPermissionProfile.KeychainItem]?
+        /// SSH targets (`SSHTargetRule`). The user and the host identify a target to remove.
+        public var addSSHTargets: [AgentPermissionProfile.SSHTarget]?
+        public var removeSSHTargets: [AgentPermissionProfile.SSHTarget]?
         /// The project's semantic memory group (`SemanticMemoryScope.proposed`).
         public var memoryScope: String?
         public init(project: String) { self.project = project }
@@ -49,12 +52,16 @@ public struct SettingsProposalReview: Identifiable, Equatable, Sendable {
         /// Checked items (`KeychainItemRule.checked`) the project does not have yet, and listed items to remove.
         public var addKeychainItems: [AgentPermissionProfile.KeychainItem] = []
         public var removeKeychainItems: [AgentPermissionProfile.KeychainItem] = []
+        /// Checked targets (`SSHTargetRule.checked`) the project does not have yet, and its own targets to remove.
+        public var addSSHTargets: [AgentPermissionProfile.SSHTarget] = []
+        public var removeSSHTargets: [AgentPermissionProfile.SSHTarget] = []
         public var memoryScope: SemanticMemoryScope?
         public var isEmpty: Bool { memoryScope == nil && !changesAccess }
         /// Whether anything besides the memory group changes, so running workers of the project hold outdated rights.
         public var changesAccess: Bool {
             !(sandbox == nil && addPresets.isEmpty && removePresets.isEmpty && addFolders.isEmpty && removeFolders.isEmpty
-                && addCommands.isEmpty && removeCommands.isEmpty && addKeychainItems.isEmpty && removeKeychainItems.isEmpty)
+                && addCommands.isEmpty && removeCommands.isEmpty && addKeychainItems.isEmpty && removeKeychainItems.isEmpty
+                && addSSHTargets.isEmpty && removeSSHTargets.isEmpty)
         }
     }
     /// The file's path relative to the inbox: `<name>.json` in the root, `<folder>/<name>.json` in a chat's folder.
@@ -148,11 +155,40 @@ public struct SettingsProposalReview: Identifiable, Equatable, Sendable {
                     diff.addKeychainItems.append(item)
                 }
             }
+            Self.reviewSSHTargets(of: change, in: project, diff: &diff, skipped: &skipped)
             if let index = projects.firstIndex(where: { $0.projectID == project.id }) { projects[index] = diff } else { projects.append(diff) }
         }
         self.projects = projects.filter { !$0.isEmpty }
         if let enabled = proposal.semanticMemory, enabled != state.isSemanticMemoryEnabled { semanticMemory = enabled }
         self.skipped = skipped
+    }
+
+    /// Removals first: a new key or port for a known user and host needs the old target removed in the same request.
+    private static func reviewSSHTargets(of change: SettingsProposal.Change, in project: Project, diff: inout ProjectDiff, skipped: inout [String]) {
+        let current = SSHTargetRule.usable(project.sshTargets ?? [])
+        func same(_ a: AgentPermissionProfile.SSHTarget, _ b: AgentPermissionProfile.SSHTarget) -> Bool { SSHTargetRule.destination(a) == SSHTargetRule.destination(b) }
+        for raw in change.removeSSHTargets ?? [] {
+            guard case .success(let target) = SSHTargetRule.checked(raw), let known = current.first(where: { same($0, target) }),
+                  !diff.removeSSHTargets.contains(known) else { continue }
+            diff.removeSSHTargets.append(known)
+        }
+        for raw in (change.addSSHTargets ?? []).prefix(SSHTargetRule.maximumPerChange) {
+            // The key name stays out of these lines: the web client shows them too.
+            func skip(_ rejection: SSHTargetRule.Rejection) {
+                let name = String("\(raw.user.prefix(64))@\(raw.host.prefix(120))".map { $0.isNewline ? " " : $0 })
+                let line = rejection == .limit ? rejection.message() : L10n.text("SSH-цель \(name): ", "SSH target \(name): ") + rejection.message()
+                if !skipped.contains(line) { skipped.append(line) }
+            }
+            switch SSHTargetRule.checked(raw) {
+            case .failure(let rejection): skip(rejection)
+            case .success(let target):
+                if current.contains(target) || diff.addSSHTargets.contains(target) { continue }
+                let kept = current.filter { !diff.removeSSHTargets.contains($0) } + diff.addSSHTargets
+                if kept.contains(where: { same($0, target) }) { skip(.duplicate); continue }
+                guard kept.count < SSHTargetRule.maximumPerProject else { skip(.limit); continue }
+                diff.addSSHTargets.append(target)
+            }
+        }
     }
 
     /// The app chat that asked: an existing, unarchived, interactive chat whose agent session ID (or app chat ID) equals
@@ -269,6 +305,12 @@ extension SavedState {
             items += diff.addKeychainItems.filter { !items.contains($0) }
             items = Array(items.prefix(KeychainItemRule.maximumPerProject))
             project.keychainItems = items.isEmpty ? nil : items
+            let removed = Set(diff.removeSSHTargets.map(SSHTargetRule.destination))
+            var targets = SSHTargetRule.usable(project.sshTargets ?? []).filter { !removed.contains(SSHTargetRule.destination($0)) }
+            let kept = Set(targets.map(SSHTargetRule.destination))
+            targets += diff.addSSHTargets.filter { !kept.contains(SSHTargetRule.destination($0)) }
+            targets = Array(targets.prefix(SSHTargetRule.maximumPerProject))
+            project.sshTargets = targets.isEmpty ? nil : targets
             project.reconcileGrantOrigins(previous: previous, source: "proposal", chatID: review.chat, reason: review.reason, now: now)
             if project != previous { projects[index] = project; changed = true }
         }

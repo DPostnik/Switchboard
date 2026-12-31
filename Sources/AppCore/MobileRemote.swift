@@ -283,6 +283,8 @@ public struct RemoteProject: Codable, Identifiable, Sendable, Equatable {
     public var readyPool: RemoteReadyPoolSummary?
     /// IDs of the access sets that are on in the project. Nil on older hosts.
     public var accessPresets: [String]?
+    /// The project's SSH targets as `user@host[:port]`, read-only and without the key file name. Nil when none or on older hosts.
+    public var sshTargets: [String]?
     /// Roles the project can take with `RemoteControl.narrowProjectAccess`; any other one needs `DirectDangerousAction.widenProjectRole`.
     /// Nil on older hosts.
     public var narrowerProjectRoles: [String]?

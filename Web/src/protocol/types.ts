@@ -154,6 +154,8 @@ export interface RemoteProject {
   readyPool?: RemoteReadyPoolSummary | null
   /** IDs of the access sets that are on in the project; absent on older hosts. */
   accessPresets?: string[] | null
+  /** Read-only `user@host[:port]` destinations, never key file names; absent when empty or on older hosts. */
+  sshTargets?: string[] | null
   /** Roles the project can take with `narrow_project_access`; any other one needs a confirmation of the Mac. Absent on older hosts. */
   narrowerProjectRoles?: string[] | null
   /** Every access set the Mac knows, on the first shared project; absent on older hosts. */

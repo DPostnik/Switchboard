@@ -45,6 +45,41 @@ import Testing
         }
     }
 
+    @Test func theWebSeesTargetsWithoutTheKeyName() async throws {
+        try await withSSHChat { model, project in
+            model.state.projects[0].sshTargets?.append(.init(host: "deploy.example.com", user: "ops", keyName: "id_ed25519", port: 2222))
+            let shared = try #require(await model.remoteSnapshot(projects: [project.id.uuidString]).projects.first)
+            #expect(shared.sshTargets == ["ci@build.example.com", "ops@deploy.example.com:2222"])
+            #expect(!String(decoding: try JSONEncoder().encode(shared), as: UTF8.self).contains("id_ed25519"))
+            model.state.projects[0].sshTargets = nil
+            #expect(await model.remoteSnapshot(projects: [project.id.uuidString]).projects.first?.sshTargets == nil)
+        }
+    }
+
+    @Test func changingTheModelFromTheWebKeepsSSH() async throws {
+        try await withSSHChat { model, project in
+            model.codexModels.append(AgentModelInfo(id: "fixture-other", displayName: "Model B", defaultEffort: "medium"))
+            model.toggleAddOn(.ssh)
+            try await configure(model, project) { $0.model = "fixture-other" }
+            #expect(model.state.chats[0].model == "fixture-other" && model.state.chats[0].roleAddOns == [ssh] && model.currentAddOns == [.ssh])
+        }
+    }
+
+    @Test func theProposalCardCountsActiveChatsWithSSH() async throws {
+        try await withSSHChat { model, project in
+            model.toggleAddOn(.ssh)
+            var archived = model.state.chats[0]; archived.id = "archived"; archived.archived = true
+            var plain = model.state.chats[0]; plain.id = "plain"; plain.roleAddOns = nil
+            model.state.chats += [archived, plain]
+            var change = SettingsProposal.Change(project: project.path)
+            change.removeSSHTargets = [target]
+            @MainActor func counts() -> [UUID: Int] { model.activeSSHChatCounts(for: .init(id: "s.json", proposal: .init(changes: [change]), state: model.state)) }
+            #expect(counts().isEmpty)
+            change.addSSHTargets = [.init(host: "new.example.com", user: "ci", keyName: "id_ed25519")]
+            #expect(counts() == [project.id: 1])
+        }
+    }
+
     @Test func aRemoteRoleWithoutACommandLineTakesSSHOff() async throws {
         try await withSSHChat { model, project in
             model.toggleAddOn(.ssh)

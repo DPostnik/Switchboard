@@ -148,6 +148,72 @@ describe('Composer and NewChatForm connector add-ons', () => {
     expect(submitted[0].settings?.expected?.addOns).toEqual([])
   })
 
+  describe('SSH access', () => {
+    const terminalPath = 'path[d^="M2.2 3.2h11.6"]'
+    const mount = async (addOns: string[]) => {
+      const chat = makeChat(addOns)
+      const chatModels = [...models, { id: 'gpt-6', name: 'GPT-6', agent: 'codex' }]
+      chat.settings!.addOns = [...allAddOns, { id: 'ssh', name: 'Host name', symbol: 'terminal', summary: 'Host summary' }]
+      const project = { ...makeProject(projectA, 'Alpha'), models: chatModels }
+      const device: RemoteDevice = {
+        id: deviceID, owner, name: 'Mac', seen: '', revision: 1, projects: [projectA],
+        snapshot: { version: 1, projects: [project], chats: [chat] },
+      }
+      const submitted: RemoteCommand[] = []
+      const engine = makeEngine(device, submitted)
+      await act(() => (engine as unknown as { synchronize(): Promise<void> }).synchronize())
+      await act(async () => {
+        root.render(<Composer engine={engine} state={engine.getState()} device={device} chat={chat} onOpen={() => {}} />)
+      })
+      return submitted
+    }
+    const triggers = () => [...container.querySelectorAll<HTMLButtonElement>('button[aria-haspopup]')]
+    const openRole = async () => {
+      await act(async () => { triggers()[0].click() })
+      return [...document.body.querySelectorAll<HTMLButtonElement>('button[role="menuitemcheckbox"]')].find((item) => item.textContent?.includes(s('addOnSSH')))!
+    }
+
+    it.each(['en', 'ru'] as const)('shows active SSH with a Mac-only note and turns it off (%s)', async (lang) => {
+      setLanguage(lang)
+      const submitted = await mount(['mail', 'ssh'])
+      expect(triggers()[0].querySelector(terminalPath)).not.toBeNull()
+      const row = await openRole()
+      expect(row.getAttribute('aria-checked')).toBe('true')
+      expect(row.disabled).toBe(false)
+      expect(row.querySelector(terminalPath)).not.toBeNull()
+      expect(row.textContent).toContain(s('addOnSSHMacOnlySummary'))
+      expect(row.textContent).not.toContain('Host')
+      await act(async () => { row.click() })
+      expect(submitted).toHaveLength(1)
+      expect(submitted[0].kind).toBe('configure')
+      expect(submitted[0].settings?.options.addOns).toEqual(['mail'])
+      expect(submitted[0].settings?.expected?.addOns).toEqual(['mail', 'ssh'])
+    })
+
+    it('never turns SSH on', async () => {
+      const submitted = await mount([])
+      const row = await openRole()
+      expect(row.getAttribute('aria-checked')).toBe('false')
+      expect(row.disabled).toBe(true)
+      await act(async () => { row.click() })
+      expect(submitted).toEqual([])
+    })
+
+    it('keeps SSH when the model changes', async () => {
+      const submitted = await mount(['ssh'])
+      await act(async () => { triggers()[1].click() })
+      const model = [...document.body.querySelectorAll<HTMLButtonElement>('.composer-popover button, [role="menuitemradio"]')].find((item) => item.textContent?.includes('GPT-6'))!
+      await act(async () => { model.click() })
+      const apply = [...document.body.querySelectorAll<HTMLButtonElement>('button')].find((item) => item.textContent === s('confirm'))!
+      await act(async () => { apply.click() })
+      expect(submitted).toHaveLength(1)
+      expect(submitted[0].settings?.options.model).toBe('gpt-6')
+      // Absent means unchanged for the Mac.
+      expect(submitted[0].settings?.options.addOns ?? ['ssh']).toEqual(['ssh'])
+      expect((await openRole()).getAttribute('aria-checked')).toBe('true')
+    })
+  })
+
   it('shows active add-ons in read-only role chip when chat is running', async () => {
     const chat = makeChat(['mail', 'userChrome'], true)
     const device: RemoteDevice = {

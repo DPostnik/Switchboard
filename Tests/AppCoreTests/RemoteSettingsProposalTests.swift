@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import AgentContract
 @testable import AppCore
 
 private func remoteProposalFixture() -> (SavedState, SettingsProposal) {
@@ -152,4 +153,46 @@ private func remoteProposalFixture() -> (SavedState, SettingsProposal) {
     #expect(grouped == expected)
     #expect(grouped["first"]?.map(\.id) == ["0.json", "1.json", "10.json"] && Set(grouped.keys) == ["first", "shared", "second"])
     #expect(SettingsProposalReview.proposalsByChat([], in: chats).isEmpty)
+}
+
+@Test func sshTargetsAreAddedOnlyOnTheMacAndRemovedAnywhereWithoutTheKeyName() throws {
+    var (state, proposal) = remoteProposalFixture()
+    let old = AgentPermissionProfile.SSHTarget(host: "old.example.com", user: "ci", keyName: "secret_old_key")
+    let new = AgentPermissionProfile.SSHTarget(host: "new.example.com", user: "ci", keyName: "secret_new_key", port: 2222)
+    state.projects[0].sshTargets = [old]
+    let shared: Set<String> = [state.projects[0].id.uuidString]
+    func card(add: [AgentPermissionProfile.SSHTarget]?, remove: [AgentPermissionProfile.SSHTarget]?) throws -> (SettingsProposalReview, RemoteSettingsProposals, RemoteApproval) {
+        proposal.changes[0].addPresets = nil
+        proposal.changes[0].addSSHTargets = add; proposal.changes[0].removeSSHTargets = remove
+        let review = SettingsProposalReview(id: "ssh.json", proposal: proposal, state: state)
+        var requests = RemoteSettingsProposals()
+        requests.refresh([review], state: state)
+        let approval = try #require(requests.approvals(chat: "origin", sharedProjects: shared).first)
+        return (review, requests, approval)
+    }
+    var (review, requests, approval) = try card(add: [new], remove: [old])
+    #expect(!approval.canAllow && review.skipped.isEmpty)
+    #expect(requests.take(handle: approval.id, chat: "origin", allow: true, sharedProjects: shared) == nil)
+    #expect(requests.take(handle: approval.id, chat: "origin", allow: false, sharedProjects: shared) == review)
+    for language in [AppLanguage.russian, .english] {
+        let details = review.remoteDetails(language: language)
+        #expect(details.contains("ci@new.example.com:2222") && details.contains("ci@old.example.com"))
+        #expect(details.contains(SSHTargetRule.macOnlyApprovalNotice(language: language)))
+        #expect(!details.contains("secret_"))
+    }
+
+    (review, requests, approval) = try card(add: nil, remove: [old])
+    #expect(approval.canAllow)
+    for language in [AppLanguage.russian, .english] {
+        let details = review.remoteDetails(language: language)
+        #expect(!details.contains(SSHTargetRule.macOnlyApprovalNotice(language: language)) && !details.contains("secret_"))
+    }
+    #expect(requests.take(handle: approval.id, chat: "origin", allow: true, sharedProjects: shared) == review)
+
+    // A refused target names its key nowhere either.
+    var otherKey = old; otherKey.keyName = "secret_other_key"
+    var badKey = new; badKey.keyName = "secret_bad/key"
+    proposal.changes[0].addSSHTargets = [otherKey, badKey]; proposal.changes[0].removeSSHTargets = nil
+    review = SettingsProposalReview(id: "ssh.json", proposal: proposal, state: state)
+    #expect(review.projects.isEmpty && review.skipped.count == 2 && !review.skipped.joined().contains("secret_"))
 }

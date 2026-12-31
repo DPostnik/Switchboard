@@ -28,7 +28,7 @@ LIFECYCLE = SCHEMA[:-1] + ', request_id TEXT, source TEXT, stage TEXT, outcome T
 
 
 class AccessReviewTests(unittest.TestCase):
-    def run_script(self, rows, schema=SCHEMA, *arguments, extra=(), projects=()):
+    def run_script(self, rows, schema=SCHEMA, *arguments, extra=(), projects=(), chats=()):
         with tempfile.TemporaryDirectory() as tmp:
             ledger, metadata = Path(tmp) / 'ledger.sqlite', Path(tmp) / 'metadata.sqlite'
             with contextlib.closing(sqlite3.connect(ledger)) as connection, connection:
@@ -41,7 +41,7 @@ class AccessReviewTests(unittest.TestCase):
             state = {'projects': [{'id': PROJECT, 'name': 'switchboard', 'path': '/work/app', 'accessPresets': ['github'],
                                    'sandboxCommands': ['zsh scripts/test.sh'], 'extraRoots': [{'path': '/work/notes', 'writable': False}]},
                                   *projects],
-                     'chats': [{'id': 'C1', 'title': 'First'}]}
+                     'chats': [{'id': 'C1', 'title': 'First'}, *chats]}
             with contextlib.closing(sqlite3.connect(metadata)) as connection, connection:
                 connection.execute('CREATE TABLE state (key TEXT PRIMARY KEY, value BLOB NOT NULL)')
                 connection.execute("INSERT INTO state VALUES ('app', ?)", (json.dumps(state),))
@@ -220,6 +220,45 @@ class AccessReviewTests(unittest.TestCase):
         self.assertIn('folder `/work/stale-dir (write)`', md)
         self.assertIn('command `legacy-tool`', md)
         self.assertIn('keychain `stale-api (bot)`', md)
+
+    def test_ssh_targets_are_listed_without_keys_and_flagged_when_unused(self):
+        demo = {'id': 'D', 'name': 'demo', 'path': '/work/demo',
+                'sshTargets': [{'user': 'ci', 'host': 'build.example.com', 'keyName': 'secret_key_a'},
+                               {'user': 'ci', 'host': 'build.example', 'keyName': 'secret_key_b', 'port': 2222},
+                               {'user': 'ops', 'host': 'db.example.com', 'keyName': 'secret_key_c'}],
+                'grantOrigins': {'ssh:ci@build.example': {'addedAt': 786_000_000, 'source': 'proposal', 'reason': 'old deploy'}}}
+        rows = [(time.time() - 30, 'C1', 'D', 'developer', 'claude-code', 'Bash', 'shell', target, decision, 0)
+                for target, decision in (('/usr/bin/rsync -a out ci@build.example.com:/srv', 'used'),
+                                         ('ssh ops@db.example.com uptime', 'denied'))]
+        report = self.run_script(rows, projects=[demo])
+        self.assertEqual(report['settings']['demo']['sshTargets'], ['ci@build.example.com', 'ci@build.example:2222', 'ops@db.example.com'])
+        self.assertNotIn('sshTargets', report['settings']['switchboard'])
+        unused = [e for e in report['unusedGrants']['demo'] if e['kind'] == 'ssh']
+        # A longer host is another target, and a denied command is no use.
+        self.assertEqual([e['grant'] for e in unused], ['ci@build.example:2222', 'ops@db.example.com'])
+        self.assertIn('old deploy', unused[0]['origin'])
+        self.assertNotIn('origin', unused[1])
+        markdown = self.run_script(rows, SCHEMA, '--format', 'md', projects=[demo])
+        self.assertIn('## SSH targets\n- demo: `ci@build.example.com`; `ci@build.example:2222`; `ops@db.example.com`', markdown)
+        self.assertIn('ssh `ci@build.example:2222` (', markdown)
+        self.assertNotIn('secret_key', json.dumps(report) + markdown)
+        self.assertNotIn('SSH', self.run_script(rows, SCHEMA, '--format', 'md'))
+
+    def test_active_chats_with_ssh_are_reported(self):
+        ssh = {'projectID': PROJECT, 'roleAddOns': ['mail', 'ssh']}
+        chats = [{**ssh, 'id': 'S1', 'title': 'Deploy'}, {**ssh, 'id': 'S2', 'title': 'Old', 'archived': True},
+                 {**ssh, 'id': 'S3', 'title': 'Routine', 'scheduledRecord': 'R'},
+                 {'id': 'S4', 'title': 'Mail', 'projectID': PROJECT, 'roleAddOns': ['mail']},
+                 {**ssh, 'id': 'S5', 'title': 'Other', 'projectID': 'D'}]
+        demo = {'id': 'D', 'name': 'demo', 'path': '/work/demo'}
+        report = self.run_script([], projects=[demo], chats=chats)
+        self.assertEqual(report['sshChats'], [{'project': 'switchboard', 'chat': 'switchboard-chat:S1', 'title': 'Deploy'},
+                                              {'project': 'demo', 'chat': 'switchboard-chat:S5', 'title': 'Other'}])
+        only = self.run_script([], SCHEMA, '--project', 'demo', projects=[demo], chats=chats)
+        self.assertEqual([item['chat'] for item in only['sshChats']], ['switchboard-chat:S5'])
+        markdown = self.run_script([], SCHEMA, '--format', 'md', projects=[demo], chats=chats)
+        self.assertIn('## Chats with active SSH access\n- switchboard: switchboard-chat:S1 «Deploy»', markdown)
+        self.assertNotIn('sshChats', self.run_script([]))
 
     def test_old_mail_approvals_are_not_audit_observations(self):
         fixed = review.MAIL_AUDIT_FIXED

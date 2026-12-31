@@ -141,18 +141,21 @@ function Chevron() {
 export function addOnIcon(option: Pick<RemoteAddOnOption, 'id' | 'symbol'>): IconName {
   if (option.symbol === 'envelope' || option.id === 'mail') return 'mail'
   if (option.symbol === 'globe' || option.id === 'userChrome') return 'globe'
+  if (option.symbol === 'terminal' || option.id === 'ssh') return 'terminal'
   return 'sparkle'
 }
 
 export function addOnTitle(option: Pick<RemoteAddOnOption, 'id' | 'name'>): string {
   if (option.id === 'mail') return s('handoffAddOnMail')
   if (option.id === 'userChrome') return s('handoffAddOnUserChrome')
+  if (option.id === 'ssh') return s('addOnSSH')
   return option.name
 }
 
 export function addOnSummary(option: Pick<RemoteAddOnOption, 'id' | 'summary'>): string | null {
   if (option.id === 'mail') return s('addOnMailSummary')
   if (option.id === 'userChrome') return s('addOnUserChromeSummary')
+  if (option.id === 'ssh') return s('addOnSSHMacOnlySummary')
   return option.summary ?? null
 }
 
@@ -261,16 +264,18 @@ export function RoleMenu({
               const checked = selectedAddOns.includes(item.id)
               const title = addOnTitle(item)
               const summary = addOnSummary(item)
+              // SSH is turned on only on the Mac; here it can only be turned off.
+              const rowDisabled = disabled || (item.id === 'ssh' && !checked)
               return (
                 <button
                   key={item.id}
                   type="button"
                   role="menuitemcheckbox"
                   aria-checked={checked}
-                  disabled={disabled}
+                  disabled={rowDisabled}
                   className={'composer-menu-row' + (checked ? ' selected' : '')}
                   onClick={() => {
-                    if (disabled) return
+                    if (rowDisabled) return
                     onToggleAddOn?.(item.id)
                     if (closeOnToggleAddOn) {
                       setOpen(false)

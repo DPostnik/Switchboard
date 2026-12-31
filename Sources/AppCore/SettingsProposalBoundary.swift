@@ -140,7 +140,7 @@ extension SettingsProposalOutcome {
         if !review.missingFolders.isEmpty { return .appliedPendingFolders }
         let commands = review.projects.flatMap { diff in diff.addCommands.map { (diff.projectID, $0) } }
         guard !commands.isEmpty, review.semanticMemory == nil,
-              review.projects.allSatisfy({ $0.addPresets.isEmpty && $0.addFolders.isEmpty && $0.addKeychainItems.isEmpty && $0.sandbox == nil && $0.memoryScope == nil }),
+              review.projects.allSatisfy({ $0.addPresets.isEmpty && $0.addFolders.isEmpty && $0.addKeychainItems.isEmpty && $0.addSSHTargets.isEmpty && $0.sandbox == nil && $0.memoryScope == nil }),
               commands.allSatisfy({ project, command in notes.contains {
                   guard $0.projectID == project, $0.command == command, case .noExtraAccess = $0.effect else { return false }
                   return true
