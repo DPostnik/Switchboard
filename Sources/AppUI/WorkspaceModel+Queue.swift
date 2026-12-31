@@ -29,6 +29,7 @@ struct QueueWaitState {
     func releaseQueue(_ threadID: String) {
         runs[threadID, default: ChatRunState()].queuePaused = false
         setQueuePauseOwner(nil, for: threadID)
+        forgetColdRestore(threadID)
     }
     func setQueuePauseOwner(_ owner: QueuePauseOwner?, for threadID: String) {
         guard state.queuePauseOwners?[threadID] != owner else { return }
@@ -299,6 +300,7 @@ struct QueueWaitState {
             reasons.insert(L10n.text("Сохранение очереди сводок", "Saving archive summary queue"))
         }
         if overviewActions.isWorking { reasons.insert(L10n.text("Действие карточки проекта", "Project card action")) }
+        for id in restoringChatIDs { reasons.insert(L10n.text("Сессия возвращается из Google Drive: ", "Restoring a session from Google Drive: ") + title(id)) }
         // Keep restart reasons clean without legacy handoff preparation.
         if !deletingChatIDs.isEmpty || !archivingChatIDs.isEmpty { reasons.insert(L10n.text("Архивирование или удаление чатов", "Archiving or deleting chats")) }
         if chatControlRequestsInFlight > 0 { reasons.insert(L10n.text("Координатор управляет чатом", "The coordinator is controlling a chat")) }
@@ -339,11 +341,12 @@ struct QueueWaitState {
             scheduleQueue(threadID: id)
         }
     }
-    /// Why the chat's queue does not move; nil for an empty queue and while a turn or a send runs.
+    /// Why the chat's queue does not move; nil for an empty queue and while a turn or a send runs. A send that restores the session has a reason.
     func queueWaitReason(for threadID: String) -> QueueWaitReasonCode? {
         if isWorktreeMissing(forChat: threadID) { return .worktreeMissing }
         guard let next = queuedMessages.first(where: { $0.threadID == threadID }) else { return nil }
         if codingWorkerHoldsChat(threadID) { return .codingWorkerHoldsChat }
+        if restoringChatIDs.contains(threadID) { return .restoringSession }
         let run = runs[threadID] ?? ChatRunState()
         if run.running || run.sending || run.priorityMessageID != nil { return nil }
         if !chatIsAvailable(threadID) { return .chatUnavailable }
@@ -423,18 +426,26 @@ struct QueueWaitState {
         }
         mobileRemote.requestPublication(immediate: true)
     }
-    private func drainQueue(threadID: String) async {
+    /// The message that can go out now, with its project.
+    private func nextDeliverable(_ threadID: String) -> (message: QueuedMessage, project: Project)? {
         let run = runs[threadID] ?? ChatRunState()
-        if !run.running, !run.sending, isWorktreeMissing(forChat: threadID) {
+        guard !codingWorkerHoldsChat(threadID), !waitsForColdRestoreRetry(threadID),
+              chatIsAvailable(threadID), !isChangingChat(threadID), chat(threadID)?.takesMessages == true, !run.queuePaused, !run.running, !run.sending, chatConnected(threadID), chatAuthenticated(threadID),
+              let next = queuedMessages.first(where: { $0.threadID == threadID }),
+              let project = state.projects.first(where: { $0.id == next.projectID }) else { return nil }
+        return (next, project)
+    }
+    private func drainQueue(threadID: String) async {
+        if !isBusy(threadID: threadID), !isSending(threadID: threadID), isWorktreeMissing(forChat: threadID) {
             markChatWorktreeMissing(threadID)
             return
         }
-        guard !codingWorkerHoldsChat(threadID),
-              chatIsAvailable(threadID), !isChangingChat(threadID), chat(threadID)?.takesMessages == true, !run.queuePaused, !run.running, !run.sending, chatConnected(threadID), chatAuthenticated(threadID),
-              let next = queuedMessages.first(where: { $0.threadID == threadID }),
-              let project = state.projects.first(where: { $0.id == next.projectID }) else { return }
-        let nextProject = project
-        _ = nextProject
+        // The messages stay in the queue during a restore, which can take minutes; the user can change them, the queue and the chat.
+        if sessionMayBeAway(threadID), nextDeliverable(threadID) != nil {
+            guard await restoreSessionForQueue(threadID) else { updateQueueWait(threadID); return }
+        }
+        guard let (next, project) = nextDeliverable(threadID) else { return }
+        let run = runs[threadID] ?? ChatRunState()
         runs[threadID, default: ChatRunState()].sending = true
         updateQueueWait(threadID)
         defer {
@@ -476,7 +487,7 @@ struct QueueWaitState {
     func scheduleQueue(threadID: String) {
         updateQueueWait(threadID)
         let run = runs[threadID] ?? ChatRunState()
-        guard !run.queuePaused, !run.running, !run.sending, !codingWorkerHoldsChat(threadID),
+        guard !run.queuePaused, !run.running, !run.sending, !codingWorkerHoldsChat(threadID), !waitsForColdRestoreRetry(threadID),
               queuedMessages.contains(where: { $0.threadID == threadID }) else { return }
         Task { await drainQueue(threadID: threadID) }
     }

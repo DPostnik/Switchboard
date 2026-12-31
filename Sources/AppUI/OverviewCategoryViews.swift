@@ -417,6 +417,30 @@ private struct OverviewBackupAlertRow: View {
     }
 }
 
+private struct OverviewColdRestoreAlertRow: View {
+    let model: WorkspaceModel
+    let chatID: String, title: String, code: ColdSessionErrorCode
+    /// Nil on the project's own page.
+    let projectName: String?
+
+    var body: some View {
+        OverviewActionRow {
+            VStack(alignment: .leading, spacing: .ui(4)) {
+                OverviewRowHeader(tag: OverviewTag(title: L10n.text("Сессия чата", "Chat session"), tone: .problem),
+                                  caption: [projectName, title].compactMap(\.self).joined(separator: " · "), chat: nil)
+                Text(verbatim: code.text).font(.ui(.body).weight(.semibold)).foregroundStyle(AppPalette.ink).textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+                Text(L10n.text("Сообщения чата ждут, пока сессия не вернётся из Google Drive.", "The chat's messages wait until its session is back from Google Drive."))
+                    .font(.ui(.callout)).foregroundStyle(AppPalette.inkSoft).fixedSize(horizontal: false, vertical: true)
+            }
+        } buttons: {
+            Button(L10n.text("Повторить", "Retry")) { Task { await model.retryColdRestore(chatID: chatID) } }
+                .buttonStyle(AppButtonStyle(kind: .primary, compact: true)).fixedSize()
+        }
+        .accessibilityLabel(title + ". " + code.text)
+    }
+}
+
 /// One item on a card or in the deck, with everything the user can do about it.
 struct OverviewCategoryRow: View {
     @ObservedObject var model: WorkspaceModel
@@ -434,6 +458,8 @@ struct OverviewCategoryRow: View {
         case .done(let entry): doneRow(entry, now: Date()).padding(.vertical, .ui(6))
         case .event(let event): settledEventRow(event).padding(.vertical, .ui(6))
         case .backupAlert(let code): OverviewBackupAlertRow(model: model, code: code)
+        case .coldRestoreAlert(let chatID, let project, let title, let code):
+            OverviewColdRestoreAlertRow(model: model, chatID: chatID, title: title, code: code, projectName: projectID == nil ? model.project(project)?.name : nil)
         }
     }
 

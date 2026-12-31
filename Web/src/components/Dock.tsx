@@ -505,6 +505,7 @@ const queueWaitText: Record<QueueWaitReasonCode, StringKey> = {
   isChangingChat: 'queueWaitChangingChat', chatNotAcceptingMessages: 'queueWaitNotAccepting', queuePaused: 'queueWaitPaused',
   missingProject: 'queueWaitMissingProject', agentConnecting: 'queueWaitAgentConnecting', agentOffline: 'queueWaitAgentOffline',
   authRequired: 'queueWaitAuthRequired', queueWaiting: 'queueWaitWaiting',
+  restoringSession: 'queueWaitRestoringSession',
 }
 const retryableWaits = new Set<string>(['queuePaused', 'agentOffline', 'authRequired', 'queueWaiting'] satisfies QueueWaitReasonCode[])
 

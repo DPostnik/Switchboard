@@ -117,7 +117,7 @@ private func interactiveFixture(_ root: URL) throws -> URL {
     assert (not (full or editor)) or connectors == full
     launch_settings=json.loads(sys.argv[sys.argv.index('--settings')+1])
     assert launch_settings.get('crossSessionInbound') == 'refuse'
-    assert not editor or {k:v for k,v in launch_settings.items() if k!='advisorModel'} == {'crossSessionInbound': 'refuse'}
+    assert not editor or {k:v for k,v in launch_settings.items() if k!='advisorModel'} == {'crossSessionInbound': 'refuse', 'cleanupPeriodDays': 90}
     assert '--append-system-prompt' in sys.argv
     assert len(sys.argv[sys.argv.index('--append-system-prompt')+1]) > 100
     assert sys.argv[sys.argv.index('--setting-sources')+1] == ''

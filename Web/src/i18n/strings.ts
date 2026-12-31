@@ -359,6 +359,7 @@ export const strings = {
   queueWaitAgentOffline: ['Агент не подключён. Повтори отправку, чтобы подключить его.', 'The agent is not connected. Retry the queue to connect it.'],
   queueWaitAuthRequired: ['Войди в аккаунт агента на Mac, затем повтори отправку.', 'Sign in to the agent on the Mac, then retry the queue.'],
   queueWaitWaiting: ['Сообщение ещё не отправлено. Повтори отправку или отмени очередь.', 'The message has not been sent yet. Retry the queue or clear it.'],
+  queueWaitRestoringSession: ['Сессия возвращается из Google Drive. Сообщение уйдёт, когда она будет на Mac.', 'The session is being restored from Google Drive. The message goes out when it is back on the Mac.'],
   queueWaitUnknown: ['Очередь ждёт. Причину смотри на Mac.', 'The queue is waiting. See the reason on the Mac.'],
   retryQueue: ['Повторить', 'Retry'],
   resumeQueue: ['Продолжить', 'Resume'],

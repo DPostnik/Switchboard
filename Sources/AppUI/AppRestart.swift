@@ -309,6 +309,7 @@ struct PlannedRestartIntent: Codable, Equatable {
         requested = true
         restartRequestedAt = now
         delegate?.model?.restartRequested = true
+        if let model = delegate?.model { Task { await model.cancelAllOffloads() } }
         // Leave the requesting tool time to return before examining the host's busy state.
         // terminate() must run from the run loop, not from a main-actor job: with .terminateLater it
         // spins a nested run loop until the delegate's Task replies, and that Task cannot start

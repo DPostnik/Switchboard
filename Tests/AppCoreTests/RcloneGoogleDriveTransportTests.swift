@@ -17,7 +17,7 @@ struct FakeRclone {
         }
         let script = #"""
         #!\#(fixturePython)
-        import hashlib, json, os, pathlib, shutil, sys, time
+        import datetime, hashlib, json, os, pathlib, shutil, sys, time
         home = pathlib.Path(__file__).resolve().parent
         args = sys.argv[1:]
         with open(home / 'calls.jsonl', 'a') as log: log.write(json.dumps({'args': args, 'env': dict(os.environ)}) + '\n')
@@ -33,7 +33,13 @@ struct FakeRclone {
         def entry(file):
             data = file.read_bytes()
             digest = 'corrupt' if (home / 'corrupt').exists() else hashlib.md5(data).hexdigest()
-            return {'Path': file.name, 'Name': file.name, 'Size': len(data), 'IsDir': False, 'ID': 'x', 'Hashes': {'md5': digest}}
+            modified = datetime.datetime.fromtimestamp(file.stat().st_mtime, datetime.timezone.utc).strftime('%Y-%m-%dT%H:%M:%S.%f') + '000Z'
+            return {'Path': file.name, 'Name': file.name, 'Size': len(data), 'IsDir': False, 'ID': str(file.stat().st_ino), 'ModTime': modified, 'Hashes': {'md5': digest}}
+        def progress():
+            # `stall` moves no byte any more, `slow` needs longer than the tests wait for one byte.
+            stalls = (home / 'stall').exists()
+            for count in range(600 if stalls else 8 if (home / 'slow').exists() else 0):
+                print(json.dumps({'level': 'notice', 'msg': 'Transferred', 'stats': {'bytes': 5 if stalls else count}}), file=sys.stderr, flush=True); time.sleep(0.25)
         def missing(status): print('ERROR : not found', file=sys.stderr); sys.exit(status)
         if args[:2] == ['config', 'create']:
             # Like rclone: the remote is written anew, and saved before the sign-in ends.
@@ -46,18 +52,23 @@ struct FakeRclone {
             if (home / 'no-token').exists(): sys.exit(0)
             config.write_text(text + 'token = {"access_token":"t"}\n'); os.chmod(config, 0o644)
         elif args[0] == 'lsjson':
-            path = local(args[1])
+            path = home / 'trash' if '--drive-trashed-only' in args else local(args[1])
             if not path.exists(): missing(3)
             if '--stat' in args: print(json.dumps(entry(path)))
             else: print(json.dumps([entry(file) for file in sorted(path.iterdir()) if file.is_file()]))
         elif args[0] == 'copyto':
             source, target = [local(path) for path in args[2:4]]
             if not source.exists(): missing(4)
+            progress()
             target.parent.mkdir(parents=True, exist_ok=True); shutil.copyfile(source, target)
         elif args[0] == 'deletefile':
             path = local(args[1])
             if not path.exists(): missing(4)
             os.replace(path, home / 'trash' / path.name)
+        elif args[:2] == ['backend', 'copyid']:
+            source = next((file for file in home.glob('*/**/*') if file.is_file() and str(file.stat().st_ino) == args[3]), None)
+            if source is None: missing(1)
+            progress(); shutil.copyfile(source, args[4])
         else: sys.exit(2)
         """#
         try Data(script.utf8).write(to: executable)
@@ -119,6 +130,52 @@ struct RcloneGoogleDriveTransportTests {
                 #expect(call.args[0] != "deletefile" || call.args.contains("--drive-use-trash=true"))
             }
             #expect(try FileManager.default.attributesOfItem(atPath: config)[.posixPermissions] as? Int == 0o600)
+        }
+    }
+
+    @Test func filesAreCheckedAndComeBackFromTheTrash() async throws {
+        try await withFake { root, fake in
+            let drive = try transport(root, fake), key = "sessions/a.enc", file = root.appendingPathComponent("file"), copy = root.appendingPathComponent("copy")
+            try Data(repeating: 7, count: 3 << 20).write(to: file)
+            try fake.add("Switchboard/sessions/a.enc.other")
+            try await drive.putFile(file, key: key)
+            let object = try await drive.verifyFile(key, matches: file)
+            #expect(object.key == key && object.size == 3 << 20 && object.id?.isEmpty == false)
+            #expect(abs(try #require(object.modTime).timeIntervalSinceNow) < 60)
+            #expect(try await drive.listObjects(prefix: key).count == 2)
+            #expect(try await drive.listTrashedObjects(prefix: key) == [])
+            try await drive.getFile(object, to: copy)
+            #expect(try Data(contentsOf: copy) == Data(contentsOf: file))
+            try Data("other".utf8).write(to: copy)
+            await #expect(throws: SQLiteBackupError.remote(.checksumMismatch)) { try await drive.verifyFile(key, matches: copy) }
+
+            try await drive.trashObject(key)
+            await #expect(throws: SQLiteBackupError.remote(.checksumMismatch)) { try await drive.verifyFile(key, matches: file) }
+            let trashed = try #require(try await drive.listTrashedObjects(prefix: key).first)
+            #expect(trashed.id == object.id)
+            try await drive.getFile(trashed, to: copy)
+            #expect(try Data(contentsOf: copy) == Data(contentsOf: file))
+            for id in ["", "--config", "a b", "a/b"] {
+                await #expect(throws: SQLiteBackupError.response, "\(id)") { try await drive.getFile(BackupRemoteObject(key: key, id: id), to: copy) }
+            }
+            for call in try fake.calls() where call.args[0] == "copyto" {
+                let flag = try #require(call.args.firstIndex(of: "--drive-chunk-size"))
+                #expect(call.args[flag + 1] == "32M")
+            }
+        }
+    }
+
+    @Test func aTransferEndsWhenNoByteMoves() async throws {
+        try await withFake { root, fake in
+            let file = root.appendingPathComponent("file")
+            try Data("data".utf8).write(to: file)
+            let drive = try RcloneGoogleDriveTransport(config: .default, dataRoot: root, executables: [fake.executable], transferTimeout: 120, noProgressTimeout: 1.5)
+            // Longer than the limit, but it moves.
+            try fake.set("slow")
+            try await drive.putFile(file, key: "sessions/a")
+            try fake.set("stall")
+            await #expect(throws: SQLiteBackupError.remote(.network)) { try await drive.putFile(file, key: "sessions/b") }
+            #expect(fake.names("Switchboard/sessions") == ["a"])
         }
     }
 

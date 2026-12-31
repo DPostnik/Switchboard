@@ -451,13 +451,13 @@ public enum SQLiteBackupArchive {
 
     // MARK: files
 
-    private static func chunks(of input: FileHandle, _ body: (Data) throws -> Void) throws {
+    static func chunks(of input: FileHandle, _ body: (Data) throws -> Void) throws {
         while try autoreleasepool(invoking: {
             guard let data = try input.read(upToCount: chunk), !data.isEmpty else { return false }
             try body(data); return true
         }) {}
     }
-    private static func measure(_ file: URL) throws -> (Int64, String) {
+    static func measure(_ file: URL) throws -> (Int64, String) {
         let input = try FileHandle(forReadingFrom: file)
         defer { try? input.close() }
         var digest = SHA256(), size: Int64 = 0
@@ -466,7 +466,7 @@ public enum SQLiteBackupArchive {
     }
 }
 
-private func hex(_ bytes: some Sequence<UInt8>) -> String { bytes.map { String(format: "%02x", $0) }.joined() }
+func hex(_ bytes: some Sequence<UInt8>) -> String { bytes.map { String(format: "%02x", $0) }.joined() }
 
 /// IEEE CRC-32 of gzip, eight bytes per step: the app is usually a debug build, where a bytewise loop takes too long.
 struct CRC32 {
@@ -506,7 +506,7 @@ struct CRC32 {
     }
 }
 
-private final class GzipWriter {
+final class GzipWriter {
     private let output: FileHandle, filter: OutputFilter
     private var crc = CRC32(), size: UInt32 = 0
 
@@ -533,7 +533,7 @@ private final class GzipWriter {
     }
 }
 
-private final class GzipReader {
+final class GzipReader {
     private let input: FileHandle, filter: InputFilter<Data>, trailer: Data
     private var crc = CRC32(), size: UInt32 = 0
 
@@ -683,6 +683,9 @@ public struct BackupRemoteObject: Equatable, Sendable {
     /// Absent when the listing of the storage does not tell it.
     public var size: Int64?
     public var md5: String?
+    /// Names one object where several can have the same key, also in the trash.
+    public var id: String?
+    public var modTime: Date?
 }
 
 /// A place for encrypted archives. Keys are relative to the root of the storage, with `/` between folders.
@@ -694,11 +697,26 @@ public protocol BackupRemoteTransport: Sendable {
     func trashObject(_ key: String) async throws
     /// Throws unless the storage holds the object as `data`.
     func verifyObject(_ key: String, matches data: Data) async throws
+    /// The file variants never hold the content in memory where the storage allows it.
+    func putFile(_ file: URL, key: String) async throws
+    /// Also for an object of `listTrashedObjects`.
+    func getFile(_ object: BackupRemoteObject, to file: URL) async throws
+    /// The newest object that the storage holds as `file`; throws without one.
+    func verifyFile(_ key: String, matches file: URL) async throws -> BackupRemoteObject
+    /// Empty when the storage has no trash.
+    func listTrashedObjects(prefix: String) async throws -> [BackupRemoteObject]
     /// Writes, checks, reads and removes a small object under `prefix`.
     func testConnection(prefix: String) async throws
 }
 
 extension BackupRemoteTransport {
+    public func putFile(_ file: URL, key: String) async throws { try await putObject(Data(contentsOf: file, options: .mappedIfSafe), key: key) }
+    public func getFile(_ object: BackupRemoteObject, to file: URL) async throws { try await getObject(object.key).write(to: file) }
+    public func verifyFile(_ key: String, matches file: URL) async throws -> BackupRemoteObject {
+        try await verifyObject(key, matches: Data(contentsOf: file, options: .mappedIfSafe))
+        return BackupRemoteObject(key: key)
+    }
+    public func listTrashedObjects(prefix: String) async throws -> [BackupRemoteObject] { [] }
     public func testConnection(prefix: String) async throws {
         let key = prefix + "connection-test-" + UUID().uuidString, data = Data(key.utf8)
         try await putObject(data, key: key)

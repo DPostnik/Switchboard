@@ -436,6 +436,29 @@ public struct AgentTurnWatchdogProbe: Sendable, Equatable {
     }
 }
 
+/// The raw engine files of one idle session, as the app may archive and remove them.
+public struct AgentSessionOffloadPlan: Equatable, Sendable {
+    public struct File: Equatable, Sendable {
+        public let url: URL
+        /// Relative path in the archive, which `restoreOffloadedSession` reads.
+        public let archivePath: String
+        public let size: Int64
+        public let modified: Date
+        public init(url: URL, archivePath: String, size: Int64, modified: Date) {
+            self.url = url; self.archivePath = archivePath; self.size = size; self.modified = modified
+        }
+    }
+    public let files: [File]
+    /// The engine got a message in this session, so its files must exist somewhere.
+    public let hasSentHistory: Bool
+    /// The transcript that the engine resumes is on this Mac. A removal deletes it first and a restore writes it last, so
+    /// false after an offload began means that only the archive is complete.
+    public let isResumable: Bool
+    public init(files: [File], hasSentHistory: Bool, isResumable: Bool) {
+        self.files = files; self.hasSentHistory = hasSentHistory; self.isResumable = isResumable
+    }
+}
+
 /// One adapter instance per connection. Implementations must validate immediately before dispatch.
 /// A successful submit acknowledges delivery, not completion. Completion arrives through events.
 /// No implementation may retry execution after uncertain delivery or change agent/account/route.
@@ -468,6 +491,14 @@ public protocol AgentIntegration: Sendable {
     /// Replaces the tool bodies in the adapter's own stored history of an idle, archived session with headlines and
     /// metadata. Returns nil when the history is already reduced. Adapters whose history lives with the engine do not support it.
     func reduceHistory(_ session: AgentSessionReference, context: AgentContext) async -> AgentResult<AgentHistoryReduction?>
+    /// The engine files of an idle session in every project folder, without the app's own history; nil when the adapter
+    /// does not support offloading. A session in use is rejected with `.invalidInput`.
+    func sessionOffloadPlan(_ session: AgentSessionReference, context: AgentContext) async -> AgentResult<AgentSessionOffloadPlan?>
+    /// Moves the files of an unpacked archive to where the engine resumes the session. `directory` is on the volume of the
+    /// engine home. A transcript that is already there stays as it is.
+    func restoreOffloadedSession(_ session: AgentSessionReference, from directory: URL, context: AgentContext) async -> AgentResult<Void>
+    /// Removes `paths`, all files of an earlier plan. Rejected with `.invalidInput` when the session is in use or any of its files changed since.
+    func removeOffloadedSessionFiles(_ session: AgentSessionReference, paths: [AgentSessionOffloadPlan.File], context: AgentContext) async -> AgentResult<Void>
     /// Compacts the session's conversation context via an engine RPC (e.g. Codex `thread/compact/start`).
     func compact(_ session: AgentSessionReference, context: AgentContext) async -> AgentResult<Void>
     func rename(_ session: AgentSessionReference, title: String, context: AgentContext) async -> AgentResult<Void>
@@ -498,6 +529,15 @@ extension AgentIntegration {
         .rejected(.unsupported(.history))
     }
     public func reduceHistory(_ session: AgentSessionReference, context: AgentContext) async -> AgentResult<AgentHistoryReduction?> {
+        .rejected(.unsupported(.history))
+    }
+    public func sessionOffloadPlan(_ session: AgentSessionReference, context: AgentContext) async -> AgentResult<AgentSessionOffloadPlan?> {
+        .success(nil)
+    }
+    public func restoreOffloadedSession(_ session: AgentSessionReference, from directory: URL, context: AgentContext) async -> AgentResult<Void> {
+        .rejected(.unsupported(.history))
+    }
+    public func removeOffloadedSessionFiles(_ session: AgentSessionReference, paths: [AgentSessionOffloadPlan.File], context: AgentContext) async -> AgentResult<Void> {
         .rejected(.unsupported(.history))
     }
     public func compact(_ session: AgentSessionReference, context: AgentContext) async -> AgentResult<Void> {

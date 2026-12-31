@@ -658,6 +658,8 @@ public actor ClaudeIntegration: AgentIntegration {
         // Messages from other Claude sessions start CLI turns the app does not track; drop them
         // (docs/cross-session-inbound-findings.md). Sending to other sessions still works.
         settings["crossSessionInbound"] = .string("refuse")
+        // The CLI deletes transcripts after 30 days by default, the age at which `ColdSessionOffloadManager` first archives them.
+        settings["cleanupPeriodDays"] = .number(90)
         // A setting, not `--advisor`: the flag exits at launch on an unsupported pairing, the setting is skipped.
         if let advisor, !advisor.isEmpty { settings["advisorModel"] = .string(advisor) }
         if let sandbox = policy.sandboxSettings(cwd: cwd, extraReads: Self.sandboxReads(home: home, skills: skills),
@@ -1726,9 +1728,11 @@ public actor ClaudeIntegration: AgentIntegration {
     }
     /// Only an idle, saved record goes: `submit` changes the record across suspensions before its first save.
     private func release(_ id: String) {
-        guard wires[id] == nil, warm[id] == nil, waiting[id] == nil, !pendingSaves.contains(id), sessions[id]?.active == nil,
-              !submitting.contains(id) else { return }
+        guard isIdle(id) else { return }
         sessions.removeValue(forKey: id)
+    }
+    private func isIdle(_ id: String) -> Bool {
+        wires[id] == nil && warm[id] == nil && waiting[id] == nil && !pendingSaves.contains(id) && sessions[id]?.active == nil && !submitting.contains(id)
     }
     /// Test seam: session records held in memory.
     var residentSessionCount: Int { sessions.count }
@@ -1868,6 +1872,107 @@ public actor ClaudeIntegration: AgentIntegration {
             return .success(.init(bytesBefore: before.count, bytesAfter: after.count))
         } catch { return failed(error) }
     }
+
+    // MARK: offload
+
+    public func sessionOffloadPlan(_ session: AgentSessionReference, context: AgentContext) async -> AgentResult<AgentSessionOffloadPlan?> {
+        guard checked(session, context: context), let home else { return .rejected(.wrongConnection) }
+        guard isIdle(session.nativeID) else { return .rejected(.invalidInput) }
+        do {
+            let record = try peek(session.nativeID)
+            guard record.active == nil else { return .rejected(.invalidInput) }
+            return .success(try Self.offloadPlan(session.nativeID, home: home, cwd: record.cwd, sent: record.sent))
+        } catch { return failed(error) }
+    }
+    /// A chat moved between folders has a transcript in each of them. The one that `--resume` reads becomes `<id>.jsonl` and
+    /// `<id>/` of the archive; the others go to `copies/<folder>/` and are not restored. `memory/` belongs to the project, so it is left out.
+    private static func offloadPlan(_ id: String, home: URL, cwd: String, sent: Bool) throws -> AgentSessionOffloadPlan {
+        guard UUID(uuidString: id) != nil else { throw ConversationIdentity.unavailable }
+        let manager = FileManager.default, projects = home.appendingPathComponent("projects", isDirectory: true)
+        let keys: Set<URLResourceKey> = [.isRegularFileKey, .isDirectoryKey, .fileSizeKey, .contentModificationDateKey]
+        func file(_ url: URL, _ path: String) throws -> AgentSessionOffloadPlan.File? {
+            var url = url
+            url.removeAllCachedResourceValues()
+            let values = try url.resourceValues(forKeys: keys)
+            if values.isDirectory == true { return nil }
+            // A link or a pipe would not survive the archive.
+            guard values.isRegularFile == true, let size = values.fileSize, let modified = values.contentModificationDate else {
+                throw ClientFailure(L10n.text("В файлах сессии есть неподдерживаемый объект", "The session files contain an unsupported object"))
+            }
+            return .init(url: url, archivePath: path, size: Int64(size), modified: modified)
+        }
+        var found: [String: [AgentSessionOffloadPlan.File]] = [:], transcripts = Set<String>()
+        for folder in (manager.fileExists(atPath: projects.path) ? try manager.contentsOfDirectory(atPath: projects.path) : []) {
+            let root = projects.appendingPathComponent(folder, isDirectory: true)
+            guard try root.resourceValues(forKeys: keys).isDirectory == true else { continue }
+            let transcript = root.appendingPathComponent(id + ".jsonl"), side = root.appendingPathComponent(id, isDirectory: true)
+            var files: [AgentSessionOffloadPlan.File] = []
+            if manager.fileExists(atPath: transcript.path), let entry = try file(transcript, id + ".jsonl") {
+                files.append(entry); transcripts.insert(folder)
+            }
+            if manager.fileExists(atPath: side.path) {
+                for path in try manager.subpathsOfDirectory(atPath: side.path).sorted() {
+                    if let entry = try file(side.appendingPathComponent(path), id + "/" + path) { files.append(entry) }
+                }
+            }
+            if !files.isEmpty { found[folder] = files }
+        }
+        let resumed = [URL(fileURLWithPath: cwd).resolvingSymlinksInPath().path, cwd].map(transcriptFolder).first { transcripts.contains($0) }
+        let files = (resumed.flatMap { found[$0] } ?? []) + found.filter { $0.key != resumed }.sorted { $0.key < $1.key }.flatMap { folder, files in
+            files.map { .init(url: $0.url, archivePath: "copies/" + folder + "/" + $0.archivePath, size: $0.size, modified: $0.modified) }
+        }
+        return .init(files: files, hasSentHistory: sent, isResumable: resumed != nil)
+    }
+    public func restoreOffloadedSession(_ session: AgentSessionReference, from directory: URL, context: AgentContext) async -> AgentResult<Void> {
+        let id = session.nativeID
+        guard checked(session, context: context), let home else { return .rejected(.wrongConnection) }
+        guard isIdle(id) else { return .rejected(.invalidInput) }
+        do {
+            let record = try peek(id), manager = FileManager.default
+            guard UUID(uuidString: id) != nil, record.active == nil else { return .rejected(.invalidInput) }
+            let folder = home.appendingPathComponent("projects", isDirectory: true)
+                .appendingPathComponent(Self.transcriptFolder(URL(fileURLWithPath: record.cwd).resolvingSymlinksInPath().path), isDirectory: true)
+            let transcript = folder.appendingPathComponent(id + ".jsonl")
+            guard !manager.fileExists(atPath: transcript.path) else { return .success(()) }
+            let source = directory.appendingPathComponent(id + ".jsonl"), side = directory.appendingPathComponent(id, isDirectory: true)
+            guard manager.fileExists(atPath: source.path) else { throw CocoaError(.fileNoSuchFile) }
+            try manager.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+            let hasSide = manager.fileExists(atPath: side.path), now = Date()
+            // The CLI's cleanup goes by the modification time.
+            let restored = [source] + (hasSide ? try manager.subpathsOfDirectory(atPath: side.path).map { side.appendingPathComponent($0) } : [])
+            for file in restored { try manager.setAttributes([.modificationDate: now], ofItemAtPath: file.path) }
+            if hasSide {
+                let target = folder.appendingPathComponent(id, isDirectory: true)
+                // Without its transcript this is the rest of an interrupted removal or restore.
+                if manager.fileExists(atPath: target.path) { try manager.removeItem(at: target) }
+                try manager.moveItem(at: side, to: target)
+            }
+            // The transcript comes last and in one step: its presence means a complete session.
+            guard Darwin.rename(source.path, transcript.path) == 0 else { throw CocoaError(.fileWriteUnknown) }
+            sessions.removeValue(forKey: id); modelContextCache.invalidate(id)
+            return .success(())
+        } catch { return failed(error) }
+    }
+    /// Nothing suspends between the checks and the removal, so no turn can start in between.
+    public func removeOffloadedSessionFiles(_ session: AgentSessionReference, paths: [AgentSessionOffloadPlan.File], context: AgentContext) async -> AgentResult<Void> {
+        let id = session.nativeID
+        guard checked(session, context: context), let home else { return .rejected(.wrongConnection) }
+        guard isIdle(id) else { return .rejected(.invalidInput) }
+        do {
+            let record = try peek(id), plan = try Self.offloadPlan(id, home: home, cwd: record.cwd, sent: record.sent)
+            guard record.active == nil, plan.isResumable, plan.files == paths else { return .rejected(.invalidInput) }
+            let manager = FileManager.default
+            // The plan starts with the transcript that `--resume` reads (`AgentSessionOffloadPlan.isResumable`).
+            for file in paths { try manager.removeItem(at: file.url) }
+            for folder in Set(paths.filter { $0.url.lastPathComponent == id + ".jsonl" }.map { $0.url.deletingLastPathComponent() }) {
+                let side = folder.appendingPathComponent(id, isDirectory: true)
+                if manager.fileExists(atPath: side.path) { try? manager.removeItem(at: side) }
+            }
+            sessions.removeValue(forKey: id); modelContextCache.invalidate(id)
+            return .success(())
+        } catch { return failed(error) }
+    }
+
     public func generate(_ request: AgentGenerationRequest, environment: AgentGenerationEnvironment,
                          willStart: @escaping @Sendable () async throws -> Void) async -> AgentResult<AgentGenerationOutput> {
         guard case .success(let descriptor) = descriptor() else { return .unavailable }

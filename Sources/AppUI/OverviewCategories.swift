@@ -41,6 +41,8 @@ enum OverviewCategoryItem: Identifiable {
     case duplicate(AutonomyBacklogDuplicateWarning), autoReady(AutonomyAutoReadyEntry)
     case done(OverviewDoneEntry), event(OverviewAutonomyEvent)
     case backupAlert(BackupRemoteErrorCode)
+    /// Messages of the chat wait for its session, which did not come back from Google Drive.
+    case coldRestoreAlert(chatID: String, projectID: UUID, title: String, code: ColdSessionErrorCode)
 
     var id: String {
         switch self {
@@ -52,6 +54,7 @@ enum OverviewCategoryItem: Identifiable {
         case .done(let entry): "done:" + entry.id
         case .event(let event): "event:\(event.id)"
         case .backupAlert(let code): "backup:" + code.rawValue
+        case .coldRestoreAlert(let chatID, _, _, _): "cold-restore:" + chatID
         }
     }
     var projectID: UUID? {
@@ -64,6 +67,7 @@ enum OverviewCategoryItem: Identifiable {
         case .done(let entry): entry.projectID
         case .event(let event): event.projectID
         case .backupAlert: nil
+        case .coldRestoreAlert(_, let projectID, _, _): projectID
         }
     }
 }
@@ -96,10 +100,10 @@ struct OverviewCategories {
 
     init(waiting: [OverviewWaitingGroup.Entry] = [], unread: [OverviewChat] = [], runs: [AutonomyBacklogRunsView.Item] = [], duplicates: [AutonomyBacklogDuplicateWarning] = [],
          autoReady: [AutonomyAutoReadyEntry] = [], done: [OverviewDoneEntry] = [], events: [OverviewAutonomyEvent] = [], workingChatProjects: [UUID] = [],
-         backlogDecisions: Int = 0, incidentDecisions: Int = 0, backupAlert: BackupRemoteErrorCode? = nil) {
+         backlogDecisions: Int = 0, incidentDecisions: Int = 0, backupAlert: BackupRemoteErrorCode? = nil, coldRestoreAlerts: [OverviewCategoryItem] = []) {
         self.workingChatProjects = workingChatProjects
         self.backlogDecisions = backlogDecisions; self.incidentDecisions = incidentDecisions
-        if let backupAlert { items[.attention] = [.backupAlert(backupAlert)] }
+        items[.attention] = (backupAlert.map { [.backupAlert($0)] } ?? []) + coldRestoreAlerts
         for entry in waiting { items[OverviewCategory(entry.item), default: []].append(.waiting(entry)) }
         for item in runs { items[OverviewCategory(item), default: []].append(.run(item)) }
         items[.attention, default: []] += duplicates.map { .duplicate($0) }
@@ -159,6 +163,6 @@ extension WorkspaceModel {
             events: autonomyIntake.overviewEvents.filter { shows($0.projectID) },
             workingChatProjects: chats.compactMap { if case .inProgress = $0.state { $0.chat.projectID } else { nil } },
             backlogDecisions: decisions.count - incidents, incidentDecisions: incidents,
-            backupAlert: projectID == nil ? backupAttentionCode : nil)
+            backupAlert: projectID == nil ? backupAttentionCode : nil, coldRestoreAlerts: coldRestoreAlerts(projectID: projectID))
     }
 }

@@ -223,6 +223,61 @@ public enum ChatAutonomyRoleKind: String, Codable, Hashable, Sendable, UnknownTo
     public static var unknownFallback: Self { .unknown }
 }
 
+/// Where the raw CLI files of a chat's session are.
+public enum ColdSessionState: String, Codable, Hashable, Sendable, UnknownTolerantEnum {
+    /// `hot`: on this Mac. `verifyingUpload` with a `remoteObjectID`: the upload is verified and the local files may be partly removed.
+    case hot, offloading, verifyingUpload, cold, restoring
+    /// Safe to act on: a restore looks at the local files first and never overwrites them.
+    public static var unknownFallback: Self { .cold }
+}
+/// Why a session was not offloaded or restored. The raw values are stored.
+public enum ColdSessionErrorCode: String, Codable, Hashable, Sendable, CaseIterable, UnknownTolerantEnum {
+    case tooLarge = "too_large", keyExportRequired = "key_export_required", unsupportedProvider = "unsupported_provider"
+    case unsupportedAgent = "unsupported_agent", sessionBusy = "session_busy", sessionMissing = "session_missing"
+    case remoteMissing = "remote_missing", archiveDamaged = "archive_damaged", keyMissing = "key_missing", cancelled, failed
+    case authRequired = "auth_required", network, quotaExceeded = "quota_exceeded", rcloneNotInstalled = "rclone_not_installed"
+    case checksumMismatch = "checksum_mismatch", keychainUnavailable = "keychain_unavailable"
+    public static var unknownFallback: Self { .failed }
+}
+/// The encrypted copy of a chat's CLI session in Google Drive (`ColdSessionOffloadManager`). It stays after a restore, because
+/// a rollback of the database may need it again.
+public struct ColdSessionRef: Codable, Hashable, Sendable {
+    public var state: ColdSessionState
+    /// Key in the storage; it names the chat and its session, so it is found without this record too.
+    public var remoteName: String
+    public var remoteObjectID: String?
+    /// `SQLiteBackupCrypto.keyID` of the key of the archive. `SQLiteBackupManager.hasColdSessions` reads this path.
+    public var keyID: String?
+    /// Of the encrypted archive.
+    public var sha256: String?
+    public var compressedBytes: Int64?
+    public var originalBytes: Int64?
+    public var offloadedAt: Date?
+    /// Failed offloads in a row.
+    public var failureCount: Int
+    public var nextRetryAt: Date?
+    /// Set when the app gave up on offloading; only the user clears it.
+    public var skippedReason: ColdSessionErrorCode?
+    public init(state: ColdSessionState, remoteName: String) {
+        self.state = state; self.remoteName = remoteName; failureCount = 0
+    }
+    /// A missing field must not make the whole chat unreadable.
+    public init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        state = try values.decodeIfPresent(ColdSessionState.self, forKey: .state) ?? .unknownFallback
+        remoteName = try values.decodeIfPresent(String.self, forKey: .remoteName) ?? ""
+        remoteObjectID = try values.decodeIfPresent(String.self, forKey: .remoteObjectID)
+        keyID = try values.decodeIfPresent(String.self, forKey: .keyID)
+        sha256 = try values.decodeIfPresent(String.self, forKey: .sha256)
+        compressedBytes = try values.decodeIfPresent(Int64.self, forKey: .compressedBytes)
+        originalBytes = try values.decodeIfPresent(Int64.self, forKey: .originalBytes)
+        offloadedAt = try values.decodeIfPresent(Date.self, forKey: .offloadedAt)
+        failureCount = try values.decodeIfPresent(Int.self, forKey: .failureCount) ?? 0
+        nextRetryAt = try values.decodeIfPresent(Date.self, forKey: .nextRetryAt)
+        skippedReason = try values.decodeIfPresent(ColdSessionErrorCode.self, forKey: .skippedReason)
+    }
+}
+
 public struct Chat: Identifiable, Codable, Hashable, Sendable {
     /// App identity; never pass this value directly to an engine.
     public var conversationID: ConversationID { ConversationID(id) }
@@ -321,6 +376,8 @@ public struct Chat: Identifiable, Codable, Hashable, Sendable {
     /// True once the agent's own history file was reduced to headlines and metadata (`ActivityRetention`), so the
     /// launch cleanup skips the file without reading it; cleared when the chat leaves the archive.
     public var historyReduced: Bool?
+    /// Nil until the first offload of the session.
+    public var coldSessionRef: ColdSessionRef?
     public var route: RequestRoute?
     /// Read-only record of one Claude scheduled print run (the run ID). No engine session backs it:
     /// its transcript exists only in local history and it never dispatches or resumes work.
@@ -417,13 +474,15 @@ public struct QueuedMessage: Codable, Identifiable, Sendable, Equatable {
 }
 /// Who paused a chat's queue. Only the owner's own pause may be lifted without the user.
 public enum QueuePauseOwner: String, Codable, Hashable, Sendable, UnknownTolerantEnum {
-    case user, coordinator, appError
+    /// `coldRestore`: the session did not come back from Google Drive.
+    case user, coordinator, appError, coldRestore
+    /// An older build keeps an unknown owner's queue paused for the user.
     public static var unknownFallback: Self { .user }
 }
 /// Why a chat's queued messages do not go out. The raw values are part of the web protocol.
 public enum QueueWaitReasonCode: String, CaseIterable, Codable, Sendable {
     case worktreeMissing, codingWorkerHoldsChat, chatUnavailable, isChangingChat, chatNotAcceptingMessages, queuePaused
-    case missingProject, agentConnecting, agentOffline, authRequired, queueWaiting
+    case missingProject, agentConnecting, agentOffline, authRequired, queueWaiting, restoringSession
 
     public func localizedTitle(language: AppLanguage = L10n.language) -> String {
         switch self {
@@ -438,6 +497,7 @@ public enum QueueWaitReasonCode: String, CaseIterable, Codable, Sendable {
         case .agentOffline: L10n.text("Агент не подключён", "The agent is not connected", language: language)
         case .authRequired: L10n.text("Нужен вход в аккаунт агента", "Agent sign-in required", language: language)
         case .queueWaiting: L10n.text("Сообщение ждёт в очереди", "A message waits in the queue", language: language)
+        case .restoringSession: L10n.text("Сессия восстанавливается из Google Drive", "The session is being restored from Google Drive", language: language)
         }
     }
     public func localizedHint(language: AppLanguage = L10n.language) -> String {
@@ -454,6 +514,7 @@ public enum QueueWaitReasonCode: String, CaseIterable, Codable, Sendable {
         case .agentOffline: L10n.text("Подключи агента или повтори отправку.", "Connect the agent or retry the queue.", language: language)
         case .authRequired: L10n.text("Войди в аккаунт агента на Mac, затем повтори отправку.", "Sign in to the agent on the Mac, then retry the queue.", language: language)
         case .queueWaiting: L10n.text("Сообщение ещё не отправлено. Повтори отправку или отмени очередь.", "The message has not been sent yet. Retry the queue or clear it.", language: language)
+        case .restoringSession: L10n.text("Сообщение уйдёт, когда сессия вернётся на Mac.", "The message goes out when the session is back on the Mac.", language: language)
         }
     }
 }

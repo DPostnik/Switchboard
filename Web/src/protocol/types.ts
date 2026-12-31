@@ -1380,7 +1380,7 @@ export type LimitResumeChoice = 'arm' | 'cancel' | 'dismiss'
 /** Why a chat's queue does not move (`QueueWaitReasonCode` on the Mac); a newer Mac may send other codes. */
 export type QueueWaitReasonCode =
   | 'worktreeMissing' | 'codingWorkerHoldsChat' | 'chatUnavailable' | 'isChangingChat' | 'chatNotAcceptingMessages' | 'queuePaused'
-  | 'missingProject' | 'agentConnecting' | 'agentOffline' | 'authRequired' | 'queueWaiting'
+  | 'missingProject' | 'agentConnecting' | 'agentOffline' | 'authRequired' | 'queueWaiting' | 'restoringSession'
 
 export interface RemoteChat {
   /** The Overview coordinator started this chat. */

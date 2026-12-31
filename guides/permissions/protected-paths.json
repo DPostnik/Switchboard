@@ -57,6 +57,8 @@
     "**/AppStore.swift",
     "**/TranscriptBlobCodec.swift",
     "**/RcloneGoogleDriveTransport.swift",
+    "**/SessionArchive.swift",
+    "**/ColdSessionOffloadManager.swift",
     "**/UserActivityClock.swift",
     "**/TurnStallMonitoring.swift",
     "**/AppLog.swift",

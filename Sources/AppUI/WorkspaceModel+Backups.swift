@@ -11,7 +11,7 @@ extension WorkspaceModel {
 
     var currentBackupConfig: SQLiteBackupConfig { state.sqliteBackup ?? .default }
 
-    private var backupDataRoot: URL { jobStore.file.deletingLastPathComponent() }
+    var backupDataRoot: URL { jobStore.file.deletingLastPathComponent() }
 
     func makeSQLiteBackupManager() -> SQLiteBackupManager {
         SQLiteBackupManager(dataRoot: backupDataRoot, appVersion: AppVersion.current.label) { [weak self] status in
@@ -91,7 +91,10 @@ extension WorkspaceModel {
         guard !shuttingDown, currentBackupConfig.localEnabled || currentBackupConfig.remoteEnabled else { return }
         await backUpDatabases()
     }
-    func testBackupConnection() async throws { showBackupStatus(try await sqliteBackupManager.testConnection(config: currentBackupConfig)) }
+    func testBackupConnection() async throws {
+        showBackupStatus(try await sqliteBackupManager.testConnection(config: currentBackupConfig))
+        if currentBackupConfig.remoteProvider == .googleDrive { resumeAllColdRestores() }
+    }
     /// Waits for the sign-in in the browser, then checks the storage, which also clears an old `auth_required`.
     func connectGoogleDrive(clientID: String, clientSecret: String) async throws {
         do {

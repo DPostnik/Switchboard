@@ -146,6 +146,16 @@ public actor AgentClient {
     public func reduceHistory(_ session: AgentSessionReference) async throws -> AgentHistoryReduction? {
         try await integration.reduceHistory(session, context: descriptor().context).value()
     }
+    /// Nil when the agent does not support offloading.
+    public func sessionOffloadPlan(_ session: AgentSessionReference) async throws -> AgentSessionOffloadPlan? {
+        try await integration.sessionOffloadPlan(session, context: descriptor().context).value()
+    }
+    public func restoreOffloadedSession(_ session: AgentSessionReference, from directory: URL) async throws {
+        try await integration.restoreOffloadedSession(session, from: directory, context: descriptor().context).value()
+    }
+    public func removeOffloadedSessionFiles(_ session: AgentSessionReference, paths: [AgentSessionOffloadPlan.File]) async throws {
+        try await integration.removeOffloadedSessionFiles(session, paths: paths, context: descriptor().context).value()
+    }
     public func compact(_ session: AgentSessionReference) async throws {
         try await integration.compact(session, context: descriptor().context).value()
     }

@@ -11,15 +11,15 @@ public struct RcloneGoogleDriveTransport: BackupRemoteTransport {
     private static let notFound: Set<Int32> = [3, 4]
 
     private let executable: URL, configFile: URL, root: String
-    private let metadataTimeout: TimeInterval, transferTimeout: TimeInterval
+    private let metadataTimeout: TimeInterval, transferTimeout: TimeInterval, noProgressTimeout: TimeInterval?
 
-    /// `config` must be validated. Tests replace `executables` and the timeouts.
+    /// `config` must be validated. `noProgressTimeout` ends a transfer that moves no byte for so long. Tests replace `executables`.
     public init(config: SQLiteBackupConfig, dataRoot: URL, executables: [URL] = homebrewPaths,
-                metadataTimeout: TimeInterval = 180, transferTimeout: TimeInterval = 3600) throws {
+                metadataTimeout: TimeInterval = 180, transferTimeout: TimeInterval = 3600, noProgressTimeout: TimeInterval? = nil) throws {
         executable = try Self.installed(executables)
         configFile = dataRoot.appendingPathComponent(Self.configFileName)
         root = config.rcloneRemoteName + ":" + config.googleDriveRootPath
-        self.metadataTimeout = metadataTimeout; self.transferTimeout = transferTimeout
+        self.metadataTimeout = metadataTimeout; self.transferTimeout = transferTimeout; self.noProgressTimeout = noProgressTimeout
     }
 
     public static func isInstalled(executables: [URL] = homebrewPaths) -> Bool { (try? installed(executables)) != nil }
@@ -81,37 +81,55 @@ public struct RcloneGoogleDriveTransport: BackupRemoteTransport {
     // MARK: operations
 
     private struct Entry: Decodable {
-        let path: String, size: Int64, isDirectory: Bool, hashes: [String: String]?
-        enum CodingKeys: String, CodingKey { case path = "Path", size = "Size", isDirectory = "IsDir", hashes = "Hashes" }
+        let path: String, size: Int64, isDirectory: Bool, hashes: [String: String]?, id: String?, modTime: String?
+        enum CodingKeys: String, CodingKey { case path = "Path", size = "Size", isDirectory = "IsDir", hashes = "Hashes", id = "ID", modTime = "ModTime" }
+        /// RFC 3339 with any number of fraction digits, which `ISO8601DateFormatter` does not read.
+        var modified: Date? {
+            guard let modTime else { return nil }
+            let fraction = modTime.firstRange(of: /\.\d+/)
+            let whole = fraction.map { modTime.replacingCharacters(in: $0, with: "") } ?? modTime
+            return ISO8601DateFormatter().date(from: whole)?.addingTimeInterval(fraction.flatMap { Double("0" + modTime[$0]) } ?? 0)
+        }
         /// The case of the hash names differs between rclone versions.
         var md5: String? { hashes?.first { $0.key.lowercased() == "md5" }?.value.lowercased() }
     }
 
-    /// Files directly in the folder `prefix`; a folder that does not exist yet is empty.
-    public func listObjects(prefix: String) async throws -> [BackupRemoteObject] {
-        guard prefix.hasSuffix("/") else { throw SQLiteBackupError.response }
-        let folder = try remotePath(String(prefix.dropLast()))
-        guard let output = try await run(["lsjson", folder, "--hash", "--files-only"], timeout: metadataTimeout, missingAllowed: true) else { return [] }
+    /// Files of one folder whose key starts with `prefix`; a folder that does not exist yet is empty.
+    public func listObjects(prefix: String) async throws -> [BackupRemoteObject] { try await list(prefix, trashed: false) }
+    public func listTrashedObjects(prefix: String) async throws -> [BackupRemoteObject] { try await list(prefix, trashed: true) }
+    private func list(_ prefix: String, trashed: Bool) async throws -> [BackupRemoteObject] {
+        guard let slash = prefix.lastIndex(of: "/") else { throw SQLiteBackupError.response }
+        let folder = prefix[...slash], path = try remotePath(String(folder.dropLast()))
+        let arguments = ["lsjson", path, "--hash", "--files-only"] + (trashed ? ["--drive-trashed-only"] : [])
+        guard let output = try await run(arguments, timeout: metadataTimeout, missingAllowed: true) else { return [] }
         return try Self.decode([Entry].self, output).map { entry in
             guard !entry.isDirectory, !entry.path.isEmpty, !entry.path.contains("/") else { throw SQLiteBackupError.response }
-            return BackupRemoteObject(key: prefix + entry.path, size: entry.size, md5: entry.md5)
-        }
+            return BackupRemoteObject(key: folder + entry.path, size: entry.size, md5: entry.md5, id: entry.id, modTime: entry.modified)
+        }.filter { $0.key.hasPrefix(prefix) }
     }
     public func putObject(_ data: Data, key: String) async throws {
-        let target = try remotePath(key)
         try await Self.withScratch { folder in
             let file = folder.appendingPathComponent("upload")
             try data.write(to: file)
-            _ = try await run(["copyto", "--checksum", file.path, target], timeout: transferTimeout)
+            try await putFile(file, key: key)
         }
     }
     public func getObject(_ key: String) async throws -> Data {
-        let source = try remotePath(key)
-        return try await Self.withScratch { folder in
+        try await Self.withScratch { folder in
             let file = folder.appendingPathComponent("download")
-            _ = try await run(["copyto", "--checksum", source, file.path], timeout: transferTimeout)
+            try await getFile(BackupRemoteObject(key: key), to: file)
             return try Data(contentsOf: file)
         }
+    }
+    public func putFile(_ file: URL, key: String) async throws { try await copy(from: file.path, to: remotePath(key)) }
+    /// By ID when it is known: it also reaches an object in the trash and the right one of several with the same name.
+    public func getFile(_ object: BackupRemoteObject, to file: URL) async throws {
+        guard let id = object.id else { return try await copy(from: remotePath(object.key), to: file.path) }
+        guard !id.isEmpty, id.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || "-_".contains($0)) }), !id.hasPrefix("-") else { throw SQLiteBackupError.response }
+        _ = try await run(["backend", "copyid", root, id, file.path], timeout: transferTimeout, noProgress: noProgressTimeout)
+    }
+    private func copy(from source: String, to target: String) async throws {
+        _ = try await run(["copyto", "--checksum", source, target, "--drive-chunk-size", "32M"], timeout: transferTimeout, noProgress: noProgressTimeout)
     }
     /// The explicit flag wins over `use_trash` in the settings file, so a delete is never permanent.
     public func trashObject(_ key: String) async throws {
@@ -125,6 +143,16 @@ public struct RcloneGoogleDriveTransport: BackupRemoteTransport {
         let entry = try Self.decode(Entry.self, output)
         let digest = Insecure.MD5.hash(data: data).map { String(format: "%02x", $0) }.joined()
         guard !entry.isDirectory, entry.size == Int64(data.count), entry.md5 == digest else { throw SQLiteBackupError.remote(.checksumMismatch) }
+    }
+    public func verifyFile(_ key: String, matches file: URL) async throws -> BackupRemoteObject {
+        let input = try FileHandle(forReadingFrom: file)
+        defer { try? input.close() }
+        var md5 = Insecure.MD5(), size: Int64 = 0
+        try SQLiteBackupArchive.chunks(of: input) { md5.update(data: $0); size += Int64($0.count) }
+        let digest = hex(md5.finalize())
+        let same = try await listObjects(prefix: key).filter { $0.key == key && $0.size == size && $0.md5 == digest }
+        guard let newest = same.max(by: { ($0.modTime ?? .distantPast) < ($1.modTime ?? .distantPast) }) else { throw SQLiteBackupError.remote(.checksumMismatch) }
+        return newest
     }
 
     private static func decode<T: Decodable>(_ type: T.Type, _ output: Data) throws -> T {
@@ -140,11 +168,12 @@ public struct RcloneGoogleDriveTransport: BackupRemoteTransport {
 
     // MARK: process
 
-    private func run(_ arguments: [String], timeout: TimeInterval, missingAllowed: Bool = false) async throws -> Data? {
-        try await Self.run(arguments, executable: executable, configFile: configFile, timeout: timeout, missingAllowed: missingAllowed)
+    private func run(_ arguments: [String], timeout: TimeInterval, noProgress: TimeInterval? = nil, missingAllowed: Bool = false) async throws -> Data? {
+        try await Self.run(arguments, executable: executable, configFile: configFile, timeout: timeout, noProgress: noProgress, missingAllowed: missingAllowed)
     }
     /// Standard output, or nil when the object is missing and `missingAllowed`.
-    private static func run(_ arguments: [String], executable: URL, configFile: URL, timeout: TimeInterval, missingAllowed: Bool = false) async throws -> Data? {
+    private static func run(_ arguments: [String], executable: URL, configFile: URL, timeout: TimeInterval, noProgress: TimeInterval? = nil,
+                            missingAllowed: Bool = false) async throws -> Data? {
         try Task.checkCancellation()
         try openConfigFile(configFile).close()
         return try await withScratch { folder in
@@ -156,15 +185,22 @@ public struct RcloneGoogleDriveTransport: BackupRemoteTransport {
             let child = Process()
             child.executableURL = executable
             child.arguments = arguments + ["--config", configFile.path, "--ask-password=false", "--contimeout", "30s", "--timeout", "60s"]
+                + (noProgress == nil ? [] : ["--stats", "1s", "--stats-log-level", "NOTICE", "--use-json-log"])
             // Nothing is inherited: a stray `RCLONE_*` variable could change the settings file or turn off the trash.
             child.environment = ["PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "HOME": NSHomeDirectory(), "TMPDIR": NSTemporaryDirectory(),
                                  "RCLONE_CONFIG": configFile.path]
             child.currentDirectoryURL = folder
             child.standardInput = FileHandle.nullDevice; child.standardOutput = handles[0]; child.standardError = handles[1]
             do { try child.run() } catch { throw SQLiteBackupError.remote(.rcloneNotInstalled) }
-            let deadline = ContinuousClock.now + .seconds(timeout)
+            let clock = ContinuousClock(), deadline = clock.now + .seconds(timeout)
+            var transferred: Int64?, progressed = clock.now, checked = clock.now
             while child.isRunning {
-                guard !Task.isCancelled, ContinuousClock.now < deadline else {
+                if noProgress != nil, clock.now - checked > .milliseconds(500) {
+                    checked = clock.now
+                    let bytes = transferredBytes(files[1])
+                    if bytes != transferred { transferred = bytes; progressed = clock.now }
+                }
+                guard !Task.isCancelled, clock.now < deadline, noProgress.map({ clock.now - progressed < .seconds($0) }) ?? true else {
                     await stop(child)
                     try Task.checkCancellation()
                     throw SQLiteBackupError.remote(.network)
@@ -179,6 +215,19 @@ public struct RcloneGoogleDriveTransport: BackupRemoteTransport {
             // Only the exit code: the message may hold paths or account names.
             throw SQLiteBackupError.rclone(status)
         }
+    }
+
+    /// Bytes in the latest statistics line of a JSON log; nil before the first one.
+    private static func transferredBytes(_ log: URL) -> Int64? {
+        struct Line: Decodable {
+            struct Stats: Decodable { let bytes: Int64 }
+            let stats: Stats?
+        }
+        guard let file = try? FileHandle(forReadingFrom: log) else { return nil }
+        defer { try? file.close() }
+        let tail: UInt64 = 16 * 1024
+        guard let end = try? file.seekToEnd(), (try? file.seek(toOffset: end > tail ? end - tail : 0)) != nil, let data = try? file.readToEnd() else { return nil }
+        return data.split(separator: 0x0A).reversed().lazy.compactMap { try? JSONDecoder().decode(Line.self, from: Data($0)).stats?.bytes }.first
     }
 
     /// Ends the child and waits for it. A detached task, because sleeping returns at once in a cancelled one.

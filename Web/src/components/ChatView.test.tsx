@@ -418,6 +418,7 @@ describe('a queue that does not move', () => {
     ['agentOffline', 'Агент не подключён', 'agent is not connected', true],
     ['authRequired', 'Войди в аккаунт', 'Sign in to the agent', true],
     ['queueWaiting', 'ещё не отправлено', 'has not been sent yet', true],
+    ['restoringSession', 'возвращается из Google Drive', 'being restored from Google Drive', false],
     ['futureReason', 'Очередь ждёт', 'queue is waiting', false],
   ]
   it.each(hints)('explains %s in both languages', async (reason, ru, en, retry) => {

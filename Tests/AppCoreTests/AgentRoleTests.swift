@@ -393,7 +393,7 @@ private func grantedProject(role: String?) -> Project {
     #expect(editor.contains("--strict-mcp-config") && editor.contains("--safe-mode") && editor.contains("--restricted"))
     #expect(value(after: "--tools", in: editor) == "Read,Glob,Grep,Write,Edit,Skill")
     #expect(value(after: "--permission-mode", in: editor) == "acceptEdits") // project writes no longer ask
-    #expect(try settings(editor) == .object(["crossSessionInbound": .string("refuse")]))
+    #expect(try settings(editor) == .object(["crossSessionInbound": .string("refuse"), "cleanupPeriodDays": .number(90)]))
     #expect(!editor.contains("--agents") && !editor.contains("--chrome") && !editor.contains("--add-dir"))
     let operatorArgs = try claudeArguments(preset(AgentRoleID.fullOperator), agents: #"{"w":{"description":"d","prompt":"p"}}"#)
     #expect(!operatorArgs.contains("--strict-mcp-config") && !operatorArgs.contains("--safe-mode") && !operatorArgs.contains("--restricted") && !operatorArgs.contains("--tools"))

@@ -546,6 +546,14 @@ struct ChatRunState: Equatable {
     /// The last known state of the backups; nil until it is read. Its changes publish a new remote snapshot.
     @Published var sqliteBackupStatus: SQLiteBackupStatus?
     var sqliteBackupLoop: Task<Void, Never>?
+    /// Sessions of old chats in Google Drive (`WorkspaceModel+ColdOffload.swift`).
+    lazy var coldSessionManager = makeColdSessionManager()
+    var coldSessionLoop: Task<Void, Never>?
+    var coldOffloadTasks: [String: Task<ColdSessionRef, Error>] = [:]
+    @Published var restoringChatIDs: Set<String> = []
+    var coldRestoreRetries: [String: ColdRestoreRetry] = [:]
+    /// Waits before the second and later attempts of a queue to restore its session; tests shorten them.
+    var coldRestoreRetryDelays: [Duration] = [.seconds(60), .seconds(300), .seconds(900)]
     lazy var autonomySelfCheck = AutonomySelfCheckController(model: self)
     /// Starts a restart into a self-made build; false when another one waits. Set by the app delegate.
     var requestAutonomousWatchdogRestart: ((AutonomousRestart) -> Bool)?
@@ -823,7 +831,7 @@ struct ChatRunState: Equatable {
     var priorityMessageID: String? { runs[currentRunKey]?.priorityMessageID }
     var anyBusy: Bool { hasWorkOutsideArchiveSummaries || summaryTask != nil || archiveSummaryQueueUpdating }
     var hasWorkOutsideArchiveSummaries: Bool { hasWorkOutsideTurns || anyChatRunsOrSends }
-    private var hasWorkOutsideTurns: Bool { jobLedger.runs.contains { $0.status.active } || !deletingChatIDs.isEmpty || !archivingChatIDs.isEmpty || hasActiveCodingWorker || !crossReviews.isEmpty }
+    private var hasWorkOutsideTurns: Bool { jobLedger.runs.contains { $0.status.active } || !deletingChatIDs.isEmpty || !archivingChatIDs.isEmpty || hasActiveCodingWorker || !crossReviews.isEmpty || !restoringChatIDs.isEmpty }
     /// `anyBusy` without stuck turns and deadlocked restart initiators: they would hold a requested restart forever.
     var hasBusyWorkBlockingRestart: Bool {
         hasWorkOutsideTurns || summaryTask != nil || archiveSummaryQueueUpdating
@@ -1183,6 +1191,7 @@ struct ChatRunState: Equatable {
             batchReleases.start()
             autonomySelfCheck.start()
             startSQLiteBackups()
+            startColdSessionReconcile()
         }
         startWatchdogFollowUp()
         photoCleanupTask = Task { [weak self] in
@@ -1995,6 +2004,7 @@ struct ChatRunState: Equatable {
         archivingChatIDs.insert(id)
         pauseQueue(id, owner: .user)
         defer { archivingChatIDs.remove(id) }
+        if !archived { await cancelOffload(forChat: id) }
         do {
             if !hasNoEngineSession(id) { try await clientForChat(id).setArchived(archived, session: sessionForChat(id)) }
         } catch {
@@ -2110,6 +2120,7 @@ struct ChatRunState: Equatable {
         let wasPaused = runs[id]?.queuePaused ?? true
         pauseQueue(id, owner: .user)
         defer { deletingChatIDs.remove(id) }
+        await cancelOffload(forChat: id)
         do {
             if !hasNoEngineSession(id) { try await clientForChat(id).delete(sessionForChat(id)) }
         } catch {
@@ -2129,7 +2140,9 @@ struct ChatRunState: Equatable {
         try? FileManager.default.removeItem(at: CodingWorkerInbox.chatDirectory(chatID: id, root: codingWorkerInboxRoot))
         if let native = removed?.nativeSession?.nativeID { ChatEventLog.remove(chat: native) }
         state.chats.removeAll { $0.id == id }
+        forgetColdRestore(id)
         if let removed {
+            trashColdSession(of: removed)
             try? FileManager.default.removeItem(at: RemoteGeneratedImagePreviews.historyFolder(project: removed.projectID, chat: id))
             if let session = removed.nativeSession {
                 Task.detached(priority: .utility) {
@@ -2358,7 +2371,7 @@ struct ChatRunState: Equatable {
         // The user continues the chat, so the coordinator's stop is over.
         if origin == .user, !waiting, queuePauseOwner(threadID: threadID) == .coordinator { releaseQueue(threadID) }
         let heldByWorker = codingWorkerHoldsChat(threadID)
-        if isChatWorking(threadID) || heldByWorker || waiting {
+        if isChatWorking(threadID) || heldByWorker || waiting || restoringChatIDs.contains(threadID) {
             if heldByWorker { noteMessageWaitsForCodingWorker() }
             if !waiting { releaseQueue(threadID) }
             state.queuedMessages = queuedMessages + [message]
@@ -2401,6 +2414,7 @@ struct ChatRunState: Equatable {
             let client = try clientForChat(thread)
             let session = try sessionForChat(thread)
             guard await reacquireWarmSlotIfNeeded(forChat: thread) else { return false }
+            try await ensureHotSession(forChat: thread)
             if !loadedThreads.contains(thread) {
                 let workingDirectory = workingDirectory(forChat: thread) ?? project.path
                 let baseAccess = self.chat(thread)?.permissions(in: accessProject(project, for: self.chat(thread)), catalog: roleCatalog, sharedRoots: sharedRoots)
@@ -2455,16 +2469,33 @@ struct ChatRunState: Equatable {
                 scheduleQueue(threadID: thread)
             }
         }
+        /// Nothing went out: the queue waits, and the user's own text goes back to the composer.
+        func keepUnsent(_ threadID: String) {
+            pauseQueue(threadID, owner: .appError)
+            // The web and a project card keep the text of a refused message themselves.
+            if origin == .user, !localID.hasPrefix("local-user:remote:"), !localID.hasPrefix("local-user:overview:"), !localID.hasPrefix(LimitResume.messageIDPrefix) {
+                updateDraft(chatID: threadID) { $0.isEmpty ? text : $0 + "\n\n" + text }
+            }
+        }
         // The chat's own folder comes back before anything below reads its path.
         if let threadID, chat(threadID)?.worktree?.poolDetached == true || warmSlotWork[threadID] != nil {
             cleanupFence = threadID
             runs[threadID, default: ChatRunState()].sending = true
             guard await reacquireWarmSlotIfNeeded(forChat: threadID) else {
-                pauseQueue(threadID, owner: .appError)
-                // The web and a project card keep the text of a refused message themselves.
-                if origin == .user, !localID.hasPrefix("local-user:remote:"), !localID.hasPrefix("local-user:overview:"), !localID.hasPrefix(LimitResume.messageIDPrefix) {
-                    updateDraft(chatID: threadID) { $0.isEmpty ? text : $0 + "\n\n" + text }
-                }
+                keepUnsent(threadID)
+                return outcome
+            }
+        }
+        if let threadID, sessionMayBeAway(threadID) {
+            cleanupFence = threadID
+            // Busy from here on, so another message goes to the queue.
+            runs[threadID, default: ChatRunState()].running = true
+            runs[threadID, default: ChatRunState()].sending = true
+            do { try await ensureHotSession(forChat: threadID) } catch {
+                runs[threadID, default: ChatRunState()].running = false
+                self.error = L10n.text("Не удалось вернуть сессию чата из Google Drive: ", "Could not bring the chat's session back from Google Drive: ") + error.localizedDescription
+                if let scheduledRun { await finishJob(scheduledRun, status: .failed, output: error.localizedDescription) }
+                keepUnsent(threadID)
                 return outcome
             }
         }
@@ -3259,6 +3290,7 @@ struct ChatRunState: Equatable {
         chromePolicyReadyTask?.cancel(); chromePolicyReadyTask = nil
         photoCleanupTask?.cancel(); photoCleanupTask = nil
         accountLimitsSharing.stop()
+        step("cold sessions"); await stopColdSessionOffload()
         step("database backup"); await stopSQLiteBackups()
         step("mobile remote"); await mobileRemote.disable()
         step("direct remote"); await directRemote.disable(restarting: restartRequested)

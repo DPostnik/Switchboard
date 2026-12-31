@@ -84,6 +84,8 @@ public actor ClaudeCodingWorkerRunner: CodingWorkerExecuting {
             settings["attribution"] = attribution
         }
         settings["crossSessionInbound"] = .string("refuse")
+        // The cleanup covers the whole Claude home, so a worker with the default of 30 days would delete the chats' transcripts.
+        settings["cleanupPeriodDays"] = .number(90)
         if let sandbox = policy.sandboxSettings(
             cwd: cwd,
             extraReads: ClaudeIntegration.sandboxReads(home: home, skills: nil),

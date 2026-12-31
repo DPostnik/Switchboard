@@ -56,6 +56,7 @@ extension WorkspaceModel {
         let folder = chat.workingDirectory(in: project)
         let permissions = chat.permissions(in: project, catalog: roleCatalog, sharedRoots: sharedRoots)
         if try store.current(session: session) == nil {
+            try await ensureHotSession(forChat: chatID)
             try await client.resume(session, projectPath: folder, permissions: permissions, route: chat.route ?? .direct)
         }
         try await Task.detached {
@@ -71,6 +72,7 @@ extension WorkspaceModel {
         }.value
         switch action {
         case .select, .returnControl:
+            try await ensureHotSession(forChat: chatID)
             try await client.resume(session, projectPath: folder, permissions: permissions, route: chat.route ?? .direct)
         default: break
         }

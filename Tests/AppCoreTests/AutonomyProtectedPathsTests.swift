@@ -15,7 +15,8 @@ struct AutonomyProtectedPathsTests {
             .compactMap { ($0 as? URL)?.path }.filter { $0.hasSuffix(".swift") }
         // The files that declare these types decide what an agent may do or how a bad build is taken back.
         let redTypes: Set = ["ExternalSandboxPlan", "AgentPermissionProfile", "AccessPreset", "ProjectSecretFiles", "ProcessGroupTerminator",
-                             "CapabilityLedger", "CoordinatorApprovalClassifier", "SettingsProposal", "AppStore", "TranscriptBlobCodec", "RcloneGoogleDriveTransport", "AutonomyWatchdog",
+                             "CapabilityLedger", "CoordinatorApprovalClassifier", "SettingsProposal", "AppStore", "TranscriptBlobCodec", "RcloneGoogleDriveTransport",
+                             "SessionArchive", "ColdSessionOffloadManager", "AutonomyWatchdog",
                              "AutonomyProtectedPaths", "AutonomyPathZonePolicy", "AutonomyLedger", "AutonomyLaunchGate", "HostResourceConfig"]
         // `CodingWorkerRedaction` currently lives inside `CodingWorker.swift` (Yellow); extracting it to `CodingWorkerRedaction*.swift` promotes it to Red.
         let yellowTypes: Set = ["GitRunner", "CodingWorkerRedaction"]
@@ -35,6 +36,7 @@ struct AutonomyProtectedPathsTests {
         for path in ["PERMISSIONS.md", "AGENTS.md", "Package.swift", "guides/permissions/protected-paths.json", "scripts/test.sh", "scripts/perf/deep/probe.py",
                      "ChatDirectoryRuntime/host_locks.py", "ChatDirectoryRuntime/host_resources.py", "ChatDirectoryRuntime/server.py", "Sources/AppUI/AppEntry.swift",
                      "Sources/AppCore/AppStore.swift", "Sources/AppCore/TranscriptBlobCodec.swift", "Sources/AppCore/RcloneGoogleDriveTransport.swift",
+                     "Sources/AppCore/SessionArchive.swift", "Sources/AppCore/ColdSessionOffloadManager.swift",
                      "Sources/AppUI/AutonomySelfHealingEngine.swift", "WatchdogRuntime/switchboard-watchdog.sh",
                      ".github/workflows/web.yml", ".agents/skills/access-review/SKILL.md", "Tests/AppCoreTests/PermissionsDocSyncTests.swift",
                      "Tests/AppCoreTests/AutonomyProtectedPathsTests.swift", "Tests/AppUITests/AutonomyVerificationIsolationTests.swift",

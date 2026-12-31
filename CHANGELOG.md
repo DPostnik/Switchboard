@@ -4,6 +4,10 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Add Claude cold session offload and restore engine (`SessionArchive` streaming chunked AES-GCM container, `ColdSessionOffloadManager`, and `ClaudeIntegration` offload/restore contract with `cleanupPeriodDays: 90`).
+
+- Wire unified `ensureHotSession` into chat delivery, compaction, and browser profile routing with minute-scale queue restore retries (`1m -> 5m -> 15m`) and `.coldRestore` Overview attention alerts.
+
 - Isolate the data, sandbox, and cache folders of every local and release-pool test run, so tests never write beside the user's Switchboard data.
 
 - Keep the failing tests and the lines around them from the last 4 MiB of a failed verification, so a long passing end no longer hides them.
