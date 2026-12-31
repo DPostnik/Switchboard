@@ -2,11 +2,11 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
-import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { setLanguage } from '../i18n'
 import { s } from '../i18n/strings'
 import { PreviewEngine } from '../preview/PreviewEngine'
-import type { RemoteCommand, RemoteProject } from '../protocol/types'
+import type { RemoteCommand, RemoteProject, RemoteReadyPoolSummary } from '../protocol/types'
 import { Engine, type EngineState } from '../sync/engine'
 import type { ThemeController } from './theme'
 import { reachabilityGrace } from './useReachability'
@@ -50,6 +50,77 @@ it('shows what the Mac reports and dismisses each notice with what the user saw'
   expect(sent.map((command) => JSON.parse(command.text))).toEqual([
     { action: 'dismiss_host_health_alert', digest: 'e1' }, { action: 'dismiss_host_notice', input: 'error', digest: 'Disk full' }, { action: 'dismiss_host_notice', input: 'warning', digest: 'Old CLI' },
   ])
+})
+
+describe('release pool', () => {
+  const digest = 'a'.repeat(64)
+  const showPool = (value: Partial<RemoteReadyPoolSummary>) => {
+    const [device] = engine.getState().devices
+    const [first, ...rest] = device!.snapshot.projects
+    const readyPool = { phaseCode: 'idle', readyCount: 0, canFlush: false, ...value }
+    patch({ devices: [{ ...device!, snapshot: { ...device!.snapshot, projects: [{ ...first!, readyPool }, ...rest] } }] })
+  }
+  const banner = () => host.querySelector('.main > .pool-banner')
+  const button = () => banner()!.querySelector<HTMLButtonElement>('.banner-actions button')
+  const dialog = () => document.querySelector('[role="dialog"]')
+  const confirm = () => dialog()!.querySelector<HTMLButtonElement>('.button.primary')!
+
+  it('stays while something waits or a step is under way, in both languages', () => {
+    showPool({})
+    expect(banner()).toBeNull()
+    const phases = { building: 'poolBuilding', waiting_for_queue: 'poolWaiting', integrating: 'poolIntegrating', staged_awaiting_restart: 'poolStaged', soak: 'poolSoak',
+      awaiting_manual_live: 'poolManualLive', reverted: 'poolReverted', failed: 'poolFailed', from_a_newer_mac: 'poolUnknown' } as const
+    for (const language of ['en', 'ru'] as const) {
+      setLanguage(language)
+      for (const [phaseCode, key] of Object.entries(phases)) {
+        showPool({ phaseCode })
+        expect(banner()!.querySelector('strong')!.textContent).toBe(s(key))
+        expect(button()).toBeNull()
+      }
+      showPool({ readyCount: 2, poolDigest: digest, canFlush: true })
+      expect(button()!.textContent).toBe(language === 'en' ? 'Build batch (2)' : 'Собрать пачку (2)')
+    }
+    setLanguage('en')
+    showPool({ phaseCode: 'failed', errorCode: 'reverted_tests_failed', blockingChatTitle: 'Busy chat' })
+    expect(banner()!.textContent).toContain('The tests failed')
+    expect(banner()!.textContent).toContain('Busy chat')
+    showPool({ phaseCode: 'failed', errorCode: 'new_code' })
+    expect(banner()!.textContent).toContain('Code: new_code')
+  })
+
+  it('asks before the restart and sends the pool that the user saw once', async () => {
+    const sent: RemoteCommand[] = []
+    engine.perform = async (make) => {
+      const command = { ...make('o'), status: 'pending' as const }
+      sent.push(command)
+      const { commands, own } = engine.getState()
+      patch({ commands: [command, ...commands], own: new Set([...own, command.id]) })
+      return command
+    }
+    showPool({ readyCount: 2, poolDigest: digest, canFlush: true })
+    act(() => button()!.click())
+    expect(sent).toEqual([])
+    expect(dialog()!.textContent).toContain(s('poolConfirmText'))
+    await act(async () => confirm().click())
+    expect(sent.map((command) => JSON.parse(command.text))).toEqual([{ action: 'flush_verification_pool', digest }])
+    expect(dialog()).toBeNull()
+    expect(button()!.disabled).toBe(true)
+    expect(button()!.querySelector('.spinner')).not.toBeNull()
+  })
+
+  it('does not confirm a pool that changed, and waits while the Mac cannot take it', () => {
+    showPool({ readyCount: 2, poolDigest: digest, canFlush: true })
+    act(() => button()!.click())
+    showPool({ readyCount: 3, poolDigest: 'b'.repeat(64), canFlush: true })
+    expect(confirm().disabled).toBe(true)
+    expect(dialog()!.textContent).toContain(s('poolChanged'))
+    showPool({ readyCount: 1, phaseCode: 'building', poolDigest: digest, canFlush: false })
+    expect(button()!.disabled).toBe(true)
+    showPool({ phaseCode: 'staged_awaiting_restart', poolDigest: digest, canFlush: true })
+    expect(button()!.textContent).toBe(s('poolRestartNow'))
+    patch({ macs: new Map() })
+    expect(button()!.disabled).toBe(true)
+  })
 })
 
 it('names the reason the Mac gave before it left', () => {

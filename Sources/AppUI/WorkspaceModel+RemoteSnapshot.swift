@@ -527,6 +527,7 @@ struct RemoteChatCacheKey: Equatable {
             }
             if ChatDirectory.supportsVerifyBuild(projectPath: selectedProject.path) { project.supportsVerifyBuild = true }
             project.verificationTrain = remoteVerificationTrain(for: selectedProject)
+            project.readyPool = remoteReadyPool(for: selectedProject, sharedProjectIDs: projects)
             project.roleRefusals = remoteRoleRefusals(selectedProject, agents: readyAgents, sharedRoots: sharedRoots)
             project.git = gitStatus.status(for: selectedProject.path).map(RemoteGitStatus.init)
             if projectFolderMissing(selectedProject) { project.folderMissing = true }
@@ -582,6 +583,18 @@ struct RemoteChatCacheKey: Equatable {
             }
         }
         return refusals.isEmpty ? nil : refusals
+    }
+    /// The release pool on the project this app is built from, while it has something to show.
+    func remoteReadyPool(for project: Project, sharedProjectIDs: Set<String>) -> RemoteReadyPoolSummary? {
+        guard project.id == autonomyBacklogExecutor.hostProject else { return nil }
+        let status = batchPoolStatus
+        guard status.isVisible else { return nil }
+        // A chat of a project that is not shared keeps its title on the Mac.
+        let title = status.blockingChatTitle.flatMap { title in
+            state.chats.contains { $0.title == title && sharedProjectIDs.contains($0.projectID.uuidString) } ? title : nil
+        }
+        return RemoteReadyPoolSummary(phaseCode: status.phaseCode, errorCode: status.errorCode, readyCount: status.readyCount, poolDigest: status.poolDigest,
+                                      blockingChatTitle: title, canFlush: status.canFlush)
     }
     /// The active train, else a broken base branch, else a rollback or escalation of the last 30 minutes.
     func remoteVerificationTrain(for project: Project) -> RemoteVerificationTrain? {
@@ -675,7 +688,7 @@ struct RemoteChatCacheKey: Equatable {
         return RemoteChatState(state, summary: summary, routine: !chat.isCoordinator && self.state.sidebarHides(chat), question: question)
     }
     func remoteCanRestore(_ chat: Chat, in project: UUID) -> Bool? {
-        chat.projectID == project && !chat.isScheduledRecord && chat.chatSearch != true ? true : nil
+        chat.projectID == project && !chat.isScheduledRecord && !chat.isUnattendedIntegrator && chat.chatSearch != true ? true : nil
     }
     /// Rollout-safe auto-ready `light` items grouped by shared project for Web Overview.
     private func remoteAutoReadyItems(_ projects: Set<String>) -> [UUID: [RemoteAutoReadyItem]] {

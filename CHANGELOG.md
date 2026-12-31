@@ -4,6 +4,12 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Release pool: resolve merge conflicts automatically via a narrowed `batchIntegrator` agent (without `github` or `apple-signing`) with post-integration diff/zone re-gating and mandatory manual live check.
+
+- Release pool: add compact status strip and "Build batch (N)" / "Restart now" button to Mac sidebar, Project Verification window, and Web (with `poolDigest` CAS and restart confirmation via `flushVerificationPool`).
+
+- Release pool: enable `--pool-no-restart` by default for Switchboard linked-worktree pool chats and switch default delivery guidance to `park_branch` (keeping `--solo` override).
+
 - Add the app-owned release pool and the `park_branch` tool: a Developer or Operator chat hands its finished worktree branch to the app, which checks it and pins the commit without a build or restart.
 
 - Release parked branches and verified backlog runs together: one combined test run, one signed build and one restart, with one commit for each branch.

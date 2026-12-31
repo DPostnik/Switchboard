@@ -75,7 +75,7 @@ extension WorkspaceModel {
     /// The project as the rights of this chat see it. A role may write to the folder of its project; for a backlog worker that is its
     /// own checkout, never the user's repository or a folder that holds either of them.
     func accessProject(_ project: Project, for chat: Chat?) -> Project {
-        guard let chat, let clone = chat.worktree?.path, chat.autonomyBacklogItemKey != nil || chat.autonomyIncidentID != nil && AutonomyBacklogClone.isCheckout(clone) else { return project }
+        guard let chat, let clone = chat.worktree?.path, chat.autonomyBacklogItemKey != nil || chat.isBatchIntegrator || chat.autonomyIncidentID != nil && AutonomyBacklogClone.isCheckout(clone) else { return project }
         return Self.accessProject(project, clone: clone)
     }
     static func accessProject(_ project: Project, clone: String) -> Project {
@@ -1843,9 +1843,18 @@ extension AutonomyVerificationFailure {
     private func ask(_ id: UUID, _ turn: (chat: Chat, project: Project, prompt: String)) async -> TurnResult {
         guard let run = run(id) else { return .uncertain }
         if let workerOverride { return await workerOverride(run, turn.prompt) }
-        let chatID = turn.chat.id
-        let delivery = await model.deliver(text: turn.prompt, project: turn.project, threadID: chatID, localID: "local-user:autonomy:" + UUID().uuidString,
-                                           selectedModel: turn.chat.model, selectedEffort: model.dispatchEffort(turn.chat), origin: .coordinator)
+        return await runTurn(in: turn.chat, turn.project, prompt: turn.prompt, timeout: workerTimeout) { [unowned self] in
+            if stops[id] == .userTookOver || isStopping { return .leave }
+            return stops[id] == nil ? nil : .interrupt
+        }
+    }
+    /// `leave` ends only the wait; `interrupt` ends the turn.
+    enum TurnStop { case leave, interrupt }
+    /// Sends `prompt` to a chat that works without the user and waits until its turn and its background work end.
+    func runTurn(in chat: Chat, _ project: Project, prompt: String, timeout: TimeInterval, stop: @MainActor () -> TurnStop?) async -> TurnResult {
+        let chatID = chat.id
+        let delivery = await model.deliver(text: prompt, project: project, threadID: chatID, localID: "local-user:autonomy:" + UUID().uuidString,
+                                           selectedModel: chat.model, selectedEffort: model.dispatchEffort(chat), origin: .coordinator)
         switch delivery {
         case .accepted: break
         case .rejected: return .failed("not_started")
@@ -1854,10 +1863,11 @@ extension AutonomyVerificationFailure {
             return .uncertain
         }
         func isWorking() -> Bool { model.isBusy(threadID: chatID) || model.isSending(threadID: chatID) || model.backgroundWorkChatIDs.contains(chatID) }
-        let deadline = Date().addingTimeInterval(workerTimeout)
+        let deadline = Date().addingTimeInterval(timeout)
         while isWorking() {
-            if stops[id] == .userTookOver || isStopping || Task.isCancelled { return .uncertain }
-            if stops[id] != nil || Date() > deadline {
+            let stop = stop()
+            if stop == .leave || Task.isCancelled { return .uncertain }
+            if stop == .interrupt || Date() > deadline {
                 await model.interruptThread(chatID, pauseOwner: .coordinator)
                 // The files are read only after the worker stopped to change them.
                 let limit = Date().addingTimeInterval(30)
@@ -1880,7 +1890,7 @@ extension AutonomyVerificationFailure {
             Task { await refuseCards(chatID) }
         }
     }
-    private func refuseCards(_ chatID: String) async {
+    func refuseCards(_ chatID: String) async {
         await model.interruptThread(chatID, pauseOwner: .coordinator)
         for action in model.pending where action.threadID == chatID {
             if let failure = await model.answer(action, result: .deny) { AppLog.lifecycle.error("Backlog worker's request not refused by the agent: \(failure, privacy: .private)") }
@@ -2164,12 +2174,12 @@ extension AutonomyVerificationFailure {
     }
     /// Deletes a checkout together with what points at it: worker chats go to the archive, and a chat that the user has, or
     /// one that cannot be archived now, is marked, so no live chat keeps a folder that is gone.
-    private func deleteClone(_ path: String, chatID: String? = nil) async {
+    func deleteClone(_ path: String, chatID: String? = nil) async {
         guard isOwnClone(path) else { return }
         func standardized(_ path: String) -> String { URL(fileURLWithPath: path).standardizedFileURL.path }
         let target = standardized(path)
         for chat in model.state.chats where !chat.isArchived && chat.worktree.map({ standardized($0.path) == target }) == true {
-            let isWorker = chat.userJoined != true && (chat.autonomyBacklogItemKey != nil || chat.autonomyIncidentID != nil || chat.id == chatID)
+            let isWorker = chat.userJoined != true && (chat.autonomyBacklogItemKey != nil || chat.autonomyIncidentID != nil || chat.isBatchIntegrator || chat.id == chatID)
             if isWorker, model.archiveBlockReason(chat.id) == nil, await model.archiveMissingWorktreeChat(chat.id, source: .coordinator) { continue }
             model.markChatWorktreeMissing(chat.id)
         }
@@ -2817,7 +2827,9 @@ extension AutonomyVerificationFailure {
             // The host imported the tree; only the pool names this commit.
             let title = commitTitle(run)
             let head = try await AutonomyGit.text(["commit-tree", "--no-gpg-sign", tree, "-p", run.baseSHA, "-m", title], in: project.path, environment: identity)
-            let entry = BatchPoolEntry(projectID: project.id, ownerID: SlotOwnerID.backlog(id), sourceKind: .backlogAuto, pinnedHeadSHA: head, baseSHA: run.baseSHA, title: title, needsManualLive: false)
+            let isTouched = (try? await intake.ledger.batchPoolEntries(projectID: project.id))?.contains { $0.ownerID == SlotOwnerID.backlog(id) && $0.integratorTouched } == true
+            let entry = BatchPoolEntry(projectID: project.id, ownerID: SlotOwnerID.backlog(id), sourceKind: .backlogAuto, pinnedHeadSHA: head, baseSHA: run.baseSHA, title: title, needsManualLive: false,
+                                       integratorTouched: isTouched)
             // Stored on the run first: after a crash in between, an entry that does not exist gives the run back.
             guard await move(id, from: .branchReady, { $0.poolEntryID = entry.entryID }) else { return }
             guard case .parked? = await intake.commit({ try await $0.parkBatchPoolEntry(entry) }) else { return await unpool(id) }
@@ -2844,7 +2856,7 @@ extension AutonomyVerificationFailure {
             await move(id) { $0.poolEntryID = nil }
         }
         switch entry.status {
-        case .ready, .waitingForQueue, .building, .stagedAwaitingRestart, .soak, .awaitingManualLive, .installedUnpublished:
+        case .ready, .waitingForQueue, .building, .stagedAwaitingRestart, .soak, .awaitingManualLive, .installedUnpublished, .conflict where entry.status != .conflict || entry.awaitsIntegrator:
             let state = entry.status.runState
             guard run.state != state else { return }
             await move(id, to: state) { $0.unpublishedReason = state == .installedUnpublished ? entry.detail : nil }
@@ -2856,6 +2868,26 @@ extension AutonomyVerificationFailure {
         case .reverted: await end(.trainReverted)
         case .needsAttention: await end(.uncertainOutcome)
         }
+    }
+    /// The gates of a delivery for what the integrator made of a pooled run; the stable code of a refusal. Yellow files without the user's
+    /// approval are none: the run then waits for the user after its checks.
+    func refusalOfIntegration(_ entry: BatchPoolEntry, tree: String, base: String) async -> String? {
+        guard mayReleasePooled(entry), let id = SlotOwnerID.backlogRunID(of: entry.ownerID), let run = run(id), let project = activeProject(run.projectID) else { return "run_changed" }
+        // The user accepted an earlier change, not this one.
+        await move(id) { $0.userApprovedYellowDelivery = nil }
+        do { try await enforceDiffGates(run, base: base, tree: tree, repository: project.path, project: project, isDelivery: true) }
+        catch AutonomyVerificationFailure.revoked { return nil }
+        catch { return "refused_files" }
+        return nil
+    }
+    /// The integrator changed the content, so the run goes through the checks and the review again, and parks itself after them.
+    func recheckIntegrated(_ entry: BatchPoolEntry, tree: String, base: String) async {
+        guard let id = SlotOwnerID.backlogRunID(of: entry.ownerID), let run = run(id), run.poolEntryID == entry.entryID else { return }
+        await move(id, to: .queuedForVerify, from: run.state) {
+            $0.candidateTree = tree; $0.baseSHA = base; $0.poolEntryID = nil; $0.userApprovedYellowDelivery = nil
+            $0.autoReadyManualReview = nil; $0.windowFailureAttempts = nil; $0.windowWaitSince = nil
+        }
+        reconcile()
     }
     /// A run whose entry is gone, or moved on while this executor did not run.
     private func recoverPooled(_ run: Run) async {

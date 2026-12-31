@@ -1803,6 +1803,29 @@ private typealias Failure = AutonomyBacklogExecutor.ActionFailure
         await fixture.finish()
     }
 
+    @Test func whatTheIntegratorMadeOfARunIsCheckedAgain() async throws {
+        let fixture = try await Fixture(), executor = fixture.executor, model = fixture.model, project = fixture.project
+        executor.hostProjectID = { project.id }
+        model.state.projects[0].autonomyMode = .fullCycle
+        let list = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("../../" + AutonomyProtectedPaths.repositoryPath).standardizedFileURL
+        executor.protectedPaths = { try AutonomyProtectedPaths(url: list) }
+        let id = UUID(), tree = try await AutonomyGit.text(["rev-parse", "HEAD^{tree}"], in: project.path)
+        let run = try await fixture.store(.branchReady) { $0.poolEntryID = id; $0.candidateTree = tree; $0.deliveryMode = .fullCycle; $0.userApprovedYellowDelivery = true }
+        let entry = BatchPoolEntry(entryID: id, projectID: project.id, ownerID: SlotOwnerID.backlog(run.runID), sourceKind: .backlogAuto, pinnedHeadSHA: fixture.base, baseSHA: fixture.base,
+                                   title: "T", needsManualLive: false, status: .conflict, detail: BatchPoolEntry.awaitsIntegratorDetail)
+        #expect(try await fixture.ledger.parkBatchPoolEntry(entry) == .parked(entry, superseded: []))
+        // The run stays in the pool while the integrator works, also over a restart.
+        try await fixture.start()
+        await executor.followPoolEntry(entry)
+        #expect(executor.run(run.runID)?.poolEntryID == id && executor.run(run.runID)?.state == .branchReady)
+        let other = BatchPoolEntry(projectID: project.id, ownerID: entry.ownerID, sourceKind: .backlogAuto, pinnedHeadSHA: fixture.base, baseSHA: fixture.base, title: "T", needsManualLive: false)
+        #expect(await executor.refusalOfIntegration(other, tree: tree, base: fixture.base) == "run_changed")
+        await executor.recheckIntegrated(entry, tree: tree, base: fixture.base)
+        let checked = try #require(executor.run(run.runID))
+        #expect(checked.poolEntryID == nil && checked.candidateTree == tree && checked.userApprovedYellowDelivery == nil && checked.state != .branchReady)
+        await fixture.finish()
+    }
+
     @Test func fixAndMergeWithAgentLaunchesInMainCheckoutImportsBranchAndAttachesRestartTool() async throws {
         let fixture = try await Fixture(["Web: show Mac account limits for all models"]), executor = fixture.executor, model = fixture.model
         let run = try await fixture.store(.quarantined, title: "Web: show Mac account limits for all models", clone: true) {
@@ -1831,6 +1854,8 @@ private typealias Failure = AutonomyBacklogExecutor.ActionFailure
         #expect(chat.worktree == nil)
         #expect(model.workingDirectory(forChat: chat.id) == fixture.project.path)
         #expect(chat.inheritsProjectAccess == true)
+        // The user's own chat with the rights of the project, never the narrowed integrator of the release pool.
+        #expect(!chat.isBatchIntegrator && chat.roleID == nil && chat.resolvedRole(in: fixture.project, catalog: model.roleCatalog).id == AgentRoleID.developer)
         #expect(model.chatID == chat.id)
         #expect(executor.run(run.runID)?.quarantineReason == .userTookOver)
         #expect(executor.actionErrors[run.runID] == nil)

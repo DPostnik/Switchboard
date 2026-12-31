@@ -1,5 +1,40 @@
 import AppCore
 import Foundation
+import Observation
+
+/// The step of the release pool for the Mac and the Web. The raw values are part of the web protocol.
+enum BatchPoolPhaseCode: String, CaseIterable, Sendable {
+    case idle, building
+    case waitingForQueue = "waiting_for_queue"
+    case integrating
+    case stagedAwaitingRestart = "staged_awaiting_restart"
+    case soak
+    case awaitingManualLive = "awaiting_manual_live"
+    case reverted, failed
+}
+
+struct BatchPoolStatusSnapshot: Codable, Equatable, Sendable {
+    /// `BatchPoolPhaseCode`.
+    var phaseCode: String
+    /// Stable code of the latest failure or of the present wait.
+    var errorCode: String?
+    var readyCount: Int
+    /// Names exactly what `flushNow` would release; nil when there is nothing.
+    var poolDigest: String?
+    var blockingChatTitle: String?
+    var canFlush: Bool
+
+    static let idle = Self(phaseCode: BatchPoolPhaseCode.idle.rawValue, errorCode: nil, readyCount: 0, poolDigest: nil, blockingChatTitle: nil, canFlush: false)
+    /// The Mac and the Web show the pool whenever this is true.
+    var isVisible: Bool { readyCount > 0 || phaseCode != BatchPoolPhaseCode.idle.rawValue }
+}
+
+/// The latest status for the views, so a sidebar row does not follow the whole model.
+@MainActor @Observable final class BatchPoolStatusStore {
+    fileprivate(set) var status = BatchPoolStatusSnapshot.idle
+    /// The project whose pool it is.
+    fileprivate(set) var projectID: UUID?
+}
 
 /// Releases the parked branches of the project that this app is built from: combined tests, one signed build, one restart, observation,
 /// and one commit for each entry. It has no way of its own to a new build: `AutonomyDeploymentCoordinator` decides who holds the lane,
@@ -8,18 +43,30 @@ import Foundation
     // Tests shorten these.
     var queueRetry: TimeInterval = 30, remoteRetry: TimeInterval = 300, soakLook: TimeInterval = 15, bootSettleDelay: Duration = .seconds(15)
     var clock: () -> Date = { Date() }
-    static let queueWaitLimit: TimeInterval = 60 * 60, manualLiveLimit: TimeInterval = 30 * 60, publishLimit: TimeInterval = 45 * 60, planWaitLimit: TimeInterval = 60 * 60
+    static let queueWaitLimit: TimeInterval = 60 * 60, urgentLook: TimeInterval = 5, manualLiveLimit: TimeInterval = 30 * 60, publishLimit: TimeInterval = 45 * 60, planWaitLimit: TimeInterval = 60 * 60
 
     private unowned let model: WorkspaceModel
     /// The batch under way and the entries of its project, as the ledger has them.
-    private(set) var release: BatchRelease?
-    private(set) var entries: [BatchPoolEntry] = []
+    private(set) var release: BatchRelease? { didSet { noteStatus() } }
+    private(set) var entries: [BatchPoolEntry] = [] { didSet { noteStatus() } }
+    let statusStore = BatchPoolStatusStore()
+    private var isStatusNoted = false
     private var schedule: Task<Void, Never>?, passTask: Task<Void, Never>?, soakTask: Task<Void, Never>?, wakeTask: Task<Void, Never>?
-    private var needsAnotherPass = false, isReady = false, isStopping = false
+    private var needsAnotherPass = false, isStopping = false
+    private var isReady = false { didSet { noteStatus() } }
+    private var isBuilding = false { didSet { noteStatus() } }
     private var ownRunner: AutonomyVerificationRunner?
+    /// The entries that the user asked to release now and that no staged build has yet.
+    private var flushIDs: Set<UUID> = [] { didSet { noteStatus() } }
+    private(set) lazy var integrator = BatchIntegrator(model: model)
+    private var integration: (entryID: UUID, task: Task<Void, Never>)?
+    /// Stored state changes only in a look, so a finished integration waits here for the next one.
+    private var integrated: (entry: BatchPoolEntry, outcome: BatchIntegrator.Outcome)?
+    /// When the app first wanted to resolve a conflict; the time limit of the integrator counts from here.
+    private var integrationSince: [UUID: Date] = [:]
 
     init(model: WorkspaceModel) { self.model = model }
-    deinit { schedule?.cancel(); passTask?.cancel(); soakTask?.cancel(); wakeTask?.cancel() }
+    deinit { schedule?.cancel(); passTask?.cancel(); soakTask?.cancel(); wakeTask?.cancel(); integration?.task.cancel() }
 
     private var deployment: AutonomyDeploymentCoordinator { model.autonomyDeployment }
     private var executor: AutonomyBacklogExecutor { model.autonomyBacklogExecutor }
@@ -84,6 +131,8 @@ import Foundation
         for task in [schedule, soakTask, wakeTask] { task?.cancel() }
         schedule = nil; isReady = false
         ownRunner?.stop()
+        integrator.cancel(isQuitting: true)
+        integration?.task.cancel()
         passTask?.cancel()
         await passTask?.value
     }
@@ -95,6 +144,8 @@ import Foundation
             await self?.pass()
             guard let self else { return }
             self.passTask = nil
+            // Also what no stored state shows, such as the chat that holds the restart back.
+            self.noteStatus()
             if self.needsAnotherPass, !Task.isCancelled { self.needsAnotherPass = false; self.reconcile() }
         }
     }
@@ -169,26 +220,36 @@ import Foundation
 
     private func pass() async {
         await reload()
+        flushIDs.formIntersection(entries.filter { [.ready, .waitingForQueue, .building, .stagedAwaitingRestart].contains($0.status) }.map(\.entryID))
+        if let id = integration?.entryID, entry(id)?.awaitsIntegrator != true { integrator.cancel(isQuitting: false) }
+        await settleIntegration()
         await model.settleBatchPublishWaits(limit: Self.planWaitLimit, now: clock())
         guard let project, !isStopping, !model.shuttingDown, !model.restartRequested else { return }
         if let release, release.phase != .waitingForQueue { return await follow(release, project) }
-        let isOpen = model.state.autonomyCircuitBreaker?.isOpen != true && Set(project.accessPresets ?? []).isSuperset(of: ["github", "apple-signing"])
-        guard isOpen else { return }
-        if release == nil { await publishFastLane(project) }
-        let waiting = pending
+        guard mayRelease(project) else { return }
+        if release == nil {
+            await publishFastLane(project)
+            await resolveConflict(project)
+        }
+        // The user asked for these; what was parked later waits for its own batch.
+        let waiting = flushIDs.isEmpty ? pending : pending.filter { flushIDs.contains($0.entryID) }
         guard !waiting.isEmpty else {
             // Every entry of a waiting batch was taken back.
             if release != nil { await close() }
             return
         }
-        guard release != nil || isDue(waiting) else {
+        guard release != nil || !flushIDs.isEmpty || isDue(waiting) else {
             if let oldest = waiting.map(\.createdAt).min() { lookAgain(at: oldest.addingTimeInterval(model.state.resolvedAutonomyDeploymentTiming.batchFlushMaxAgeSeconds)) }
             return
         }
         await build(waiting, project)
     }
+    private func mayRelease(_ project: Project) -> Bool {
+        model.state.autonomyCircuitBreaker?.isOpen != true && Set(project.accessPresets ?? []).isSuperset(of: ["github", "apple-signing"])
+    }
     /// What waits for a build. A change that needs the user's look boards a batch even when no file of the app is in it.
-    private var pending: [BatchPoolEntry] { entries.filter { ($0.status == .ready || $0.status == .waitingForQueue) && !($0.fastLane && !$0.needsManualLive) } }
+    private var pending: [BatchPoolEntry] { Self.pending(entries) }
+    private static func pending(_ entries: [BatchPoolEntry]) -> [BatchPoolEntry] { entries.filter { ($0.status == .ready || $0.status == .waitingForQueue) && !($0.fastLane && !$0.needsManualLive) } }
     /// Enough entries, or one that has waited long enough. Nobody has to be away for the build itself.
     private func isDue(_ waiting: [BatchPoolEntry]) -> Bool {
         let timing = model.state.resolvedAutonomyDeploymentTiming
@@ -199,7 +260,12 @@ import Foundation
         switch release.phase {
         // Only a pass builds, so an earlier start of the app left this one.
         case .verifying, .building: await returnToPool("build_interrupted")
-        case .stagedAwaitingRestart: await openWindow(release, project)
+        case .stagedAwaitingRestart:
+            if !flushIDs.isDisjoint(with: release.entryIDs) {
+                await advance(to: .stagedAwaitingRestart, from: .stagedAwaitingRestart) { $0.skipsIdleWindow = true }
+                flushIDs.subtract(release.entryIDs)
+            }
+            await openWindow(self.release ?? release, project)
         case .restartIssued, .soak, .rollingBack, .waitingForQueue: break
         case .awaitingManualLive:
             if clock().timeIntervalSince(release.phaseSince) >= Self.manualLiveLimit { await publishWithoutManualTail(release, project) }
@@ -216,7 +282,7 @@ import Foundation
 
     /// Compares the pinned commit with the real `main`: any program of the user can move the local copy of `origin/main`, so what was read
     /// at parking proves nothing. Nil when the entry left the batch.
-    private func review(_ entry: BatchPoolEntry, on tip: String, _ project: Project) async -> Member? {
+    private func review(_ entry: BatchPoolEntry, on tip: String, _ project: Project, batchID: String) async -> Member? {
         let path = project.path, id = entry.entryID
         if entry.sourceKind == .backlogAuto, !executor.mayReleasePooled(entry) {
             await move(id, to: .withdrawn, detail: "run_changed")
@@ -224,8 +290,7 @@ import Foundation
         }
         let found: BatchPoolCandidate
         do throws(BatchPoolCandidate.Refusal) {
-            let base = try await BatchPoolCandidate.commit(["merge-base", entry.pinnedHeadSHA, tip], in: path)
-            found = try await BatchPoolCandidate.inspect(head: entry.pinnedHeadSHA, base: base, in: path)
+            found = try await Self.candidate(entry, on: tip, in: path)
         } catch {
             await leave(entry, .needsAttention, code: error == .nothingToPark ? "nothing_to_release" : "refused_files")
             return nil
@@ -240,20 +305,23 @@ import Foundation
         let patch = found.patchID
         guard await intake.commit({ try await $0.noteBatchPoolReview(id, needsManualLive: needsManualLive, patchID: patch) }) != nil else { return nil }
         await refresh(id)
-        guard let tree = try? await AutonomyGit.rebase(entry.pinnedHeadSHA, from: found.baseSHA, onto: tip, in: path), let stored = self.entry(id) else {
-            await leave(entry, .conflict, code: "merge_conflict")
+        guard let tree = try? await AutonomyGit.rebase(entry.releaseHeadSHA, from: found.baseSHA, onto: tip, in: path), let stored = self.entry(id) else {
+            await clash(entry, project, batchID: batchID)
             return nil
         }
         return Member(entry: stored, candidate: .init(incidentID: id, baseSHA: tip, tree: tree, title: entry.title))
     }
+    private static func candidate(_ entry: BatchPoolEntry, on tip: String, in path: String) async throws(BatchPoolCandidate.Refusal) -> BatchPoolCandidate {
+        try await .inspect(head: entry.releaseHeadSHA, base: BatchPoolCandidate.commit(["merge-base", entry.releaseHeadSHA, tip], in: path), in: path)
+    }
     /// The entries that fit on `tip` together, the ones that need the user's look last. A conflict takes only its own entry out.
-    private func compose(_ waiting: [BatchPoolEntry], on tip: String, _ project: Project) async -> [Member] {
+    private func compose(_ waiting: [BatchPoolEntry], on tip: String, _ project: Project, batchID: String) async -> [Member] {
         var reviewed: [Member] = []
-        for entry in waiting { if let member = await review(entry, on: tip, project) { reviewed.append(member) } }
+        for entry in waiting { if let member = await review(entry, on: tip, project, batchID: batchID) { reviewed.append(member) } }
         var stack: [Member] = []
         for member in reviewed.filter({ !$0.entry.needsManualLive }) + reviewed.filter(\.entry.needsManualLive) where stack.count < model.hostResources.maxBatchSize {
             if (try? await AutonomyGit.stack((stack + [member]).map(\.candidate), in: project.path)) != nil { stack.append(member) } else {
-                await leave(member.entry, .conflict, code: "merge_conflict")
+                await clash(member.entry, project, batchID: batchID)
             }
         }
         return stack
@@ -272,6 +340,153 @@ import Foundation
         model.refreshDockBadge()
     }
 
+    // MARK: - Conflicts
+
+    /// Autonomous work of the project is on. The conflicts of a project without it go to the author at once.
+    private func mayIntegrate(_ project: Project) -> Bool { model.state.coordinatorMayLaunch && project.resolvedAutonomyMode != .off }
+    /// An entry does not fit on `main` or beside the others. The author hears of it only when the app cannot resolve it.
+    private func clash(_ entry: BatchPoolEntry, _ project: Project, batchID: String) async {
+        guard mayIntegrate(project) else { return await leave(entry, .conflict, code: "merge_conflict") }
+        if await move(entry.entryID, to: .conflict, batchID: batchID, detail: BatchPoolEntry.awaitsIntegratorDetail) { needsAnotherPass = true }
+    }
+    private func giveUp(_ entry: BatchPoolEntry, _ reason: String) async {
+        AppLog.lifecycle.notice("Release pool: no integration of \(entry.pinnedHeadSHA, privacy: .public): \(reason, privacy: .public)")
+        integrationSince[entry.entryID] = nil
+        await leave(entry, .needsAttention, code: "unresolved_conflict")
+    }
+    /// Starts the integrator for the oldest conflict. Only between two batches: what the entry clashed with is on `main` by then, or is out.
+    private func resolveConflict(_ project: Project) async {
+        guard integration == nil, let entry = entries.first(where: \.awaitsIntegrator), let tip = try? await currentBase(project) else { return }
+        let id = entry.entryID, path = project.path
+        guard mayIntegrate(project), let found = try? await Self.candidate(entry, on: tip, in: path), let list = try? executor.protectedList(project),
+              AutonomyPathZonePolicy.classify(found.files, protectedPaths: list).redFiles.isEmpty else { return await giveUp(entry, "not_allowed") }
+        if (try? await AutonomyGit.rebase(entry.releaseHeadSHA, from: found.baseSHA, onto: tip, in: path)) != nil {
+            await move(id, to: .ready, detail: "conflict_gone")
+            return
+        }
+        let since = integrationSince[id] ?? clock()
+        integrationSince[id] = since
+        guard clock().timeIntervalSince(since) < BatchIntegrator.timeLimit else { return await giveUp(entry, "integration_timed_out") }
+        guard !model.isHostHealthPaused, model.autonomousSlotsInUse() < model.state.resolvedMaxConcurrentAutonomousWorkers, !deployment.isSeriousRepairPending else { return }
+        let job = BatchIntegrator.Job(entry: entry, project: project, batchID: entry.batchID ?? id.uuidString, base: found.baseSHA, tip: tip)
+        let key = BatchPoolEntry.breakerKey(ownerID: entry.ownerID, pinnedHeadSHA: entry.pinnedHeadSHA)
+        integration = (id, Task { [weak self] in
+            guard let self else { return }
+            let outcome = await integrator.resolve(job, remaining: { BatchIntegrator.timeLimit - self.clock().timeIntervalSince(since) },
+                                                   mayTry: { await self.mayTry("batch-pool-integrate", key, limit: BatchIntegrator.maximumAttempts) })
+            guard !isStopping else { return }
+            integrated = (entry, outcome); integration = nil
+            reconcile()
+        })
+    }
+    /// Nothing that the integrator wrote is released before the app's own checks: a change of a chat needs the user's look, and a run of the
+    /// backlog its tests and its review again.
+    private func settleIntegration() async {
+        guard let (entry, outcome) = integrated else { return }
+        integrated = nil
+        guard self.entry(entry.entryID)?.awaitsIntegrator == true else { return }
+        switch outcome {
+        case .resolved(let resolution):
+            let id = entry.entryID, isRun = entry.sourceKind == .backlogAuto, found = resolution.candidate
+            guard await intake.commit({ try await $0.recordBatchPoolIntegration(id, headSHA: found.headSHA, patchID: found.patchID, to: isRun ? .withdrawn : .ready) }) == true else { return }
+            integrationSince[id] = nil
+            await refresh(id)
+            AppLog.lifecycle.notice("Release pool: the conflict of \(entry.pinnedHeadSHA, privacy: .public) is resolved in \(found.headSHA, privacy: .public)")
+            if isRun { await executor.recheckIntegrated(entry, tree: resolution.tree, base: found.baseSHA) }
+        case .failed(let code): await giveUp(entry, code)
+        // The next look tries again until the time limit.
+        case .unavailable, .stopped: break
+        }
+    }
+
+    // MARK: - The user's request
+
+    enum FlushResult: Equatable, Sendable {
+        case started
+        /// The pool is not the one that the user saw.
+        case stalePoolDigest(current: String)
+        case empty, unavailable, alreadyRunning
+    }
+    /// What "Build batch" would release: the entries that wait, and those of a build that waits for its restart.
+    private static func flushable(_ entries: [BatchPoolEntry], _ release: BatchRelease?) -> [BatchPoolEntry] {
+        (release?.phase == .stagedAwaitingRestart ? entries.filter { release?.entryIDs.contains($0.entryID) == true } : []) + pending(entries)
+    }
+    /// Releases the pool now if it still is the one with `expectedPoolDigest`: without the wait for more entries or for a quiet moment. Running
+    /// turns still end first.
+    func flushNow(projectPath: String, expectedPoolDigest: String) async -> FlushResult {
+        func real(_ path: String) -> String { URL(fileURLWithPath: path).resolvingSymlinksInPath().standardizedFileURL.path }
+        func mayFlush() -> Bool {
+            guard let project else { return false }
+            return isReady && !isStopping && !model.shuttingDown && !model.restartRequested && real(project.path) == real(projectPath) && mayRelease(project)
+        }
+        guard mayFlush(), let id = project?.id else { return .unavailable }
+        await intake.settle()
+        // Read beside a look that may be under way; only a look changes the stored state.
+        guard let stored = try? await intake.ledger.batchPoolEntries(projectID: id), let release = try? await intake.ledger.batchRelease(projectID: id) as BatchRelease??, mayFlush() else { return .unavailable }
+        guard flushIDs.isEmpty, !isBuilding else { return .alreadyRunning }
+        switch release?.phase {
+        case nil, .waitingForQueue: break
+        case .stagedAwaitingRestart where release?.skipsIdleWindow != true:
+            // Without the watchdog the restart never comes by itself.
+            guard deployment.watchdogStatus() == .current else { return .unavailable }
+        default: return .alreadyRunning
+        }
+        let chosen = Self.flushable(stored, release)
+        guard !chosen.isEmpty else { return .empty }
+        let current = BatchRelease.digest(chosen)
+        guard current == expectedPoolDigest else { return .stalePoolDigest(current: current) }
+        flushIDs = Set(chosen.map(\.entryID))
+        reconcile()
+        return .started
+    }
+
+    /// Tells the views and the Web once after the changes of one step.
+    private func noteStatus() {
+        guard !isStatusNoted else { return }
+        isStatusNoted = true
+        Task { [weak self] in
+            guard let self else { return }
+            isStatusNoted = false
+            let status = statusSnapshot(), id = project?.id
+            if statusStore.projectID != id { statusStore.projectID = id }
+            guard statusStore.status != status else { return }
+            statusStore.status = status
+            model.objectWillChange.send()
+        }
+    }
+    /// Codes only: the Mac and the Web put them into words.
+    func statusSnapshot() -> BatchPoolStatusSnapshot {
+        let release = release, chosen = Self.flushable(entries, release), waits = !flushIDs.isEmpty
+        // An older failure is no news once something else moved.
+        let latest = entries.filter { $0.status != .withdrawn }.max { $0.updatedAt < $1.updatedAt }
+        let phase: BatchPoolPhaseCode = switch release?.phase {
+        case .verifying, .building: .building
+        case .waitingForQueue: .waitingForQueue
+        case .stagedAwaitingRestart, .restartIssued: .stagedAwaitingRestart
+        case .soak, .publishing: .soak
+        case .awaitingManualLive: .awaitingManualLive
+        case .rollingBack: .reverted
+        case .unknown: .failed
+        case nil:
+            if isBuilding { .building } else if entries.contains(where: \.awaitsIntegrator) { .integrating } else if waits { .waitingForQueue } else {
+                switch latest?.status {
+                case .reverted: .reverted
+                case .failed, .conflict, .needsAttention, .installedUnpublished: .failed
+                default: .idle
+                }
+            }
+        }
+        let error: String? = switch phase {
+        case .waitingForQueue: entries.first { $0.status == .waitingForQueue }?.detail
+        case .reverted, .failed: release?.failureCode ?? latest?.detail
+        default: nil
+        }
+        let isOpen = release == nil || release?.phase == .waitingForQueue || release?.phase == .stagedAwaitingRestart && release?.skipsIdleWindow != true && deployment.watchdogStatus() == .current
+        return .init(phaseCode: phase.rawValue, errorCode: error, readyCount: pending.count, poolDigest: chosen.isEmpty ? nil : BatchRelease.digest(chosen),
+                     blockingChatTitle: release?.phase == .stagedAwaitingRestart ? model.restartBlockingChatTitle : nil,
+                     canFlush: isOpen && !chosen.isEmpty && !waits && !isBuilding && isReady && !isStopping && !model.shuttingDown && !model.restartRequested && project.map(mayRelease) == true)
+    }
+
     // MARK: - Tests and build
 
     /// The real `main`, when the local one is the same: only then can the queue build on it.
@@ -286,14 +501,16 @@ import Foundation
         var new = BatchRelease(projectID: project.id, phase: .verifying, entryIDs: waiting.map(\.entryID), baseSHA: "", treeSHA: "", poolDigest: BatchRelease.digest(waiting),
                                createdAt: earlier?.createdAt ?? clock())
         new.testedTree = earlier?.testedTree; new.isWaitTold = earlier?.isWaitTold
+        new.skipsIdleWindow = !flushIDs.isEmpty || earlier?.skipsIdleWindow == true ? true : nil
         let owner = Self.owner(of: new)
         guard await executor.canStartHeavyWork(weight: model.hostResources.fullAppBuildSlotWeight), deployment.claimBuild(owner) else { return }
-        defer { deployment.releaseBuild(owner) }
+        isBuilding = true
+        defer { isBuilding = false; deployment.releaseBuild(owner) }
         do {
             let base = try await currentBase(project)
             // The user may have installed a build that has more than `main`; this one would take that away.
             guard let running = executor.runningCommit(), await RunningBuild.isContained(commit: running, in: base, repository: project.path) else { throw AutonomyVerificationFailure.queueBusy }
-            var stack = await compose(waiting, on: base, project)
+            var stack = await compose(waiting, on: base, project, batchID: new.trainID)
             guard !stack.isEmpty else { return await close() }
             new.baseSHA = base; new.entryIDs = stack.map(\.entry.entryID)
             guard await store(new) else { return }
@@ -386,6 +603,8 @@ import Foundation
         AppLog.lifecycle.notice("Release pool: the build is discarded: \(reason, privacy: .public)")
         if release.phase == .building { await runner.discardTrain(release.trainID, state: "cancelled") }
         await discard(release.bootNonce, release.batchID, reason, project)
+        // The next build of the same changes is as urgent as this one.
+        if release.skipsIdleWindow == true { flushIDs.formUnion(release.entryIDs) }
         for member in members { await move(member.entryID, to: .ready, detail: reason) }
         await close()
         needsAnotherPass = true
@@ -426,7 +645,8 @@ import Foundation
         }
         let isOverdue = clock().timeIntervalSince(release.phaseSince) >= deployment.backlogDrain
         let new = pending
-        if isOverdue, isDue(new), BatchRelease.digest(members + new) != release.poolDigest { return await returnToPool("pool_changed") }
+        // A batch that the user chose keeps its changes.
+        if isOverdue, release.skipsIdleWindow != true, isDue(new), BatchRelease.digest(members + new) != release.poolDigest { return await returnToPool("pool_changed") }
         guard deployment.watchdogStatus() == .current else {
             // Nothing could take a bad build back, so the user looks at every change, and at the watchdog first.
             await requireManualLive(members)
@@ -444,7 +664,10 @@ import Foundation
             await tell("batch-pool-window:" + release.id.uuidString, L10n.text("Сборка готова и ждёт перезапуск", "The build is ready and waits for a restart"),
                        L10n.text("Веток: \(release.entryIDs.count).", "Branches: \(release.entryIDs.count).") + blocker)
         }
-        guard drift != .unknown, !deployment.isSeriousRepairPending, deployment.holder == Self.owner(of: release), isWindowOpen else { return }
+        guard drift != .unknown, !deployment.isSeriousRepairPending, deployment.holder == Self.owner(of: release), isWindowOpen(release) else {
+            if release.skipsIdleWindow == true { lookAgain(at: clock().addingTimeInterval(Self.urgentLook)) }
+            return
+        }
         guard await deployment.mayRestart(trainBatch: batch, rollsBack: false) else { return await returnToPool("restart_spent") }
         switch await deployment.slot(.claim, batch, release.baseSHA, project) {
         case .done, .unsupported: break
@@ -452,16 +675,18 @@ import Foundation
         case .unusable: return await returnToPool("slot_displaced")
         }
         // Stored first: the restart may follow at once.
-        guard isWindowOpen, !isStopping, !Task.isCancelled, await advance(to: .restartIssued, from: .stagedAwaitingRestart) else {
+        guard isWindowOpen(release), !isStopping, !Task.isCancelled, await advance(to: .restartIssued, from: .stagedAwaitingRestart) else {
             _ = await deployment.slot(.release("window_closed"), batch, release.baseSHA, project)
             return
         }
         let restart = AutonomousRestart(bootNonce: nonce, incidentID: nil, batchID: batch, treeSHA: release.treeSHA, bundleSHA256: hash, backlogItemKey: release.deploymentKey)
         guard model.requestAutonomousWatchdogRestart?(restart) == true else { return await backToWindow("restart_refused") }
     }
-    private var isWindowOpen: Bool {
-        executor.isQuiet && !model.restartRequested
-            && executor.idleWindow.isOpen(now: clock(), lastActivityAt: model.userActivityClock.effectiveLastActivityAt(), readyForRestart: executor.readyForRestart())
+    /// Running turns keep the window closed in every case.
+    private func isWindowOpen(_ release: BatchRelease) -> Bool {
+        guard executor.isQuiet, !model.restartRequested else { return false }
+        return release.skipsIdleWindow == true ? executor.readyForRestart()
+            : executor.idleWindow.isOpen(now: clock(), lastActivityAt: model.userActivityClock.effectiveLastActivityAt(), readyForRestart: executor.readyForRestart())
     }
     /// The wait began with the build, not with the restart that did not happen.
     private func backToWindow(_ reason: String, _ change: (inout BatchRelease) -> Void = { _ in }) async {
@@ -605,8 +830,8 @@ import Foundation
         let since = release.healthyAt ?? release.phaseSince, words = AutonomyDeploymentCoordinator.words(of: intake.incidents, since: since)
         var named: Set<UUID> = [], app: Set<UUID> = []
         for entry in members {
-            let base = (try? await AutonomyGit.text(["merge-base", entry.pinnedHeadSHA, release.baseSHA], in: project.path)) ?? entry.baseSHA
-            let files = (try? await AutonomyGit.changedFiles(from: base, to: entry.pinnedHeadSHA, in: project.path)) ?? []
+            let base = (try? await AutonomyGit.text(["merge-base", entry.releaseHeadSHA, release.baseSHA], in: project.path)) ?? entry.baseSHA
+            let files = (try? await AutonomyGit.changedFiles(from: base, to: entry.releaseHeadSHA, in: project.path)) ?? []
             if AutonomyDeploymentCoordinator.names(words, anyOf: files) { named.insert(entry.entryID) }
             if files.isEmpty || files.contains(where: RunningBuild.isAppCode) { app.insert(entry.entryID) }
         }
@@ -725,13 +950,13 @@ import Foundation
     private func publishInTurn(_ entries: [BatchPoolEntry], _ project: Project) async -> [BatchPoolEntry] {
         var left = entries
         do {
-            let base = try await currentBase(project), stack = await compose(entries, on: base, project)
+            let base = try await currentBase(project), batchID = release?.trainID ?? "fast-lane", stack = await compose(entries, on: base, project, batchID: batchID)
             guard !stack.isEmpty else { return left.filter { entry($0.entryID)?.status.isIntegrating == true } }
             let result = try await runner.verifyStack(stack.map(\.candidate), in: project.path)
             for member in stack where result.failed[member.entry.entryID] != nil { await leave(member.entry, .failed, code: result.failed[member.entry.entryID] ?? "tests_failed") }
             for member in stack where result.failed[member.entry.entryID] == nil {
                 let id = member.entry.entryID, tip = try await currentBase(project)
-                guard let next = await review(self.entry(id) ?? member.entry, on: tip, project) else { continue }
+                guard let next = await review(self.entry(id) ?? member.entry, on: tip, project, batchID: batchID) else { continue }
                 let integrity = try AutonomyGit.integrity(of: project.path), batch = try await runner.buildBranch(next.candidate)
                 guard !isStopping else { return left }
                 await record(batch, project)
@@ -774,6 +999,7 @@ import Foundation
     /// Settles what the last end of the app cut off. No step is repeated whose effect is unknown.
     func recover() async {
         await reload()
+        await integrator.removeLeftovers()
         guard let project else { return }
         // A fast-lane entry has no batch; whether its push arrived is not known.
         for entry in entries where entry.status == .building && release?.entryIDs.contains(entry.entryID) != true {

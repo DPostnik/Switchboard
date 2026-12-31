@@ -193,6 +193,7 @@ extension WorkspaceModel {
     func answerBatchPoolRequest(_ request: BatchPoolRequest) async -> BatchPoolReply {
         func refused(_ message: String) -> BatchPoolReply { .init(id: request.id, status: .refused, message: message) }
         let notAllowed = L10n.text("Этот чат не может передать ветку в пул выпуска.", "This chat cannot park a branch in the release pool.")
+        if let chat = chat(request.sourceChatID), chat.isBatchIntegrator { return await batchReleases.integrator.answer(request, notAllowed: notAllowed) }
         guard let source = batchPoolSource(request.sourceChatID) else { return refused(notAllowed) }
         let candidate: BatchPoolCandidate
         do { candidate = try await .read(worktree: source.worktree, projectPath: source.projectPath) } catch { return refused(error.message) }
@@ -226,7 +227,7 @@ extension WorkspaceModel {
     /// The gate of `--batch-pool`, checked again when the request arrives. Nil when the chat may not park.
     private func batchPoolSource(_ chatID: String) -> BatchPoolSource? {
         guard !shuttingDown, let chat = chat(chatID), !chat.isArchived, !chat.isScheduledRecord, !chat.isWakeupAudit, chat.chatSearch != true,
-              chat.autonomyBacklogItemKey == nil, !jobLedger.runs.contains(where: { $0.threadID == chat.id && $0.status.active }),
+              chat.autonomyBacklogItemKey == nil, !chat.isBatchIntegrator, !jobLedger.runs.contains(where: { $0.threadID == chat.id && $0.status.active }),
               let project = project(chat.projectID), !project.isRemoved,
               ChatDirectory.batchPoolAllowed(roleID: chat.resolvedRole(in: project, catalog: roleCatalog).id, coordinator: chat.isCoordinator),
               ChatDirectory.supportsVerifyBuild(projectPath: project.path),
@@ -285,6 +286,12 @@ extension WorkspaceModel {
         }
     }
 
+    /// "Build batch" (`BatchReleaseCoordinator.flushNow`).
+    func flushBatchPool(projectPath: String, expectedPoolDigest: String) async -> BatchReleaseCoordinator.FlushResult {
+        await batchReleases.flushNow(projectPath: projectPath, expectedPoolDigest: expectedPoolDigest)
+    }
+    var batchPoolStatus: BatchPoolStatusSnapshot { batchReleases.statusSnapshot() }
+
     enum BatchPoolDelivery: Equatable { case shipped, waiting }
     /// Where the release pool has the commit of `ref`. A release gives it a new hash, so no ancestor check finds it on `main`.
     func batchPoolDelivery(of ref: String, projectID: UUID, path: String) async -> BatchPoolDelivery? {
@@ -292,7 +299,7 @@ extension WorkspaceModel {
         let ledger = autonomyIntake.ledger
         if (try? await ledger.batchPoolShippedSHA(projectID: projectID, pinnedHeadSHA: commit)) ?? nil != nil { return .shipped }
         let waits = (try? await ledger.batchPoolEntries(projectID: projectID))?.contains {
-            $0.pinnedHeadSHA == commit && ($0.status == .ready || $0.status == .waitingForQueue || $0.status.isIntegrating)
+            $0.pinnedHeadSHA == commit && ($0.status == .ready || $0.status == .waitingForQueue || $0.status.isIntegrating || $0.awaitsIntegrator)
         }
         return waits == true ? .waiting : nil
     }

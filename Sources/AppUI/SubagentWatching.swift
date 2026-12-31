@@ -79,7 +79,7 @@ import AppCore
     /// The parent hears about a stall only between its own turns, with nothing else waiting in the chat: no approval or
     /// question, no queued or paused message of the user. A busy parent is told on a later pass.
     private func parentCanBeTold(_ thread: String) -> Bool {
-        guard let chat = chat(thread), !chat.isArchived, !chat.isScheduledRecord, !chat.isWakeupAudit, !shuttingDown else { return false }
+        guard let chat = chat(thread), !chat.isArchived, !chat.isScheduledRecord, !chat.isWakeupAudit, !chat.isUnattendedIntegrator, !shuttingDown else { return false }
         return chatIsAvailable(thread) && chatConnected(thread) && chatAuthenticated(thread)
             && !isBusy(threadID: thread) && !isSending(threadID: thread) && !isChangingChat(thread)
             && !pending.contains { $0.threadID == thread } && !queuedMessages.contains { $0.threadID == thread }

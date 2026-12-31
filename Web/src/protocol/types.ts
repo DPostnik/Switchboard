@@ -150,6 +150,8 @@ export interface RemoteProject {
   routines?: RemoteRoutine[] | null
   /** Repeated crashes of a macOS service, on the first shared project; absent when none, after a dismissal or on older hosts. */
   hostHealthAlert?: RemoteHostHealthAlert | null
+  /** The release pool, on the project the Mac app is built from; absent when idle and empty, and on older hosts. */
+  readyPool?: RemoteReadyPoolSummary | null
   /** IDs of the access sets that are on in the project; absent on older hosts. */
   accessPresets?: string[] | null
   /** Roles the project can take with `narrow_project_access`; any other one needs a confirmation of the Mac. Absent on older hosts. */
@@ -270,6 +272,20 @@ export interface RemoteHostHealthAlert {
   latestCrashAt: string
   latestReportName: string
   lastFixture?: string | null
+}
+
+/** Parked branches that wait for a common build, and the step of the batch under way. Codes only: the client writes the text. */
+export interface RemoteReadyPoolSummary {
+  /** `idle`, `building`, `waiting_for_queue`, `integrating`, `staged_awaiting_restart`, `soak`, `awaiting_manual_live`, `reverted`,
+   *  `failed`; a newer Mac can send others. */
+  phaseCode: string
+  errorCode?: string | null
+  readyCount: number
+  /** Names what `flush_verification_pool` would release. */
+  poolDigest?: string | null
+  blockingChatTitle?: string | null
+  /** The Mac accepts `flush_verification_pool` now. */
+  canFlush: boolean
 }
 
 /** One settled entry of the Mac's "Done" page. */

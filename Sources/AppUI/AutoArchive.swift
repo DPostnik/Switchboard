@@ -66,7 +66,7 @@ extension WorkspaceModel {
 
     /// The gate of `--auto-archive-control`, checked again when the request arrives: the role may have changed since the launch.
     private func mayConfigureAutoArchive(_ chat: Chat) -> Bool {
-        guard !chat.isArchived, !chat.isScheduledRecord, chat.chatSearch != true, chat.autonomyBacklogItemKey == nil,
+        guard !chat.isArchived, !chat.isScheduledRecord, chat.chatSearch != true, chat.autonomyBacklogItemKey == nil, !chat.isBatchIntegrator,
               !jobLedger.runs.contains(where: { $0.threadID == chat.id && $0.status.active }),
               !chat.isCoordinator || chat.id == coordinator.chat?.id, let project = project(chat.projectID) else { return false }
         return ChatDirectory.appStateAllowed(roleID: chat.resolvedRole(in: project, catalog: roleCatalog).id, coordinator: chat.isCoordinator)
@@ -111,6 +111,7 @@ extension WorkspaceModel {
                   !backlogChats.contains(chat.id),
                   // The runs are not loaded yet.
                   chat.autonomyBacklogItemKey == nil || autonomyBacklogExecutor.isReady,
+                  batchReleases.integrator.chatID != chat.id,
                   !autonomyIntake.overviewEventChatIDs.contains(chat.id),
                   !(chat.id == chatID && !showingPage),
                   !(chat.id == chatID && composer.hasMessage) else { return nil }

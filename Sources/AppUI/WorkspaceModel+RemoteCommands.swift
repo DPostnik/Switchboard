@@ -495,6 +495,11 @@ extension RemoteCommand {
             guard control.digest == alert.eventID else { throw RemoteFailure.invalidCommand }
             dismissedHostHealthEventID = alert.eventID
             return "submitted"
+        case RemoteControl.flushVerificationPool:
+            try requireRemoteProject(command)
+            guard let digest = control.digest, let project = state.projects.first(where: { $0.id.uuidString == command.project }),
+                  await flushBatchPool(projectPath: project.path, expectedPoolDigest: digest) == .started else { throw RemoteFailure.invalidCommand }
+            return "submitted"
         case RemoteControl.answerInteraction:
             let id = try remoteControlChat(command, control, prefix: RemoteControl.answerInteractionPrefix)
             // The digest proves that the client loaded the request that waits now, with every field.

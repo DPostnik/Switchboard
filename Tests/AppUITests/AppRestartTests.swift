@@ -248,13 +248,23 @@ import AppTranscript
     let executable = folder.appendingPathComponent("engine.py")
     try Data(#"""
     #!\#(fixturePython)
-    import sys, json, os, pathlib
+    import sys, json, os, pathlib, traceback, atexit, time
+    def TRACE(t):
+        with open('/tmp/TRACE-restart.log', 'a') as f: f.write(f'{time.time():.3f} {os.getpid()} {t}\\n')
+    sys.excepthook = lambda *e: TRACE(''.join(traceback.format_exception(*e)))
+    atexit.register(lambda: TRACE('exit'))
+    TRACE('start ' + ' '.join(sys.argv[1:]))
+    import signal
+    def onsig(n, f):
+        TRACE(f'signal {n} ppid={os.getppid()} pgid={os.getpgrp()}'); os._exit(100 + n)
+    for n in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT, signal.SIGQUIT, signal.SIGUSR1): signal.signal(n, onsig)
     calls = pathlib.Path(os.environ['CODEX_HOME']) / 'calls.jsonl'
     turns = 0
     for line in sys.stdin:
         m = json.loads(line)
         if 'id' not in m: continue
         method = m['method']
+        TRACE(method)
         result = {'userAgent': 'codex/0.160.0 fixture'}
         if method == 'turn/start':
             turns += 1

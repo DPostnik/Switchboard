@@ -27,7 +27,7 @@ All channel 3 servers run outside the external boundary behind the MCP relay (`S
 | `--host-app` | Project containing running app bundle or verified git worktree | Enables host tools (`app_log`; `request_app_restart` unless `--no-restart` or `--pool-no-restart`) |
 | `--log-subsystem` | Paired with `--host-app` | Unified log subsystem for `app_log` |
 | `--no-restart` | `scheduled == true` (2026-12-25) or internal `autonomy-fix-worker` (2026-12-26) | Keeps `app_log`, removes and refuses `request_app_restart` |
-| `--pool-no-restart` | No chat gets it yet (2026-12-31); meant for interactive chats that deliver through the release pool | Removes and refuses `request_app_restart`, keeps `app_log` and `run_autonomy_self_check` |
+| `--pool-no-restart` | Interactive Developer/Operator chats in a Switchboard linked worktree (`batchPoolDir != nil && worktreeMainRoot != nil`, 2026-12-31) | Removes and refuses `request_app_restart`, keeps `app_log` and `run_autonomy_self_check` |
 | `--handoff-inbox` | Regular interactive chats | `list_projects`, `prepare_handoff` (staging card only) |
 | `--handoff-plans` | Regular interactive chats (with `--handoff-inbox` + `--root`) | `create_handoff_plan`, `complete_handoff_step` |
 | `--cross-review-inbox` | Interactive Antigravity/Claude/Codex chats | `start_cross_review` (queues `/cross-review` on clean turn end) |
@@ -262,6 +262,8 @@ Transport and formatting flags (excluded from functional gate checks): `--chat`,
     Entries that nobody checked within 30 minutes stay installed and are not published.
   - **Failure:** one restart back. The suspects are refused with the same commit; each other entry gets one
     more try. A push that may have arrived is never repeated.
+  - **Conflict resolution (`BatchIntegrator.swift`, `autonomy-batch-integrator`, 2026-12-31):** a parked entry that conflicts with `main` is resolved in an isolated remote-free checkout by an internal `autonomy-batch-integrator` chat (`Chat.batchIntegratorBatchID`, outside `ChatAutonomyRoleKind` so `isStrictReader` stays `false`): narrowed Developer profile without `github`, `apple-signing`, connectors, add-ons, or secrets, with `--no-restart` and `--batch-pool` (no control/app-state/handoff/coding-worker tools). Max 2 attempts / 15-min TTL before moving to `needs_attention`. Any `PendingAction` stops integration immediately. The app re-checks the resulting checkout with `BatchPoolCandidate.inspect`, 3-zone `AutonomyPathZonePolicy` (refusing Red files), and `enforceDiffGates(isDelivery: true)` for backlog entries, marks `integrator_touched = true`, and forces `needs_manual_live = true` (or backlog re-review).
+  - **Manual flush (`flushNow`, Web `flushVerificationPool`, 2026-12-31):** user decision 2026-12-31 allows `flushVerificationPool` from Mac and Web (`RemoteReadyPoolSummary` crosses the Mac -> Web boundary with status/error codes only) with a confirmation dialog warning of Mac host restart and brief Web reconnect, plus strict CAS on `poolDigest` (sorted `(entryID, pinnedHeadSHA)`). Flushing skips only `AutonomyIdleWindow` while still waiting politely for active turns via `AppRestart`, and publication still requires full V1->V2 verification and soak/watchdog on the Mac.
   - **Idle slot rebase:** after a publication the app moves the branch of a warm slot to the new `main` only
     when its chat runs no turn and the tree is clean; a conflict ends in `git rebase --abort`.
 - **Coordinator chat control & turn trigger (`CoordinatorChatControlHandling.swift`, `chat_control.py`,

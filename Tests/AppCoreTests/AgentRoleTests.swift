@@ -47,8 +47,7 @@ private func settings(_ args: [String]) throws -> JSONValue {
     #expect(preset(AgentRoleID.fullOperator).profile(for: project) == .unrestricted)
 }
 
-@Test func theFixWorkerRoleIsInternalAndNarrowerThanTheDeveloper() throws {
-    let id = AgentRoleID.autonomyFixWorker
+@Test(arguments: [AgentRoleID.autonomyFixWorker, AgentRoleID.autonomyBatchIntegrator]) func theWorkerRolesAreInternalAndNarrowerThanTheDeveloper(id: String) throws {
     let role = try #require(catalog.role(id)), developer = preset(AgentRoleID.developer).profile
     #expect(role == AgentRoleCatalog.internalRole(id) && role.legacyAccessMode == .standard && !role.acceptsExtraRoots)
     #expect(role.title(language: .russian) != role.title(language: .english) && role.summary(language: .russian) != role.summary(language: .english))
@@ -99,6 +98,25 @@ private func settings(_ args: [String]) throws -> JSONValue {
     // A deleted custom role still falls back to the project.
     chat.roleID = "deleted-custom"
     #expect(catalog.role("deleted-custom") == nil && chat.resolvedRole(in: open, catalog: catalog).id == AgentRoleID.fullOperator)
+}
+
+/// The mark is no `ChatAutonomyRoleKind`: a strict Reader could not resolve anything.
+@Test func theIntegratorOfABatchWritesAndIsReadByOlderAndNewerBuilds() throws {
+    struct OlderChat: Codable { var id: String; var roleID: String? }
+    var project = project("/tmp/integrator"); project.chatRoleID = AgentRoleID.fullOperator
+    var chat = Chat(id: "a", projectID: project.id, title: "", model: "")
+    #expect(!chat.isBatchIntegrator && !chat.isUnattendedIntegrator)
+    chat.roleID = AgentRoleID.autonomyBatchIntegrator; chat.batchIntegratorBatchID = "batch"; chat.roleAddOns = ["mail"]
+    #expect(chat.isBatchIntegrator && chat.isUnattendedIntegrator && !chat.isStrictReader && !chat.isWakeupAudit && chat.autonomyRoleKind == nil)
+    let access = chat.permissions(in: project, catalog: catalog, sharedRoots: [])
+    #expect(access.projectWrites == .silent && access.shell == .on && access.commandSandbox != nil && access.connectors == .off && !access.network)
+    let data = try JSONEncoder().encode(chat)
+    #expect(try JSONDecoder().decode(Chat.self, from: data) == chat && JSONDecoder().decode(OlderChat.self, from: data).roleID == "autonomy-batch-integrator")
+    var stored = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+    stored["batchIntegratorBatchID"] = nil
+    #expect(try !JSONDecoder().decode(Chat.self, from: JSONSerialization.data(withJSONObject: stored)).isBatchIntegrator)
+    chat.userJoined = true
+    #expect(chat.isBatchIntegrator && !chat.isUnattendedIntegrator)
 }
 
 /// A project with everything `autonomyNoSecrets` must take away.

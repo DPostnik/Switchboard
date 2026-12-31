@@ -136,12 +136,12 @@ extension SavedState {
         search.isEmpty || projectMatches(project, search: search) || chat.title.localizedCaseInsensitiveContains(search)
     }
 
-    /// A scheduled run's or handler chat in a project with the Overview module: the project's routines block lists it instead.
+    /// A scheduled run's, handler or integrator chat in a project with the Overview module, which has its own places for them.
     /// Pinning it or writing in it brings it to the sidebar. Runs from builds that did not mark their chat stay listed.
     /// The coordinator has its own place in Overview, even when it is pinned. A wakeup log opens only from its entry there.
     public func sidebarHides(_ chat: Chat) -> Bool {
         if chat.isCoordinator || chat.isWakeupAudit { return true }
-        guard chat.scheduledJobID != nil || chat.isScheduledRecord || chat.isOverviewHandler, !chat.isPinned, chat.userJoined != true else { return false }
+        guard chat.scheduledJobID != nil || chat.isScheduledRecord || chat.isOverviewHandler || chat.isBatchIntegrator, !chat.isPinned, chat.userJoined != true else { return false }
         return projects.contains { $0.id == chat.projectID && $0.hasOverviewModule }
     }
 

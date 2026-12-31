@@ -333,6 +333,41 @@ func theFixWorkerControlsNeitherTheAppNorOtherChats(connection: AgentConnectionI
     #expect(sent.contains(ChatDirectory.Flag.diagnosticsProject))
 }
 
+/// The integrator of a batch parks its result and controls nothing else.
+@Test(arguments: [AgentConnectionID.appClaude, .originalCodex, AgentIntegrationFactory.antigravityProfile.connection]) @MainActor
+func theBatchIntegratorOnlyParksItsResult(connection: AgentConnectionID) throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: root.appendingPathComponent("scripts"), withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    try Data().write(to: root.appendingPathComponent("scripts/verify-project.py"))
+    let model = WorkspaceModel(store: AppStore(file: root.appendingPathComponent("store.sqlite")), summaryResources: nil), host = try fakeHostApp(in: root)
+    model.hostBundle = (host.bundle, host.executable)
+    var project = Project(path: root.path); project.chatRoleID = AgentRoleID.developer
+    var chat = Chat(session: .init(connection: connection, nativeID: UUID().uuidString), projectID: project.id, title: "Conflict", model: "")
+    chat.roleID = AgentRoleID.autonomyBatchIntegrator; chat.batchIntegratorBatchID = "batch"
+    model.state.projects = [project]; model.state.chats = [chat]
+    defer { ChatReferences.remove(chat: chat.id) }
+    typealias Flag = ChatDirectory.Flag
+    let forbidden = [Flag.handoffInbox, Flag.handoffPlans, Flag.crossReviewInbox, Flag.planReview, Flag.chatArchive, Flag.chatControl, Flag.codingWorker,
+                     Flag.appState, Flag.scheduleControl, Flag.backlogAllowWrites, Flag.autonomySelfCheck, Flag.autoArchiveControl]
+    let role = chat.resolvedRole(in: project, catalog: model.roleCatalog)
+    func reserved(scheduled: Bool = false, coordinator: Bool = false) throws -> [String] {
+        try #require(model.initialChatDirectoryArguments(id: chat.id, agent: connection, projectPath: root.path, projectID: project.id, projectName: project.name,
+                                                         permissions: role.profile(for: project), roleID: role.id, scheduled: scheduled, coordinator: coordinator, script: directoryServer))
+    }
+    let sent = try #require(model.chatDirectoryArguments(for: chat.id, script: directoryServer))
+    #expect(try reserved() == sent)
+    #expect(sent.contains(Flag.batchPool) && sent.contains(Flag.noRestart) && ChatDirectory.Capabilities.from(serverArguments: sent).batchPool)
+    for flag in forbidden { #expect(!sent.contains(flag), "\(flag)") }
+    #expect(try !reserved(scheduled: true).contains(Flag.batchPool) && !reserved(coordinator: true).contains(Flag.batchPool))
+    #expect(!ChatDirectory.batchPoolAllowed(roleID: AgentRoleID.autonomyFixWorker, coordinator: false) && !ChatDirectory.autonomySelfCheckAllowed(roleID: role.id, coordinator: false))
+    // A chat with the mark but a wider role still controls nothing.
+    model.state.chats[0].roleID = AgentRoleID.fullOperator
+    let wider = try #require(model.chatDirectoryArguments(for: chat.id, script: directoryServer))
+    #expect(wider.contains(Flag.noRestart))
+    for flag in forbidden { #expect(!wider.contains(flag), "\(flag)") }
+}
+
 /// Either the worker's role or the item of the chat is enough, also when the chat has a wider role.
 @Test(arguments: [AgentConnectionID.appClaude, .originalCodex, AgentIntegrationFactory.antigravityProfile.connection], [true, false]) @MainActor
 func theBacklogWorkerControlsNothingAndOnlyReadsTheBacklog(connection: AgentConnectionID, byRole: Bool) throws {
@@ -372,6 +407,48 @@ func theBacklogWorkerControlsNothingAndOnlyReadsTheBacklog(connection: AgentConn
     let usual = try #require(model.chatDirectoryArguments(for: plain.id, script: directoryServer))
     for flag in [Flag.handoffInbox, Flag.handoffPlans, Flag.appState, Flag.scheduleControl, Flag.backlogAllowWrites, Flag.autonomySelfCheck, Flag.autoArchiveControl, Flag.batchPool] { #expect(usual.contains(flag), "\(flag)") }
     #expect(!usual.contains(Flag.noRestart) && !usual.contains(Flag.poolNoRestart))
+}
+
+@Test @MainActor
+func switchboardLinkedWorktreePoolChatGetsPoolNoRestart() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    let worktree = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    try FileManager.default.createDirectory(at: worktree, withIntermediateDirectories: true)
+    defer {
+        try? FileManager.default.removeItem(at: root)
+        try? FileManager.default.removeItem(at: worktree)
+    }
+    let gitDir = root.appendingPathComponent(".git/worktrees/slot-0")
+    try FileManager.default.createDirectory(at: gitDir, withIntermediateDirectories: true)
+    try Data("gitdir: \(gitDir.path)\n".utf8).write(to: worktree.appendingPathComponent(".git"))
+    try Data("\(worktree.appendingPathComponent(".git").path)\n".utf8).write(to: gitDir.appendingPathComponent("gitdir"))
+    try Data("../..\n".utf8).write(to: gitDir.appendingPathComponent("commondir"))
+    let worktreeScripts = worktree.appendingPathComponent("scripts")
+    try FileManager.default.createDirectory(at: worktreeScripts, withIntermediateDirectories: true)
+    try Data("#!/usr/bin/env python3\n".utf8).write(to: worktreeScripts.appendingPathComponent("verify-project.py"))
+
+    let model = WorkspaceModel(store: AppStore(file: root.appendingPathComponent("store.sqlite")), summaryResources: nil)
+    let host = try fakeHostApp(in: root)
+    model.hostBundle = (host.bundle, host.executable)
+    var project = Project(path: root.path)
+    project.chatRoleID = AgentRoleID.developer
+    var chat = Chat(session: .init(connection: .appClaude, nativeID: UUID().uuidString), projectID: project.id, title: "Pool", model: "")
+    chat.roleID = AgentRoleID.developer
+    chat.worktree = ChatWorktree(path: worktree.path, branch: "switchboard/slot-0")
+    model.state.projects = [project]; model.state.chats = [chat]
+    defer { ChatReferences.remove(chat: chat.id) }
+
+    typealias Flag = ChatDirectory.Flag
+    let role = chat.resolvedRole(in: project, catalog: model.roleCatalog)
+    let permissions = role.profile(for: project, catalog: model.roleCatalog)
+    let reserved = try #require(model.initialChatDirectoryArguments(id: chat.id, agent: .appClaude, projectPath: worktree.path, projectID: project.id, projectName: project.name, permissions: permissions, roleID: role.id, script: directoryServer))
+    let sent = try #require(model.chatDirectoryArguments(for: chat.id, script: directoryServer))
+    #expect(reserved == sent)
+    #expect(sent.contains(Flag.poolNoRestart))
+    #expect(!sent.contains(Flag.noRestart))
+    #expect(sent.contains(Flag.batchPool))
+    #expect(sent.contains(Flag.autonomySelfCheck))
 }
 
 @Test(arguments: [AgentConnectionID.appClaude, .originalCodex]) @MainActor

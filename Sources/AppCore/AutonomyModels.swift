@@ -319,6 +319,9 @@ public struct BatchPoolEntry: Codable, Hashable, Sendable, Identifiable {
     public var sourceKind: BatchPoolSourceKind
     /// The commit the app found when the branch was parked. The branch may move on.
     public let pinnedHeadSHA: String
+    /// The commit that the app made from the integrator's work; it is released instead of `pinnedHeadSHA`, which stays the author's.
+    public var integratedHeadSHA: String?
+    public var releaseHeadSHA: String { integratedHeadSHA ?? pinnedHeadSHA }
     public let baseSHA: String
     public var patchID: String?
     public var shippedSHA: String?
@@ -342,7 +345,8 @@ public struct BatchPoolEntry: Codable, Hashable, Sendable, Identifiable {
                 patchID: String? = nil, shippedSHA: String? = nil, title: String, needsManualLive: Bool, verifyHint: String? = nil,
                 integratorTouched: Bool = false, fastLane: Bool = false, status: BatchPoolStatus = .ready, batchID: String? = nil,
                 bootNonce: String? = nil, attempts: Int = 0, revertedBreakerKey: String? = nil, createdAt: Date = Date(), updatedAt: Date? = nil,
-                detail: String? = nil) {
+                detail: String? = nil, integratedHeadSHA: String? = nil) {
+        self.integratedHeadSHA = integratedHeadSHA
         self.entryID = entryID; self.projectID = projectID; self.ownerID = ownerID; self.sourceKind = sourceKind
         self.pinnedHeadSHA = pinnedHeadSHA; self.baseSHA = baseSHA; self.patchID = patchID; self.shippedSHA = shippedSHA
         self.title = Self.displayText(title, limit: Self.maximumTitleLength); self.needsManualLive = needsManualLive
@@ -351,6 +355,10 @@ public struct BatchPoolEntry: Codable, Hashable, Sendable, Identifiable {
         self.bootNonce = bootNonce; self.attempts = attempts; self.revertedBreakerKey = revertedBreakerKey
         self.createdAt = createdAt; self.updatedAt = updatedAt ?? createdAt; self.detail = detail
     }
+
+    /// `detail` of a conflict that the app resolves before it asks the author.
+    public static let awaitsIntegratorDetail = "awaiting_integrator"
+    public var awaitsIntegrator: Bool { status == .conflict && detail == Self.awaitsIntegratorDetail }
 
     /// The same commit of the same owner is not released again after it was taken back.
     public static func breakerKey(ownerID: String, pinnedHeadSHA: String) -> String { ownerID + "@" + pinnedHeadSHA }
@@ -441,6 +449,8 @@ public struct BatchRelease: Codable, Equatable, Sendable, Identifiable {
     public var installAttempts: Int?
     /// The user was told about the present wait.
     public var isWaitTold: Bool?
+    /// The user asked for this batch now: its restart waits for running turns, but not for a quiet moment.
+    public var skipsIdleWindow: Bool?
     /// Stable code of the trouble that the way back is for.
     public var failureCode: String?
 
@@ -453,7 +463,7 @@ public struct BatchRelease: Codable, Equatable, Sendable, Identifiable {
     public var deploymentKey: String { Self.deploymentKeyPrefix + id.uuidString }
 
     public static func digest(_ entries: [BatchPoolEntry]) -> String {
-        AutonomyBacklogKey.lengthPrefixedSHA256(entries.map { $0.entryID.uuidString + "@" + $0.pinnedHeadSHA }.sorted())
+        AutonomyBacklogKey.lengthPrefixedSHA256(entries.map { $0.entryID.uuidString + "@" + $0.releaseHeadSHA }.sorted())
     }
 }
 

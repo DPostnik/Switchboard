@@ -279,6 +279,8 @@ public struct RemoteProject: Codable, Identifiable, Sendable, Equatable {
     public var routines: [RemoteRoutine]?
     /// Repeated crashes of a macOS service, on the first shared project; nil when none, after the web dismissed it, or on older hosts.
     public var hostHealthAlert: RemoteHostHealthAlert?
+    /// The release pool, on the project this app is built from; nil when it is idle and empty, or on older hosts.
+    public var readyPool: RemoteReadyPoolSummary?
     /// IDs of the access sets that are on in the project. Nil on older hosts.
     public var accessPresets: [String]?
     /// Roles the project can take with `RemoteControl.narrowProjectAccess`; any other one needs `DirectDangerousAction.widenProjectRole`.
@@ -565,6 +567,37 @@ public struct RemoteHostHealthAlert: Codable, Identifiable, Sendable, Equatable 
     public init(_ alert: HostHealthAlert, formatDate: (Date) -> String) {
         id = alert.eventID; crashCount = alert.crashCount; threshold = alert.threshold
         latestCrashAt = formatDate(alert.latestCrashAt); latestReportName = alert.latestReportName; lastFixture = alert.lastFixture
+    }
+}
+/// The parked branches that wait for a common build, and the step of the batch under way. Codes only: the client writes its own text.
+public struct RemoteReadyPoolSummary: Codable, Sendable, Equatable {
+    public static let idlePhase = "idle", titleLimit = 200
+    /// `BatchPoolPhaseCode`; a client can meet a code it does not know.
+    public var phaseCode: String
+    public var errorCode: String?
+    public var readyCount: Int
+    /// Names what `RemoteControl.flushVerificationPool` would release; its `digest`.
+    public var poolDigest: String?
+    /// The chat that holds the restart back; nil when none, or when its project is not shared.
+    public var blockingChatTitle: String?
+    /// The Mac accepts `RemoteControl.flushVerificationPool` now.
+    public var canFlush: Bool
+    public init(phaseCode: String, errorCode: String? = nil, readyCount: Int, poolDigest: String? = nil, blockingChatTitle: String? = nil, canFlush: Bool) {
+        self.phaseCode = phaseCode; self.errorCode = errorCode.flatMap(Self.code); self.readyCount = readyCount
+        self.poolDigest = poolDigest; self.blockingChatTitle = blockingChatTitle.map { String($0.prefix(Self.titleLimit)) }; self.canFlush = canFlush
+    }
+    public init(from decoder: any Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(phaseCode: try values.decodeIfPresent(String.self, forKey: .phaseCode) ?? Self.idlePhase,
+                  errorCode: try values.decodeIfPresent(String.self, forKey: .errorCode),
+                  readyCount: try values.decodeIfPresent(Int.self, forKey: .readyCount) ?? 0,
+                  poolDigest: try values.decodeIfPresent(String.self, forKey: .poolDigest),
+                  blockingChatTitle: try values.decodeIfPresent(String.self, forKey: .blockingChatTitle),
+                  canFlush: try values.decodeIfPresent(Bool.self, forKey: .canFlush) ?? false)
+    }
+    /// Free text never crosses to the web as a code.
+    private static func code(_ text: String) -> String {
+        text.utf8.count <= 80 && text.utf8.allSatisfy { (97...122).contains($0) || (48...57).contains($0) || $0 == 95 } ? text : "unknown"
     }
 }
 /// The offer to continue a chat after a usage limit resets (`LimitResume`).
@@ -3718,6 +3751,11 @@ public struct RemoteCommand: Codable, Identifiable, Sendable {
         try control(RemoteControl(action: RemoteControl.dismissHostHealthAlert, digest: id),
                     column: RemoteControl.dismissHostHealthAlertPrefix + project.lowercased(), owner: owner, device: device, project: project)
     }
+    /// Builds and releases the pool that the user saw (`RemoteReadyPoolSummary.poolDigest`). The Mac refuses another one.
+    public static func flushVerificationPool(owner: String, device: String, project: String, poolDigest: String) throws -> Self {
+        try control(RemoteControl(action: RemoteControl.flushVerificationPool, digest: poolDigest),
+                    column: RemoteControl.flushVerificationPoolPrefix + project.lowercased(), owner: owner, device: device, project: project)
+    }
     /// Answers a form that is too large for `answer`, after the client loaded all of it (`RemoteInteractionDetail`).
     public static func answerInteraction(owner: String, device: String, project: String, chat: String, interaction: String, digest: String,
                                          answers: [String: String]) throws -> Self {
@@ -3915,6 +3953,8 @@ public struct RemoteCommand: Codable, Identifiable, Sendable {
                 try requireID(control.request, prefix: control.action == RemoteControl.stopJobRun ? RemoteControl.jobStopPrefix : RemoteControl.jobQuotaPrefix)
             case RemoteControl.dismissHostHealthAlert:
                 guard control.digest?.isEmpty == false, chat == RemoteControl.dismissHostHealthAlertPrefix + project.lowercased() else { throw RemoteFailure.invalidCommand }
+            case RemoteControl.flushVerificationPool:
+                guard control.digest?.utf8.count == 64, chat == RemoteControl.flushVerificationPoolPrefix + project.lowercased() else { throw RemoteFailure.invalidCommand }
             default: break
             }
             guard approval == nil, turn == nil, (photos ?? []).isEmpty, settings == nil else { throw RemoteFailure.invalidCommand }
@@ -4220,6 +4260,10 @@ public struct RemoteControl: Codable, Sendable, Equatable {
     public static let dismissHostHealthAlert = "dismiss_host_health_alert"
     /// Synthetic chat column prefix (`host-health-dismiss:<lowercase project ID>`).
     public static let dismissHostHealthAlertPrefix = "host-health-dismiss:"
+    /// Builds the release pool `digest` now and restarts the app when its chats are idle.
+    public static let flushVerificationPool = "flush_verification_pool"
+    /// Synthetic chat column prefix (`flush-verification-pool:<lowercase project ID>`).
+    public static let flushVerificationPoolPrefix = "flush-verification-pool:"
     /// Always refused as commands: they need a confirmation that only the direct connection gives (`DirectConfirmationGate`).
     public static let addProject = DirectDangerousAction.addProject.rawValue
     public static let deleteProject = DirectDangerousAction.deleteProject.rawValue

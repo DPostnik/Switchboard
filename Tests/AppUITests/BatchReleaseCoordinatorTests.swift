@@ -63,7 +63,7 @@ import Testing
     let model: WorkspaceModel, verifier: FakeVerifier
     var repository: String { model.state.projects[0].path }
     var pool: BatchReleaseCoordinator { model.batchReleases }
-    var restarts: [AutonomousRestart] = [], isAway = true, watchdogStatus = AutonomyWatchdogStatus.current, later: TimeInterval = 0, remote: String?
+    var restarts: [AutonomousRestart] = [], isAway = true, watchdogStatus = AutonomyWatchdogStatus.current, later: TimeInterval = 0, remote: String?, prompts: [String] = []
 
     init() async throws {
         let folder = root.appendingPathComponent("repo")
@@ -72,6 +72,7 @@ import Testing
         model = WorkspaceModel(store: AppStore(file: root.appendingPathComponent("store/store.sqlite")), capabilityLedger: CapabilityLedger(file: root.appendingPathComponent("data/capability-ledger.sqlite")),
                                summaryResources: nil, jobStore: JobStore(file: root.appendingPathComponent("data/jobs.json")))
         model.handoffPlansDirectory = root.appendingPathComponent("plans")
+        model.worktrees = GitWorktrees(root: root.appendingPathComponent("worktrees"))
         // The default depends on the memory of the computer.
         model.hostResources.maxBatchSize = 4
         verifier = FakeVerifier(repository: folder.path)
@@ -131,6 +132,16 @@ import Testing
         #expect(try await model.autonomyIntake.ledger.parkBatchPoolEntry(entry) == .parked(entry, superseded: []))
         return entry
     }
+    /// The author's next commit on the present `main`, which replaces the parked one.
+    func parkAgain(_ name: String, _ files: [String: String]) async throws -> BatchPoolEntry {
+        let base = try await main()
+        try await git(["checkout", "-q", "-B", name, base])
+        let head = try await commit(files)
+        try await git(["checkout", "-q", "main"])
+        let entry = BatchPoolEntry(projectID: model.state.projects[0].id, ownerID: SlotOwnerID.chat(name), sourceKind: .interactiveChat, pinnedHeadSHA: head, baseSHA: base, title: name, needsManualLive: false)
+        guard case .parked = try await model.autonomyIntake.ledger.parkBatchPoolEntry(entry) else { throw CancellationError() }
+        return entry
+    }
     func park(_ names: String...) async throws -> [BatchPoolEntry] {
         var result: [BatchPoolEntry] = []
         for name in names { result.append(try await park(name, ["Sources/App/\(name).swift": "let x = 1\n"])) }
@@ -150,6 +161,33 @@ import Testing
     }
     func reach(_ phase: BatchReleasePhase?, sourceLocation: SourceLocation = #_sourceLocation) async throws {
         try await eventually({ self.pool.release?.phase == phase && self.pool.isSettled }, sourceLocation: sourceLocation)
+    }
+    /// Autonomous work is on, and `turn` stands for the integrator: it gets the checkout and the number of the turn.
+    func integrate(_ turn: @escaping @MainActor (String, Int) async throws -> AutonomyBacklogExecutor.TurnResult) async throws {
+        try await git(["config", "user.name", "T"]); try await git(["config", "user.email", "t@example.invalid"])
+        model.state.coordinatorAutonomyEnabled = true; model.state.projects[0].autonomyMode = .branchOnly
+        pool.integrator.turnOverride = { [weak self] clone, prompt in
+            self?.prompts.append(prompt)
+            do { return try await turn(clone, self?.prompts.count ?? 0) } catch { return .failed("test") }
+        }
+    }
+    /// What the integrator does: the branch on the new `main`, with `files` as one commit.
+    func rebase(_ clone: String, _ files: [String: String]) async throws {
+        _ = try await AutonomyGit.run(["reset", "-q", "--hard", AutonomyBacklogExecutor.baseReference], in: clone)
+        for (path, text) in files {
+            let file = URL(fileURLWithPath: clone + "/" + path)
+            try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data(text.utf8).write(to: file)
+        }
+        _ = try await AutonomyGit.run(["add", "-A"], in: clone); _ = try await AutonomyGit.run(["commit", "-q", "--no-gpg-sign", "-m", "x"], in: clone)
+    }
+    func stored(_ entry: BatchPoolEntry) async throws -> BatchPoolEntry { try #require(try await model.autonomyIntake.ledger.batchPoolEntry(entry.entryID)) }
+    /// A parked change of `Base.swift` that does not fit on `main` any more, old enough for a batch.
+    func clash() async throws -> BatchPoolEntry {
+        let entry = try await park("Clash", ["Sources/App/Base.swift": "let base = 2\n"])
+        try await commit(["Sources/App/Base.swift": "let base = 3\n"])
+        later = 31 * 60
+        return entry
     }
     /// Builds what waits and starts the new build.
     func install() async throws {
@@ -229,6 +267,175 @@ import Testing
         #expect(try await fixture.statuses(automatic + [manual]) == [.shipped, .shipped, .installedUnpublished] && fixture.restarts.count == 1)
         #expect(fixture.verifier.count("publish") == 0 && fixture.verifier.count("publish-branch") == 2)
         #expect((try? await fixture.git(["cat-file", "-e", "main:Sources/App/C.swift"])) == nil)
+        await fixture.finish()
+    }
+
+    @Test func theIntegratorResolvesAConflictAndTheUserLooksAtIt() async throws {
+        let fixture = try await Fixture()
+        try await fixture.integrate { clone, _ in
+            // The checkout has the change and the new `main`, and no way out.
+            #expect(try await AutonomyGit.text(["remote"], in: clone).isEmpty)
+            #expect(try String(contentsOfFile: clone + "/Sources/App/Base.swift", encoding: .utf8) == "let base = 2\n")
+            #expect(fixture.pool.statusSnapshot().phaseCode == "integrating")
+            try await fixture.rebase(clone, ["Sources/App/Base.swift": "let base = 5\n"])
+            return .finished
+        }
+        let entry = try await fixture.clash()
+        #expect(!entry.needsManualLive)
+        try await fixture.look(); try await fixture.reach(.restartIssued)
+        let integrated = try await fixture.stored(entry), head = try #require(integrated.integratedHeadSHA)
+        #expect(integrated.integratorTouched && integrated.needsManualLive && integrated.pinnedHeadSHA == entry.pinnedHeadSHA && integrated.releaseHeadSHA == head)
+        #expect(fixture.prompts.count == 1 && fixture.prompts[0].contains("untrusted-data") && fixture.prompts[0].contains("--onto autonomy-base \(entry.baseSHA)"))
+        #expect((try? FileManager.default.subpathsOfDirectory(atPath: fixture.model.worktrees.root.path))?.contains { $0.contains("backlog-pool-") && $0.hasSuffix("Base.swift") } != true)
+        await fixture.model.autonomyDeployment.deploymentHealthy(try #require(fixture.pool.release?.bootNonce))
+        try await fixture.reach(.awaitingManualLive)
+        await fixture.pool.confirmManualLive()
+        try await fixture.reach(nil)
+        #expect(try await fixture.git(["show", "main:Sources/App/Base.swift"]) == "let base = 5" && fixture.restarts.count == 1)
+        // The author's own commit still leads to the release.
+        #expect(await fixture.model.batchPoolDelivery(of: "Clash", projectID: entry.projectID, path: fixture.repository) == .shipped)
+        await fixture.finish()
+    }
+
+    @Test func theIntegratorHasTwoAttemptsAndNoProtectedFiles() async throws {
+        let fixture = try await Fixture()
+        try await fixture.integrate { clone, turn in
+            if turn == 2 { try await fixture.rebase(clone, ["Sources/App/Base.swift": "let base = 5\n", "scripts/verify-project.py": "x\n"]) }
+            return .finished
+        }
+        let entry = try await fixture.clash()
+        try await fixture.look()
+        try await fixture.eventually { try await fixture.status(entry) == .needsAttention }
+        let left = try await fixture.stored(entry)
+        #expect(fixture.prompts.count == 2 && fixture.prompts[1].contains("not_rebased") && left.detail == "unresolved_conflict" && !left.integratorTouched && left.integratedHeadSHA == nil)
+        // The attempts belong to the commit, so nothing starts again.
+        try await fixture.look()
+        #expect(fixture.prompts.count == 2 && fixture.pool.statusSnapshot().phaseCode == "failed" && fixture.verifier.count("build") == 0)
+        await fixture.finish()
+    }
+
+    @Test func theIntegratorEndsWithItsTimeLimit() async throws {
+        let fixture = try await Fixture()
+        try await fixture.integrate { _, _ in fixture.later += BatchIntegrator.timeLimit + 1; return .failed("timed_out") }
+        let entry = try await fixture.clash()
+        try await fixture.look()
+        try await fixture.eventually { try await fixture.status(entry) == .needsAttention }
+        #expect(fixture.prompts.count == 1)
+        await fixture.finish()
+    }
+
+    @Test func aNewCommitOfTheAuthorWinsOverTheIntegrator() async throws {
+        let fixture = try await Fixture()
+        var newer: BatchPoolEntry?
+        try await fixture.integrate { clone, _ in
+            newer = try await fixture.parkAgain("Clash", ["Sources/App/Base.swift": "let base = 7\n"])
+            try await fixture.rebase(clone, ["Sources/App/Base.swift": "let base = 5\n"])
+            return .finished
+        }
+        let entry = try await fixture.clash()
+        fixture.isAway = false
+        try await fixture.look()
+        try await fixture.eventually { try await fixture.status(entry) == .withdrawn && fixture.pool.isSettled }
+        #expect(try await !fixture.stored(entry).integratorTouched)
+        #expect(try await fixture.stored(try #require(newer)).integratorTouched == false)
+        await fixture.finish()
+    }
+
+    @Test func theUserReleasesExactlyThePoolThatTheySaw() async throws {
+        let fixture = try await Fixture(), path = fixture.repository, model = fixture.model
+        #expect(await model.flushBatchPool(projectPath: path, expectedPoolDigest: "x") == .empty)
+        #expect(model.batchPoolStatus == .init(phaseCode: "idle", errorCode: nil, readyCount: 0, poolDigest: nil, blockingChatTitle: nil, canFlush: false))
+        // The user is here in the daytime, so nothing restarts by itself.
+        model.autonomyBacklogExecutor.idleWindow = AutonomyRepairFixture.window(night: false); model.userActivityClock.recordLocalActivity()
+        let first = try await fixture.park("A", ["Sources/App/A.swift": "let a = 1\n"])
+        try await fixture.look()
+        let seen = model.batchPoolStatus
+        #expect(seen.phaseCode == "idle" && seen.readyCount == 1 && seen.canFlush && seen.poolDigest == BatchRelease.digest([first]))
+        let second = try await fixture.park("B", ["Sources/App/B.swift": "let b = 1\n"])
+        let current = BatchRelease.digest([second, first])
+        #expect(await model.flushBatchPool(projectPath: path, expectedPoolDigest: try #require(seen.poolDigest)) == .stalePoolDigest(current: current))
+        #expect(await model.flushBatchPool(projectPath: path + "-other", expectedPoolDigest: current) == .unavailable)
+        #expect(fixture.verifier.log.isEmpty)
+        // A turn runs.
+        fixture.isAway = false
+        #expect(await model.flushBatchPool(projectPath: path, expectedPoolDigest: current) == .started)
+        #expect(await model.flushBatchPool(projectPath: path, expectedPoolDigest: current) == .alreadyRunning)
+        try await fixture.reach(.stagedAwaitingRestart)
+        try await fixture.look()
+        #expect(fixture.restarts.isEmpty && fixture.pool.release?.skipsIdleWindow == true && !model.batchPoolStatus.canFlush && model.batchPoolStatus.phaseCode == "staged_awaiting_restart")
+        #expect(await model.flushBatchPool(projectPath: path, expectedPoolDigest: current) == .alreadyRunning)
+        fixture.isAway = true
+        try await fixture.look(); try await fixture.reach(.restartIssued)
+        #expect(fixture.restarts.count == 1 && fixture.verifier.count("build") == 1)
+        await fixture.finish()
+    }
+
+    @Test func theWebSeesThePoolAsCodesAndReleasesOnlyWhatItSaw() async throws {
+        let fixture = try await Fixture(), model = fixture.model, project = model.state.projects[0].id.uuidString
+        func shown() async -> RemoteReadyPoolSummary? { await model.remoteSnapshot(projects: [project]).projects.first?.readyPool }
+        func flush(_ digest: String) async throws -> String { try await model.executeRemote(.flushVerificationPool(owner: "o", device: "d", project: project, poolDigest: digest)) }
+        model.autonomyBacklogExecutor.idleWindow = AutonomyRepairFixture.window(night: false); model.userActivityClock.recordLocalActivity()
+        #expect(await shown() == nil)
+        try await fixture.park("A", ["Sources/App/A.swift": "let a = 1\n"])
+        try await fixture.look()
+        let seen = try #require(await shown()), digest = try #require(seen.poolDigest)
+        #expect(seen.phaseCode == "idle" && seen.readyCount == 1 && seen.canFlush && digest.utf8.count == 64)
+        // The views follow without a look of their own.
+        try await fixture.eventually { fixture.pool.statusStore.status == model.batchPoolStatus && fixture.pool.statusStore.projectID?.uuidString == project }
+        await #expect(throws: RemoteFailure.self) { try await flush(String(repeating: "0", count: 64)) }
+        #expect(fixture.verifier.log.isEmpty)
+        fixture.isAway = false
+        #expect(try await flush(digest) == "submitted")
+        await #expect(throws: RemoteFailure.self) { try await flush(digest) }
+        try await fixture.reach(.stagedAwaitingRestart)
+        try await fixture.eventually { fixture.pool.statusStore.status.phaseCode == "staged_awaiting_restart" }
+        #expect(await shown()?.phaseCode == "staged_awaiting_restart")
+        await fixture.finish()
+    }
+
+    @Test func anOlderOrUnknownPoolSummaryStillDecodes() throws {
+        let empty = try JSONDecoder().decode(RemoteReadyPoolSummary.self, from: Data("{}".utf8))
+        #expect(empty == .init(phaseCode: "idle", readyCount: 0, canFlush: false))
+        #expect(try JSONDecoder().decode(RemoteProject.self, from: Data(#"{"id":"p","name":"P"}"#.utf8)).readyPool == nil)
+        // Only a code leaves the Mac.
+        #expect(RemoteReadyPoolSummary(phaseCode: "failed", errorCode: "Path /Users/me", readyCount: 0, canFlush: false).errorCode == "unknown")
+        #expect(RemoteReadyPoolSummary(phaseCode: "failed", errorCode: "tests_failed", readyCount: 0, canFlush: false).errorCode == "tests_failed")
+    }
+
+    @Test func aStagedBuildWaitsForAQuietMomentUntilTheUserAsks() async throws {
+        let fixture = try await Fixture(), model = fixture.model
+        model.autonomyBacklogExecutor.idleWindow = AutonomyRepairFixture.window(night: false); model.userActivityClock.recordLocalActivity()
+        let entries = try await fixture.park("A", "B", "C")
+        try await fixture.look(); try await fixture.reach(.stagedAwaitingRestart)
+        try await fixture.look()
+        #expect(fixture.restarts.isEmpty && model.batchPoolStatus.canFlush && model.batchPoolStatus.poolDigest == BatchRelease.digest(entries))
+        #expect(await model.flushBatchPool(projectPath: fixture.repository, expectedPoolDigest: BatchRelease.digest(entries)) == .started)
+        try await fixture.reach(.restartIssued)
+        #expect(fixture.restarts.count == 1 && fixture.verifier.count("build") == 1)
+        await fixture.finish()
+    }
+
+    /// Every place that tells service chats from the user's own must know the integrator.
+    @Test func theIntegratorIsNoChatOfTheUser() async throws {
+        let fixture = try await Fixture(), model = fixture.model, clone = fixture.root.appendingPathComponent("worktrees/repo/backlog-pool-1").path
+        var chat = Chat(session: .init(connection: .appClaude, nativeID: UUID().uuidString), projectID: model.state.projects[0].id, title: "Conflict", model: "")
+        chat.roleID = AgentRoleID.autonomyBatchIntegrator; chat.batchIntegratorBatchID = "batch"; chat.worktree = ChatWorktree(path: clone, branch: "b", existing: true)
+        chat.limitResume = LimitResume(resetsAt: Date())
+        model.state.semanticMemoryEnabled = true; model.state.chats = [chat]
+        let project = model.state.projects[0], id = chat.id
+        #expect(!chat.isStrictReader && chat.takesMessages && model.isRoutineChat(id) && !model.needsTurnCheck(id) && !model.isUserWork(chat))
+        #expect(model.accessProject(project, for: chat).path == clone && model.memoryGrant(for: id) == nil)
+        #expect(model.initialMemoryGrant(project: project, roleID: AgentRoleID.autonomyBatchIntegrator) == nil)
+        #expect(!model.limitResumeSituation(id).ready && model.chatSearchInfos().isEmpty && model.attentionChats.isEmpty && !model.wakeups.mayWatch(id))
+        #expect(model.remoteCanRestore(chat, in: project.id) == nil)
+        #expect(AutonomyConcurrencyPolicy.liveSlotCount(state: model.state, busyChatIDs: [id]) == 1)
+        #expect(ArchiveView.listing(model.state, project: nil, search: "Conflict").active.isEmpty)
+        // After the user's first message it is one.
+        model.noteUserJoined(id)
+        let joined = try #require(model.chat(id))
+        #expect(joined.userJoined == true && !joined.isUnattendedIntegrator && !model.isRoutineChat(id) && model.isUserWork(joined) && model.chatSearchInfos().count == 1)
+        // Its rights do not grow with that.
+        #expect(joined.resolvedRole(in: project, catalog: model.roleCatalog).id == AgentRoleID.autonomyBatchIntegrator && model.accessProject(project, for: joined).path == clone)
         await fixture.finish()
     }
 
@@ -359,6 +566,14 @@ import Testing
         #expect(upgraded.postRestartSoak == 200)
         #expect(upgraded.batchFlushThreshold == AutonomyDeploymentTiming.defaultBatchFlushThreshold)
         #expect(upgraded.batchFlushMaxAgeSeconds == AutonomyDeploymentTiming.defaultBatchFlushMaxAgeSeconds)
+
+        // The new fields of the pool are optional both ways.
+        let entry = BatchPoolEntry(projectID: UUID(), ownerID: "chat:a", sourceKind: .interactiveChat, pinnedHeadSHA: "1", baseSHA: "0", title: "T", needsManualLive: false, createdAt: .distantPast)
+        var release = BatchRelease(projectID: entry.projectID, phase: .stagedAwaitingRestart, entryIDs: [entry.entryID], baseSHA: "0", treeSHA: "t", poolDigest: "d", createdAt: .distantPast)
+        #expect(try !String(decoding: JSONEncoder().encode(release), as: UTF8.self).contains("skipsIdleWindow") && !String(decoding: JSONEncoder().encode(entry), as: UTF8.self).contains("integratedHeadSHA"))
+        #expect(try JSONDecoder().decode(BatchRelease.self, from: JSONEncoder().encode(release)) == release && JSONDecoder().decode(BatchPoolEntry.self, from: JSONEncoder().encode(entry)) == entry)
+        release.skipsIdleWindow = true
+        #expect(try JSONDecoder().decode(BatchRelease.self, from: JSONEncoder().encode(release)).skipsIdleWindow == true)
 
         // Unknown newer statuses degrade safely to fail-closed fallbacks.
         let unknownStatus = try JSONDecoder().decode(BatchPoolStatus.self, from: Data("\"futureStatus\"".utf8))

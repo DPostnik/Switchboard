@@ -570,7 +570,7 @@ import Foundation
               let activity = turnStallClock.turns[chatID], activity.lastActivityAt == seen, !activity.hasOpenCalls,
               isTurnStalled(chatID: chatID, turnID: stall.turnID), !turnStallClock.retrying.contains(chatID),
               runs[chatID]?.stopRequested != true, runs[chatID]?.priorityMessageID == nil,
-              let chat = chat(chatID), !chat.isArchived, !chat.isCoordinator, !chat.isWakeupAudit, !chat.isScheduledRecord, !isChangingChat(chatID), !chatHasBlockingCard(chatID),
+              let chat = chat(chatID), !chat.isArchived, !chat.isCoordinator, !chat.isWakeupAudit, !chat.isScheduledRecord, !chat.isUnattendedIntegrator, !isChangingChat(chatID), !chatHasBlockingCard(chatID),
               // The user's own pause must not end with the continuation.
               queuePauseOwner(threadID: chatID) != .user || !queuedMessages.contains(where: { $0.threadID == chatID }),
               !coordinatorAutomation.unboundedTurns.contains(key),

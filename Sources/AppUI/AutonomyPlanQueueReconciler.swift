@@ -1070,10 +1070,10 @@ extension HandoffPlanControl {
             && state.coordinatorMayLaunch && !shuttingDown && !restartRequested
     }
 
-    /// The user leads this chat: neither a routine, a repair, a backlog run nor a step of a background plan.
+    /// The user leads this chat: neither a routine, a repair, a backlog run, an integrator nor a step of a background plan.
     func isUserWork(_ chat: Chat) -> Bool {
         guard !chat.isArchived, !chat.isCoordinator, !chat.isWakeupAudit, chat.autonomyIncidentID == nil else { return false }
-        if chat.isScheduledRecord || chat.scheduledJobID != nil || chat.overviewHandler == true || chat.autonomyBacklogItemKey != nil { return chat.userJoined == true }
+        if chat.isScheduledRecord || chat.scheduledJobID != nil || chat.overviewHandler == true || chat.autonomyBacklogItemKey != nil || chat.isBatchIntegrator { return chat.userJoined == true }
         guard let planID = chat.handoffPlanRef?.planID else { return true }
         let control = handoffPlanControl(for: planID)
         return control.userPriority ?? (control.coordinatorManagedAutoAdvance != true)

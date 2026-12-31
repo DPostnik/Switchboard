@@ -247,10 +247,11 @@ public enum ChatDirectory {
         !coordinator && (roleID == AgentRoleID.developer || roleID == AgentRoleID.fullOperator)
     }
 
-    /// Parking a finished branch in the release pool (`--batch-pool`) has the role gate of the autonomy self-check.
+    /// Parking a finished branch in the release pool (`--batch-pool`) has the role gate of the autonomy self-check, and the
+    /// integrator of a batch hands its result over the same way.
     /// The project must have `scripts/verify-project.py` (`supportsVerifyBuild`).
     public static func batchPoolAllowed(roleID: String?, coordinator: Bool) -> Bool {
-        autonomySelfCheckAllowed(roleID: roleID, coordinator: coordinator)
+        autonomySelfCheckAllowed(roleID: roleID, coordinator: coordinator) || !coordinator && roleID == AgentRoleID.autonomyBatchIntegrator
     }
 
     /// Creating and editing scheduled jobs (`--schedule-control`) is limited to interactive chats in the

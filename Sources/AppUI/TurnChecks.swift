@@ -66,7 +66,7 @@ extension WorkspaceModel {
     }
 
     private func performTurnCheck(_ id: String) async -> TurnCheck? {
-        guard !Task.isCancelled, !shuttingDown, let chat = chat(id), !chat.isCoordinator, !chat.isWakeupAudit, !isCrossReviewActive(chatID: id) else { return nil }
+        guard !Task.isCancelled, !shuttingDown, let chat = chat(id), !chat.isCoordinator, !chat.isWakeupAudit, !chat.isUnattendedIntegrator, !isCrossReviewActive(chatID: id) else { return nil }
         if let check = chat.currentTurnCheck, !check.isOutdated { return check }
         let outcome = await triageTurn(chat)
         guard !Task.isCancelled, !isBusy(threadID: id), !isCodingWorkerActive(chatID: id), !isCrossReviewActive(chatID: id),

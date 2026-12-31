@@ -54,6 +54,14 @@ import Testing
         func entries() async throws -> [BatchPoolEntry] { try await model.autonomyIntake.ledger.batchPoolEntries(projectID: model.state.projects[0].id) }
     }
 
+    @Test func anIntegratorWithoutItsJobParksNothing() async throws {
+        let fixture = try await Fixture(); defer { fixture.remove() }
+        try fixture.write("Notes.txt", "1"); try await fixture.commit()
+        fixture.model.state.chats[0].batchIntegratorBatchID = "batch"
+        #expect(await fixture.park().status == .refused)
+        #expect(try await fixture.entries().isEmpty)
+    }
+
     @Test func theAppPinsTheCommitItFindsAndReplacesTheEarlierOne() async throws {
         let fixture = try await Fixture(); defer { fixture.remove() }
         let base = try await fixture.git(["rev-parse", "HEAD"])

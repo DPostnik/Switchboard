@@ -193,6 +193,7 @@ export const UIElementID = {
   settingsAutoSummaryToggle: 'settings.auto_summary.toggle',
   settingsAutonomyToggle: 'settings.autonomy.toggle',
   hostNoticeDismiss: 'host_notice.dismiss',
+  releasePoolFlush: 'release_pool.flush',
 } as const
 
 const MAX_TOKEN_LEN = 64

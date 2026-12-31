@@ -290,6 +290,12 @@ public struct Chat: Identifiable, Codable, Hashable, Sendable {
     public var autonomyIncidentID: UUID?
     /// The backlog item this chat works on without the user (`AutonomyBacklogRun.itemKey`).
     public var autonomyBacklogItemKey: String?
+    /// The release batch whose conflict this chat resolves without the user (`BatchIntegrator`). Never a `ChatAutonomyRoleKind`:
+    /// that would make the chat a strict Reader.
+    public var batchIntegratorBatchID: String?
+    public var isBatchIntegrator: Bool { batchIntegratorBatchID != nil }
+    /// Only the app writes in it; after the user's first message it is a chat like any other.
+    public var isUnattendedIntegrator: Bool { isBatchIntegrator && userJoined != true }
     /// Link to the handoff plan and step this chat executes, when launched from a `/handoff-plan` card.
     public var handoffPlanRef: HandoffPlanRef?
     public var sidebarOrder: Int?

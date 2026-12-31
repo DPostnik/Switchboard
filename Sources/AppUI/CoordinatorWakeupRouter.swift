@@ -111,7 +111,7 @@ import Foundation
     private func isEligible(_ chat: Chat) -> Bool {
         guard !chat.isWakeupAudit, chat.autonomyRoleKind == nil, !chat.isCoordinator, !chat.isArchived, !chat.isScheduledRecord, chat.scheduledJobID == nil, !chat.isOverviewHandler,
               // Repairs and backlog tasks handle their own failures.
-              chat.autonomyIncidentID == nil, chat.autonomyBacklogItemKey == nil,
+              chat.autonomyIncidentID == nil, chat.autonomyBacklogItemKey == nil, !chat.isBatchIntegrator,
               let project = model.project(chat.projectID), !project.isRemoved, project.resolvedAutonomyMode != .off else { return false }
         let role = chat.resolvedRole(in: project, catalog: model.roleCatalog)
         return role.id != AgentRoleID.fullOperator && !role.profile.effective.isUnrestricted && model.runsUnderExternalBoundary(chat)

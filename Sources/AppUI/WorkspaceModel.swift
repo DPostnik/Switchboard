@@ -230,7 +230,7 @@ struct ChatRunState: Equatable {
               HighContextNudgePolicy.shouldShow(
                   agent: chat.nativeSession?.connection.agent,
                   isCoordinator: chat.isCoordinator,
-                  isScheduled: chat.isScheduledRecord || chat.scheduledJobID != nil,
+                  isScheduled: chat.isScheduledRecord || chat.scheduledJobID != nil || chat.isUnattendedIntegrator,
                   isArchived: chat.isArchived,
                   isWorking: isBusy(threadID: chat.id) || isSending(threadID: chat.id) || isCodingWorkerActive(chatID: chat.id),
                   lastContextTokens: lastTokens,
@@ -627,7 +627,7 @@ struct ChatRunState: Equatable {
         syncedHistoryRevisions.removeValue(forKey: id)
     }
     @Published var pending: [PendingAction] = [] {
-        didSet { pendingRevision &+= 1; coordinatorAccess.prune(keeping: pending); autonomyBacklogExecutor.pendingChanged(pending) }
+        didSet { pendingRevision &+= 1; coordinatorAccess.prune(keeping: pending); autonomyBacklogExecutor.pendingChanged(pending); batchReleases.integrator.pendingChanged(pending) }
     }
     var appApprovalContinuations: [UUID: CheckedContinuation<Bool, Never>] = [:]
     /// Chats that asked for the pending restart; mirrored from AppRestartController for the sidebar.
@@ -2834,7 +2834,7 @@ struct ChatRunState: Equatable {
             } else if reviewChat != nil { throw CancellationError() }
             let targetConnection = threadID.flatMap { connectionOfChat($0) } ?? newConnection
             let targetRoleID = chat(id)?.resolvedRole(in: project, catalog: roleCatalog).id ?? project.chatRole(roleCatalog).id
-            let isInteractiveChat = scheduledRun == nil && chat(id)?.chatSearch != true
+            let isInteractiveChat = scheduledRun == nil && chat(id)?.chatSearch != true && chat(id)?.isBatchIntegrator != true
             let codingWorkerTarget = codingWorkerTargetLabel(
                 chatID: id,
                 connection: targetConnection,

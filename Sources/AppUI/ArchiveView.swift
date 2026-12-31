@@ -48,7 +48,7 @@ struct ArchiveView: View {
                 archivedByProject[chat.projectID, default: []].append(position)
                 if chat.isAutoArchived { result.autoArchivedCount += 1 }
             }
-            else if !search.isEmpty, filter == nil || filter == chat.projectID, !chat.isScheduledRecord, chat.chatSearch != true {
+            else if !search.isEmpty, filter == nil || filter == chat.projectID, !chat.isScheduledRecord, !chat.isUnattendedIntegrator, chat.chatSearch != true {
                 activeByProject[chat.projectID, default: []].append(position)
             }
         }
@@ -586,7 +586,7 @@ extension SavedState {
         hasher.combine(chats.count)
         for chat in chats {
             hasher.combine(chat.id); hasher.combine(chat.projectID); hasher.combine(chat.title); hasher.combine(chat.isArchived)
-            hasher.combine(chat.sidebarOrder); hasher.combine(chat.updated); hasher.combine(chat.isScheduledRecord); hasher.combine(chat.isWakeupAudit); hasher.combine(chat.chatSearch); hasher.combine(chat.autoArchivedAt)
+            hasher.combine(chat.sidebarOrder); hasher.combine(chat.updated); hasher.combine(chat.isScheduledRecord); hasher.combine(chat.isWakeupAudit); hasher.combine(chat.isUnattendedIntegrator); hasher.combine(chat.chatSearch); hasher.combine(chat.autoArchivedAt)
         }
         return hasher.finalize()
     }

@@ -14,7 +14,8 @@ import AgentContract
         let roleID = project.map { chat.resolvedRole(in: $0, catalog: roleCatalog).id }
         let isAutonomousWorker = roleID == AgentRoleID.autonomyBacklogWorker
             || roleID == AgentRoleID.autonomyFixWorker
-            || chat.autonomyBacklogItemKey != nil
+            || roleID == AgentRoleID.autonomyBatchIntegrator
+            || chat.autonomyBacklogItemKey != nil || chat.isBatchIntegrator
         return SemanticMemoryPolicy.grant(
             enabled: state.isSemanticMemoryEnabled,
             project: project,
@@ -33,6 +34,7 @@ import AgentContract
         let isAutonomousWorker = autonomousBacklog
             || roleID == AgentRoleID.autonomyBacklogWorker
             || roleID == AgentRoleID.autonomyFixWorker
+            || roleID == AgentRoleID.autonomyBatchIntegrator
         return SemanticMemoryPolicy.grant(
             enabled: state.isSemanticMemoryEnabled,
             project: project,
@@ -149,7 +151,7 @@ import AgentContract
         let projectsByID = Dictionary(uniqueKeysWithValues: state.projects.map { ($0.id, $0) })
         let candidates = state.chats.filter { chat in
             !chat.isCoordinator && !chat.isWakeupAudit && chat.chatSearch != true
-                && chat.autonomyBacklogItemKey == nil && chat.nativeSession != nil
+                && chat.autonomyBacklogItemKey == nil && !chat.isBatchIntegrator && chat.nativeSession != nil
         }
         semanticMemoryChangedDuringSync = false
         let watermarksURL = semanticMemoryPaths.watermarksURL

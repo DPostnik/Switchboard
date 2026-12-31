@@ -277,7 +277,8 @@ struct PlannedRestartIntent: Codable, Equatable {
     }
 
     private func addContinuationChat(_ chat: String, chats: [Chat], now: Date, warnOnBackgroundWork: Bool) {
-        guard !continuationChatIDs.contains(chat) else { return }
+        // After the start the app takes up the integration itself.
+        guard !continuationChatIDs.contains(chat), chats.first(where: { $0.id == chat })?.isUnattendedIntegrator != true else { return }
         continuationTitles[chat] = chats.first { $0.id == chat }?.title
         continuationChatIDs.append(chat)
         continuationRequestedAt[chat] = now

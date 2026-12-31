@@ -309,6 +309,11 @@ struct QueueWaitState {
         if autonomySelfCheck.isRunning { reasons.insert(L10n.text("Идёт самопроверка автономности", "Autonomy self-check running")) }
         return reasons.sorted()
     }
+    /// The title of a chat that keeps the app from being idle.
+    var restartBlockingChatTitle: String? {
+        let ids = Set(busyChatIDs).union(backgroundWorkChatIDs).subtracting(deadlockedRestartInitiatorChatIDs).union(pending.map(\.threadID)).union(codingWorkers.keys).union(crossReviews.keys)
+        return ids.compactMap { chat($0)?.title }.min()
+    }
     func resumeQueue() { if let chatID { resumeQueue(threadID: chatID) } }
     func resumeQueue(threadID: String) {
         guard canChangeQueue(threadID) else { return }

@@ -9,11 +9,11 @@ extension WorkspaceModel {
     var chatSearchRecipe: URL { jobStore.file.deletingLastPathComponent().appendingPathComponent("chat-search/SKILL.md") }
     static let chatSearchModel = "claude-sonnet-5-5"
 
-    /// Chats the index covers: everything a person wrote or read, not scheduled records, wakeup logs or search chats themselves.
+    /// Chats the index covers: everything a person wrote or read, not scheduled records, wakeup logs, integrators or search chats themselves.
     func chatSearchInfos() -> [ChatSearchIndex.ChatInfo] {
         let projects = Dictionary(state.projects.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         return state.chats.compactMap { chat in
-            guard !chat.isScheduledRecord, !chat.isWakeupAudit, chat.chatSearch != true, let project = projects[chat.projectID] else { return nil }
+            guard !chat.isScheduledRecord, !chat.isWakeupAudit, !chat.isUnattendedIntegrator, chat.chatSearch != true, let project = projects[chat.projectID] else { return nil }
             let summary = archiveSummaries[chat.id].flatMap { record in
                 record.status == .ready ? record.parts.flatMap { [$0.content.overview] + $0.content.activities.map(\.goal) }.joined(separator: "\n") : nil
             } ?? ""
@@ -31,7 +31,7 @@ extension WorkspaceModel {
             hasher.combine(project.id); hasher.combine(project.name); hasher.combine(project.path)
         }
         hasher.combine(state.chats.count)
-        for chat in state.chats where !chat.isScheduledRecord && !chat.isWakeupAudit && chat.chatSearch != true {
+        for chat in state.chats where !chat.isScheduledRecord && !chat.isWakeupAudit && !chat.isUnattendedIntegrator && chat.chatSearch != true {
             hasher.combine(chat.id); hasher.combine(chat.projectID); hasher.combine(chat.title)
             hasher.combine(chat.isArchived); hasher.combine(chat.updated.timeIntervalSinceReferenceDate)
             hasher.combine(chat.nativeSession)

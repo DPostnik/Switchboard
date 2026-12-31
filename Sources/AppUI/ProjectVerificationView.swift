@@ -47,6 +47,7 @@ private struct ProjectVerificationView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
                     OverlayScrollers().frame(width: 0, height: 0)
+                    if let project = model.state.projects.first(where: { $0.path == path }) { ReleasePoolStrip(model: model, projectID: project.id) }
                     if let issue {
                         Text(issue).font(.ui(.body)).foregroundStyle(AppPalette.inkSoft)
                     }
@@ -323,5 +324,132 @@ private struct ProjectVerificationView: View {
             return L10n.text("осталось \(mins) мин", "\(mins) min left")
         }
         return L10n.text("осталось \(secs) с", "\(secs)s left")
+    }
+}
+
+/// The release pool in words. The Web has the same texts in `Web/src/components/HostBanners.tsx`.
+enum ReleasePoolText {
+    static func phase(_ status: BatchPoolStatusSnapshot) -> String {
+        switch BatchPoolPhaseCode(rawValue: status.phaseCode) {
+        case .idle: L10n.text("Готово к выпуску: \(status.readyCount)", "Ready to release: \(status.readyCount)")
+        case .building: L10n.text("Пачка собирается", "The batch is building")
+        case .waitingForQueue: L10n.text("Пачка ждёт очереди", "The batch waits for the queue")
+        case .integrating: L10n.text("Агент решает конфликт веток", "An agent resolves a branch conflict")
+        case .stagedAwaitingRestart: L10n.text("Сборка готова и ждёт перезапуска", "The build is ready and waits for a restart")
+        case .soak: L10n.text("Новая сборка под наблюдением", "The new build is under observation")
+        case .awaitingManualLive: L10n.text("Проверь изменения в новой сборке", "Check the changes in the new build")
+        case .reverted: L10n.text("Пачка отменена, возврат к прежней сборке", "The batch was rolled back to the previous build")
+        case .failed: L10n.text("Пачка не выпущена", "The batch was not released")
+        case nil: L10n.text("Неизвестный этап пачки", "Unknown step of the batch")
+        }
+    }
+    static func error(_ code: String) -> String {
+        switch code.hasPrefix("reverted_") ? String(code.dropFirst("reverted_".count)) : code {
+        case "verification_queue_busy": L10n.text("Очередь проверок занята", "The verification queue is busy")
+        case "remote_unreachable": L10n.text("Нет связи с GitHub", "GitHub is not reachable")
+        case "tests_failed", "every_change_failed": L10n.text("Тесты не прошли", "The tests failed")
+        case "build_failed": L10n.text("Сборка не удалась", "The build failed")
+        case "merge_conflict", "build_conflict", "unresolved_conflict": L10n.text("Конфликт изменений", "The changes conflict")
+        case "stale_base", "main_keeps_moving": L10n.text("Ветка main изменилась", "The main branch changed")
+        case "restart_failed": L10n.text("Перезапуск не удался", "The restart failed")
+        case "not_working": L10n.text("Новая сборка не работает", "The new build does not work")
+        case "live_check_timed_out": L10n.text("Проверка в приложении не выполнена вовремя", "The check in the app was not done in time")
+        case "push_uncertain": L10n.text("Неизвестно, дошла ли публикация", "The result of the publication is unknown")
+        case "timed_out": L10n.text("Время вышло", "The time ran out")
+        default: L10n.text("Код: \(code)", "Code: \(code)")
+        }
+    }
+    /// Nothing for a start: the phase shows it.
+    static func refusal(_ result: BatchReleaseCoordinator.FlushResult) -> String? {
+        switch result {
+        case .started: nil
+        case .stalePoolDigest: L10n.text("Пачка изменилась. Проверь её и нажми ещё раз.", "The batch changed. Check it and try again.")
+        case .alreadyRunning: L10n.text("Пачка уже выпускается.", "The batch is already on its way.")
+        case .empty: L10n.text("В пачке ничего нет.", "The batch is empty.")
+        case .unavailable: L10n.text("Сейчас выпуск недоступен.", "A release is not available now.")
+        }
+    }
+}
+
+/// The release pool of the project that this app is built from; nothing in other projects and while the pool is idle and empty.
+struct ReleasePoolStrip: View {
+    let model: WorkspaceModel
+    let projectID: UUID
+
+    var body: some View {
+        let store = model.batchReleases.statusStore
+        if store.projectID == projectID, store.status.isVisible {
+            ReleasePoolCard(status: store.status) { digest in
+                guard let project = model.project(projectID) else { return .unavailable }
+                return await model.flushBatchPool(projectPath: project.path, expectedPoolDigest: digest)
+            } confirmLive: { await model.batchReleases.confirmManualLive() }
+        }
+    }
+}
+
+/// Every text has a line limit: the sidebar measures its rows at zero width too.
+struct ReleasePoolCard: View {
+    let status: BatchPoolStatusSnapshot
+    let flush: (String) async -> BatchReleaseCoordinator.FlushResult
+    let confirmLive: () async -> Void
+    /// The pool that the user saw when they pressed the button.
+    private struct Offer { let digest: String, title: String }
+    @State private var offer: Offer?
+    @State private var isSending = false
+    @State private var refusal: String?
+
+    private var phase: BatchPoolPhaseCode? { BatchPoolPhaseCode(rawValue: status.phaseCode) }
+    private var isTrouble: Bool { phase == .failed || phase == .reverted || phase == .awaitingManualLive }
+    private var flushTitle: String? {
+        if phase == .stagedAwaitingRestart, status.canFlush { return L10n.text("Перезапустить сейчас", "Restart now") }
+        return status.readyCount > 0 ? L10n.text("Собрать пачку (\(status.readyCount))", "Build batch (\(status.readyCount))") : nil
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: .ui(6)) {
+            Text(ReleasePoolText.phase(status)).font(.ui(.callout).weight(.medium)).lineLimit(2)
+                .foregroundStyle(isTrouble ? AppPalette.attentionInk : AppPalette.ink)
+            if let code = status.errorCode { note(ReleasePoolText.error(code)).help(code) }
+            if let title = status.blockingChatTitle { note(L10n.text("Ждёт чат: \(title)", "Waits for the chat: \(title)")) }
+            if let refusal { note(refusal) }
+            if phase == .awaitingManualLive {
+                button(L10n.text("Проверено, опубликовать", "Checked, publish")) { run { await confirmLive() } }.disabled(isSending)
+            }
+            if let flushTitle {
+                button(flushTitle) {
+                    guard let digest = status.poolDigest else { return }
+                    refusal = nil
+                    offer = Offer(digest: digest, title: flushTitle)
+                }.disabled(isSending || !status.canFlush)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.ui(10))
+        .background(AppPalette.surface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(isTrouble ? AppPalette.attentionBorder : AppPalette.borderStrong, lineWidth: 1))
+        .alert(offer?.title ?? "", isPresented: Binding(get: { offer != nil }, set: { if !$0 { offer = nil } }), presenting: offer) { offer in
+            Button(offer.title) { run { refusal = ReleasePoolText.refusal(await flush(offer.digest)) } }
+            Button(L10n.text("Отмена", "Cancel"), role: .cancel) {}
+        } message: { _ in
+            Text(L10n.text("Switchboard перезапустится, когда чаты закончат текущую работу. Веб-версия ненадолго отключится и подключится снова.",
+                           "Switchboard restarts when the chats finish their current work. The web version disconnects for a short time and connects again."))
+        }
+    }
+
+    private func note(_ text: String) -> some View {
+        Text(verbatim: text).font(.ui(.caption)).foregroundStyle(AppPalette.inkSoft).lineLimit(2).help(text)
+    }
+    private func button(_ title: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: .ui(6)) {
+                if isSending { ProgressView().controlSize(.small) }
+                Text(title).lineLimit(1)
+            }
+        }.buttonStyle(AppButtonStyle(compact: true))
+    }
+    private func run(_ action: @escaping () async -> Void) {
+        guard !isSending else { return }
+        isSending = true
+        Task { await action(); isSending = false }
     }
 }

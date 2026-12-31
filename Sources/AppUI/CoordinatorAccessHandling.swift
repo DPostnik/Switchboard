@@ -159,7 +159,7 @@ import Observation
     /// autonomous worker ends its work, so no model may answer it.
     private func accessBasis(_ action: PendingAction) -> AccessBasis? {
         guard let chat = chat(action.threadID), !chat.isCoordinator, !chat.isWakeupAudit, !chat.isArchived, !chat.isScheduledRecord,
-              chat.autonomyBacklogItemKey == nil, chat.autonomyIncidentID == nil,
+              chat.autonomyBacklogItemKey == nil, chat.autonomyIncidentID == nil, !chat.isBatchIntegrator,
               let project = project(chat.projectID), let folder = workingDirectory(forChat: chat.id) else { return nil }
         let connection = action.interaction.session.connection
         return AccessBasis(profile: runningProfile(chat.permissions(in: project, catalog: roleCatalog, sharedRoots: sharedRoots), agent: connection),

@@ -161,7 +161,7 @@ public enum CrossReviewRequestInbox {
         decoder.dateDecodingStrategy = .iso8601
         let activeChats = Dictionary(
             uniqueKeysWithValues: state.chats
-                .filter { !$0.isArchived && !$0.isScheduledRecord && !$0.isWakeupAudit && $0.chatSearch != true }
+                .filter { !$0.isArchived && !$0.isScheduledRecord && !$0.isWakeupAudit && !$0.isBatchIntegrator && $0.chatSearch != true }
                 .map { ($0.id, $0) }
         )
         var loaded: [CrossReviewRequest] = []

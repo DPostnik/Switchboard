@@ -32,7 +32,7 @@ import AppCore
 @MainActor extension WorkspaceModel {
     func beginTurnStallWatch(chatID: String, turnID: String, now: Date = Date()) {
         // Engines may announce the same turn twice.
-        guard turnStallClock.turns[chatID]?.turnID != turnID, chat(chatID)?.isWakeupAudit != true else { return }
+        guard turnStallClock.turns[chatID]?.turnID != turnID, chat(chatID)?.isWakeupAudit != true, chat(chatID)?.isBatchIntegrator != true else { return }
         endTurnStallWatch(chatID: chatID, keepingPromptOf: turnID)
         turnStallClock.turns[chatID] = TurnActivityTracker(turnID: turnID, startedAt: now)
         guard turnStallClock.task == nil else { return }

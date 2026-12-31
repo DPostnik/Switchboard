@@ -193,7 +193,7 @@ import Foundation
     /// Agents that work without the user now, apart from the launch being checked.
     func autonomousSlotsInUse(excluding own: HandoffPlanRef? = nil, cardID: String? = nil, backlogRun: UUID? = nil) -> Int {
         // The user leads a backlog chat from the first own message on.
-        let busy = Set(busyChatIDs).union(backgroundWorkChatIDs).filter { id in chat(id).map { $0.autonomyBacklogItemKey == nil || $0.userJoined != true } ?? true }
+        let busy = Set(busyChatIDs).union(backgroundWorkChatIDs).filter { id in chat(id).map { $0.autonomyBacklogItemKey == nil && !$0.isBatchIntegrator || $0.userJoined != true } ?? true }
         return AutonomyConcurrencyPolicy.liveSlotCount(state: state, busyChatIDs: busy, excluding: own,
                                                        activeBacklogRuns: autonomyBacklogExecutor.slotRuns.filter { $0.runID != backlogRun })
             + coordinatorAutomation.launchingCards.count { $0 != cardID }

@@ -179,6 +179,7 @@ export const turnProgressAutoPrefix = 'turn-progress-auto:'
 export const appLanguagePrefix = 'app-language:'
 export const hostNoticeDismissPrefix = 'host-notice-dismiss:'
 export const hostHealthDismissPrefix = 'host-health-dismiss:'
+export const flushPoolPrefix = 'flush-verification-pool:'
 /** Synthetic chat column of `narrow_project_access`, before the lowercase project ID. */
 export const projectNarrowPrefix = 'project-narrow:'
 /** Synthetic chat columns of the autonomy and coordinator settings, before the lowercase project ID. */
@@ -206,6 +207,7 @@ const jobControls = new Map<string, { prefix: string; id: 'job' | 'request' }>([
 ])
 const projectControlPrefixes = new Map([
   ['set_turn_progress_auto_summary', turnProgressAutoPrefix], ['dismiss_host_notice', hostNoticeDismissPrefix], ['dismiss_host_health_alert', hostHealthDismissPrefix],
+  ['flush_verification_pool', flushPoolPrefix],
   ['narrow_project_access', projectNarrowPrefix], ['set_autonomy_enabled', autonomyEnabledPrefix], ['set_project_autonomy_mode', autonomyModePrefix],
   ['set_coordinator_agent', coordinatorAgentPrefix], ['set_language', appLanguagePrefix],
 ])
@@ -440,6 +442,10 @@ export const commands = {
   /** Hides the health alert `id` on the web until a newer crash. */
   dismissHostHealthAlert(base: Base, id: string): RemoteCommand {
     return make(base, hostHealthDismissPrefix + base.project.toLowerCase(), 'control', { text: JSON.stringify({ action: 'dismiss_host_health_alert', digest: id }) })
+  },
+  /** Builds and releases the pool that the user saw; the Mac refuses another one. The Mac app restarts, so ask the user first. */
+  flushVerificationPool(base: Base, poolDigest: string): RemoteCommand {
+    return make(base, flushPoolPrefix + base.project.toLowerCase(), 'control', { text: JSON.stringify({ action: 'flush_verification_pool', digest: poolDigest }) })
   },
   /** Makes `model` the default of new chats: the project's, or every project's when `projectOnly` is false. */
   setDefaultModel(base: Base, model: string, effort: string | null | undefined, projectOnly: boolean): RemoteCommand {
@@ -920,6 +926,7 @@ export function validateCommand(command: RemoteCommand): void {
       || typeof input !== 'string' || input === '' || utf8Length(input) > limits.narrowingValueBytes || asciiControlPattern.test(input))) fail('narrow project access')
     if (action === 'dismiss_host_notice' && ((input !== 'error' && input !== 'warning') || (digest !== undefined && typeof digest !== 'string'))) fail('host notice')
     if (action === 'dismiss_host_health_alert' && (typeof digest !== 'string' || digest === '')) fail('host health')
+    if (action === 'flush_verification_pool' && !isValidSHA256Hex(typeof digest === 'string' ? digest : null)) fail('flush pool')
     const jobControl = jobControls.get(action)
     if (jobControl) {
       const id = jobControl.id === 'job' ? job : request

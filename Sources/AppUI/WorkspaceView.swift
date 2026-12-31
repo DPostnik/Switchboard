@@ -536,6 +536,8 @@ struct WorkspaceView: View {
             .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(list.dropTargetProjectID == project.id || projectMenuOpen ? AppPalette.accent : .clear, lineWidth: 2).allowsHitTesting(false))
             .background(SidebarRowBackground(hover: rowHover, rowID: projectRowID, base: projectBase))
 
+            ReleasePoolStrip(model: model, projectID: project.id).padding(.vertical, .ui(4))
+
             SidebarDisclosure(isExpanded: isExpanded, animation: sidebarAnimation) {
                 VStack(alignment: .leading, spacing: .ui(4)) {
                     chatEntries(entry, snapshot, list)

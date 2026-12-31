@@ -41,7 +41,7 @@ public enum AutonomyConcurrencyPolicy {
     public static func liveSlotCount(state: SavedState, busyChatIDs: Set<String>, excluding own: HandoffPlanRef? = nil,
                                      activeBacklogRuns: [AutonomyBacklogRun] = []) -> Int {
         let chats = state.chats.filter {
-            busyChatIDs.contains($0.id) && !$0.isWakeupAudit && ($0.isLaunchedByCoordinator || $0.roleID?.hasPrefix(AgentRoleID.internalPrefix) == true)
+            busyChatIDs.contains($0.id) && !$0.isWakeupAudit && ($0.isLaunchedByCoordinator || $0.isBatchIntegrator || $0.roleID?.hasPrefix(AgentRoleID.internalPrefix) == true)
         }
         let chatIDs = Set(chats.map(\.id)), chatSteps = Set(chats.compactMap(\.handoffPlanRef))
         var steps: Set<HandoffPlanRef> = []

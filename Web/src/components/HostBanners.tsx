@@ -1,23 +1,26 @@
-import type { ReactNode } from 'react'
+import { useState, type ReactNode } from 'react'
 import { t } from '../i18n'
-import { s } from '../i18n/strings'
-import { commands, hostHealthDismissPrefix, hostNoticeDismissPrefix } from '../protocol/commands'
-import type { RemoteCommand, RemoteDevice, RemoteHostHealthAlert } from '../protocol/types'
+import { s, type StringKey } from '../i18n/strings'
+import { commands, flushPoolPrefix, hostHealthDismissPrefix, hostNoticeDismissPrefix } from '../protocol/commands'
+import type { RemoteCommand, RemoteDevice, RemoteHostHealthAlert, RemoteReadyPoolSummary } from '../protocol/types'
 import { uiActions, UIElementID } from '../telemetry/uiActions'
 import { ControlNotice, useControlCommand } from './ControlNotice'
 import type { EngineLike } from './engineLike'
 import { formatClockTime, formatFullDateTime } from './format'
 import { Icon } from './Icon'
+import { SheetModal } from './SheetModal'
+import { useEngineSelector } from './useEngineSelector'
 
 type Base = { owner: string; device: string; project: string }
 
-/** What the Mac reports outside the chats: a crash loop of a macOS service, then the error and the warning of its window. */
+/** What the Mac reports outside the chats: a crash loop of a macOS service, the error and the warning of its window, then the release pool. */
 export function HostBanners({ engine, device }: { engine: EngineLike; device: RemoteDevice }) {
   const { projects } = device.snapshot
   const sick = projects.find((project) => project.hostHealthAlert)
   const noticed = projects.find((project) => project.hostNotices)
   const { error, warning } = noticed?.hostNotices ?? {}
   const health = sick?.hostHealthAlert
+  const pooled = projects.find(({ readyPool }) => readyPool && (readyPool.readyCount > 0 || readyPool.phaseCode !== 'idle'))
   return (
     <>
       {sick && health && (
@@ -38,7 +41,79 @@ export function HostBanners({ engine, device }: { engine: EngineLike; device: Re
           <span className="host-banner-text">{warning}</span>
         </HostBanner>
       )}
+      {pooled?.readyPool && <ReleasePoolBanner key={'pool' + device.id + pooled.id} engine={engine} device={device.id} project={pooled.id} pool={pooled.readyPool} />}
     </>
+  )
+}
+
+const poolPhases = new Map<string, StringKey>([
+  ['building', 'poolBuilding'], ['waiting_for_queue', 'poolWaiting'], ['integrating', 'poolIntegrating'], ['staged_awaiting_restart', 'poolStaged'],
+  ['soak', 'poolSoak'], ['awaiting_manual_live', 'poolManualLive'], ['reverted', 'poolReverted'], ['failed', 'poolFailed'],
+])
+/** The Mac has the same list in `ReleasePoolText`. */
+const poolErrors = new Map<string, StringKey>([
+  ['verification_queue_busy', 'poolErrorQueue'], ['remote_unreachable', 'poolErrorRemote'], ['tests_failed', 'poolErrorTests'], ['every_change_failed', 'poolErrorTests'],
+  ['build_failed', 'poolErrorBuild'], ['merge_conflict', 'poolErrorConflict'], ['build_conflict', 'poolErrorConflict'], ['unresolved_conflict', 'poolErrorConflict'],
+  ['stale_base', 'poolErrorBase'], ['main_keeps_moving', 'poolErrorBase'], ['restart_failed', 'poolErrorRestart'], ['not_working', 'poolErrorNotWorking'],
+  ['live_check_timed_out', 'poolErrorLiveCheck'], ['push_uncertain', 'poolErrorPush'], ['timed_out', 'poolErrorTime'],
+])
+
+function poolErrorText(code: string): string {
+  const known = poolErrors.get(code.replace(/^reverted_/, ''))
+  return known ? s(known) : t(`Код: ${code}`, `Code: ${code}`)
+}
+
+/** The parked branches and the step of their batch. "Build batch" restarts the Mac app, so it asks first. */
+function ReleasePoolBanner({ engine, device, project, pool }: { engine: EngineLike; device: string; project: string; pool: RemoteReadyPoolSummary }) {
+  /** The pool that the user saw when they pressed the button. */
+  const [offer, setOffer] = useState<{ digest: string; label: string } | null>(null)
+  const [sentDigest, setSentDigest] = useState('')
+  const control = useControlCommand(engine, device, flushPoolPrefix + project.toLowerCase(), sentDigest)
+  const online = useEngineSelector(engine, (state) => state.macs.has(device.toLowerCase()))
+  const { phaseCode, errorCode, readyCount, poolDigest, blockingChatTitle, canFlush } = pool
+  const phase = poolPhases.get(phaseCode)
+  const label = phaseCode === 'staged_awaiting_restart' && canFlush ? s('poolRestartNow')
+    : readyCount > 0 ? t(`Собрать пачку (${readyCount})`, `Build batch (${readyCount})`) : null
+  const blocked = control.busy || !online || !canFlush || !poolDigest
+  const changed = offer !== null && offer.digest !== poolDigest
+  const tone = phaseCode === 'failed' || phaseCode === 'reverted' ? 'problem' : phaseCode === 'awaiting_manual_live' ? 'attention' : 'neutral'
+  const confirm = () => {
+    if (!offer || blocked || changed) return
+    uiActions.record({ element: UIElementID.releasePoolFlush, action: 'submit', category: 'autonomy', project })
+    setSentDigest(offer.digest)
+    setOffer(null)
+    void engine.perform((owner) => commands.flushVerificationPool({ owner, device, project }, offer.digest))
+  }
+  return (
+    <div className={'banner host-banner pool-banner ' + tone} role="status">
+      <Icon name={tone === 'neutral' ? 'tray' : 'warning'} />
+      <div className="banner-body">
+        <strong>{phase ? s(phase) : phaseCode === 'idle' ? t(`Готово к выпуску: ${readyCount}`, `Ready to release: ${readyCount}`) : s('poolUnknown')}</strong>
+        {errorCode && <span title={errorCode}>{poolErrorText(errorCode)}</span>}
+        {blockingChatTitle && <span className="host-banner-text">{t(`Ждёт чат: ${blockingChatTitle}`, `Waits for the chat: ${blockingChatTitle}`)}</span>}
+        {control.sent?.status === 'rejected' && sentDigest !== poolDigest && <span>{s('poolChanged')}</span>}
+        <ControlNotice engine={engine} control={control} />
+      </div>
+      {label && (
+        <div className="banner-actions">
+          <button type="button" className="button" disabled={blocked} onClick={() => poolDigest && setOffer({ digest: poolDigest, label })}>
+            {control.busy && <span className="spinner small" aria-hidden="true" />}
+            {label}
+          </button>
+        </div>
+      )}
+      {offer && (
+        <SheetModal title={offer.label} onClose={() => setOffer(null)} footer={
+          <>
+            <button type="button" className="button" onClick={() => setOffer(null)}>{s('cancel')}</button>
+            <button type="button" className="button primary" disabled={blocked || changed} onClick={confirm}>{offer.label}</button>
+          </>
+        }>
+          <p>{s('poolConfirmText')}</p>
+          {changed && <p className="status-line bad" role="alert">{s('poolChanged')}</p>}
+        </SheetModal>
+      )}
+    </div>
   )
 }
 

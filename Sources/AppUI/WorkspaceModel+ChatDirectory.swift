@@ -22,7 +22,9 @@ import AgentContract
         let isInteractive = !scheduled && chat.chatSearch != true
         // An autonomous worker controls neither the app nor other chats, whatever else the chat is.
         let autonomousBacklog = resolvedRole?.id == AgentRoleID.autonomyBacklogWorker || chat.autonomyBacklogItemKey != nil
-        let isAutonomousWorker = autonomousBacklog || resolvedRole?.id == AgentRoleID.autonomyFixWorker
+        // It hands its result over with `park_branch` and has nothing else of a worker's surroundings.
+        let isIntegrator = chat.isBatchIntegrator || resolvedRole?.id == AgentRoleID.autonomyBatchIntegrator
+        let isAutonomousWorker = autonomousBacklog || isIntegrator || resolvedRole?.id == AgentRoleID.autonomyFixWorker
         let mayControl = isInteractive && !isAutonomousWorker
         let supportsCrossReview = mayControl && chat.nativeSession.map { AgentIntegrationFactory.planReview.defaultReviewer(for: $0.connection) != nil } == true
         let isCoordinator = isInteractive && chat.isCoordinator
@@ -32,7 +34,7 @@ import AgentContract
                 projectPath: dir,
                 projectName: project.name,
                 hub: backlogHub,
-                allowWrites: !autonomousBacklog && permissions.map { BacklogHub.allowsWrites($0, coordinator: isCoordinator) } ?? false
+                allowWrites: !autonomousBacklog && !isIntegrator && permissions.map { BacklogHub.allowsWrites($0, coordinator: isCoordinator) } ?? false
             )
         }()
         let appState = mayControl && ChatDirectory.appStateAllowed(roleID: resolvedRole?.id, coordinator: isCoordinator)
@@ -45,10 +47,14 @@ import AgentContract
             useSubagents: chat.useSubagents,
             isInteractive: mayControl && !chat.isCoordinator
         )
+        let folder = workingDirectory(forChat: id)
+        let batchPoolDir = mayControl || isInteractive && isIntegrator ? batchPoolDirectoryPath(roleID: resolvedRole?.id, coordinator: isCoordinator, folder: folder) : nil
+        let poolNoRestart = mayControl && batchPoolDir != nil && folder.flatMap { ChatDirectory.worktreeMainRoot(for: $0) } != nil
         return ChatDirectory.serverArguments(script: script.path, snapshot: scheduled ? nil : chatDirectoryFile.path, chat: id,
                                              index: scheduled ? nil : chatSearchIndexFile.path,
                                              recipe: chat.chatSearch == true ? chatSearchRecipe.path : nil, root: scheduled ? nil : root,
                                              diagnosticsProject: diagnostics, host: host, noRestart: scheduled || isAutonomousWorker,
+                                             poolNoRestart: poolNoRestart,
                                              handoffInbox: mayControl ? handoffProposalDirectory.path : nil,
                                              handoffPlans: mayControl ? handoffPlansDirectory.path : nil,
                                              crossReviewInbox: supportsCrossReview ? crossReviewRequestDirectory.path : nil,
@@ -62,7 +68,7 @@ import AgentContract
                                              coordinator: isCoordinator,
                                              autonomySelfCheckDir: mayControl && host != nil && ChatDirectory.autonomySelfCheckAllowed(roleID: resolvedRole?.id, coordinator: isCoordinator)
                                                  ? autonomySelfCheck.directory.path : nil,
-                                             batchPoolDir: mayControl ? batchPoolDirectoryPath(roleID: resolvedRole?.id, coordinator: isCoordinator, folder: workingDirectory(forChat: id)) : nil,
+                                             batchPoolDir: batchPoolDir,
                                              maxObservationBytes: coordinatorObservationBytes(isCoordinator, agent: chat.nativeSession?.connection)) + review
     }
     /// Reserve the final tool scope before Codex creates an in-memory-only empty thread.
@@ -81,13 +87,14 @@ import AgentContract
         if scheduled, diagnostics == nil { return nil }
         let host = diagnostics.flatMap { ChatDirectory.hostApplication(bundle: hostBundle.bundle, executable: hostBundle.executable, project: $0) }
         let autonomousBacklog = autonomousBacklog || roleID == AgentRoleID.autonomyBacklogWorker
-        let isAutonomousWorker = autonomousBacklog || roleID == AgentRoleID.autonomyFixWorker
+        let isIntegrator = roleID == AgentRoleID.autonomyBatchIntegrator
+        let isAutonomousWorker = autonomousBacklog || isIntegrator || roleID == AgentRoleID.autonomyFixWorker
         let resolvedName = projectName ?? URL(fileURLWithPath: projectPath).lastPathComponent
         let backlog = scheduled ? nil : ChatDirectory.BacklogConfiguration(
             projectPath: projectPath,
             projectName: resolvedName,
             hub: backlogHub,
-            allowWrites: !autonomousBacklog && BacklogHub.allowsWrites(permissions, coordinator: coordinator && !scheduled)
+            allowWrites: !autonomousBacklog && !isIntegrator && BacklogHub.allowsWrites(permissions, coordinator: coordinator && !scheduled)
         )
         let mayControl = !scheduled && !isAutonomousWorker
         let appState = mayControl && ChatDirectory.appStateAllowed(roleID: roleID, coordinator: coordinator && !scheduled)
@@ -102,9 +109,12 @@ import AgentContract
             useSubagents: project.flatMap { newChatSubagentChoices[$0.id] },
             isInteractive: mayControl && !coordinator
         )
+        let batchPoolDir = mayControl || !scheduled && isIntegrator ? batchPoolDirectoryPath(roleID: roleID, coordinator: coordinator, folder: projectPath) : nil
+        let poolNoRestart = mayControl && batchPoolDir != nil && ChatDirectory.worktreeMainRoot(for: projectPath) != nil
         return ChatDirectory.serverArguments(script: script.path, snapshot: scheduled ? nil : chatDirectoryFile.path, chat: id,
                                              index: scheduled ? nil : chatSearchIndexFile.path, root: scheduled ? nil : Locations.root.path,
                                              diagnosticsProject: diagnostics, host: host, noRestart: scheduled || isAutonomousWorker,
+                                             poolNoRestart: poolNoRestart,
                                              handoffInbox: mayControl ? handoffProposalDirectory.path : nil,
                                              handoffPlans: mayControl ? handoffPlansDirectory.path : nil,
                                              crossReviewInbox: supportsCrossReview ? crossReviewRequestDirectory.path : nil,
@@ -118,7 +128,7 @@ import AgentContract
                                              coordinator: coordinator && !scheduled,
                                              autonomySelfCheckDir: mayControl && host != nil && ChatDirectory.autonomySelfCheckAllowed(roleID: roleID, coordinator: coordinator)
                                                  ? autonomySelfCheck.directory.path : nil,
-                                             batchPoolDir: mayControl ? batchPoolDirectoryPath(roleID: roleID, coordinator: coordinator, folder: projectPath) : nil,
+                                             batchPoolDir: batchPoolDir,
                                              maxObservationBytes: coordinatorObservationBytes(coordinator && !scheduled, agent: agent)) + (crossReviews[id]?.arguments ?? [])
     }
     /// Antigravity adds its own lower ceiling to every chat (`SwitchboardMCPServers.chatDirectoryArguments`).

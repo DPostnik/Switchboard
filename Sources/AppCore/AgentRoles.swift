@@ -50,7 +50,7 @@ public struct AgentRole: Codable, Hashable, Identifiable, Sendable {
     /// `catalog` finds the project's own role, which `autonomyNoSecrets` narrows.
     public func profile(for project: Project, sharedRoots: [AgentPermissionProfile.Root] = [],
                         catalog: AgentRoleCatalog = AgentRoleCatalog()) -> AgentPermissionProfile {
-        if id == AgentRoleID.autonomyFixWorker { return fixWorkerProfile(for: project) }
+        if id == AgentRoleID.autonomyFixWorker || id == AgentRoleID.autonomyBatchIntegrator { return fixWorkerProfile(for: project) }
         if id == AgentRoleID.autonomyNoSecrets { return noSecretsProfile(for: project, catalog: catalog) }
         if id == AgentRoleID.autonomyBacklogWorker { return backlogWorkerProfile(for: project, catalog: catalog) }
         var result = profile
@@ -84,7 +84,7 @@ public struct AgentRole: Codable, Hashable, Identifiable, Sendable {
             return result
         }
         var result = profile(for: project, sharedRoots: sharedRoots, catalog: catalog)
-        if [AgentRoleID.autonomyFixWorker, AgentRoleID.autonomyNoSecrets, AgentRoleID.autonomyBacklogWorker].contains(id) { return result }
+        if [AgentRoleID.autonomyFixWorker, AgentRoleID.autonomyNoSecrets, AgentRoleID.autonomyBacklogWorker, AgentRoleID.autonomyBatchIntegrator].contains(id) { return result }
         for addOn in addOns { addOn.apply(to: &result) }
         return result
     }
@@ -262,6 +262,8 @@ public enum AgentRoleID {
     public static let autonomyNoSecrets = "autonomy-no-secrets"
     /// Internal: the project's own chat role without a way to push or sign, for one backlog task.
     public static let autonomyBacklogWorker = "autonomy-backlog-worker"
+    /// Internal: resolves a conflict between a parked branch and `main`, with the limits of `autonomyFixWorker`.
+    public static let autonomyBatchIntegrator = "autonomy-batch-integrator"
     /// Internal roles of any build start with this.
     static let internalPrefix = "autonomy-"
     public static let order = [reader, editor, developer, routineOperator, fullOperator]
@@ -325,6 +327,14 @@ public struct AgentRoleCatalog: Codable, Hashable, Sendable {
                   summaryRU: "Служебная роль Switchboard: роль проекта без отправки в GitHub, подписи приложений, коннекторов и дополнений.",
                   summaryEN: "Internal Switchboard role: the project's role without pushing to GitHub, app signing, connectors and add-ons.",
                   profile: .init(filesystem: .project(extraRoots: []), network: true, webSearch: true, shell: .on, projectWrites: .silent, browser: .off,
+                                 connectors: .off, cookieImport: .none, approvals: .ask,
+                                 commandInspection: .init(deny: preset(AgentRoleID.developer).profile.commandInspection.deny + AgentRole.workerDeniedCommands,
+                                                          ask: preset(AgentRoleID.developer).profile.commandInspection.ask)),
+                  acceptsExtraRoots: false),
+        AgentRole(id: AgentRoleID.autonomyBatchIntegrator, titleRU: "Интегратор выпуска", titleEN: "Release integrator",
+                  summaryRU: "Служебная роль Switchboard: решает конфликт ветки с main в отдельной копии. Без сети, браузера, коннекторов, секретов, GitHub и подписи.",
+                  summaryEN: "Internal Switchboard role: resolves the conflict of a branch with main in a separate copy. No network, browser, connectors, secrets, GitHub or signing.",
+                  profile: .init(filesystem: .project(extraRoots: []), network: false, webSearch: false, shell: .on, projectWrites: .silent, browser: .off,
                                  connectors: .off, cookieImport: .none, approvals: .ask,
                                  commandInspection: .init(deny: preset(AgentRoleID.developer).profile.commandInspection.deny + AgentRole.workerDeniedCommands,
                                                           ask: preset(AgentRoleID.developer).profile.commandInspection.ask)),

@@ -53,7 +53,7 @@ import Foundation
     /// A problem of an autonomous fix is never fixed by another one.
     func isRecursive(_ incident: AutonomyIncident) -> Bool {
         guard let source = incident.chatID.flatMap(model.chat) else { return false }
-        return source.autonomyIncidentID != nil || source.roleID == AgentRoleID.autonomyFixWorker
+        return source.autonomyIncidentID != nil || source.isBatchIntegrator || source.roleID == AgentRoleID.autonomyFixWorker
     }
 
     // MARK: - Schedule

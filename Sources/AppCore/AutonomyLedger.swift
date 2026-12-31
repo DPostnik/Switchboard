@@ -1038,6 +1038,20 @@ public actor AutonomyLedger {
                          [.int(needsManualLive ? 1 : 0), .text(patchID), .real(now), .text(id.uuidString)])
         }
     }
+    /// The integrator resolved the conflict of an entry; false when the entry no longer waits for it. `ready` releases `headSHA` instead of the
+    /// parked commit; `withdrawn` ends an entry whose run goes through its own checks again.
+    @discardableResult
+    public func recordBatchPoolIntegration(_ id: UUID, headSHA: String, patchID: String?, to status: BatchPoolStatus, now: Date = Date()) throws -> Bool {
+        guard status == .ready || status == .withdrawn else { return false }
+        return try transaction { db in
+            try Self.run(db, """
+                UPDATE batch_pool SET status = ?, integrated_head_sha = ?, integrator_touched = 1, needs_manual_live = 1, patch_id = ?, detail = NULL, updated_at = ?
+                WHERE entry_id = ? AND status = ? AND detail = ?
+                """, [.text(status.rawValue), .text(headSHA), .text(patchID), .real(now), .text(id.uuidString), .text(BatchPoolStatus.conflict.rawValue),
+                      .text(BatchPoolEntry.awaitsIntegratorDetail)])
+            return sqlite3_changes(db) > 0
+        }
+    }
     /// The batch under way; nil also for a row that this build cannot read.
     public func batchRelease(projectID: UUID) throws -> BatchRelease? {
         try withDatabase { db in
@@ -1066,7 +1080,7 @@ public actor AutonomyLedger {
     private static func batchPoolEntries(_ db: OpaquePointer, where condition: String, _ values: [Value]) throws -> [BatchPoolEntry] {
         let statement = try prepare(db, """
             SELECT entry_id, project_id, owner_id, source_kind, pinned_head_sha, base_sha, patch_id, shipped_sha, title, needs_manual_live, verify_hint,
-                integrator_touched, fast_lane, status, batch_id, boot_nonce, attempts, reverted_breaker_key, created_at, updated_at, detail
+                integrator_touched, fast_lane, status, batch_id, boot_nonce, attempts, reverted_breaker_key, created_at, updated_at, detail, integrated_head_sha
             FROM batch_pool WHERE \(condition)
             """, values)
         defer { sqlite3_finalize(statement) }
@@ -1083,7 +1097,7 @@ public actor AutonomyLedger {
             result.append(BatchPoolEntry(entryID: id, projectID: project, ownerID: owner, sourceKind: known(3), pinnedHeadSHA: head, baseSHA: base,
                                          patchID: text(6), shippedSHA: text(7), title: text(8) ?? "", needsManualLive: int(9) != 0, verifyHint: text(10),
                                          integratorTouched: int(11) != 0, fastLane: int(12) != 0, status: known(13), batchID: text(14), bootNonce: text(15),
-                                         attempts: int(16), revertedBreakerKey: text(17), createdAt: date(18), updatedAt: date(19), detail: text(20)))
+                                         attempts: int(16), revertedBreakerKey: text(17), createdAt: date(18), updatedAt: date(19), detail: text(20), integratedHeadSHA: text(21)))
         }
     }
 
@@ -1277,6 +1291,7 @@ public actor AutonomyLedger {
         try Self.addColumn(db, "deployments", "boot_session_id", "TEXT")
         try Self.addColumn(db, "deployments", "issued_uptime", "REAL")
         try Self.addColumn(db, "backlog_work_items", "routed_to_coordinator_at", "REAL")
+        try Self.addColumn(db, "batch_pool", "integrated_head_sha", "TEXT")
         connection = opened
         return db
     }
