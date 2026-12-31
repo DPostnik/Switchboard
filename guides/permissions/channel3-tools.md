@@ -24,9 +24,10 @@ All channel 3 servers run outside the external boundary behind the MCP relay (`S
 | `--root` | Interactive chats (omitted when `scheduled == true`) | `inspect_chat` (app data folder) |
 | `--references` | Scoped reference-only chats | Limits `inspect_chat` to referenced chats |
 | `--diagnostics-project` | Roles with shell (`Developer`, `Routine operator`, `Operator`) | `project_diagnostics` (`preflight`, `all`, `load`, `heavy_tasks`, `app`, `limits` + `cliPath`, `<= 8 000` B) |
-| `--host-app` | Project containing running app bundle or verified git worktree | Enables host tools (`app_log`; `request_app_restart` unless `--no-restart`) |
+| `--host-app` | Project containing running app bundle or verified git worktree | Enables host tools (`app_log`; `request_app_restart` unless `--no-restart` or `--pool-no-restart`) |
 | `--log-subsystem` | Paired with `--host-app` | Unified log subsystem for `app_log` |
 | `--no-restart` | `scheduled == true` (2026-12-25) or internal `autonomy-fix-worker` (2026-12-26) | Keeps `app_log`, removes and refuses `request_app_restart` |
+| `--pool-no-restart` | No chat gets it yet (2026-12-31); meant for interactive chats that deliver through the release pool | Removes and refuses `request_app_restart`, keeps `app_log` and `run_autonomy_self_check` |
 | `--handoff-inbox` | Regular interactive chats | `list_projects`, `prepare_handoff` (staging card only) |
 | `--handoff-plans` | Regular interactive chats (with `--handoff-inbox` + `--root`) | `create_handoff_plan`, `complete_handoff_step` |
 | `--cross-review-inbox` | Interactive Antigravity/Claude/Codex chats | `start_cross_review` (queues `/cross-review` on clean turn end) |
@@ -46,6 +47,7 @@ All channel 3 servers run outside the external boundary behind the MCP relay (`S
 | `--chat-control-token-file` | Paired with `--chat-control` | `0600` file with the token of this launch and coordinator chat; read by the server at each call |
 | `--coordinator` | Overview coordinator chat | Short defaults in `list_backlog` and `inspect_chat` (`12 000` B ceiling) |
 | `--autonomy-self-check` | Interactive built-in `Developer`/`Operator` with `--host-app` (`autonomySelfCheckAllowed`; never with `--no-restart`, `--references` or `--coordinator`) | `run_autonomy_self_check` (`autonomy-self-check/` mailbox outside sandbox) |
+| `--batch-pool` | Interactive built-in `Developer`/`Operator` in a project with `scripts/verify-project.py` (`batchPoolAllowed`; never with `--references` or `--coordinator`) | `park_branch` (`batch-pool-requests/` mailbox outside sandbox) |
 
 Transport and formatting flags (excluded from functional gate checks): `--chat`, `--language`, `--max-observation-bytes`.
 
@@ -231,6 +233,37 @@ Transport and formatting flags (excluded from functional gate checks): `--chat`,
   (invariant 13), then checks the calling chat again: role by `appStateAllowed`, not archived, no active
   scheduled run, no autonomous backlog item. The coordinator needs a turn of the user. Reversible; nothing
   is archived by the call itself.
+- **Release pool (`park_branch`, `batch_pool.py`, `BatchPoolHandling.swift`, 2026-12-31):** the agent gives
+  only `title`, `needs_manual_live` and `verify_hint`; a commit, folder or branch is refused as an argument.
+  The app removes the request (`0600` in `0700`, no symlinks) before acting (invariant 13), checks the
+  calling chat again (role, project, not archived, scheduled or autonomous, slot still held) and reads the
+  worktree itself with hardened git: a linked worktree of the project (`worktreeMainRoot`), a clean tree, no
+  `CHANGELOG.md`, `.env*`, `docs/`, symlink or submodule in any commit. It pins `HEAD` as
+  `pinned_head_sha` in `batch_pool` of `autonomy-ledger.sqlite` (outside every sandbox). Red and yellow
+  files, or an unreadable list, force `needs_manual_live`; the agent can only add it. `verify_hint` is
+  untrusted text for display (redacted, one line, `<= 500` characters). A new call withdraws the owner's
+  earlier entry unless a batch works on it; a reverted commit is refused. The call builds, installs and
+  publishes nothing.
+- **Release of the pool (`BatchReleaseCoordinator.swift`, 2026-12-31):** the app alone builds, restarts and
+  publishes what is parked, and only when the project has the `github` and `apple-signing` sets and the
+  autonomy breaker is closed.
+  - **One lane:** `AutonomyDeploymentCoordinator` (`Owner.batchPool`) still decides who builds and restarts.
+    A P0 or P1 repair goes first; the staged build of the pool stays.
+  - **Review again:** what was read at parking is not trusted, because a program of the user can move the
+    local `origin/main`. Before each build and publication the app compares the pinned commit with the
+    `main` that the remote reports, and repeats the checks of files and of `needs_manual_live`. A
+    fast-lane entry that has app code after all is refused.
+  - **V1, then V2:** the combined tests and the search for the culprit run as V1 (no network, no
+    `apple-signing`, no `github`). V2 signs and stages the tree that passed, without tests, with the
+    scripts of the base.
+  - **Backlog runs** enter only after the tamper check and the import by the host, and leave when the run
+    may not be released any more.
+  - **Without a current watchdog** there is no restart by the app, and every entry needs the user's look.
+    Entries that nobody checked within 30 minutes stay installed and are not published.
+  - **Failure:** one restart back. The suspects are refused with the same commit; each other entry gets one
+    more try. A push that may have arrived is never repeated.
+  - **Idle slot rebase:** after a publication the app moves the branch of a warm slot to the new `main` only
+    when its chat runs no turn and the tree is clean; a conflict ends in `git rebase --abort`.
 - **Coordinator chat control & turn trigger (`CoordinatorChatControlHandling.swift`, `chat_control.py`,
   2026-12-25):** requests (`0600` in `0700`, outside every sandbox) carry a random 32-byte token, new
   in every launch and for every coordinator chat, and must come from `coordinator.chat?.id`. The

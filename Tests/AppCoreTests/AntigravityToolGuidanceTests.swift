@@ -84,22 +84,23 @@ private func assertBidirectionalMatch(liveTools: [[String: Any]], specs: [Antigr
     withoutAppState.autoArchiveControl = false
     withoutAppState.chatControl = false
     withoutAppState.autonomySelfCheck = false
+    withoutAppState.batchPool = false
     #expect(AntigravityToolGuidance.antigravityChatDirectory(.init()) == nil)
 
     let baseChats = try #require(AntigravityToolGuidance.antigravityChatDirectory(withoutAppState))
-    #expect(baseChats.count <= 2200, "switchboard_chats sheet without appState length \(baseChats.count) > 2200")
+    #expect(baseChats.count <= 2240, "switchboard_chats sheet without appState length \(baseChats.count) > 2240")
     #expect(!baseChats.contains("list_scheduled_jobs") && !baseChats.contains("query_capability_ledger"))
     #expect(!baseChats.contains("create_scheduled_job") && !baseChats.contains("update_scheduled_job"))
     #expect(!baseChats.contains(#""scheduled":"#))
 
     let chats = try #require(AntigravityToolGuidance.antigravityChatDirectory(.all))
     // Only the coordinator gets the archive and chat-control tools (including Stage D plan controls); every other chat keeps the lower ceiling.
-    #expect(chats.count <= 5346, "switchboard_chats sheet .all length \(chats.count) > 5346")
+    #expect(chats.count <= 5480, "switchboard_chats sheet .all length \(chats.count) > 5480")
     var ordinary = ChatDirectory.Capabilities.all
     ordinary.chatArchive = false
     ordinary.chatControl = false
     let ordinaryCount = try #require(AntigravityToolGuidance.antigravityChatDirectory(ordinary)).count
-    #expect(ordinaryCount <= 3917, "switchboard_chats sheet of an ordinary chat length \(ordinaryCount) > 3917")
+    #expect(ordinaryCount <= 4051, "switchboard_chats sheet of an ordinary chat length \(ordinaryCount) > 4051")
     for param in requiredOptionals {
         #expect(chats.contains(param), "switchboard_chats sheet missing optional param \(param)")
     }
@@ -215,9 +216,17 @@ private func assertBidirectionalMatch(liveTools: [[String: Any]], specs: [Antigr
                                           chatArchiveDir: root.appendingPathComponent("chat-archive").path,
                                           autoArchiveControlDir: root.appendingPathComponent("auto-archive-control").path,
                                           chatControl: (root.appendingPathComponent("control").path, root.appendingPathComponent("control/.token").path),
-                                          autonomySelfCheckDir: root.appendingPathComponent("autonomy-self-check").path)
+                                          autonomySelfCheckDir: root.appendingPathComponent("autonomy-self-check").path,
+                                          batchPoolDir: root.appendingPathComponent("batch-pool").path)
                 + [ChatDirectory.Flag.planReview, planReviewDir.path],
             .all
+        ),
+        (
+            "pool-no-restart-keeps-the-self-check",
+            ChatDirectory.serverArguments(script: script.path, snapshot: nil, chat: "c1", diagnosticsProject: root.path, host: host, poolNoRestart: true,
+                                          autonomySelfCheckDir: root.appendingPathComponent("autonomy-self-check").path,
+                                          batchPoolDir: root.appendingPathComponent("batch-pool").path),
+            ChatDirectory.Capabilities(diagnostics: true, hostLog: true, autonomySelfCheck: true, batchPool: true)
         ),
         (
             "coordinator-state",

@@ -639,6 +639,7 @@ const pauseReasonKeys: Record<string, StringKey> = {
   queuedExpired: 'handoffPlanPauseQueuedExpired',
   queuedQuotaWait: 'handoffPlanPauseQueuedQuotaWait',
   queuedCapacityWait: 'handoffPlanPauseQueuedCapacityWait',
+  awaitingBatchPublish: 'handoffPlanPauseAwaitingBatchPublish',
 }
 
 function localizedPauseReason(reason: string): string {

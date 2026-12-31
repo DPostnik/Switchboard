@@ -172,6 +172,7 @@ import Foundation
         await runner?.stop()
         await stopCoordinatorAccessTriage()
         await autonomyEngine.stop()
+        await batchReleases.stop()
         await autonomyBacklogExecutor.stop()
         planQueue.stop()
         await stopAutonomyTriage()

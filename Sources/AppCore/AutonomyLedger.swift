@@ -956,6 +956,137 @@ public actor AutonomyLedger {
         }
     }
 
+    // MARK: - Release pool
+
+    /// Puts a branch into the pool. An earlier entry of the owner that no batch works on is withdrawn in the same transaction.
+    public func parkBatchPoolEntry(_ entry: BatchPoolEntry, now: Date = Date()) throws -> BatchPoolParkOutcome {
+        try transaction { db in
+            guard try !Self.hasRevertedBreaker(db, ownerID: entry.ownerID, pinnedHeadSHA: entry.pinnedHeadSHA) else { return .refusedReverted }
+            let same = try Self.batchPoolEntries(db, where: "owner_id = ? AND pinned_head_sha = ? ORDER BY created_at DESC", [.text(entry.ownerID), .text(entry.pinnedHeadSHA)])
+            if var known = same.first(where: { $0.status == .ready || $0.status == .waitingForQueue || $0.status == .shipped || $0.status.isIntegrating }) {
+                if known.status == .ready || known.status == .waitingForQueue {
+                    known.title = entry.title; known.verifyHint = entry.verifyHint; known.updatedAt = now
+                    known.needsManualLive = known.needsManualLive || entry.needsManualLive
+                    try Self.run(db, "UPDATE batch_pool SET title = ?, verify_hint = ?, needs_manual_live = ?, updated_at = ? WHERE entry_id = ?",
+                                 [.text(known.title), .text(known.verifyHint), .int(known.needsManualLive ? 1 : 0), .real(now), .text(known.entryID.uuidString)])
+                }
+                return .unchanged(known)
+            }
+            // By the stored text, so a status of a newer build is never withdrawn.
+            let waiting = "owner_id = ? AND status IN (\(Self.supersededStatuses))"
+            let superseded = try Self.batchPoolEntries(db, where: waiting, [.text(entry.ownerID)]).map(\.entryID)
+            try Self.run(db, "UPDATE batch_pool SET status = ?, updated_at = ? WHERE \(waiting)",
+                         [.text(BatchPoolStatus.withdrawn.rawValue), .real(now), .text(entry.ownerID)])
+            try Self.run(db, """
+                INSERT INTO batch_pool (entry_id, project_id, owner_id, source_kind, pinned_head_sha, base_sha, patch_id, shipped_sha, title, needs_manual_live,
+                    verify_hint, integrator_touched, fast_lane, status, batch_id, boot_nonce, attempts, reverted_breaker_key, created_at, updated_at, detail)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                """, [.text(entry.entryID.uuidString), .text(entry.projectID.uuidString), .text(entry.ownerID), .text(entry.sourceKind.rawValue),
+                      .text(entry.pinnedHeadSHA), .text(entry.baseSHA), .text(entry.patchID), .text(entry.shippedSHA), .text(entry.title),
+                      .int(entry.needsManualLive ? 1 : 0), .text(entry.verifyHint), .int(entry.integratorTouched ? 1 : 0), .int(entry.fastLane ? 1 : 0),
+                      .text(entry.status.rawValue), .text(entry.batchID), .text(entry.bootNonce), .int(entry.attempts), .text(entry.revertedBreakerKey),
+                      .real(entry.createdAt), .real(entry.updatedAt), .text(entry.detail)])
+            return .parked(entry, superseded: superseded)
+        }
+    }
+    /// Oldest first; without `statuses` every entry of the project.
+    public func batchPoolEntries(projectID: UUID, statuses: Set<BatchPoolStatus>? = nil) throws -> [BatchPoolEntry] {
+        try withDatabase { try Self.batchPoolEntries($0, where: "project_id = ? ORDER BY created_at, entry_id", [.text(projectID.uuidString)]) }
+            .filter { statuses?.contains($0.status) ?? true }
+    }
+    public func batchPoolEntry(_ id: UUID) throws -> BatchPoolEntry? {
+        try withDatabase { try Self.batchPoolEntries($0, where: "entry_id = ?", [.text(id.uuidString)]).first }
+    }
+    /// Moves an entry on; false when it is not in `old` any more. A value that is not given stays as stored. Every start of a build counts
+    /// as an attempt, and `reverted` keeps the same commit out from then on. Only `recordBatchPoolShipped` ships an entry.
+    @discardableResult
+    public func updateBatchPoolStatus(_ id: UUID, from old: BatchPoolStatus, to new: BatchPoolStatus, batchID: String? = nil, bootNonce: String? = nil,
+                                      detail: String? = nil, now: Date = Date()) throws -> Bool {
+        guard new != .shipped, !old.isTerminal else { return false }
+        return try transaction { db in
+            try Self.run(db, """
+                UPDATE batch_pool SET status = ?, batch_id = COALESCE(?, batch_id), boot_nonce = COALESCE(?, boot_nonce), detail = COALESCE(?, detail),
+                    attempts = attempts + ?, reverted_breaker_key = CASE WHEN ? THEN owner_id || '@' || pinned_head_sha ELSE reverted_breaker_key END, updated_at = ?
+                WHERE entry_id = ? AND status = ?
+                """, [.text(new.rawValue), .text(batchID), .text(bootNonce), .text(detail), .int(new == .building ? 1 : 0), .int(new == .reverted ? 1 : 0),
+                      .real(now), .text(id.uuidString), .text(old.rawValue)])
+            return sqlite3_changes(db) > 0
+        }
+    }
+    /// The commit that carries the entry on `main`; false unless a batch works on the entry.
+    @discardableResult
+    public func recordBatchPoolShipped(_ id: UUID, shippedSHA: String, patchID: String? = nil, now: Date = Date()) throws -> Bool {
+        try transaction { db in
+            try Self.run(db, """
+                UPDATE batch_pool SET status = ?, shipped_sha = ?, patch_id = COALESCE(?, patch_id), updated_at = ?
+                WHERE entry_id = ? AND status IN (\(Self.integratingStatuses))
+                """, [.text(BatchPoolStatus.shipped.rawValue), .text(shippedSHA), .text(patchID), .real(now), .text(id.uuidString)])
+            return sqlite3_changes(db) > 0
+        }
+    }
+    /// Where a parked commit went: its own hash is not on `main` after the release.
+    public func batchPoolShippedSHA(projectID: UUID, pinnedHeadSHA: String) throws -> String? {
+        try withDatabase {
+            try Self.batchPoolEntries($0, where: "project_id = ? AND pinned_head_sha = ? AND status = 'shipped' ORDER BY updated_at DESC LIMIT 1",
+                                      [.text(projectID.uuidString), .text(pinnedHeadSHA)]).first?.shippedSHA
+        }
+    }
+    /// What the real base showed about an entry before its build; a live check that is needed is never taken back.
+    public func noteBatchPoolReview(_ id: UUID, needsManualLive: Bool, patchID: String?, now: Date = Date()) throws {
+        try transaction { db in
+            try Self.run(db, "UPDATE batch_pool SET needs_manual_live = MAX(needs_manual_live, ?), patch_id = COALESCE(?, patch_id), updated_at = ? WHERE entry_id = ?",
+                         [.int(needsManualLive ? 1 : 0), .text(patchID), .real(now), .text(id.uuidString)])
+        }
+    }
+    /// The batch under way; nil also for a row that this build cannot read.
+    public func batchRelease(projectID: UUID) throws -> BatchRelease? {
+        try withDatabase { db in
+            let statement = try Self.prepare(db, "SELECT release FROM batch_releases WHERE project_id = ?", [.text(projectID.uuidString)])
+            defer { sqlite3_finalize(statement) }
+            guard sqlite3_step(statement) == SQLITE_ROW, let text = sqlite3_column_text(statement, 0) else { return nil }
+            return try? JSONDecoder().decode(BatchRelease.self, from: Data(String(cString: text).utf8))
+        }
+    }
+    public func saveBatchRelease(_ release: BatchRelease) throws {
+        let text = String(decoding: try JSONEncoder().encode(release), as: UTF8.self)
+        try transaction { db in
+            try Self.run(db, "INSERT INTO batch_releases (project_id, release) VALUES (?,?) ON CONFLICT(project_id) DO UPDATE SET release = excluded.release",
+                         [.text(release.projectID.uuidString), .text(text)])
+        }
+    }
+    public func removeBatchRelease(projectID: UUID) throws {
+        try transaction { db in try Self.run(db, "DELETE FROM batch_releases WHERE project_id = ?", [.text(projectID.uuidString)]) }
+    }
+    public func hasRevertedBreaker(ownerID: String, pinnedHeadSHA: String) throws -> Bool {
+        try withDatabase { try Self.hasRevertedBreaker($0, ownerID: ownerID, pinnedHeadSHA: pinnedHeadSHA) }
+    }
+    private static func hasRevertedBreaker(_ db: OpaquePointer, ownerID: String, pinnedHeadSHA: String) throws -> Bool {
+        try !batchPoolEntries(db, where: "reverted_breaker_key = ? LIMIT 1", [.text(BatchPoolEntry.breakerKey(ownerID: ownerID, pinnedHeadSHA: pinnedHeadSHA))]).isEmpty
+    }
+    private static func batchPoolEntries(_ db: OpaquePointer, where condition: String, _ values: [Value]) throws -> [BatchPoolEntry] {
+        let statement = try prepare(db, """
+            SELECT entry_id, project_id, owner_id, source_kind, pinned_head_sha, base_sha, patch_id, shipped_sha, title, needs_manual_live, verify_hint,
+                integrator_touched, fast_lane, status, batch_id, boot_nonce, attempts, reverted_breaker_key, created_at, updated_at, detail
+            FROM batch_pool WHERE \(condition)
+            """, values)
+        defer { sqlite3_finalize(statement) }
+        func text(_ index: Int32) -> String? { sqlite3_column_text(statement, index).map { String(cString: $0) } }
+        func int(_ index: Int32) -> Int { Int(sqlite3_column_int64(statement, index)) }
+        func date(_ index: Int32) -> Date { Date(timeIntervalSince1970: sqlite3_column_double(statement, index)) }
+        func known<Stored: UnknownTolerantEnum>(_ index: Int32) -> Stored { text(index).flatMap(Stored.init(rawValue:)) ?? .unknownFallback }
+        var result: [BatchPoolEntry] = []
+        while true {
+            let step = sqlite3_step(statement)
+            if step == SQLITE_DONE { return result }
+            guard step == SQLITE_ROW, let id = text(0).flatMap(UUID.init(uuidString:)), let project = text(1).flatMap(UUID.init(uuidString:)),
+                  let owner = text(2), let head = text(4), let base = text(5) else { throw failure }
+            result.append(BatchPoolEntry(entryID: id, projectID: project, ownerID: owner, sourceKind: known(3), pinnedHeadSHA: head, baseSHA: base,
+                                         patchID: text(6), shippedSHA: text(7), title: text(8) ?? "", needsManualLive: int(9) != 0, verifyHint: text(10),
+                                         integratorTouched: int(11) != 0, fastLane: int(12) != 0, status: known(13), batchID: text(14), bootNonce: text(15),
+                                         attempts: int(16), revertedBreakerKey: text(17), createdAt: date(18), updatedAt: date(19), detail: text(20)))
+        }
+    }
+
     /// Start-up maintenance. Deletes by the closed states, so open incidents stay, also those in a state of a newer build.
     public func sweep(now: Date = Date()) throws {
         try transaction { db in
@@ -986,6 +1117,8 @@ public actor AutonomyLedger {
                          [.real(now.addingTimeInterval(-Self.backlogOrphanRetention))])
             try Self.run(db, "DELETE FROM backlog_auto_ready_daily WHERE updated_at < ?", [cutoff])
             try Self.run(db, "DELETE FROM takeover_triages WHERE decided_at < ?", [cutoff])
+            // `reverted` stays: its commit must not be released again.
+            try Self.run(db, "DELETE FROM batch_pool WHERE status IN ('shipped', 'withdrawn') AND updated_at < ?", [cutoff])
         }
         try flush()
     }
@@ -1000,6 +1133,8 @@ public actor AutonomyLedger {
 
     private static let closedStates = AutonomyIncidentState.allCases.filter(\.isTerminal).map { "'\($0.rawValue)'" }.joined(separator: ",")
     private static let releasedStates = AutonomyBacklogExecutionState.allCases.filter(\.releasesItem).map { "'\($0.rawValue)'" }.joined(separator: ",")
+    private static let supersededStatuses = BatchPoolStatus.allCases.filter { !$0.isIntegrating && !$0.isTerminal }.map { "'\($0.rawValue)'" }.joined(separator: ",")
+    private static let integratingStatuses = BatchPoolStatus.allCases.filter(\.isIntegrating).map { "'\($0.rawValue)'" }.joined(separator: ",")
     private static let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
     private static var failure: ClientFailure { ClientFailure(L10n.text("Не удалось записать журнал инцидентов", "Could not write the incident ledger")) }
     private enum Value { case text(String?), int(Int), real(Date), double(Double?) }
@@ -1129,6 +1264,14 @@ public actor AutonomyLedger {
                 updated_at REAL NOT NULL, PRIMARY KEY (project_id, day_key));
             CREATE TABLE IF NOT EXISTS takeover_triages (chat_id TEXT NOT NULL, turn_id TEXT NOT NULL, status TEXT NOT NULL, verdict TEXT,
                 decided_at REAL NOT NULL, attempt_count INTEGER NOT NULL DEFAULT 1, audit_chat_id TEXT, PRIMARY KEY (chat_id, turn_id));
+            CREATE TABLE IF NOT EXISTS batch_pool (entry_id TEXT PRIMARY KEY, project_id TEXT NOT NULL, owner_id TEXT NOT NULL, source_kind TEXT NOT NULL,
+                pinned_head_sha TEXT NOT NULL, base_sha TEXT NOT NULL, patch_id TEXT, shipped_sha TEXT, title TEXT NOT NULL,
+                needs_manual_live INTEGER NOT NULL DEFAULT 0, verify_hint TEXT, integrator_touched INTEGER NOT NULL DEFAULT 0,
+                fast_lane INTEGER NOT NULL DEFAULT 0, status TEXT NOT NULL, batch_id TEXT, boot_nonce TEXT, attempts INTEGER NOT NULL DEFAULT 0,
+                reverted_breaker_key TEXT, created_at REAL NOT NULL, updated_at REAL NOT NULL, detail TEXT);
+            CREATE TABLE IF NOT EXISTS batch_releases (project_id TEXT PRIMARY KEY, release TEXT NOT NULL);
+            CREATE INDEX IF NOT EXISTS batch_pool_project_status ON batch_pool(project_id, status);
+            CREATE INDEX IF NOT EXISTS batch_pool_owner ON batch_pool(owner_id);
             """)
         try Self.addColumn(db, "deployments", "backlog_item_key", "TEXT")
         try Self.addColumn(db, "deployments", "boot_session_id", "TEXT")

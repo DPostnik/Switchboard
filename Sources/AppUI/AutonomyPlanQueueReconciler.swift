@@ -30,6 +30,8 @@ import Foundation
     lazy var isMerged: (_ ref: String, _ projectPath: String) async -> Bool? = { [engine = model.worktrees] ref, path in
         await Task.detached(priority: .utility) { await engine.isAncestor(ref, of: "HEAD", in: path) }.value
     }
+    /// Plans whose predecessor is in the release pool, as of the last look.
+    private var awaitingRelease: Set<String> = []
     var enrichmentOverride: (@MainActor (WorkspaceModel.TurnTriageTarget, String) async throws -> String)?
 
     private var schedule: Task<Void, Never>?
@@ -402,7 +404,8 @@ import Foundation
             if state == .ended, let chat = control.queuedAfterChatID.flatMap({ model.chat($0) }), chat.worktree != nil {
                 let merged = await isPredecessorMerged(planKey)
                 guard mayWork, queuedPlans().contains(planKey), predecessor(of: planKey) == .ended else { return }
-                guard merged else { return await block(planKey, .unmergedWorktreeCommits) }
+                guard merged else { return await waitForRelease(planKey) }
+                if control.awaitingBatchPublishSince != nil { model.mutateHandoffPlanControl(for: planKey) { $0.awaitingBatchPublishSince = nil } }
             }
             let now = model.coordinatorAutomation.clock()
             guard let since = control.queuedEligibleSince else {
@@ -414,8 +417,29 @@ import Foundation
         }
     }
 
+    /// Work that is not merged stops the plan, unless the release pool has it: then the plan keeps its place for an hour.
+    private func waitForRelease(_ planKey: String) async {
+        guard awaitingRelease.contains(planKey) else { return await block(planKey, .unmergedWorktreeCommits) }
+        let now = model.coordinatorAutomation.clock(), since = model.handoffPlanControl(for: planKey).awaitingBatchPublishSince ?? now
+        guard now.timeIntervalSince(since) < BatchReleaseCoordinator.planWaitLimit else { return await block(planKey, .awaitingBatchPublish) }
+        model.mutateHandoffPlanControl(for: planKey) { $0.awaitingBatchPublishSince = since }
+        model.persist()
+    }
+    /// `isMerged`, or released from the pool under another hash.
+    private func isDelivered(_ ref: String, _ project: Project, for planKey: String) async -> Bool? {
+        let merged = await isMerged(ref, project.path)
+        guard merged != true else { return true }
+        switch await model.batchPoolDelivery(of: ref, projectID: project.id, path: project.path) {
+        case .shipped: return true
+        case .waiting: awaitingRelease.insert(planKey)
+        case nil: break
+        }
+        return merged
+    }
+
     /// Every commit that the predecessor made in a worktree is in the project. An unknown answer counts as unmerged.
     private func isPredecessorMerged(_ planKey: String) async -> Bool {
+        awaitingRelease.remove(planKey)
         let control = model.handoffPlanControl(for: planKey)
         if control.waitsForNothing { return true }
         guard let project = control.queuedForProjectID.flatMap({ model.project($0) }) else { return false }
@@ -425,7 +449,7 @@ import Foundation
             if plan == nil {
                 guard let chat = model.chat(chatID) else { return false }
                 guard let branch = chat.worktree?.branch, !branch.isEmpty else { return true }
-                return await isMerged(branch, project.path) == true
+                return await isDelivered(branch, project, for: planKey) == true
             }
         }
         guard let plan else { return false }
@@ -434,12 +458,12 @@ import Foundation
             guard let branch = model.stepChat(step, of: plan)?.worktree?.branch, !branch.isEmpty else { continue }
             if branch == plan.planBranch {
                 // Publishing gives the commits of the plan's branch new IDs, so the branch answers for its steps.
-                let merged = await isMerged(branch, project.path)
+                let merged = await isDelivered(branch, project, for: planKey)
                 if merged == true { continue }
                 // Only a deleted branch leaves the answer to the step's commit.
                 guard merged == nil, step.commitSHA != nil else { return false }
             }
-            guard await isMerged(step.commitSHA ?? branch, project.path) == true else { return false }
+            guard await isDelivered(step.commitSHA ?? branch, project, for: planKey) == true else { return false }
         }
         return true
     }
@@ -550,7 +574,7 @@ import Foundation
         guard holds() else { return drift() }
         let merged = await isPredecessorMerged(planKey)
         guard holds() else { return drift() }
-        guard merged else { release(); return await block(planKey, .unmergedWorktreeCommits) }
+        guard merged else { release(); return await waitForRelease(planKey) }
         let decision = await model.autonomyLaunchDecision(.queueReconciler, approved: approved, projectID: step.targetProjectID, cardID: cardID, plan: plan, step: step, reserved: true)
         guard holds() else { return drift() }
         guard let route = decision.route else { release(); return await refuse(planKey, decision.refusal ?? .noApprovedRoute, resumeAfter: decision.resumeAfter) }

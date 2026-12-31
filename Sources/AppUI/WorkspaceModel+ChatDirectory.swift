@@ -62,6 +62,7 @@ import AgentContract
                                              coordinator: isCoordinator,
                                              autonomySelfCheckDir: mayControl && host != nil && ChatDirectory.autonomySelfCheckAllowed(roleID: resolvedRole?.id, coordinator: isCoordinator)
                                                  ? autonomySelfCheck.directory.path : nil,
+                                             batchPoolDir: mayControl ? batchPoolDirectoryPath(roleID: resolvedRole?.id, coordinator: isCoordinator, folder: workingDirectory(forChat: id)) : nil,
                                              maxObservationBytes: coordinatorObservationBytes(isCoordinator, agent: chat.nativeSession?.connection)) + review
     }
     /// Reserve the final tool scope before Codex creates an in-memory-only empty thread.
@@ -117,11 +118,19 @@ import AgentContract
                                              coordinator: coordinator && !scheduled,
                                              autonomySelfCheckDir: mayControl && host != nil && ChatDirectory.autonomySelfCheckAllowed(roleID: roleID, coordinator: coordinator)
                                                  ? autonomySelfCheck.directory.path : nil,
+                                             batchPoolDir: mayControl ? batchPoolDirectoryPath(roleID: roleID, coordinator: coordinator, folder: projectPath) : nil,
                                              maxObservationBytes: coordinatorObservationBytes(coordinator && !scheduled, agent: agent)) + (crossReviews[id]?.arguments ?? [])
     }
     /// Antigravity adds its own lower ceiling to every chat (`SwitchboardMCPServers.chatDirectoryArguments`).
     private func coordinatorObservationBytes(_ isCoordinator: Bool, agent: AgentConnectionID?) -> Int? {
         isCoordinator && agent?.agent != .antigravity ? ChatDirectory.coordinatorObservationBudgetBytes : nil
+    }
+
+    /// `park_branch` for the chats of a project with the shared verification queue; the app checks the chat again at each call.
+    private func batchPoolDirectoryPath(roleID: String?, coordinator: Bool, folder: String?) -> String? {
+        guard ChatDirectory.batchPoolAllowed(roleID: roleID, coordinator: coordinator), let folder,
+              ChatDirectory.supportsVerifyBuild(projectPath: folder) else { return nil }
+        return batchPoolDirectory.path
     }
 
     func codingWorkerDirectoryPath(chatID: String, connection: AgentConnectionID?, project: Project?,

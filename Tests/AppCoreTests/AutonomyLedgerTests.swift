@@ -874,4 +874,68 @@ struct AutonomyLedgerTests {
             #expect(try await ledger.claimBacklogRun(run(batch[1]), allowAutoReadyLight: true, autoReadyLightEnabledAt: enabledAt) == .notConfirmed)
         }
     }
+
+    // MARK: Release pool
+
+    @Test func aNewCommitReplacesOnlyWhatNoBatchWorksOn() async throws {
+        try await withLedger { ledger, file in
+            func entry(_ sha: String, owner: String = "chat:a", at offset: TimeInterval, manual: Bool = false) -> BatchPoolEntry {
+                BatchPoolEntry(projectID: project, ownerID: owner, sourceKind: .interactiveChat, pinnedHeadSHA: sha, baseSHA: "base", title: sha, needsManualLive: manual,
+                               verifyHint: "Look", createdAt: now.addingTimeInterval(offset))
+            }
+            let first = entry("1", at: 0), other = entry("1", owner: "chat:b", at: 1), second = entry("2", at: 2), third = entry("3", at: 3)
+            #expect(try await ledger.parkBatchPoolEntry(first, now: now) == .parked(first, superseded: []))
+            #expect(try await ledger.parkBatchPoolEntry(other, now: now) == .parked(other, superseded: []))
+            // The same commit again keeps its place and can only gain the live check.
+            guard case .unchanged(let again) = try await ledger.parkBatchPoolEntry(entry("1", at: 9, manual: true), now: now) else { Issue.record("parked twice"); return }
+            #expect(again.entryID == first.entryID && again.createdAt == first.createdAt && again.needsManualLive)
+            #expect(try await ledger.parkBatchPoolEntry(second, now: now) == .parked(second, superseded: [first.entryID]))
+            #expect(try await ledger.updateBatchPoolStatus(second.entryID, from: .ready, to: .building, batchID: "b1", now: now))
+            #expect(try await !ledger.updateBatchPoolStatus(second.entryID, from: .ready, to: .failed, now: now))
+            #expect(try await ledger.parkBatchPoolEntry(third, now: now) == .parked(third, superseded: []))
+            let reopened = AutonomyLedger(file: file)
+            #expect(try await reopened.batchPoolEntries(projectID: project).map(\.status) == [.withdrawn, .ready, .building, .ready])
+            #expect(try await reopened.batchPoolEntries(projectID: project, statuses: [.ready]) == [other, third])
+            let building = try #require(try await reopened.batchPoolEntry(second.entryID))
+            #expect(building.batchID == "b1" && building.attempts == 1 && building.verifyHint == "Look")
+        }
+    }
+
+    @Test func aReleaseIsFoundByItsPinnedCommitAndARevertedOneStaysOut() async throws {
+        try await withLedger { ledger, _ in
+            func entry(_ sha: String) -> BatchPoolEntry {
+                BatchPoolEntry(projectID: project, ownerID: "chat:a", sourceKind: .interactiveChat, pinnedHeadSHA: sha, baseSHA: "base", title: sha, needsManualLive: false, createdAt: now)
+            }
+            let shipped = entry("1"), reverted = entry("2")
+            _ = try await ledger.parkBatchPoolEntry(shipped, now: now)
+            #expect(try await !ledger.recordBatchPoolShipped(shipped.entryID, shippedSHA: "main1", now: now))
+            #expect(try await !ledger.updateBatchPoolStatus(shipped.entryID, from: .ready, to: .shipped, now: now))
+            #expect(try await ledger.updateBatchPoolStatus(shipped.entryID, from: .ready, to: .soak, now: now))
+            #expect(try await ledger.recordBatchPoolShipped(shipped.entryID, shippedSHA: "main1", patchID: "p", now: now))
+            #expect(try await ledger.batchPoolShippedSHA(projectID: project, pinnedHeadSHA: "1") == "main1")
+            guard case .unchanged = try await ledger.parkBatchPoolEntry(entry("1"), now: now) else { Issue.record("released twice"); return }
+            _ = try await ledger.parkBatchPoolEntry(reverted, now: now)
+            #expect(try await ledger.updateBatchPoolStatus(reverted.entryID, from: .ready, to: .reverted, now: now))
+            // Also after the sweep that forgets old releases.
+            try await ledger.sweep(now: now.addingTimeInterval(AutonomyLedger.retention + 1))
+            #expect(try await ledger.batchPoolEntries(projectID: project).map(\.status) == [.reverted])
+            #expect(try await ledger.hasRevertedBreaker(ownerID: "chat:a", pinnedHeadSHA: "2"))
+            #expect(try await !ledger.hasRevertedBreaker(ownerID: "chat:b", pinnedHeadSHA: "2"))
+            #expect(try await ledger.parkBatchPoolEntry(entry("2"), now: now) == .refusedReverted)
+        }
+    }
+
+    @Test func poolTextsAreOnePlainShortLine() {
+        let entry = BatchPoolEntry(projectID: project, ownerID: "chat:a", sourceKind: .interactiveChat, pinnedHeadSHA: "1", baseSHA: "0", title: " A\n\u{202E}B\u{7}  C ",
+                                   needsManualLive: false, verifyHint: String(repeating: "x", count: 900))
+        #expect(entry.title == "A B C" && entry.verifyHint?.count == 500)
+    }
+
+    @Test func deploymentTimingOfAnOlderBuildGetsTheBatchDefaults() throws {
+        let old = try JSONDecoder().decode(AutonomyDeploymentTiming.self, from: Data(#"{"backlogCooldown":600,"postRestartSoak":200}"#.utf8))
+        #expect(old == .init(backlogCooldown: 600, postRestartSoak: 200, batchFlushThreshold: 3, batchFlushMaxAgeSeconds: 1800))
+        let wide = AutonomyDeploymentTiming(backlogCooldown: 600, postRestartSoak: 200, batchFlushThreshold: 0, batchFlushMaxAgeSeconds: 9000)
+        #expect(try JSONDecoder().decode(AutonomyDeploymentTiming.self, from: JSONEncoder().encode(wide)) == wide)
+        #expect(wide.clamped.batchFlushThreshold == 1 && wide.clamped.batchFlushMaxAgeSeconds == 7200)
+    }
 }

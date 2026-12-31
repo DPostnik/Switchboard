@@ -111,7 +111,7 @@ extension WorkspaceModel {
     /// circuit breaker stays as it is.
     func abandonAutonomousRestart(_ restart: AutonomousRestart, reason: String = "preflight_or_backup_failed") async {
         AppLog.lifecycle.error("Autonomous restart abandoned: \(reason, privacy: .public)")
-        if reason == "watchdog_launch_failed", await autonomyBacklogExecutor.retryInstallation(restart.bootNonce) {
+        if reason == "watchdog_launch_failed", await autonomyDeployment.retryInstallation(restart.bootNonce) {
             autonomyWatchdog.watchdog.discard(restart.bootNonce)
             _ = await autonomyIntake.commit { try await $0.finishDeployment(restart.bootNonce, .aborted) }
             return
@@ -122,7 +122,7 @@ extension WorkspaceModel {
             if let id = restart.incidentID { try await ledger.transition(id, to: .quarantined, reason: reason) }
             try await ledger.finishDeployment(restart.bootNonce, .aborted)
         }
-        await autonomyBacklogExecutor.restartTakenBack(restart.bootNonce)
+        await autonomyDeployment.restartTakenBack(restart.bootNonce)
     }
 
     private var watchdogBundleFolders: (replaced: URL, quarantined: URL) {
@@ -219,7 +219,7 @@ extension WorkspaceModel {
             guard stored != nil else { return }
         }
         if let deployment { await reportRolledBack(batchID: deployment.batchID, incidentID: deployment.incidentID, backlogItemKey: deployment.backlogItemKey, reason: reason) }
-        await autonomyBacklogExecutor.restartTakenBack(report.bootNonce)
+        await autonomyDeployment.restartTakenBack(report.bootNonce)
         watchdog.removeReport()
     }
 
@@ -312,7 +312,7 @@ extension WorkspaceModel {
                                          reason: "autonomySelfBrickRolledBack", requestID: nonce, projectID: project?.id, chatID: nil)
         }
         await reportRolledBack(batchID: deployment.batchID, incidentID: deployment.incidentID, backlogItemKey: deployment.backlogItemKey, reason: reason)
-        if swapped { await autonomyBacklogExecutor.restartTakenBack(nonce) } else { await autonomyBacklogExecutor.restartNeverBegan(nonce) }
+        if swapped { await autonomyDeployment.restartTakenBack(nonce) } else { await autonomyDeployment.restartNeverBegan(nonce) }
         do { try autonomyWatchdog.watchdog.finishJournal(nonce, phase: swapped ? "rolled_back" : "aborted") } catch { return }
         _ = await autonomyIntake.commit { ledger in
             if let id = deployment.incidentID { try await ledger.transition(id, to: .quarantined, reason: reason) }

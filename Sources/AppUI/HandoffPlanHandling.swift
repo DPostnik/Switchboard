@@ -1732,29 +1732,32 @@ enum HandoffModelValidationOutcome: Equatable {
         plan: HandoffPlan,
         stepID: String,
         targetProject: Project
-    ) async -> (branch: String?, commitRef: String?, unmergedIntoHead: Bool) {
-        guard let index = plan.stepIndex(id: stepID), index > 0 else { return (nil, nil, false) }
+    ) async -> (branch: String?, commitRef: String?, unmergedIntoHead: Bool, awaitsRelease: Bool) {
+        guard let index = plan.stepIndex(id: stepID), index > 0 else { return (nil, nil, false, false) }
         let control = handoffPlanControl(for: plan.id)
         for prevIndex in stride(from: index - 1, through: 0, by: -1) {
             let prev = plan.steps[prevIndex]
             let prevKey = prev.id.lowercased()
             let completed = prev.status == .completed || control.manualStepCompletions[prevKey] != nil
             guard completed else { continue }
-            guard prev.targetProjectID == targetProject.id else { return (nil, nil, false) }
+            guard prev.targetProjectID == targetProject.id else { return (nil, nil, false, false) }
             let prevChatID = control.stepChatIDs[prevKey] ?? prev.completedByChatID
             let prevChat = prevChatID.flatMap { id in chat(id) }
             let branch = prevChat?.worktree?.branch
             let ref = prev.commitSHA ?? branch
-            guard let branch, !branch.isEmpty else { return (nil, prev.commitSHA, false) }
+            guard let branch, !branch.isEmpty else { return (nil, prev.commitSHA, false, false) }
             let engine = worktrees
             let projectPath = targetProject.path
             let checkRef = ref ?? branch
             let isMerged = await Task.detached(priority: .utility) {
                 await engine.isAncestor(checkRef, of: "HEAD", in: projectPath)
             }.value
-            return (branch, checkRef, isMerged == false && !usesPlanBranch(plan))
+            guard isMerged == false, !usesPlanBranch(plan) else { return (branch, checkRef, false, false) }
+            // The release pool publishes a commit under another hash.
+            let delivery = await batchPoolDelivery(of: checkRef, projectID: targetProject.id, path: projectPath)
+            return (branch, checkRef, delivery != .shipped, delivery == .waiting)
         }
-        return (nil, nil, false)
+        return (nil, nil, false, false)
     }
 
     // MARK: - Opt-in Auto-Advance, Countdown & Resume State Machine (Stage 1b)
@@ -1976,6 +1979,7 @@ enum HandoffModelValidationOutcome: Equatable {
         mutateHandoffPlanControl(for: planKey) { control in
             if reason == .userPaused || reason == .coordinatorPaused { control.leaveQueue() }
             control.pausedReason = reason
+            control.awaitingBatchPublishSince = reason == .awaitingBatchPublish ? control.awaitingBatchPublishSince ?? coordinatorAutomation.clock() : nil
             control.pausedDetail = reason.keepsDetail ? detail : nil
             if reason.isAutoResumableByQueue {
                 let now = coordinatorAutomation.clock()
@@ -2255,7 +2259,7 @@ enum HandoffModelValidationOutcome: Equatable {
         var nextRoleIsUnrestricted = false
         var nextRoleProfileDigest: String?
         var matchingProposal: HandoffProposal?
-        var hasUnmergedWorktreeCommits = false
+        var hasUnmergedWorktreeCommits = false, awaitsRelease = false
         var unavailableDetail: String?
 
         if let plan, let nextStep {
@@ -2289,6 +2293,7 @@ enum HandoffModelValidationOutcome: Equatable {
                 if !nextStep.useWorktree {
                     let prevInfo = await previousWorktreeInfoForPlanStep(plan: plan, stepID: nextStep.id, targetProject: targetProject)
                     hasUnmergedWorktreeCommits = prevInfo.unmergedIntoHead
+                    awaitsRelease = prevInfo.awaitsRelease
                 }
             } else {
                 unavailableDetail = Self.handoffTargetProjectMissing(nextStep.targetProjectName)
@@ -2359,7 +2364,8 @@ enum HandoffModelValidationOutcome: Equatable {
         switch action {
         case .noop:
             return
-        case .pause(let reason):
+        case .pause(let found):
+            let reason = found == .unmergedWorktreeCommits && awaitsRelease ? .awaitingBatchPublish : found
             var detail = reason == .stepNotDone ? nil : unavailableDetail
             if reason == .stepNotDone, plan?.step(id: ref.stepID)?.result != .notDone {
                 detail = isPlanWorktreeClean

@@ -321,7 +321,7 @@ func theFixWorkerControlsNeitherTheAppNorOtherChats(connection: AgentConnectionI
     defer { ChatReferences.remove(chat: chat.id) }
     let role = chat.resolvedRole(in: project, catalog: model.roleCatalog)
     let forbidden = [ChatDirectory.Flag.handoffInbox, ChatDirectory.Flag.handoffPlans, ChatDirectory.Flag.crossReviewInbox, ChatDirectory.Flag.codingWorker, ChatDirectory.Flag.appState,
-                     ChatDirectory.Flag.scheduleControl, ChatDirectory.Flag.chatArchive, ChatDirectory.Flag.autoArchiveControl, ChatDirectory.Flag.chatControl]
+                     ChatDirectory.Flag.scheduleControl, ChatDirectory.Flag.chatArchive, ChatDirectory.Flag.autoArchiveControl, ChatDirectory.Flag.chatControl, ChatDirectory.Flag.batchPool]
     let sent = try #require(model.chatDirectoryArguments(for: chat.id, script: directoryServer))
     for coordinator in [false, true] {
         let reserved = try #require(model.initialChatDirectoryArguments(id: chat.id, agent: connection, projectPath: root.path, permissions: role.profile(for: project),
@@ -339,6 +339,8 @@ func theBacklogWorkerControlsNothingAndOnlyReadsTheBacklog(connection: AgentConn
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
     defer { try? FileManager.default.removeItem(at: root) }
+    try FileManager.default.createDirectory(at: root.appendingPathComponent("scripts"), withIntermediateDirectories: true)
+    try Data().write(to: root.appendingPathComponent("scripts/verify-project.py"))
     let model = WorkspaceModel(store: AppStore(file: root.appendingPathComponent("store.sqlite")), summaryResources: nil)
     let host = try fakeHostApp(in: root)
     model.hostBundle = (host.bundle, host.executable)
@@ -354,7 +356,7 @@ func theBacklogWorkerControlsNothingAndOnlyReadsTheBacklog(connection: AgentConn
 
     typealias Flag = ChatDirectory.Flag
     let forbidden = [Flag.handoffInbox, Flag.handoffPlans, Flag.crossReviewInbox, Flag.planReview, Flag.chatArchive, Flag.chatControl, Flag.chatControlToken, Flag.codingWorker,
-                     Flag.appState, Flag.scheduleControl, Flag.backlogAllowWrites, Flag.autonomySelfCheck, Flag.autoArchiveControl]
+                     Flag.appState, Flag.scheduleControl, Flag.backlogAllowWrites, Flag.autonomySelfCheck, Flag.autoArchiveControl, Flag.batchPool]
     let role = chat.resolvedRole(in: project, catalog: model.roleCatalog), permissions = role.profile(for: project, catalog: model.roleCatalog)
     func reserved(coordinator: Bool) throws -> [String] {
         try #require(model.initialChatDirectoryArguments(id: chat.id, agent: connection, projectPath: root.path, projectID: project.id, projectName: project.name, permissions: permissions,
@@ -368,8 +370,8 @@ func theBacklogWorkerControlsNothingAndOnlyReadsTheBacklog(connection: AgentConn
     }
     // The same rights without the mark have all of it, so the checks above prove something.
     let usual = try #require(model.chatDirectoryArguments(for: plain.id, script: directoryServer))
-    for flag in [Flag.handoffInbox, Flag.handoffPlans, Flag.appState, Flag.scheduleControl, Flag.backlogAllowWrites, Flag.autonomySelfCheck, Flag.autoArchiveControl] { #expect(usual.contains(flag), "\(flag)") }
-    #expect(!usual.contains(Flag.noRestart))
+    for flag in [Flag.handoffInbox, Flag.handoffPlans, Flag.appState, Flag.scheduleControl, Flag.backlogAllowWrites, Flag.autonomySelfCheck, Flag.autoArchiveControl, Flag.batchPool] { #expect(usual.contains(flag), "\(flag)") }
+    #expect(!usual.contains(Flag.noRestart) && !usual.contains(Flag.poolNoRestart))
 }
 
 @Test(arguments: [AgentConnectionID.appClaude, .originalCodex]) @MainActor

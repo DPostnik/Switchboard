@@ -3,10 +3,11 @@ import AppCore
 import Foundation
 
 /// The one way from a verified change to a new running build of this app, for the runs of `AutonomyBacklogExecutor`: build, wait
-/// for a quiet moment, restart, observation, publication. Who holds it follows from the stored states of the runs, so it survives
+/// for a quiet moment, restart, observation, publication. The batches of the release pool (`BatchReleaseCoordinator`) share it. Who holds
+/// it follows from the stored states of the runs and of the batch, so it survives
 /// a restart; only the build itself is marked in memory, because a build does not.
 @MainActor final class AutonomyDeploymentCoordinator {
-    enum Owner: Hashable { case incident(UUID), backlog(UUID), backlogTrain(trainID: String, runIDs: [UUID]) }
+    enum Owner: Hashable { case incident(UUID), backlog(UUID), backlogTrain(trainID: String, runIDs: [UUID]), batchPool(batchID: String, entryIDs: [UUID]) }
 
     /// Why a change that needs no restart is not published yet: its push would move the base of a build that is already under way.
     struct FastLaneDeferral: Equatable, Sendable {
@@ -46,13 +47,16 @@ import Foundation
 
     private var engine: AutonomySelfHealingEngine { model.autonomyEngine }
     private var executor: AutonomyBacklogExecutor { model.autonomyBacklogExecutor }
+    private var pool: BatchReleaseCoordinator { model.batchReleases }
+    /// The runs that go through the lane by themselves; the entry of the release pool answers for any other one.
+    private var laneRuns: [AutonomyBacklogRun] { executor.runs.filter { $0.poolEntryID == nil } }
 
     // MARK: - Lane
 
     var holder: Owner? {
         if let building { return building }
-        let runs = executor.runs.filter(\.state.holdsDeploymentLane)
-        guard let run = runs.first else { return nil }
+        let runs = laneRuns.filter(\.state.holdsDeploymentLane)
+        guard let run = runs.first else { return pool.laneOwner }
         guard let train = run.trainID else { return Self.owner(of: run) }
         return .backlogTrain(trainID: train, runIDs: runs.filter { $0.trainID == train }.map(\.runID))
     }
@@ -102,7 +106,7 @@ import Foundation
         guard holder == nil || holder == owner else { return false }
         switch owner {
         case .incident(let id): if executor.repairRun(id)?.source.isSeriousIncident == false, isSeriousRepairPending { return false }
-        case .backlog, .backlogTrain: if isSeriousRepairPending { return false }
+        case .backlog, .backlogTrain, .batchPool: if isSeriousRepairPending { return false }
         }
         building = owner
         return true
@@ -120,7 +124,7 @@ import Foundation
     func fastLaneDeferral(projectID: UUID, branch: String, excludingRunID: UUID? = nil, now: Date = Date()) -> FastLaneDeferral? {
         func deferral(_ laneState: String, _ deadline: Date) -> FastLaneDeferral { .init(reasonCode: Self.fastLaneDeferredCode, laneState: laneState, deadline: deadline) }
         let step = now.addingTimeInterval(AutonomyDeployment.recoveryLimit)
-        if let run = executor.runs.first(where: { $0.runID != excludingRunID && $0.state.holdsDeploymentLane && $0.projectID == projectID && $0.baseBranch == branch }) {
+        if let run = laneRuns.first(where: { $0.runID != excludingRunID && $0.state.holdsDeploymentLane && $0.projectID == projectID && $0.baseBranch == branch }) {
             let deadline = switch run.state {
             case .awaitingWindow: (run.awaitingWindowSince ?? now).addingTimeInterval(drain(of: run))
             case .postRestartSoak: (run.soakStartedAt ?? now).addingTimeInterval(run.source.isIncident ? AutonomyFixRun.soak : executor.soak)
@@ -128,10 +132,13 @@ import Foundation
             }
             return deferral(run.state.rawValue, deadline)
         }
+        let isPoolBranch = projectID == executor.hostProject && branch == "main"
+        if isPoolBranch, pool.laneOwner != nil, let phase = pool.release?.phase { return deferral(phase.rawValue, pool.laneDeadline(now: now)) }
         let holdsBuild = switch building {
         case nil: false
         case .incident(let id): projectID == executor.hostProject && branch == "main" && (excludingRunID == nil || executor.repairRun(id)?.runID != excludingRunID)
         case .backlog(let id): id != excludingRunID && executor.run(id).map { $0.projectID == projectID && $0.baseBranch == branch } == true
+        case .batchPool: isPoolBranch
         case .backlogTrain(_, let ids): ids.contains { id in executor.run(id).map { $0.projectID == projectID && $0.baseBranch == branch } == true }
         }
         return holdsBuild ? deferral("building", now.addingTimeInterval(TimeInterval(model.hostResources.buildTimeoutSeconds))) : nil
@@ -167,7 +174,7 @@ import Foundation
     private func drain(of run: AutonomyBacklogRun) -> TimeInterval { run.source.isIncident ? incidentDrain : backlogDrain }
     /// Until when new autonomous work waits; nil while no staged build waits for its restart.
     var drainDeadline: Date? {
-        guard let run = executor.runs.first(where: { $0.state == .awaitingWindow }), executor.wantsFullCycle(run.projectID) else { return nil }
+        guard let run = laneRuns.first(where: { $0.state == .awaitingWindow }), executor.wantsFullCycle(run.projectID) else { return pool.drainDeadline }
         return run.awaitingWindowSince?.addingTimeInterval(drain(of: run))
     }
     /// Work that runs goes on to its end; nothing new starts.
@@ -175,9 +182,19 @@ import Foundation
 
     // MARK: - Results of a restart
 
-    func deploymentHealthy(_ bootNonce: String) async { await executor.deploymentHealthy(bootNonce) }
+    // A nonce belongs either to runs or to a batch of the pool; whoever does not know it does nothing.
+    func deploymentHealthy(_ bootNonce: String) async { await executor.deploymentHealthy(bootNonce); await pool.deploymentHealthy(bootNonce) }
+    /// The build did not start, or the watchdog brought the previous one back.
+    func restartTakenBack(_ bootNonce: String) async {
+        let stored = (try? await model.autonomyIntake.ledger.deployment(bootNonce)) ?? nil
+        await executor.restartTakenBack(bootNonce)
+        // A restart that was given up before the swap says nothing about the build.
+        await pool.restartTakenBack(bootNonce, isBuildAtFault: stored != nil && stored?.state != .aborted)
+    }
+    func restartNeverBegan(_ bootNonce: String) async { await executor.restartNeverBegan(bootNonce); await pool.restartTakenBack(bootNonce, isBuildAtFault: false) }
+    func retryInstallation(_ bootNonce: String) async -> Bool { if await executor.retryInstallation(bootNonce) { true } else { await pool.retryInstallation(bootNonce) } }
     /// A pending autonomous restart was withdrawn, or a manual one took its place.
-    func restartWithdrawn(_ restart: AutonomousRestart) { executor.restartWithdrawn(restart) }
+    func restartWithdrawn(_ restart: AutonomousRestart) { executor.restartWithdrawn(restart); Task { [pool] in await pool.restartWithdrawn(restart) } }
 
     // MARK: - Observation
 
@@ -223,6 +240,16 @@ import Foundation
         .init(healthyAt: healthyAt, failingBefore: failingBefore[bootNonce] ?? [], host: host, repairing: repairing, isSoakOver: isSoakOver)
     }
     func blamedIncident(_ observed: Observed) -> String? { Self.blamedIncident(model.autonomyIntake.incidents, turns: turns, observed) }
+
+    /// The words in the details of the trouble since `date`; the code limits it to one incident.
+    nonisolated static func words(of incidents: [AutonomyIncident], since date: Date, code: String? = nil) -> Set<String> {
+        let text = incidents.filter { $0.firstSeen >= date && (code == nil || $0.code == code) }.compactMap(\.detail).joined(separator: "\n")
+        return Set(text.split { !$0.isLetter && !$0.isNumber && $0 != "_" }.map(String.init))
+    }
+    /// Whether the trouble names a source file of a change.
+    nonisolated static func names(_ words: Set<String>, anyOf files: [String]) -> Bool {
+        files.contains { $0.hasPrefix("Sources/") && $0.hasSuffix(".swift") && words.contains((($0 as NSString).lastPathComponent as NSString).deletingPathExtension) }
+    }
 
     /// Turns that began under this build and that no trouble of their provider explains.
     nonisolated static func relevant(_ turns: [TurnEvidence], _ observed: Observed) -> [TurnEvidence] {

@@ -26,7 +26,7 @@ public enum AntigravityToolGuidance {
     public static let appLogCategories: [String] = [
         "app-store", "approvalProtocol", "browser", "chat-title", "checkpoints", "compatibility",
         "delivery", "dictation", "editor", "externalSandbox", "fringe", "lifecycle", "perf",
-        "processes", "pull-requests", "remote", "transcript", "turn-progress", "ui", "worktrees",
+        "processes", "pull-requests", "remote", "sqlite-backup", "transcript", "turn-progress", "ui", "worktrees",
     ]
 
     public static func chatDirectorySpecs(for capabilities: ChatDirectory.Capabilities) -> [ToolSpec] {
@@ -116,7 +116,8 @@ public enum AntigravityToolGuidance {
             specs.append(ToolSpec(
                 tool: "create_handoff_plan",
                 required: ["title"],
-                shape: #"create_handoff_plan: {"title*":"","steps_json":"[{\"project*\":\"\",\"title*\":\"\",\"prompt*\":\"\",\"worktree\":false,\"acceptance_criteria\":\"\",\"model\":\"\",\"effort\":\"\"}]","document_path":"","shared_context":"","replaces":""}"#
+                enums: ["delivery_policy": ["plan_branch", "per_step"]],
+                shape: #"create_handoff_plan: {"title*":"","steps_json":"[{\"project*\":\"\",\"title*\":\"\",\"prompt*\":\"\",\"worktree\":false,\"acceptance_criteria\":\"\",\"model\":\"\",\"effort\":\"\"}]","document_path":"","shared_context":"","replaces":"","delivery_policy":"plan_branch|per_step"}"#
             ))
             specs.append(ToolSpec(
                 tool: "complete_handoff_step",
@@ -257,6 +258,13 @@ public enum AntigravityToolGuidance {
                 shape: #"configure_auto_archive: {"enabled":true,"timeout_minutes":20|60|240|1440|4320}"#
             ))
         }
+        if capabilities.batchPool {
+            specs.append(ToolSpec(
+                tool: "park_branch",
+                required: ["title"],
+                shape: #"park_branch: {"title*":"","needs_manual_live":false,"verify_hint":""}"#
+            ))
+        }
         if capabilities.chatControl {
             specs.append(ToolSpec(
                 tool: "send_chat_message",
@@ -342,7 +350,7 @@ public enum AntigravityToolGuidance {
         specs.map { "- \($0.shape)" }.joined(separator: "\n")
     }
 
-    /// Antigravity cheat sheet for `switchboard_chats` (`<= 2,200` chars without `appState`, `<= 4,400` chars with `.all`).
+    /// Antigravity cheat sheet for `switchboard_chats` (`<= 2,220` chars without `appState`, `<= 5,460` chars with `.all`).
     public static func antigravityChatDirectory(_ capabilities: ChatDirectory.Capabilities) -> String? {
         let specs = chatDirectorySpecs(for: capabilities)
         guard !specs.isEmpty else { return nil }

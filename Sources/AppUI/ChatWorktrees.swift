@@ -145,7 +145,7 @@ enum WorktreeText {
     static func pendingWarmSlotID(_ project: UUID) -> String { "pending-" + project.uuidString }
 
     /// One slot operation at a time for each chat: a message that arrives while its slot is given back waits and takes one again.
-    private func warmSlotOperation<Value: Sendable>(_ id: String, _ body: @escaping @MainActor () async -> Value) async -> Value {
+    func warmSlotOperation<Value: Sendable>(_ id: String, _ body: @escaping @MainActor () async -> Value) async -> Value {
         while let running = warmSlotWork[id] { await running.value }
         let work = Task { await body() }
         // The entry goes before anyone who waits for it continues.

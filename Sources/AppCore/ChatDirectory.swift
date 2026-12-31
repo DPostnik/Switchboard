@@ -200,6 +200,8 @@ public enum ChatDirectory {
         public static let logSubsystem = "--log-subsystem"
         /// Keeps `app_log` and removes `request_app_restart`: a scheduled run never restarts the app.
         public static let noRestart = "--no-restart"
+        /// Removes only `request_app_restart`, because the release pool restarts the app; `run_autonomy_self_check` stays.
+        public static let poolNoRestart = "--pool-no-restart"
         public static let handoffInbox = "--handoff-inbox"
         public static let handoffPlans = "--handoff-plans"
         public static let crossReviewInbox = "--cross-review-inbox"
@@ -220,6 +222,7 @@ public enum ChatDirectory {
         public static let maxObservationBytes = "--max-observation-bytes"
         public static let coordinator = "--coordinator"
         public static let autonomySelfCheck = "--autonomy-self-check"
+        public static let batchPool = "--batch-pool"
     }
 
     /// Cross-agent coding worker (`--coding-worker`) is limited to interactive Antigravity chats in writable
@@ -242,6 +245,12 @@ public enum ChatDirectory {
     /// roles of the running app's own project, never the coordinator.
     public static func autonomySelfCheckAllowed(roleID: String?, coordinator: Bool) -> Bool {
         !coordinator && (roleID == AgentRoleID.developer || roleID == AgentRoleID.fullOperator)
+    }
+
+    /// Parking a finished branch in the release pool (`--batch-pool`) has the role gate of the autonomy self-check.
+    /// The project must have `scripts/verify-project.py` (`supportsVerifyBuild`).
+    public static func batchPoolAllowed(roleID: String?, coordinator: Bool) -> Bool {
+        autonomySelfCheckAllowed(roleID: roleID, coordinator: coordinator)
     }
 
     /// Creating and editing scheduled jobs (`--schedule-control`) is limited to interactive chats in the
@@ -289,7 +298,7 @@ public enum ChatDirectory {
         public var diagnostics: Bool
         /// `app_log`.
         public var hostLog: Bool
-        /// `request_app_restart`; a scheduled run has only the log.
+        /// `request_app_restart`; a scheduled run and a chat with `--pool-no-restart` have only the log.
         public var hostRestart: Bool
         public var hostTools: Bool { hostRestart }
         public var handoff: Bool
@@ -310,6 +319,8 @@ public enum ChatDirectory {
         public var coordinator: Bool
         /// `run_autonomy_self_check`.
         public var autonomySelfCheck: Bool
+        /// `park_branch`.
+        public var batchPool: Bool
 
         public init(coreChats: Bool = false, search: Bool = false, inspect: Bool = false,
                     diagnostics: Bool = false, hostTools: Bool = false, hostLog: Bool? = nil,
@@ -318,7 +329,8 @@ public enum ChatDirectory {
                     backlogRead: Bool = false, backlogWrite: Bool = false,
                     appState: Bool = false, scheduleWrite: Bool = false,
                     codingWorker: Bool = false, chatArchive: Bool = false, chatControl: Bool = false,
-                    coordinator: Bool = false, autonomySelfCheck: Bool = false, autoArchiveControl: Bool = false) {
+                    coordinator: Bool = false, autonomySelfCheck: Bool = false, autoArchiveControl: Bool = false,
+                    batchPool: Bool = false) {
             self.coreChats = coreChats
             self.search = search
             self.inspect = inspect
@@ -339,6 +351,7 @@ public enum ChatDirectory {
             self.chatControl = chatControl
             self.coordinator = coordinator
             self.autonomySelfCheck = autonomySelfCheck
+            self.batchPool = batchPool
         }
 
         public static let all = Capabilities(coreChats: true, search: true, inspect: true,
@@ -347,10 +360,11 @@ public enum ChatDirectory {
                                              planReview: true,
                                              backlogRead: true, backlogWrite: true,
                                              appState: true, scheduleWrite: true,
-                                             codingWorker: true, chatArchive: true, chatControl: true, autonomySelfCheck: true, autoArchiveControl: true)
+                                             codingWorker: true, chatArchive: true, chatControl: true, autonomySelfCheck: true, autoArchiveControl: true,
+                                             batchPool: true)
 
         public var isEmpty: Bool {
-            !(coreChats || search || inspect || diagnostics || hostLog || hostRestart || handoff || handoffPlan || crossReviewStart || planReview || backlogRead || backlogWrite || appState || scheduleWrite || codingWorker || chatArchive || autoArchiveControl || chatControl || autonomySelfCheck)
+            !(coreChats || search || inspect || diagnostics || hostLog || hostRestart || handoff || handoffPlan || crossReviewStart || planReview || backlogRead || backlogWrite || appState || scheduleWrite || codingWorker || chatArchive || autoArchiveControl || chatControl || autonomySelfCheck || batchPool)
         }
 
         /// Derives enabled capabilities from `ChatDirectoryRuntime/server.py` argv (including `--plan-review`).
@@ -381,9 +395,10 @@ public enum ChatDirectory {
             let hasChatControl = value(after: Flag.chatControl) != nil && value(after: Flag.chatControlToken) != nil && hasChat
             let hasAutonomySelfCheck = hasHost && !args.contains(Flag.noRestart) && !hasReferences && !args.contains(Flag.coordinator)
                 && value(after: Flag.autonomySelfCheck) != nil
+            let hasBatchPool = value(after: Flag.batchPool) != nil && hasChat && !hasReferences && !args.contains(Flag.coordinator)
             return Capabilities(coreChats: hasSnapshot, search: hasIndex, inspect: hasRoot,
                                 diagnostics: hasDiagnostics,
-                                hostTools: hasHost && !args.contains(Flag.noRestart), hostLog: hasHost,
+                                hostTools: hasHost && !args.contains(Flag.noRestart) && !args.contains(Flag.poolNoRestart), hostLog: hasHost,
                                 handoff: hasHandoff,
                                 handoffPlan: hasHandoffPlan,
                                 crossReviewStart: hasCrossReviewStart,
@@ -397,7 +412,8 @@ public enum ChatDirectory {
                                 chatControl: hasChatControl,
                                 coordinator: args.contains(Flag.coordinator),
                                 autonomySelfCheck: hasAutonomySelfCheck,
-                                autoArchiveControl: hasAutoArchiveControl)
+                                autoArchiveControl: hasAutoArchiveControl,
+                                batchPool: hasBatchPool)
         }
     }
 
@@ -409,11 +425,13 @@ public enum ChatDirectory {
     /// `chatArchiveDir` adds `archive_chat` and `unarchive_chat` and is given only to the Overview coordinator;
     /// `chatControl` adds the coordinator's tools that act on other chats: their request folder and the file with its token;
     /// `noRestart` keeps the host's `app_log` without `request_app_restart` (scheduled runs);
-    /// `autonomySelfCheckDir` adds `run_autonomy_self_check` next to the host tools, never without the restart tool;
+    /// `poolNoRestart` removes `request_app_restart` and keeps the autonomy self-check;
+    /// `autonomySelfCheckDir` adds `run_autonomy_self_check` next to the host tools, never with `noRestart`;
+    /// `batchPoolDir` adds `park_branch`, never for the coordinator or with `references`;
     /// `coordinator` gives that chat short defaults in `list_backlog` and `inspect_chat`, and its role in the system prompt.
     public static func serverArguments(script: String, snapshot: String?, chat: String, index: String? = nil, recipe: String? = nil,
                                        root: String? = nil, references: String? = nil, diagnosticsProject: String? = nil,
-                                       host: HostApplication? = nil, noRestart: Bool = false, handoffInbox: String? = nil,
+                                       host: HostApplication? = nil, noRestart: Bool = false, poolNoRestart: Bool = false, handoffInbox: String? = nil,
                                        handoffPlans: String? = nil, crossReviewInbox: String? = nil,
                                        backlog: BacklogConfiguration? = nil,
                                        appState: Bool = false, scheduleControl: String? = nil,
@@ -423,11 +441,12 @@ public enum ChatDirectory {
                                        chatControl: (directory: String, tokenFile: String)? = nil,
                                        coordinator: Bool = false,
                                        autonomySelfCheckDir: String? = nil,
+                                       batchPoolDir: String? = nil,
                                        maxObservationBytes: Int? = nil) -> [String] {
         var diagnostics: [String] = []
         if let diagnosticsProject {
             diagnostics = [Flag.diagnosticsProject, diagnosticsProject, Flag.language, L10n.language.rawValue] 
-                + (host.map { $0.arguments + (noRestart ? [Flag.noRestart] : []) } ?? [])
+                + (host.map { $0.arguments + (noRestart ? [Flag.noRestart] : []) + (poolNoRestart ? [Flag.poolNoRestart] : []) } ?? [])
         }
         let includeAppState = appState && root != nil && references == nil
         let includeSelfCheck = diagnosticsProject != nil && host != nil && !noRestart && references == nil && !coordinator
@@ -446,6 +465,7 @@ public enum ChatDirectory {
             + (chatControl.map { [Flag.chatControl, $0.directory, Flag.chatControlToken, $0.tokenFile] } ?? [])
             + (coordinator ? [Flag.coordinator] : [])
             + (includeSelfCheck ? autonomySelfCheckDir.map { [Flag.autonomySelfCheck, $0] } ?? [] : [])
+            + (references == nil && !coordinator ? batchPoolDir.map { [Flag.batchPool, $0] } ?? [] : [])
             + (maxObservationBytes.map { [Flag.maxObservationBytes, String($0)] } ?? [])
     }
 

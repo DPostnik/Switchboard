@@ -479,11 +479,8 @@ extension AutonomyVerificationFailure {
     /// Which run of a train the trouble since `healthyAt` names; the code is the one of the incident, if there is one. Tests replace it.
     lazy var blamedRun: ([Run], String?) -> UUID? = { [weak self] members, code in
         guard let self, let healthyAt = members.first?.healthyAt else { return nil }
-        let text = self.intake.incidents.filter { $0.firstSeen >= healthyAt && (code == nil || $0.code == code) }.compactMap(\.detail).joined(separator: "\n")
-        let words = Set(text.split { !$0.isLetter && !$0.isNumber && $0 != "_" }.map(String.init))
-        let named = members.filter { run in
-            (run.actualChangedFiles ?? []).contains { $0.hasPrefix("Sources/") && $0.hasSuffix(".swift") && words.contains((($0 as NSString).lastPathComponent as NSString).deletingPathExtension) }
-        }
+        let words = AutonomyDeploymentCoordinator.words(of: self.intake.incidents, since: healthyAt, code: code)
+        let named = members.filter { AutonomyDeploymentCoordinator.names(words, anyOf: $0.actualChangedFiles ?? []) }
         return named.count == 1 ? named[0].runID : nil
     }
     /// Runs whose observation this very start of the app began; any other one was cut off.
@@ -914,7 +911,7 @@ extension AutonomyVerificationFailure {
         if remoteFailures[project.id, default: 0] >= Self.remoteFailuresBeforeNotice { return .remoteUnreachable }
         return installedAhead.contains(project.id) ? .installedBuildAhead : nil
     }
-    private func protectedList(_ project: Project) throws -> AutonomyProtectedPaths {
+    func protectedList(_ project: Project) throws -> AutonomyProtectedPaths {
         isSwitchboard(project) ? try protectedPaths() : try .universal(extraPatterns: project.autonomyProtectedPaths ?? [])
     }
     /// Whether the rules of red and yellow files apply; with one zone a file on the list decides only before the start.
@@ -2647,6 +2644,7 @@ extension AutonomyVerificationFailure {
             let id = run.runID
             // An earlier run of the same train took this one along.
             guard self.run(id)?.state == run.state else { continue }
+            if run.poolEntryID != nil, run.state != .publishedClosePending { await recoverPooled(run); continue }
             switch run.state {
             case .preparing: await returnToQueue(run)
             case .running: await recoverTurn(run)
@@ -2744,7 +2742,7 @@ extension AutonomyVerificationFailure {
         guard result.known || isInstalled else { return await quarantine(id, .uncertainOutcome) }
         await move(id, to: undelivered) { if isInstalled { $0.unpublishedReason = result.known ? "push_not_confirmed" : "push_uncertain" } }
     }
-    private func tripBreaker(_ target: String, runID: UUID?, projectID: UUID?) async {
+    func tripBreaker(_ target: String, runID: UUID?, projectID: UUID?) async {
         var breaker = model.state.autonomyCircuitBreaker ?? .init()
         guard !breaker.isOpen else { return }
         breaker.trip()
@@ -2761,7 +2759,7 @@ extension AutonomyVerificationFailure {
     private func startDeployment(draining: Bool = false) async {
         /// `restarts` includes the builds that need a restart of the app.
         func isReady(_ run: Run, restarts: Bool) -> Bool {
-            run.state == .branchReady && run.deliveryMode == .fullCycle && run.autoReadyManualReview != true && !run.isSupersededContent && !acting.contains(run.runID)
+            run.state == .branchReady && run.poolEntryID == nil && run.deliveryMode == .fullCycle && run.autoReadyManualReview != true && !run.isSupersededContent && !acting.contains(run.runID)
                 && checkTasks[run.projectID] == nil && notBefore[run.runID.uuidString].map { $0 <= Date() } != false && deliversByItself(run) && !mergesByItself(run.projectID)
                 && (needsNoRestart(run) ? deployment.fastLaneDeferral(projectID: run.projectID, branch: run.baseBranch) == nil
                     : restarts && (run.windowWaitSince == nil || isUserAway))
@@ -2782,6 +2780,10 @@ extension AutonomyVerificationFailure {
         guard let waiting = next(restarts: restarts) else { return }
         guard model.autonomousSlotsInUse() < maximumSlots, await canStartHeavyWork(weight: weight(waiting)) else { return lookAgain(after: min(retryInterval, 30)) }
         guard let first = next(restarts: restarts) else { return }
+        if !needsNoRestart(first), !first.source.isIncident, first.baseBranch == "main", !soloRuns.contains(first.runID), model.batchReleases.takesBacklogRuns(of: first.projectID) {
+            await park(first.runID)
+            return lookAgain(after: 0.05)
+        }
         let isDirect = needsNoRestart(first), mayBuild = isDirect ? true : await mayReplaceInstalledBuild(first)
         guard mayBuild else {
             installedAhead.insert(first.projectID)
@@ -2803,6 +2805,64 @@ extension AutonomyVerificationFailure {
         }
     }
 
+    // MARK: - Release pool
+
+    /// Hands a run that passed every gate to the release pool, where it shares the build and the restart with branches of chats.
+    private func park(_ id: UUID) async {
+        do {
+            guard let run = run(id), let tree = run.candidateTree, let project = activeProject(run.projectID) else { throw AutonomyVerificationFailure.revoked }
+            if let clone = run.clonePath, AutonomyBacklogClone.tampering(in: clone) != nil { throw Halt.quarantine(.cloneTampered) }
+            try await enforceDiffGates(run, base: run.baseSHA, tree: tree, repository: project.path, project: project, isDelivery: true)
+            guard let identity = await Self.identity(in: project.path) else { soloRuns.insert(id); return }
+            // The host imported the tree; only the pool names this commit.
+            let title = commitTitle(run)
+            let head = try await AutonomyGit.text(["commit-tree", "--no-gpg-sign", tree, "-p", run.baseSHA, "-m", title], in: project.path, environment: identity)
+            let entry = BatchPoolEntry(projectID: project.id, ownerID: SlotOwnerID.backlog(id), sourceKind: .backlogAuto, pinnedHeadSHA: head, baseSHA: run.baseSHA, title: title, needsManualLive: false)
+            // Stored on the run first: after a crash in between, an entry that does not exist gives the run back.
+            guard await move(id, from: .branchReady, { $0.poolEntryID = entry.entryID }) else { return }
+            guard case .parked? = await intake.commit({ try await $0.parkBatchPoolEntry(entry) }) else { return await unpool(id) }
+            AppLog.lifecycle.notice("Backlog run \(id.uuidString, privacy: .public) is in the release pool")
+            model.batchReleases.reconcile()
+        } catch Halt.quarantine(let reason) { await quarantine(id, reason) } catch { await buildFailed(id, error) }
+    }
+    /// The run goes its own way again.
+    private func unpool(_ id: UUID) async {
+        soloRuns.insert(id)
+        await move(id, to: .branchReady) { $0.poolEntryID = nil }
+        lookAgain(after: retryInterval)
+    }
+    /// The run of an entry still is what its gates allowed.
+    func mayReleasePooled(_ entry: BatchPoolEntry) -> Bool {
+        guard let id = SlotOwnerID.backlogRunID(of: entry.ownerID), let run = run(id), run.poolEntryID == entry.entryID else { return false }
+        return !run.isSupersededContent && !run.awaitsYellowApproval && run.autoReadyManualReview != true && stops[id] == nil && wantsFullCycle(run.projectID)
+    }
+    /// The state of a run in the pool follows its entry (`BatchPoolStatus.runState`).
+    func followPoolEntry(_ entry: BatchPoolEntry) async {
+        guard let id = SlotOwnerID.backlogRunID(of: entry.ownerID), let run = run(id), run.poolEntryID == entry.entryID else { return }
+        func end(_ reason: Reason) async {
+            await quarantine(id, reason, detail: entry.detail)
+            await move(id) { $0.poolEntryID = nil }
+        }
+        switch entry.status {
+        case .ready, .waitingForQueue, .building, .stagedAwaitingRestart, .soak, .awaitingManualLive, .installedUnpublished:
+            let state = entry.status.runState
+            guard run.state != state else { return }
+            await move(id, to: state) { $0.unpublishedReason = state == .installedUnpublished ? entry.detail : nil }
+        case .shipped:
+            guard let commit = entry.shippedSHA else { return }
+            await move(id) { $0.expectedPublishedCommit = commit }
+            await deliver(id, commit: commit, as: .published)
+        case .conflict, .failed, .withdrawn: await unpool(id)
+        case .reverted: await end(.trainReverted)
+        case .needsAttention: await end(.uncertainOutcome)
+        }
+    }
+    /// A run whose entry is gone, or moved on while this executor did not run.
+    private func recoverPooled(_ run: Run) async {
+        guard let entryID = run.poolEntryID, let entry = (try? await intake.ledger.batchPoolEntry(entryID)) ?? nil else { return await unpool(run.runID) }
+        await followPoolEntry(entry)
+    }
+
     /// A build of this run takes nothing away that the user has installed: no build waits for its publication, and the base has everything
     /// of the running one.
     private func mayReplaceInstalledBuild(_ run: Run) async -> Bool {
@@ -2822,12 +2882,12 @@ extension AutonomyVerificationFailure {
         return members
     }
     private func combinedTree(_ members: [Run], _ repository: String) async throws(AutonomyVerificationFailure) -> String {
-        guard var tree = members.first?.candidateTree else { throw .files("candidate") }
-        for member in members.dropFirst() {
-            guard let own = member.candidateTree else { throw .files("candidate") }
-            tree = try await AutonomyGit.rebase(own, from: member.baseSHA, onto: tree, in: repository)
+        var candidates: [AutonomyCandidate] = []
+        for member in members {
+            guard let tree = member.candidateTree else { throw .files("candidate") }
+            candidates.append(.init(incidentID: member.runID, baseSHA: member.baseSHA, tree: tree, title: ""))
         }
-        return tree
+        return try await AutonomyGit.stack(candidates, in: repository)
     }
     private func candidate(_ run: Run) async throws(AutonomyVerificationFailure) -> AutonomyCandidate {
         guard let tree = run.candidateTree else { throw .files("candidate") }
@@ -3152,7 +3212,7 @@ extension AutonomyVerificationFailure {
     /// What the switches forbid now: a staged build goes back, and an observed one stays installed without a publication.
     private func settleSwitches() async {
         for run in runs where !mayGoOn(run) && tasks[run.runID] != nil { requestStop(run.runID, .autonomyOff) }
-        for run in runs where !wantsFullCycle(run.projectID) || !mayGoOn(run) {
+        for run in runs where run.poolEntryID == nil && (!wantsFullCycle(run.projectID) || !mayGoOn(run)) {
             if run.state == .awaitingWindow { _ = await returnFromWindow(run, "autonomy_off") }
             if run.state == .postRestartSoak, soaking.contains(run.runID) { await leaveUnpublished(run.runID, "autonomy_off", from: .postRestartSoak) }
         }
@@ -3160,7 +3220,7 @@ extension AutonomyVerificationFailure {
 
     /// Asks for the restart into the staged build when the user is away and nothing runs, or gives up after the time limit.
     private func openWindow() async {
-        guard let run = runs.first(where: { $0.state == .awaitingWindow }), let project = activeProject(run.projectID) else { return }
+        guard let run = runs.first(where: { $0.state == .awaitingWindow && $0.poolEntryID == nil }), let project = activeProject(run.projectID) else { return }
         let id = run.runID, members = train(of: run)
         guard let nonce = run.bootNonce, let batch = run.batchID, let hash = run.bundleSHA256, let tree = try? await combinedTree(members, project.path), let deadline = deployment.drainDeadline,
               deployment.watchdogStatus() == .current, run.source.isSeriousIncident || !deployment.isSeriousRepairPending else { _ = await returnFromWindow(run, "withdrawn"); return }
@@ -3426,6 +3486,8 @@ extension AutonomyVerificationFailure {
     /// The last restart, when an earlier start of the app installed the running build for a backlog item or a repair.
     private func loadDeployed() async {
         guard deployed == nil, let last = (try? await intake.ledger.deployments())?.first(where: { $0.state == .healthy }), last.isForwardDeployment,
+              // The release pool observes its own builds.
+              last.backlogItemKey?.hasPrefix(BatchRelease.deploymentKeyPrefix) != true,
               last.updated.addingTimeInterval(AutonomyFixRun.attribution) > Date() else { return }
         let run = runs.first { $0.bootNonce == last.bootNonce }
         deployed = .init(bootNonce: last.bootNonce, healthyAt: run?.healthyAt ?? last.updated, runID: run?.runID, projectID: run?.projectID, incidentID: last.incidentID)
@@ -3570,7 +3632,7 @@ extension AutonomyVerificationFailure {
     }
     private func retryDeliveries() {
         guard !isStopping, !model.restartRequested else { return }
-        for run in runs where !acting.contains(run.runID) {
+        for run in runs where !acting.contains(run.runID) && (run.poolEntryID == nil || run.state == .publishedClosePending) {
             // The first run publishes for its train.
             if run.state == .installedUnpublished, let train = run.trainID, runs.first(where: { $0.trainID == train && $0.state == run.state })?.runID != run.runID { continue }
             guard let date = deliveryRetry(run) else { continue }
@@ -3659,7 +3721,7 @@ extension AutonomyVerificationFailure {
     }
 
     /// The user's name and address, which the hardened git does not read by itself.
-    private static func identity(in repository: String) async -> [String: String]? {
+    static func identity(in repository: String) async -> [String: String]? {
         let settings = await userSettings(in: repository)
         guard let name = settings["user.name"], let address = settings["user.email"], !name.isEmpty, !address.isEmpty else { return nil }
         return ["GIT_AUTHOR_NAME": name, "GIT_AUTHOR_EMAIL": address, "GIT_COMMITTER_NAME": name, "GIT_COMMITTER_EMAIL": address]
@@ -3688,6 +3750,12 @@ extension AutonomyVerificationFailure {
         func fail(_ error: Error) -> Error {
             actionErrors[id] = error.localizedDescription
             return error
+        }
+        // The user's action goes first, unless the pool already works on the run.
+        if let entryID = run(id)?.poolEntryID, run(id)?.state != .publishedClosePending {
+            guard let status = ((try? await intake.ledger.batchPoolEntry(entryID)) ?? nil)?.status, !status.isIntegrating,
+                  await intake.commit({ try await $0.updateBatchPoolStatus(entryID, from: status, to: .withdrawn) }) != nil else { throw fail(ActionFailure.unavailable) }
+            await move(id) { $0.poolEntryID = nil }
         }
         do { return try await body() } catch let failure as ActionFailure { throw fail(failure) } catch let failure as ClientFailure { throw fail(failure) } catch Halt.quarantine(let reason) {
             await quarantine(id, reason)

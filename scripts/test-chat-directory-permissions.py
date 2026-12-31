@@ -16,8 +16,8 @@ SERVER = Path(__file__).resolve().parent.parent / "ChatDirectoryRuntime/server.p
 CROSS_CHAT = ["list_chats", "read_chat", "search_chats", "chat_outline", "read_messages", "inspect_chat"]
 
 # Every tool with all flags on, and the compact UTF-8 JSON size of their `tools/list` (measured 2026-12-31).
-TOOL_COUNT = 48
-TOOL_LIST_BYTES = 37_200
+TOOL_COUNT = 49
+TOOL_LIST_BYTES = 38_100
 # The coordinator alone also gets the card and plan tools.
 COORDINATOR_PLAN_TOOLS = {"launch_handoff", "launch_plan", "pause_plan", "resume_plan", "set_plan_auto_advance", "append_plan_step",
                           "update_plan_step", "advance_plan_step", "queue_plan", "dequeue_plan"}
@@ -98,6 +98,61 @@ class ScheduledToolGateTests(unittest.TestCase):
         self.assertIn("No self-check has run yet", replies[-1]["content"][0]["text"])
         self.assertFalse(folder.exists(), "an invalid call left a request")
 
+    def test_pool_no_restart_keeps_the_self_check(self):
+        arguments = self.host + ["--pool-no-restart", "--autonomy-self-check", str(Path(self.host[3]) / "self-check")]
+        names, replies = run_mcp(arguments, [("request_app_restart", {}), ("run_autonomy_self_check", {"action": "status", "wait_seconds": 0})])
+        self.assertEqual(names, ["project_diagnostics", "app_log", "run_autonomy_self_check"])
+        self.assertEqual(replies[0]["content"][0]["text"], "Unknown tool")
+        self.assertIn("No self-check has run yet", replies[1]["content"][0]["text"])
+
+    def test_park_branch_gate_and_arguments(self):
+        folder = Path(self.host[3]) / "batch-pool"
+        flag, call = ["--batch-pool", str(folder)], ("park_branch", {"title": "T"})
+        for arguments in (self.host, self.host[2:] + flag, self.host + ["--coordinator"] + flag,
+                          self.host + ["--references", str(folder / "refs.json")] + flag):
+            names, replies = run_mcp(arguments, [call])
+            self.assertNotIn(call[0], names)
+            self.assertEqual(replies[0]["content"][0]["text"], "Unknown tool")
+        invalid = [{}, {"title": " "}, {"title": 1}, {"title": "x" * 201}, {"title": "T", "needs_manual_live": "yes"}, {"title": "T", "verify_hint": "x" * 501},
+                   {"title": "T", "verify_hint": None}, {"title": "T", "head_sha": "a" * 40}, {"title": "T", "pinned_head_sha": "a" * 40}, {"title": "T", "worktree": "/"}]
+        names, replies = run_mcp(self.host + flag, [(call[0], values) for values in invalid])
+        self.assertIn(call[0], names)
+        for values, reply in zip(invalid, replies):
+            self.assertTrue(reply.get("isError"), values)
+        self.assertFalse(folder.exists(), "an invalid call left a request")
+
+    def test_park_branch_mailbox_roundtrip(self):
+        folder, requests = Path(self.host[3]) / "batch-pool", []
+        folder.mkdir()
+
+        def host_app():
+            answers = [{"status": "parked", "message": "ok", "entryID": "E", "poolStatus": "ready", "pinnedHeadSHA": "a" * 40, "baseSHA": "b" * 40,
+                        "needsManualLive": True, "superseded": 1}, {"status": "refused", "message": "The worktree has uncommitted changes: a"}]
+            deadline = time.monotonic() + 30
+            while answers and time.monotonic() < deadline:
+                for request in folder.glob("*.request.json"):
+                    self.assertEqual(request.stat().st_mode & 0o777, 0o600)
+                    requests.append(json.loads(request.read_text()))
+                    request.unlink()
+                    reply = folder / f"{requests[-1]['id']}.response.json"
+                    partial = reply.with_suffix(".tmp")
+                    partial.write_text(json.dumps(answers.pop(0)))
+                    os.replace(partial, reply)
+                time.sleep(0.02)
+
+        app = threading.Thread(target=host_app)
+        app.start()
+        _, replies = run_mcp(self.host + ["--batch-pool", str(folder)],
+                             [("park_branch", {"title": "T", "needs_manual_live": False, "verify_hint": "Look"}), ("park_branch", {"title": "T"})])
+        app.join()
+        self.assertEqual(json.loads(replies[0]["content"][0]["text"]), {
+            "status": "parked", "entry_id": "E", "pool_status": "ready", "pinned_head_sha": "a" * 40, "base_sha": "b" * 40,
+            "needs_manual_live": True, "superseded": 1, "message": "ok"})
+        self.assertTrue(replies[1].get("isError"))
+        self.assertIn("uncommitted", replies[1]["content"][0]["text"])
+        own = [{key: value for key, value in request.items() if key not in ("id", "version", "expiresAt")} for request in requests]
+        self.assertEqual(own, [{"sourceChatID": "own", "title": "T", "needsManualLive": False, "verifyHint": "Look"}, {"sourceChatID": "own", "title": "T"}])
+
     def test_self_check_mailbox_roundtrip(self):
         folder = Path(self.host[3]) / "self-check"
         (folder / "runs").mkdir(parents=True)
@@ -150,7 +205,7 @@ class ScheduledToolGateTests(unittest.TestCase):
         flags = {"--snapshot": "snapshot.json", "--index": "index.sqlite", "--root": "", "--handoff-inbox": "inbox", "--handoff-plans": "plans",
                  "--cross-review-inbox": "cross-review", "--plan-review": "plan-review", "--backlog-project": "", "--schedule-control": "schedule",
                  "--coding-worker": "worker", "--chat-archive": "archive", "--auto-archive-control": "auto-archive", "--chat-control": "control",
-                 "--chat-control-token-file": "control/.token", "--autonomy-self-check": "self-check"}
+                 "--chat-control-token-file": "control/.token", "--autonomy-self-check": "self-check", "--batch-pool": "batch-pool"}
         arguments = self.host + ["--app-state", "--backlog-allow-writes"] + [
             value for flag, name in flags.items() for value in (flag, str(root / name))]
         for language in ("en", "ru"):

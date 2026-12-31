@@ -4,6 +4,16 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Add the app-owned release pool and the `park_branch` tool: a Developer or Operator chat hands its finished worktree branch to the app, which checks it and pins the commit without a build or restart.
+
+- Release parked branches and verified backlog runs together: one combined test run, one signed build and one restart, with one commit for each branch.
+
+- Take a bad common build back once, keep out only the suspected branches, and give the others one more try.
+
+- Publish changes without app code from the pool without a build or restart.
+
+- Let a plan step wait for the release of the previous step, and move clean idle warm slots to the new `main`.
+
 - Multi-step handoff plans in one project now share one branch and one warm worktree slot (`delivery_policy: plan_branch`), and only release checkpoints build, restart and publish.
 
 - Auto-advance on a plan branch checks for a new commit and a clean working copy instead of a merge into the project.

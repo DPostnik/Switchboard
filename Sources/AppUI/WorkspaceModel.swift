@@ -181,6 +181,9 @@ struct ChatRunState: Equatable {
     /// Owner-only inbox for `configure_auto_archive` requests; tests point it at a temp folder.
     var autoArchiveControlDirectory = AutoArchiveControlInbox.directory
     var autoArchiveControlWatcher: DispatchSourceFileSystemObject?
+    /// Owner-only inbox for `park_branch` requests; tests point it at a temp folder.
+    var batchPoolDirectory = BatchPoolInbox.directory
+    var batchPoolWatcher: DispatchSourceFileSystemObject?
     let accountLimitsSharing = AccountLimitsSharing()
     let coordinatorStateSharing = CoordinatorStateSharing()
     /// Owner-only inbox for the coordinator's chat-control requests; tests point it at a temp folder.
@@ -534,6 +537,7 @@ struct ChatRunState: Equatable {
     lazy var planQueue = AutonomyPlanQueueReconciler(model: self)
     lazy var autonomyBacklogExecutor = AutonomyBacklogExecutor(model: self)
     lazy var autonomyDeployment = AutonomyDeploymentCoordinator(model: self)
+    lazy var batchReleases = BatchReleaseCoordinator(model: self)
     /// Database backups (`WorkspaceModel+Backups.swift`), beside the job store like the ledgers.
     lazy var sqliteBackupManager = makeSQLiteBackupManager()
     /// The last known state of the backups; nil until it is read. Its changes publish a new remote snapshot.
@@ -1153,6 +1157,7 @@ struct ChatRunState: Equatable {
             userActivityClock.start()
             startChatArchiveWatcher()
             startAutoArchiveControlWatcher()
+            startBatchPoolWatcher()
             startChatControlWatcher()
             startAccountLimitsSharing()
             verificationObserver.start(model: self)
@@ -1162,6 +1167,7 @@ struct ChatRunState: Equatable {
             autonomyBacklogGrooming.start(model: self)
             backlogOverview.start(model: self)
             autonomyBacklogExecutor.start()
+            batchReleases.start()
             autonomySelfCheck.start()
             startSQLiteBackups()
         }

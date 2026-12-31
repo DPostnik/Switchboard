@@ -102,7 +102,7 @@ public enum RunningBuild {
         let text = result.text.trimmingCharacters(in: .whitespacesAndNewlines)
         return result.succeeded && !text.isEmpty ? text : nil
     }
-    private static func isCommitID(_ value: String) -> Bool {
+    public static func isCommitID(_ value: String) -> Bool {
         (7...40).contains(value.count) && value.allSatisfy { $0.isASCII && $0.isHexDigit }
     }
 }

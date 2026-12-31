@@ -240,14 +240,30 @@ public struct AutonomyDeploymentTiming: Codable, Hashable, Sendable {
     public static let defaultPostRestartSoak: TimeInterval = 180
     public static let backlogCooldownRange: ClosedRange<TimeInterval> = 60...3600
     public static let postRestartSoakRange: ClosedRange<TimeInterval> = 180...1800
+    public static let defaultBatchFlushThreshold = 3
+    public static let defaultBatchFlushMaxAgeSeconds: TimeInterval = 1800
+    public static let batchFlushThresholdRange: ClosedRange<Int> = 1...6
+    public static let batchFlushMaxAgeRange: ClosedRange<TimeInterval> = 300...7200
     public static let `default` = Self(backlogCooldown: defaultBacklogCooldown, postRestartSoak: defaultPostRestartSoak)
 
     /// The least time between two restarts for backlog work.
     public var backlogCooldown: TimeInterval
     /// How long a new build is watched before its publication.
     public var postRestartSoak: TimeInterval
-    public init(backlogCooldown: TimeInterval, postRestartSoak: TimeInterval) {
+    /// The release pool is built at this many ready entries, or when the oldest one is `batchFlushMaxAgeSeconds` old.
+    public var batchFlushThreshold: Int
+    public var batchFlushMaxAgeSeconds: TimeInterval
+    public init(backlogCooldown: TimeInterval, postRestartSoak: TimeInterval, batchFlushThreshold: Int = defaultBatchFlushThreshold,
+                batchFlushMaxAgeSeconds: TimeInterval = defaultBatchFlushMaxAgeSeconds) {
         self.backlogCooldown = backlogCooldown; self.postRestartSoak = postRestartSoak
+        self.batchFlushThreshold = batchFlushThreshold; self.batchFlushMaxAgeSeconds = batchFlushMaxAgeSeconds
+    }
+    public init(from decoder: any Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(backlogCooldown: try values.decode(TimeInterval.self, forKey: .backlogCooldown),
+                  postRestartSoak: try values.decode(TimeInterval.self, forKey: .postRestartSoak),
+                  batchFlushThreshold: try values.decodeIfPresent(Int.self, forKey: .batchFlushThreshold) ?? Self.defaultBatchFlushThreshold,
+                  batchFlushMaxAgeSeconds: try values.decodeIfPresent(TimeInterval.self, forKey: .batchFlushMaxAgeSeconds) ?? Self.defaultBatchFlushMaxAgeSeconds)
     }
 
     public var clamped: Self {
@@ -255,8 +271,198 @@ public struct AutonomyDeploymentTiming: Codable, Hashable, Sendable {
             value.isFinite ? min(max(value, range.lowerBound), range.upperBound) : fallback
         }
         return .init(backlogCooldown: clamp(backlogCooldown, Self.backlogCooldownRange, Self.defaultBacklogCooldown),
-                     postRestartSoak: clamp(postRestartSoak, Self.postRestartSoakRange, Self.defaultPostRestartSoak))
+                     postRestartSoak: clamp(postRestartSoak, Self.postRestartSoakRange, Self.defaultPostRestartSoak),
+                     batchFlushThreshold: min(max(batchFlushThreshold, Self.batchFlushThresholdRange.lowerBound), Self.batchFlushThresholdRange.upperBound),
+                     batchFlushMaxAgeSeconds: clamp(batchFlushMaxAgeSeconds, Self.batchFlushMaxAgeRange, Self.defaultBatchFlushMaxAgeSeconds))
     }
+}
+
+// MARK: - Release pool
+
+public enum BatchPoolSourceKind: String, Codable, Hashable, Sendable, CaseIterable, UnknownTolerantEnum {
+    case interactiveChat, handoffPlan, backlogAuto, fixMerge
+    public static var unknownFallback: Self { .interactiveChat }
+}
+
+public enum BatchPoolStatus: String, Codable, Hashable, Sendable, CaseIterable, UnknownTolerantEnum {
+    case ready
+    case waitingForQueue = "waiting_for_queue"
+    case building, conflict, failed
+    case stagedAwaitingRestart = "staged_awaiting_restart"
+    case soak
+    case awaitingManualLive = "awaiting_manual_live"
+    case installedUnpublished = "installed_unpublished"
+    case shipped, reverted, withdrawn
+    case needsAttention = "needs_attention"
+    public static var unknownFallback: Self { .needsAttention }
+
+    /// Part of a batch that is built, installed or watched now. A newer entry of the same owner waits beside it.
+    public var isIntegrating: Bool {
+        switch self {
+        case .building, .stagedAwaitingRestart, .soak, .awaitingManualLive, .installedUnpublished: true
+        case .ready, .waitingForQueue, .conflict, .failed, .shipped, .reverted, .withdrawn, .needsAttention: false
+        }
+    }
+    public var isTerminal: Bool { self == .shipped || self == .reverted || self == .withdrawn }
+}
+
+/// One finished branch that waits for a common release.
+public struct BatchPoolEntry: Codable, Hashable, Sendable, Identifiable {
+    public static let maximumTitleLength = 200
+    public static let maximumVerifyHintLength = 500
+
+    public let entryID: UUID
+    public var id: UUID { entryID }
+    public let projectID: UUID
+    /// `SlotOwnerID`, or `backlog:<run ID>`.
+    public let ownerID: String
+    public var sourceKind: BatchPoolSourceKind
+    /// The commit the app found when the branch was parked. The branch may move on.
+    public let pinnedHeadSHA: String
+    public let baseSHA: String
+    public var patchID: String?
+    public var shippedSHA: String?
+    public var title: String
+    public var needsManualLive: Bool
+    /// Text of an agent: only for display, never an instruction or a command.
+    public var verifyHint: String?
+    public var integratorTouched: Bool
+    /// No file of the change is part of the app, so it needs no restart.
+    public var fastLane: Bool
+    public var status: BatchPoolStatus
+    public var batchID: String?
+    public var bootNonce: String?
+    public var attempts: Int
+    public var revertedBreakerKey: String?
+    public let createdAt: Date
+    public var updatedAt: Date
+    public var detail: String?
+
+    public init(entryID: UUID = UUID(), projectID: UUID, ownerID: String, sourceKind: BatchPoolSourceKind, pinnedHeadSHA: String, baseSHA: String,
+                patchID: String? = nil, shippedSHA: String? = nil, title: String, needsManualLive: Bool, verifyHint: String? = nil,
+                integratorTouched: Bool = false, fastLane: Bool = false, status: BatchPoolStatus = .ready, batchID: String? = nil,
+                bootNonce: String? = nil, attempts: Int = 0, revertedBreakerKey: String? = nil, createdAt: Date = Date(), updatedAt: Date? = nil,
+                detail: String? = nil) {
+        self.entryID = entryID; self.projectID = projectID; self.ownerID = ownerID; self.sourceKind = sourceKind
+        self.pinnedHeadSHA = pinnedHeadSHA; self.baseSHA = baseSHA; self.patchID = patchID; self.shippedSHA = shippedSHA
+        self.title = Self.displayText(title, limit: Self.maximumTitleLength); self.needsManualLive = needsManualLive
+        self.verifyHint = verifyHint.map { Self.displayText($0, limit: Self.maximumVerifyHintLength) }.flatMap { $0.isEmpty ? nil : $0 }
+        self.integratorTouched = integratorTouched; self.fastLane = fastLane; self.status = status; self.batchID = batchID
+        self.bootNonce = bootNonce; self.attempts = attempts; self.revertedBreakerKey = revertedBreakerKey
+        self.createdAt = createdAt; self.updatedAt = updatedAt ?? createdAt; self.detail = detail
+    }
+
+    /// The same commit of the same owner is not released again after it was taken back.
+    public static func breakerKey(ownerID: String, pinnedHeadSHA: String) -> String { ownerID + "@" + pinnedHeadSHA }
+
+    /// One line without secrets, control characters or invisible ones that change the direction of the text.
+    /// Redacts before shortening: a cut secret no longer matches its pattern.
+    static func displayText(_ text: String, limit: Int) -> String {
+        let visible = String.UnicodeScalarView(CodingWorkerRedaction.redact(text).unicodeScalars.map { scalar in
+            switch scalar.properties.generalCategory {
+            case .control, .format, .lineSeparator, .paragraphSeparator: " "
+            default: scalar
+            }
+        })
+        return String(String(visible).split(whereSeparator: \.isWhitespace).joined(separator: " ").prefix(limit))
+    }
+}
+
+extension BatchPoolStatus {
+    /// What a run of the backlog shows while its entry is in this status.
+    public var runState: AutonomyBacklogExecutionState {
+        switch self {
+        case .ready, .waitingForQueue, .conflict, .failed, .withdrawn: .branchReady
+        case .building: .verifying
+        case .stagedAwaitingRestart: .awaitingWindow
+        case .soak, .awaitingManualLive: .postRestartSoak
+        case .installedUnpublished: .installedUnpublished
+        case .shipped: .published
+        case .reverted, .needsAttention: .quarantined
+        }
+    }
+    /// The status of the entry that a run in this state belongs to; nil before the run passed its own checks and after it left the lane.
+    public init?(runState: AutonomyBacklogExecutionState) {
+        switch runState {
+        case .branchReady: self = .ready
+        case .verifying: self = .building
+        case .awaitingWindow, .installing, .restartIssued: self = .stagedAwaitingRestart
+        case .postRestartSoak, .publishing: self = .soak
+        case .installedUnpublished: self = .installedUnpublished
+        case .published, .publishedClosePending: self = .shipped
+        case .quarantined: self = .needsAttention
+        case .queued, .queuedConflict, .queuedQuotaWait, .queuedCapacityWait, .preparing, .running, .queuedForVerify, .queuedForEvaluation, .evaluating,
+             .branchReadyUnverified, .mergedByUser, .cancelled, .dismissed, .superseded: return nil
+        }
+    }
+}
+
+/// The step of the one batch that the release pool of a project works on.
+public enum BatchReleasePhase: String, Codable, Hashable, Sendable, CaseIterable, UnknownTolerantEnum {
+    /// The combined tests without network and keys, then the signed build without tests.
+    case verifying, building
+    case waitingForQueue, stagedAwaitingRestart, restartIssued, soak, awaitingManualLive, publishing, rollingBack
+    case unknown
+    public static var unknownFallback: Self { .unknown }
+
+    /// The batch has the one way to a new running build.
+    public var holdsDeploymentLane: Bool {
+        switch self {
+        case .stagedAwaitingRestart, .restartIssued, .soak, .awaitingManualLive, .publishing, .rollingBack: true
+        case .verifying, .building, .waitingForQueue, .unknown: false
+        }
+    }
+}
+
+/// One batch of the release pool, from its first test to its publication.
+public struct BatchRelease: Codable, Equatable, Sendable, Identifiable {
+    public static let deploymentKeyPrefix = "pool:"
+
+    public let id: UUID
+    public let projectID: UUID
+    public var phase: BatchReleasePhase
+    /// In the order of the commits; the entries that need the user's live check are last.
+    public var entryIDs: [UUID]
+    public var baseSHA: String
+    public var treeSHA: String
+    /// The tree that passed the combined tests, so a wait for the queue does not repeat them.
+    public var testedTree: String?
+    /// What the pool held when the batch was built.
+    public var poolDigest: String
+    public var batchID: String?
+    public var bootNonce: String?
+    public var revertNonce: String?
+    public var bundleSHA256: String?
+    public var gitIntegrity: String?
+    public let createdAt: Date
+    /// When the present phase began.
+    public var phaseSince: Date
+    public var healthyAt: Date?
+    public var installAttempts: Int?
+    /// The user was told about the present wait.
+    public var isWaitTold: Bool?
+    /// Stable code of the trouble that the way back is for.
+    public var failureCode: String?
+
+    public init(id: UUID = UUID(), projectID: UUID, phase: BatchReleasePhase, entryIDs: [UUID], baseSHA: String, treeSHA: String, poolDigest: String, createdAt: Date) {
+        self.id = id; self.projectID = projectID; self.phase = phase; self.entryIDs = entryIDs; self.baseSHA = baseSHA; self.treeSHA = treeSHA
+        self.poolDigest = poolDigest; self.createdAt = createdAt; phaseSince = createdAt
+    }
+    public var trainID: String { id.uuidString }
+    /// Stands for the backlog item in `AutonomyDeployment`, which marks the restart as a way into a new build.
+    public var deploymentKey: String { Self.deploymentKeyPrefix + id.uuidString }
+
+    public static func digest(_ entries: [BatchPoolEntry]) -> String {
+        AutonomyBacklogKey.lengthPrefixedSHA256(entries.map { $0.entryID.uuidString + "@" + $0.pinnedHeadSHA }.sorted())
+    }
+}
+
+public enum BatchPoolParkOutcome: Equatable, Sendable {
+    case parked(BatchPoolEntry, superseded: [UUID])
+    /// This commit of the owner is in the pool or already released.
+    case unchanged(BatchPoolEntry)
+    /// This commit was taken back after a release; only a new one may go in.
+    case refusedReverted
 }
 
 /// Everything one autonomous fix must remember over a restart. Its phase is the state of its incident.
@@ -672,6 +878,8 @@ public struct AutonomyBacklogRun: Codable, Hashable, Sendable {
     /// The code of the incident, and its kind with the code; identifiers, never free text.
     public var incidentCode: String?
     public var incidentTitle: String?
+    /// The entry of the release pool that builds, installs and publishes this run; `state` then only follows it.
+    public var poolEntryID: UUID?
     public let createdAt: Date
     public var updatedAt: Date
     public init(runID: UUID = UUID(), itemKey: String, projectID: UUID, contentHash: String, epoch: Int = 0, state: AutonomyBacklogExecutionState = .queued,

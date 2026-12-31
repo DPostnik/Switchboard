@@ -189,6 +189,8 @@ public struct HandoffPlanControl: Codable, Equatable, Sendable {
     public var queuedAt: Date?
     /// Since when the predecessor no longer holds the project; the queue's time limit counts from here.
     public var queuedEligibleSince: Date?
+    /// Since when the plan has waited for the release pool to publish the work before it.
+    public var awaitingBatchPublishSince: Date?
     public var queuedAutoAdvance: Bool?
     public var queuedByCoordinatorChatID: String?
     /// Set while the queue checks and launches the plan; one left by a crash marks an unfinished launch.
@@ -291,7 +293,7 @@ public struct HandoffPlanControl: Codable, Equatable, Sendable {
         case stepChatIDs, stepLaunchStates, dismissedStepIDs, dismissedRestoredAt, skippedStepIDs, manualStepCompletions, cancelledAt, finishedAt, closedAt, replacedAt
         case autoAdvanceEnabled, autoAdvanceOpenChat, planImmutableDigest, approvedSteps, stepOverrides, pausedReason, pausedDetail, evaluatedAutoAdvanceStepIDs, completionArchiveEvaluatedStepIDs, stepDeliverables, deliverablesSurfacedAt, deliverablesDismissedAt, finalSummary, videoGuideDismissedAt
         case coordinatorDigestEligible, coordinatorManagedAutoAdvance
-        case queueState, queuedAfterPlanID, queuedForProjectID, queuedAt, queuedEligibleSince, queuedAutoAdvance, queuedByCoordinatorChatID
+        case queueState, queuedAfterPlanID, queuedForProjectID, queuedAt, queuedEligibleSince, awaitingBatchPublishSince, queuedAutoAdvance, queuedByCoordinatorChatID
         case queuedLaunchClaimID, resumeAfter, transientWaitSince, quotaUnknownSince
         case queuedAfterChatID, userPriority, stepBaseSHAs
     }
@@ -329,6 +331,7 @@ public struct HandoffPlanControl: Codable, Equatable, Sendable {
         queuedForProjectID = try container.decodeIfPresent(UUID.self, forKey: .queuedForProjectID)
         queuedAt = try container.decodeIfPresent(Date.self, forKey: .queuedAt)
         queuedEligibleSince = try container.decodeIfPresent(Date.self, forKey: .queuedEligibleSince)
+        awaitingBatchPublishSince = try container.decodeIfPresent(Date.self, forKey: .awaitingBatchPublishSince)
         queuedAutoAdvance = try container.decodeIfPresent(Bool.self, forKey: .queuedAutoAdvance)
         queuedByCoordinatorChatID = try container.decodeIfPresent(String.self, forKey: .queuedByCoordinatorChatID)
         queuedLaunchClaimID = try container.decodeIfPresent(String.self, forKey: .queuedLaunchClaimID)

@@ -141,6 +141,8 @@ public enum HandoffPlanPauseReason: String, Codable, Equatable, CaseIterable, Se
     case yieldedToUser
     /// The chat before the plan made more than one plan, so the app cannot tell which one to wait for.
     case ambiguousPromotedPlans
+    /// The previous work is in the release pool and not on `main` yet. An older build reads it as `.planModified` and starts nothing.
+    case awaitingBatchPublish
 
     /// Must satisfy `requiresReapproval`: the unknown reason may be a security change.
     public static var unknownFallback: Self { .planModified }
@@ -280,6 +282,9 @@ public enum HandoffPlanPauseReason: String, Codable, Equatable, CaseIterable, Se
         case .ambiguousPromotedPlans:
             return L10n.text("Предыдущий чат создал несколько планов, и неясно, какой из них ждать. Выбери план и поставь этот в очередь заново.",
                              "The previous chat made several plans, and it is unclear which one to wait for. Choose a plan and queue this one again.", language: language)
+        case .awaitingBatchPublish:
+            return L10n.text("Предыдущая работа ждёт общего выпуска и ещё не попала в main.",
+                             "The previous work waits for the common release and is not on main yet.", language: language)
         }
     }
 }

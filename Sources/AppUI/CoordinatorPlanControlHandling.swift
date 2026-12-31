@@ -835,7 +835,9 @@ import Foundation
         if !next.useWorktree, !usesPlanBranch(plan), previous.targetProjectID == next.targetProjectID, let branch = previousChat.worktree?.branch, let target = project(next.targetProjectID) {
             // An unknown answer counts as unmerged.
             let engine = worktrees, ref = previous.commitSHA ?? branch, path = target.path
-            guard await Task.detached(operation: { await engine.isAncestor(ref, of: "HEAD", in: path) }).value == true else {
+            let isMerged = await Task.detached(operation: { await engine.isAncestor(ref, of: "HEAD", in: path) }).value == true
+            let isDelivered = if isMerged { true } else { await batchPoolDelivery(of: ref, projectID: target.id, path: path) == .shipped }
+            guard isDelivered else {
                 throw PlanRefusal(L10n.text("Коммиты предыдущего шага остались в его worktree и не влиты в проект.",
                                             "The previous step's commits are still in its worktree and not merged into the project."))
             }

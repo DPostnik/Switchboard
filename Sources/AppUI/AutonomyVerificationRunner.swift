@@ -36,6 +36,11 @@ enum AutonomyVerificationFailure: Error, Equatable, Sendable {
     /// The push may have reached the remote. Never repeat it without a look at the remote.
     case uncertain(String)
 
+    /// The tests ran and speak against the change.
+    var isAboutChange: Bool {
+        switch self { case .testsFailed, .timedOut: true; default: false }
+    }
+
     /// Stable text for the ledger; never the output of a command.
     var code: String {
         switch self {
@@ -145,6 +150,59 @@ extension AutonomyBacklogVerifying {
     func publishTrain(_ candidates: [AutonomyCandidate], trainID: String, batchID: String, bundleSHA256: String,
                       gitIntegrity: String) async throws(AutonomyVerificationFailure) -> [UUID: String] { throw .notAllowed("train") }
     func discardTrain(_ trainID: String, state: String) async {}
+
+    /// V1 of a release batch: tests the changes together, in the sandbox without network, signing and GitHub. After a failure it looks for
+    /// the first change that breaks the ones before it, sets that aside, and always tests the rest together again.
+    func verifyStack(_ candidates: [AutonomyCandidate], in repository: String) async throws(AutonomyVerificationFailure) -> AutonomyStackResult {
+        var left = candidates, failed: [UUID: String] = [:], isProven = true
+        while let base = left.first?.baseSHA {
+            let tree = try await AutonomyGit.stack(left, in: repository)
+            do {
+                isProven = try await checkStack(tree, base: base, in: repository)
+                return .init(passed: left.map(\.incidentID), tree: tree, failed: failed, isProven: isProven)
+            } catch {
+                guard error.isAboutChange else { throw error }
+                // The first `good` changes pass together, the first `bad` do not.
+                var good = 0, bad = left.count, code = error.code
+                while bad - good > 1 {
+                    let middle = (good + bad) / 2
+                    do {
+                        _ = try await checkStack(try await AutonomyGit.stack(Array(left.prefix(middle)), in: repository), base: base, in: repository)
+                        good = middle
+                    } catch {
+                        guard error.isAboutChange else { throw error }
+                        bad = middle; code = error.code
+                    }
+                }
+                failed[left.remove(at: bad - 1).incidentID] = code
+            }
+        }
+        return .init(passed: [], tree: candidates.first?.baseSHA ?? "", failed: failed, isProven: false)
+    }
+    /// False when no test covers the change, such as one of a script.
+    private func checkStack(_ tree: String, base: String, in repository: String) async throws(AutonomyVerificationFailure) -> Bool {
+        let files = try await AutonomyGit.changedFiles(from: base, to: tree, in: repository).filter { !$0.hasPrefix("changelog.d/") }
+        let candidate = AutonomyCandidate(incidentID: UUID(), baseSHA: base, tree: tree, title: "")
+        var isProven = true
+        if !AutonomyVerificationRunner.isWebOnlyDiff(files, changelogFragment: nil) {
+            do { _ = try await runTests(candidate) } catch {
+                guard error == .noTests else { throw error }
+                isProven = files.isEmpty || AutonomyVerificationRunner.isNonCodeDiff(files, changelogFragment: nil)
+            }
+        }
+        if AutonomyVerificationRunner.hasWebFiles(files) { _ = try await runWebChecks(candidate) }
+        return isProven
+    }
+}
+
+/// How the combined tests of several changes ended.
+struct AutonomyStackResult: Equatable, Sendable {
+    let passed: [UUID]
+    /// All that passed on their common base.
+    let tree: String
+    /// The code of the failure for each change that was set aside.
+    let failed: [UUID: String]
+    let isProven: Bool
 }
 
 /// Host-side git for autonomous work. Settings of the repository can neither run a program nor change an answer.
@@ -190,6 +248,12 @@ enum AutonomyGit {
             _ = try await run(["apply", "--cached", "--3way", "--whitespace=nowarn", "-"], in: repository, input: change, environment: index)
             return line(try await run(["write-tree"], in: repository, environment: index))
         }
+    }
+    /// Changes of one base on top of each other; fails when one does not fit.
+    static func stack(_ candidates: [AutonomyCandidate], in repository: String) async throws(AutonomyVerificationFailure) -> String {
+        guard var tree = candidates.first?.tree else { throw .files("candidate") }
+        for next in candidates.dropFirst() { tree = try await rebase(next.tree, from: next.baseSHA, onto: tree, in: repository) }
+        return tree
     }
     private static func withIndex(_ body: ([String: String]) async throws(AutonomyVerificationFailure) -> String) async throws(AutonomyVerificationFailure) -> String {
         let index = FileManager.default.temporaryDirectory.appendingPathComponent("autonomy-index-" + UUID().uuidString).path

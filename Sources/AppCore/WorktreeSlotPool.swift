@@ -7,6 +7,9 @@ import os
 public enum SlotOwnerID {
     public static func chat(_ id: String) -> String { "chat:" + id }
     public static func plan(_ id: String) -> String { "plan:" + id }
+    /// Only in the release pool: a run of the backlog has its own checkout and no slot.
+    public static func backlog(_ runID: UUID) -> String { "backlog:" + runID.uuidString }
+    public static func backlogRunID(of owner: String) -> UUID? { owner.hasPrefix("backlog:") ? UUID(uuidString: String(owner.dropFirst("backlog:".count))) : nil }
     /// The chat of a `chat:` owner; nil for a plan.
     public static func chatID(of owner: String) -> String? { owner.hasPrefix("chat:") ? String(owner.dropFirst("chat:".count)) : nil }
     /// The plan of a `plan:` owner; nil for a chat.
