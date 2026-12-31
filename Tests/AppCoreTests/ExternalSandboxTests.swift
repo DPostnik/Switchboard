@@ -183,9 +183,10 @@ private func sha256(_ data: Data) -> String {
     defer { try? FileManager.default.removeItem(at: root) }
     let helper = try helperFromFixture()
     let project = Project(path: root.appendingPathComponent("project").path)
-    let input = ExternalSandboxPlanner.Input(project: project.path, profile: AgentRoleCatalog.preset(AgentRoleID.developer).profile(for: project),
+    var input = ExternalSandboxPlanner.Input(project: project.path, profile: AgentRoleCatalog.preset(AgentRoleID.developer).profile(for: project),
                                              providerHome: root.appendingPathComponent("codex-home"), providerExecutable: root.appendingPathComponent("codex"),
                                              resources: root.appendingPathComponent("resources"), workerID: "w2", home: root.appendingPathComponent("home"))
+    input.sandboxRoot = root.appendingPathComponent("sandbox")
     let plan = try ExternalSandboxPlanner.plan(input, helper: .success(helper)).get()
     try plan.materialize()
     defer { plan.removeWorkerFolder() }
@@ -1905,9 +1906,11 @@ private func sshProject(_ root: URL, targets: [AgentPermissionProfile.SSHTarget]
     project.sshTargets = targets
     return project
 }
-private func sshPlan(_ root: URL, _ project: Project, workerID: String = "ssh1", addOns: Set<RoleAddOn> = [.ssh]) throws -> ExternalSandboxPlan {
+private func sshPlan(_ root: URL, _ project: Project, workerID: String = "ssh1", addOns: Set<RoleAddOn> = [.ssh],
+                     sandboxRoot: URL? = nil) throws -> ExternalSandboxPlan {
     var input = claudeInput(root, project: project, workerID: workerID)
     input.profile = AgentRoleCatalog.preset(AgentRoleID.developer).profile(for: project, addOns: addOns)
+    input.sandboxRoot = sandboxRoot
     return try ExternalSandboxPlanner.plan(input, helper: .success(helperFromFixture())).get()
 }
 private let sshTargetA = AgentPermissionProfile.SSHTarget(host: "a.example.com", user: "deploy", keyName: "key_a")
@@ -2037,7 +2040,8 @@ private let sshKnownHosts = "a.example.com ssh-ed25519 AAAA\n[b.example.com]:222
     try Data((sshKnownHosts + "a.example.com ssh-rsa DDDD\n").utf8).write(to: knownHosts)
     #expect(try sshPlan(root, project).authority != first.authority)
 
-    let worker = try sshPlan(root, project, workerID: "ssh-" + UUID().uuidString.lowercased())
+    let worker = try sshPlan(root, project, workerID: "ssh-" + UUID().uuidString.lowercased(),
+                             sandboxRoot: root.appendingPathComponent("sandbox"))
     defer { worker.removeWorkerFolder() }
     try worker.materialize()
     let file = worker.sshAccess[0].knownHostsFile(worker: worker.worker)

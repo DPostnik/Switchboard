@@ -466,6 +466,7 @@ public struct ExternalSandboxPlan: Hashable, Sendable {
     public let socket: URL
     public let relay: URL
     public let temporary: URL
+    public var sandboxRoot: URL = ExternalSandboxLocations.root
     public func missingFoldersNotice(language: AppLanguage = L10n.language) -> String? {
         guard !missingFolders.isEmpty else { return nil }
         let paths = missingFolders.joined(separator: ", ")
@@ -672,11 +673,14 @@ public struct ExternalSandboxPlan: Hashable, Sendable {
     /// Writes the worker folder, policy and an empty server spec. The folder is private to the app (0700).
     public func materialize() throws {
         let manager = FileManager.default
-        for directory in [ExternalSandboxLocations.state, ExternalSandboxLocations.config, worker, temporary, socket.deletingLastPathComponent()]
+        let stateDirectory = sandboxRoot.appendingPathComponent("state", isDirectory: true)
+        let configDirectory = sandboxRoot.appendingPathComponent("config", isDirectory: true)
+        let zdotDirectory = sandboxRoot.appendingPathComponent("agent-zdot", isDirectory: true)
+        for directory in [stateDirectory, configDirectory, worker, temporary, socket.deletingLastPathComponent()]
                 + (dockerConfig ? [dockerConfigFolder] : []) {
             try manager.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         }
-        try AgentZshEnvironment.materialize(fileManager: manager)
+        try AgentZshEnvironment.materialize(in: zdotDirectory, fileManager: manager)
         for access in sshAccess {
             let file = access.knownHostsFile(worker: worker)
             try manager.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
@@ -754,6 +758,8 @@ public enum ExternalSandboxPlanner {
         /// Deny shell executables to a role with the shell off. Only for providers that start without a shell (ACP): Claude's
         /// launcher is a zsh script.
         public var denyShellExecution = false
+        /// Overrides `ExternalSandboxLocations.root` for isolated unit tests that materialize plans without touching the app's sandbox folder.
+        public var sandboxRoot: URL? = nil
         public init(project: String, profile: AgentPermissionProfile, providerHome: URL, providerExecutable: URL, resources: URL?,
                     workflowDirectories: [URL] = [], workerID: String = String(UUID().uuidString.lowercased().prefix(8)),
                     home: URL = FileManager.default.homeDirectoryForCurrentUser) {
@@ -820,10 +826,11 @@ public enum ExternalSandboxPlanner {
         }
         let effective = input.profile.effective
         let project = canonical(input.project)
-        let worker = ExternalSandboxLocations.workers.appendingPathComponent(input.workerID, isDirectory: true)
+        let sandboxRoot = input.sandboxRoot ?? ExternalSandboxLocations.root
+        let worker = sandboxRoot.appendingPathComponent("workers", isDirectory: true).appendingPathComponent(input.workerID, isDirectory: true)
         let socket = ExternalSandboxLocations.socket(worker: worker, id: input.workerID)
         var grants: [ExternalSandboxPlan.Grant] = []
-        let protected = canonical(ExternalSandboxLocations.root.path)
+        let protected = canonical(sandboxRoot.path)
         func add(_ requested: ExternalSandboxPlan.Mode, _ path: String, mustExist: Bool = true) {
             let resolved = canonical(expand(path, home: input.home))
             guard !resolved.isEmpty, resolved.hasPrefix("/") else { return }
@@ -983,7 +990,8 @@ public enum ExternalSandboxPlanner {
         }
         var result = ExternalSandboxPlan(workerID: input.workerID, project: project, grants: grants, missingFolders: missingFolders, commands: commands,
                                          executableDirectories: executableDirectories, worker: worker, socket: socket,
-                                         relay: resources.appendingPathComponent("SandboxRuntime/mcp_relay.py"), temporary: temporary)
+                                         relay: resources.appendingPathComponent("SandboxRuntime/mcp_relay.py"), temporary: temporary,
+                                         sandboxRoot: sandboxRoot)
         result.sshAccess = sshAccess; result.skippedSSHTargets = skippedSSHTargets
         let denied = protectedPaths(home: input.home)
         result.dockerConfig = grants.contains { $0.mode == .bypassProtection }
