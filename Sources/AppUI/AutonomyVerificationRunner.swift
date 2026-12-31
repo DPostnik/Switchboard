@@ -41,6 +41,14 @@ enum AutonomyVerificationFailure: Error, Equatable, Sendable {
         switch self { case .testsFailed, .timedOut: true; default: false }
     }
 
+    /// The end of the command's output, if there is one.
+    var log: String {
+        switch self {
+        case .testsFailed(let log), .environmentFailure(_, let log), .commandFailed(_, let log): log
+        default: ""
+        }
+    }
+
     /// Stable text for the ledger; never the output of a command.
     var code: String {
         switch self {
@@ -154,44 +162,118 @@ extension AutonomyBacklogVerifying {
     /// V1 of a release batch: tests the changes together, in the sandbox without network, signing and GitHub. After a failure it looks for
     /// the first change that breaks the ones before it, sets that aside, and always tests the rest together again.
     func verifyStack(_ candidates: [AutonomyCandidate], in repository: String) async throws(AutonomyVerificationFailure) -> AutonomyStackResult {
-        var left = candidates, failed: [UUID: String] = [:], isProven = true
+        var left = candidates, failed: [UUID: AutonomyStackFailure] = [:]
         while let base = left.first?.baseSHA {
-            let tree = try await AutonomyGit.stack(left, in: repository)
-            do {
-                isProven = try await checkStack(tree, base: base, in: repository)
-                return .init(passed: left.map(\.incidentID), tree: tree, failed: failed, isProven: isProven)
-            } catch {
-                guard error.isAboutChange else { throw error }
-                // The first `good` changes pass together, the first `bad` do not.
-                var good = 0, bad = left.count, code = error.code
-                while bad - good > 1 {
-                    let middle = (good + bad) / 2
-                    do {
-                        _ = try await checkStack(try await AutonomyGit.stack(Array(left.prefix(middle)), in: repository), base: base, in: repository)
-                        good = middle
-                    } catch {
-                        guard error.isAboutChange else { throw error }
-                        bad = middle; code = error.code
-                    }
-                }
-                failed[left.remove(at: bad - 1).incidentID] = code
+            let tree = try await AutonomyGit.stack(left, in: repository), check = try await checkStack(tree, base: base, in: repository)
+            guard var failure = check.failure else {
+                return .init(passed: left.map(\.incidentID), tree: tree, failed: failed, isProven: check.isProven)
             }
+            // The first `good` changes pass together, the first `bad` do not.
+            var good = 0, bad = left.count
+            while bad - good > 1 {
+                let middle = (good + bad) / 2
+                if let earlier = try await checkStack(try await AutonomyGit.stack(Array(left.prefix(middle)), in: repository), base: base, in: repository).failure {
+                    bad = middle; failure = earlier
+                } else { good = middle }
+            }
+            failed[left.remove(at: bad - 1).incidentID] = failure
         }
         return .init(passed: [], tree: candidates.first?.baseSHA ?? "", failed: failed, isProven: false)
     }
-    /// False when no test covers the change, such as one of a script.
-    private func checkStack(_ tree: String, base: String, in repository: String) async throws(AutonomyVerificationFailure) -> Bool {
+    /// `failure` is what speaks against the change; any other failure is thrown. `isProven` is false when no test covers the change, such as one of a script.
+    private func checkStack(_ tree: String, base: String, in repository: String) async throws(AutonomyVerificationFailure) -> (isProven: Bool, failure: AutonomyStackFailure?) {
         let files = try await AutonomyGit.changedFiles(from: base, to: tree, in: repository).filter { !$0.hasPrefix("changelog.d/") }
         let candidate = AutonomyCandidate(incidentID: UUID(), baseSHA: base, tree: tree, title: "")
         var isProven = true
         if !AutonomyVerificationRunner.isWebOnlyDiff(files, changelogFragment: nil) {
             do { _ = try await runTests(candidate) } catch {
+                if error.isAboutChange { return (false, .parseFailure(code: error.code, stage: .swiftTests, log: error.log)) }
                 guard error == .noTests else { throw error }
                 isProven = files.isEmpty || AutonomyVerificationRunner.isNonCodeDiff(files, changelogFragment: nil)
             }
         }
-        if AutonomyVerificationRunner.hasWebFiles(files) { _ = try await runWebChecks(candidate) }
-        return isProven
+        if AutonomyVerificationRunner.hasWebFiles(files) {
+            do { _ = try await runWebChecks(candidate) } catch {
+                guard error.isAboutChange else { throw error }
+                return (false, .parseFailure(code: error.code, stage: .ofWebChecks(log: error.log), log: error.log))
+            }
+        }
+        return (isProven, nil)
+    }
+}
+
+/// The part of the verification that failed. The raw values go to the authors of the changes.
+enum AutonomyVerificationStage: String, Equatable, Sendable {
+    case swiftTests = "swift_tests", webTests = "web_tests", webBuild = "web_build", swiftBuild = "swift_build", unknown
+
+    /// `runWebChecks` runs the tests and then the build, and its failure names neither.
+    static func ofWebChecks(log: String) -> Self {
+        let clean = AutonomyStackFailure.withoutEscapes(log)
+        if clean.split(whereSeparator: \.isNewline).contains(where: { $0.firstMatch(of: #/^\s*(?:FAIL|×)\s/#) != nil }) { return .webTests }
+        let isBuild = clean.firstMatch(of: #/error TS\d+:|error during build|\bvite build\b|\[vite[:\]]/#) != nil
+        return isBuild || AutonomyVerificationRunner.provesTests(clean) ? .webBuild : .webTests
+    }
+}
+
+/// Why one change was set aside. The names come from the output of untrusted code and may enter a message to an agent, so every instance
+/// holds only short, plain identifiers. `logTail` is for a file, never for a message.
+struct AutonomyStackFailure: Equatable, Sendable {
+    static let maximumTests = 8, maximumLocations = 5, maximumIdentifier = 120
+    let code: String
+    let stage: AutonomyVerificationStage
+    let failedTests: [String], compileLocations: [String]
+    let logTail: String
+
+    init(code: String, stage: AutonomyVerificationStage, failedTests: [String] = [], compileLocations: [String] = [], logTail: String = "") {
+        self.code = code; self.stage = stage; self.logTail = logTail
+        self.failedTests = Self.identifiers(failedTests, limit: Self.maximumTests)
+        self.compileLocations = Self.identifiers(compileLocations, limit: Self.maximumLocations)
+    }
+
+    static func parseFailure(code: String, stage: AutonomyVerificationStage, log: String) -> Self {
+        // Redacted as a whole: a secret cut out of its line no longer looks like one.
+        let text = CodingWorkerRedaction.redact(withoutEscapes(log))
+        var tests: [String] = [], webTests: [String] = [], locations: [String] = []
+        for line in text.split(whereSeparator: \.isNewline) {
+            if let match = line.firstMatch(of: #/^\s*[✘◇]\s+Test\s+("(?:[^"\\]|\\.)*"|`[^`]+`\([^)]*\)|[^\s"`(]+\([^)]*\))\s+(?:with \d+ test cases? )?(?:failed|recorded an issue)\b/#) {
+                tests.append(String(match.1))
+            } else if let match = line.firstMatch(of: #/^\s*Test Case '([^']+)' failed\b/#) {
+                tests.append(String(match.1))
+            } else if let match = line.firstMatch(of: #/^\s*FAIL\s+(\S.*)$/#) {
+                tests.append(String(match.1))
+            } else if let match = line.firstMatch(of: #/^\s*×\s+(\S.*?)(?:\s+\d+(?:\.\d+)?\s?m?s)?\s*$/#) {
+                webTests.append(String(match.1))
+            // XCTest writes a failed assertion like a compiler error, with the test after it.
+            } else if let match = line.firstMatch(of: #/^\s*(\S.*?\.swift):(\d+):(?:\d+:)?\s*error:(?!\s*-\[)/#) {
+                locations.append(relative(match.1) + ":" + match.2)
+            } else if let match = line.firstMatch(of: #/^\s*([^\s(].*?\.[cm]?tsx?)(?:\((\d+),\d+\):|:(\d+):\d+ -)\s*error TS\d+/#) {
+                locations.append(relative(match.1) + ":" + (match.2 ?? match.3 ?? ""))
+            }
+        }
+        // Vitest names a test in its list and again, with the file, after `FAIL`.
+        return .init(code: code, stage: stage, failedTests: tests.isEmpty ? webTests : tests, compileLocations: locations, logTail: text)
+    }
+
+    static func withoutEscapes(_ log: String) -> String { log.replacing(#/\u{1B}\[[0-9;?]*[A-Za-z]/#, with: "") }
+    /// The path inside the repository: the folder of the checkout says nothing, and its length would push the file name out.
+    private static func relative(_ path: Substring) -> String {
+        guard path.hasPrefix("/") else { return String(path) }
+        if let match = path.wholeMatch(of: #/.*?\/((?:Sources|Tests|Web)\/.+)/#) { return String(match.1) }
+        return (String(path) as NSString).lastPathComponent
+    }
+    private static func identifiers(_ names: [String], limit: Int) -> [String] {
+        var result: [String] = []
+        for name in names where result.count < limit {
+            if let safe = identifier(name), !result.contains(safe) { result.append(safe) }
+        }
+        return result
+    }
+    /// One line of plain ASCII without quotes, backticks or angle brackets; nil when no letter or digit is left.
+    private static func identifier(_ name: String) -> String? {
+        let allowed = Set("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-./:()[],+=#")
+        let words = String(name.map { allowed.contains($0) ? $0 : " " }).split(separator: " ").joined(separator: " ")
+        let short = words.prefix(maximumIdentifier).trimmingCharacters(in: .whitespaces)
+        return short.contains { $0.isLetter || $0.isNumber } ? short : nil
     }
 }
 
@@ -200,8 +282,8 @@ struct AutonomyStackResult: Equatable, Sendable {
     let passed: [UUID]
     /// All that passed on their common base.
     let tree: String
-    /// The code of the failure for each change that was set aside.
-    let failed: [UUID: String]
+    /// The failure of each change that was set aside.
+    let failed: [UUID: AutonomyStackFailure]
     let isProven: Bool
 }
 
@@ -994,7 +1076,7 @@ enum AutonomyGit {
         return modules
     }
     /// The type of the entry itself; a link is no folder.
-    private nonisolated static func isKind(_ kind: mode_t, _ path: String) -> Bool {
+    nonisolated static func isKind(_ kind: mode_t, _ path: String) -> Bool {
         var info = stat()
         return lstat(path, &info) == 0 && info.st_mode & S_IFMT == kind
     }

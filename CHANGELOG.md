@@ -4,6 +4,10 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Name the failed stage, tests or compile errors when the release pool sets a branch aside, and keep a redacted log for its author.
+
+- Check agent prompt budgets by adapter total with a documented update protocol, so safety rules are not shortened to fit small limits.
+
 - Migrate `metadata.sqlite` atomically from v2 to v3 (`chats` table) with a free-space precheck and `metadata.sqlite.pre-v3` backup (auto-cleaned after 14 days on v3 or a verified remote backup).
 
 - Write only modified chat rows in transactional diffs without rewriting `state['app']`, and track committed `appSettingsWriteCount`, `chatRowUpsertCount`, and `chatRowDeleteCount`.

@@ -263,6 +263,9 @@ Transport and formatting flags (excluded from functional gate checks): `--chat`,
     may not be released any more.
   - **Without a current watchdog** there is no restart by the app, and every entry needs the user's look.
     Entries that nobody checked within 30 minutes stay installed and are not published.
+  - **Failed checks:** the message to the author's chat has only app-owned codes, the stage, sanitized test names
+    or file locations, and the path of the redacted log (`batch-pool-failures/` in the app's cache folder, `0600`,
+    the latest 30). The output itself never enters a message.
   - **Failure:** one restart back. The suspects are refused with the same commit; each other entry gets one
     more try. A push that may have arrived is never repeated.
   - **Conflict resolution (`BatchIntegrator.swift`, `autonomy-batch-integrator`, 2026-12-31):** a parked entry that conflicts with `main` is resolved in an isolated remote-free checkout by an internal `autonomy-batch-integrator` chat (`Chat.batchIntegratorBatchID`, outside `ChatAutonomyRoleKind` so `isStrictReader` stays `false`): narrowed Developer profile without `github`, `apple-signing`, connectors, add-ons, or secrets, with `--no-restart` and `--batch-pool` (no control/app-state/handoff/coding-worker tools). Max 2 attempts / 15-min TTL before moving to `needs_attention`. Any `PendingAction` stops integration immediately. The app re-checks the resulting checkout with `BatchPoolCandidate.inspect`, 3-zone `AutonomyPathZonePolicy` (refusing Red files), and `enforceDiffGates(isDelivery: true)` for backlog entries, marks `integrator_touched = true`, and forces `needs_manual_live = true` (or backlog re-review).

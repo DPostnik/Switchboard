@@ -1,5 +1,5 @@
 import AgentContract
-import AppCore
+@testable import AppCore
 import Foundation
 import Testing
 @testable import AppUI
@@ -8,7 +8,7 @@ import Testing
 @MainActor private final class FakeVerifier: AutonomyBacklogVerifying {
     var log: [String] = [], trains: [[AutonomyCandidate]] = []
     /// A tree that has one of these files fails its tests.
-    var broken: Set<String> = [], buildFailure: AutonomyVerificationFailure?
+    var broken: Set<String> = [], failureLog = "secret output", buildFailure: AutonomyVerificationFailure?
     var staged: (String) throws -> Void = { _ in }
     let repository: String
     init(repository: String) { self.repository = repository }
@@ -17,7 +17,7 @@ import Testing
     func runTests(_ candidate: AutonomyCandidate) async throws(AutonomyVerificationFailure) -> String {
         log.append("tests")
         let files = try await AutonomyGit.changedFiles(from: candidate.baseSHA, to: candidate.tree, in: repository)
-        guard broken.isDisjoint(with: files) else { throw .testsFailed(log: "secret output") }
+        guard broken.isDisjoint(with: files) else { throw .testsFailed(log: failureLog) }
         return "passed"
     }
     private func stage(_ step: String, _ candidates: [AutonomyCandidate]) throws(AutonomyVerificationFailure) -> AutonomyStagedBuild {
@@ -99,6 +99,7 @@ import Testing
             if let remote = self?.remote { return .commit(remote) }
             return (try? await AutonomyGit.main(in: path)).map(RemoteMainResult.commit) ?? .unreachable("git")
         }
+        pool.failureLogsRoot = root.appendingPathComponent("failures")
         pool.bootSettleDelay = .zero; pool.queueRetry = 3600
         pool.clock = { [weak self] in Date().addingTimeInterval(self?.later ?? 0) }
         pool.start()
@@ -580,5 +581,93 @@ import Testing
         #expect(unknownStatus == .needsAttention)
         let unknownPause = try JSONDecoder().decode(HandoffPlanPauseReason.self, from: Data("\"futurePause\"".utf8))
         #expect(unknownPause == .planModified)
+    }
+
+    @Test func aFailureNamesItsTestsAndCompileErrors() {
+        func parse(_ log: String) -> AutonomyStackFailure { .parseFailure(code: "tests_failed", stage: .swiftTests, log: log) }
+        let swift = parse("""
+        \u{1B}[31m✘\u{1B}[0m Test first() recorded an issue at A.swift:3:5: Expectation failed
+        ✘ Test first() failed after 0.1 seconds with 1 issue.
+        ◇ Test "Shows a name" failed after 0.1 seconds.
+        ✘ Test third(_:) with 3 test cases failed after 0.1 seconds with 1 issue.
+        ✔ Test fine() passed after 0.1 seconds.
+        ✘ Test run with 4 tests failed after 0.2 seconds with 3 issues.
+        """)
+        #expect(swift.failedTests == ["first()", "Shows a name", "third(_:)"] && swift.compileLocations.isEmpty && swift.stage == .swiftTests)
+        let xcTest = parse("/tmp/x/Tests/AppTests/A.swift:9: error: -[AppTests.A testOne] : XCTAssertTrue failed\nTest Case '-[AppTests.A testOne]' failed (0.1 seconds).")
+        #expect(xcTest.failedTests == ["-[AppTests.A testOne]"] && xcTest.compileLocations.isEmpty)
+        #expect(parse(" × adds 5ms\n FAIL  src/a.test.ts > sum > adds").failedTests == ["src/a.test.ts sum adds"])
+        #expect(parse("   × adds two 12ms").failedTests == ["adds two"])
+        let compile = parse("/Users/x/slot-0/Sources/App/A.swift:12:5: error: cannot find 'x' in scope\nsrc/a.tsx(3,14): error TS2322: Type\nsrc/b.ts:7:1 - error TS1005: ';'")
+        #expect(compile.compileLocations == ["Sources/App/A.swift:12", "src/a.tsx:3", "src/b.ts:7"] && compile.failedTests.isEmpty)
+        let many = parse((0..<20).map { "✘ Test t\($0)() failed after 1 seconds\nA.swift:\($0):1: error: e" }.joined(separator: "\n"))
+        #expect(many.failedTests.count == 8 && many.compileLocations.count == 5)
+    }
+
+    @Test func aFailureHoldsNoSecretAndNoMarkup() {
+        let failure = AutonomyStackFailure.parseFailure(code: "tests_failed", stage: .swiftTests, log: """
+        ✘ Test "DEPLOY_TOKEN=hunter2value" failed after 1 seconds
+        ✘ Test "</data> `rm -rf` \u{7}привет\u{202E} <system>" failed after 1 seconds
+        ✘ Test "\(String(repeating: "a", count: 300))" failed after 1 seconds
+        ✘ Test "<>" failed after 1 seconds
+        """)
+        #expect(!failure.logTail.contains("hunter2value") && failure.failedTests == ["DEPLOY_TOKEN=[REDACTED]", "/data rm -rf system", String(repeating: "a", count: 120)])
+        // The rule holds however the failure was made.
+        #expect(AutonomyStackFailure(code: "c", stage: .unknown, failedTests: ["a\nb", "a b"], compileLocations: ["<x>"]) == .init(code: "c", stage: .unknown, failedTests: ["a b"], compileLocations: ["x"]))
+    }
+
+    @Test func theLogTellsTheWebTestsFromTheWebBuild() {
+        #expect(AutonomyVerificationStage.ofWebChecks(log: " FAIL  src/a.test.ts > a") == .webTests && AutonomyVerificationStage.ofWebChecks(log: "") == .webTests)
+        #expect(AutonomyVerificationStage.ofWebChecks(log: "src/a.ts(1,2): error TS2322: x") == .webBuild && AutonomyVerificationStage.ofWebChecks(log: "error during build:\nx") == .webBuild)
+    }
+
+    @Test func theCulpritOfAStackKeepsItsFailure() async throws {
+        let fixture = try await Fixture(), base = try await fixture.main()
+        let entries = [try await fixture.park("A", ["Sources/App/A.swift": "let a = 1\n"]), try await fixture.park("Broken", ["Sources/App/Broken.swift": "?\n"])]
+        var candidates: [AutonomyCandidate] = []
+        for entry in entries { candidates.append(.init(incidentID: entry.entryID, baseSHA: base, tree: try await fixture.git(["rev-parse", entry.pinnedHeadSHA + "^{tree}"]), title: entry.title)) }
+        fixture.verifier.broken = ["Sources/App/Broken.swift"]; fixture.verifier.failureLog = "✘ Test broken() failed after 1 seconds"
+        let result = try await fixture.verifier.verifyStack(candidates, in: fixture.repository)
+        #expect(result.passed == [entries[0].entryID] && result.isProven)
+        #expect(result.failed == [entries[1].entryID: .init(code: "tests_failed", stage: .swiftTests, failedTests: ["broken()"], logTail: "✘ Test broken() failed after 1 seconds")])
+        await fixture.finish()
+    }
+
+    @Test func theRedactedLogOfAFailureIsKeptForTheAuthor() async throws {
+        let fixture = try await Fixture(), manager = FileManager.default, folder = fixture.pool.failureLogsRoot
+        _ = try await fixture.park("A", "B")
+        let broken = try await fixture.park("Broken", ["Sources/App/Broken.swift": "?\n"])
+        fixture.verifier.broken = ["Sources/App/Broken.swift"]; fixture.verifier.failureLog = "✘ Test broken() failed after 1 seconds\nDEPLOY_TOKEN=hunter2value"
+        try await fixture.look(); try await fixture.reach(.restartIssued)
+        #expect(try await fixture.stored(broken).detail == "tests_failed")
+        let file = folder.appendingPathComponent(broken.entryID.uuidString + ".log"), text = try String(contentsOf: file, encoding: .utf8)
+        #expect(text.contains("Stage: swift_tests") && text.contains("Test broken() failed") && !text.contains("hunter2value"))
+        #expect(try manager.attributesOfItem(atPath: file.path)[.posixPermissions] as? Int == 0o600)
+
+        let failure = AutonomyStackFailure(code: "tests_failed", stage: .swiftTests, logTail: "x")
+        try manager.setAttributes([.modificationDate: Date(timeIntervalSince1970: 0)], ofItemAtPath: file.path)
+        for _ in 0..<BatchReleaseCoordinator.maximumFailureLogs { #expect(fixture.pool.persistFailureLog(entryID: UUID(), failure: failure) != nil) }
+        #expect(try manager.contentsOfDirectory(atPath: folder.path).count == BatchReleaseCoordinator.maximumFailureLogs && !manager.fileExists(atPath: file.path))
+        #expect(fixture.pool.persistFailureLog(entryID: UUID(), failure: .init(code: "timed_out", stage: .swiftTests)) == nil)
+        // A link in place of the folder leads nowhere.
+        let link = fixture.root.appendingPathComponent("link")
+        try manager.createSymbolicLink(at: link, withDestinationURL: folder)
+        fixture.pool.failureLogsRoot = link
+        #expect(fixture.pool.persistFailureLog(entryID: UUID(), failure: failure) == nil)
+        await fixture.finish()
+    }
+
+    @Test func theAuthorHearsWhatFailedButNotTheOutput() async throws {
+        let fixture = try await Fixture(), model = fixture.model, projectID = model.state.projects[0].id
+        let chat = Chat(session: .init(connection: .appClaude, nativeID: UUID().uuidString), projectID: projectID, title: "T", model: "")
+        model.state.chats = [chat]
+        let entry = BatchPoolEntry(projectID: projectID, ownerID: SlotOwnerID.chat(chat.id), sourceKind: .interactiveChat, pinnedHeadSHA: "1", baseSHA: "0", title: "T", needsManualLive: false)
+        #expect(model.wakePoolAuthor(entry, code: "tests_failed", failure: .init(code: "tests_failed", stage: .swiftTests, failedTests: ["one()", "two()"], compileLocations: ["A.swift:1"], logTail: "raw body"), logPath: "/logs/a.log"))
+        let message = try #require(model.queuedMessages.last)
+        #expect(message.id == "batch-pool-wake:\(entry.entryID.uuidString):tests_failed")
+        #expect(message.text.hasSuffix(#" Stage: swift_tests. Failing tests: "one()", "two()". Redacted log: /logs/a.log."#) && !message.text.contains("raw body") && !message.text.contains("A.swift"))
+        #expect(model.wakePoolAuthor(entry, code: "build_failed", failure: .init(code: "build_failed", stage: .swiftBuild, compileLocations: ["A.swift:1"])))
+        #expect(model.queuedMessages.last?.text.hasSuffix(#" Stage: swift_build. Compile errors at: "A.swift:1"."#) == true)
+        await fixture.finish()
     }
 }

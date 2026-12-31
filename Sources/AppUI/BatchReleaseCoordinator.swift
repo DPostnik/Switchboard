@@ -43,6 +43,9 @@ struct BatchPoolStatusSnapshot: Codable, Equatable, Sendable {
     // Tests shorten these.
     var queueRetry: TimeInterval = 30, remoteRetry: TimeInterval = 300, soakLook: TimeInterval = 15, bootSettleDelay: Duration = .seconds(15)
     var clock: () -> Date = { Date() }
+    /// The redacted output of failed checks, for the authors of the branches.
+    var failureLogsRoot: URL = AutonomyVerificationRunner.defaultCacheRoot().appendingPathComponent("batch-pool-failures", isDirectory: true)
+    static let maximumFailureLogs = 30
     static let queueWaitLimit: TimeInterval = 60 * 60, urgentLook: TimeInterval = 5, manualLiveLimit: TimeInterval = 30 * 60, publishLimit: TimeInterval = 45 * 60, planWaitLimit: TimeInterval = 60 * 60
 
     private unowned let model: WorkspaceModel
@@ -327,12 +330,38 @@ struct BatchPoolStatusSnapshot: Codable, Equatable, Sendable {
         return stack
     }
     /// Ends the way of an entry and tells its author why. A run of the backlog goes on by itself.
-    private func leave(_ entry: BatchPoolEntry, _ status: BatchPoolStatus, code: String) async {
+    private func leave(_ entry: BatchPoolEntry, _ status: BatchPoolStatus, code: String, failure: AutonomyStackFailure? = nil) async {
         guard await move(entry.entryID, to: status, detail: code) else { return }
         AppLog.lifecycle.notice("Release pool: \(entry.pinnedHeadSHA, privacy: .public) is out: \(code, privacy: .public)")
-        guard entry.sourceKind != .backlogAuto, !model.wakePoolAuthor(entry, code: code) else { return }
+        var logPath: String?
+        if let failure {
+            let stage = failure.stage.rawValue, tests = failure.failedTests.joined(separator: ", ")
+            AppLog.lifecycle.notice("Release pool: \(entry.pinnedHeadSHA, privacy: .public) failed at \(stage, privacy: .public); failing tests: \(tests, privacy: .public)")
+            logPath = persistFailureLog(entryID: entry.entryID, failure: failure)
+        }
+        guard entry.sourceKind != .backlogAuto, !model.wakePoolAuthor(entry, code: code, failure: failure, logPath: logPath) else { return }
         await tell("batch-pool-entry:" + entry.entryID.uuidString, L10n.text("Ветка «\(entry.title)» не вошла в выпуск", "The branch \"\(entry.title)\" was not released"),
                    L10n.text("Код: \(code). Чат ветки недоступен.", "Code: \(code). The chat of the branch is not available."), needsAttention: true)
+    }
+    /// Writes the end of the output beside the caches and returns its path; nil when there is no output or it could not be written.
+    func persistFailureLog(entryID: UUID, failure: AutonomyStackFailure) -> String? {
+        guard !failure.logTail.isEmpty else { return nil }
+        let manager = FileManager.default, folder = failureLogsRoot
+        let file = folder.appendingPathComponent(entryID.uuidString + ".log"), partial = folder.appendingPathComponent(".partial-" + UUID().uuidString)
+        let text = "Entry: \(entryID.uuidString)\nCode: \(failure.code)\nStage: \(failure.stage.rawValue)\n\n" + CodingWorkerRedaction.redact(failure.logTail)
+        try? manager.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        // Agents may write to the cache folder; through a link in its place the app would write and delete somewhere else.
+        guard AutonomyVerificationRunner.isKind(S_IFDIR, folder.path),
+              manager.createFile(atPath: partial.path, contents: Data(text.utf8), attributes: [.posixPermissions: 0o600]), rename(partial.path, file.path) == 0 else {
+            unlink(partial.path)
+            AppLog.lifecycle.error("Release pool: the failure log of \(entryID, privacy: .public) was not written")
+            return nil
+        }
+        let logs = ((try? manager.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.contentModificationDateKey])) ?? [])
+            .filter { $0.pathExtension == "log" && UUID(uuidString: $0.deletingPathExtension().lastPathComponent) != nil && $0.lastPathComponent != file.lastPathComponent }
+            .map { (path: $0.path, date: (try? $0.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? .distantPast) }
+        for old in logs.sorted(by: { $0.date > $1.date }).dropFirst(Self.maximumFailureLogs - 1) { unlink(old.path) }
+        return file.path
     }
     private func tell(_ key: String, _ title: String, _ detail: String, tone: OverviewAutonomyEvent.Tone = .warning, needsAttention: Bool = false) async {
         _ = await intake.recordOverviewEvent(.init(episodeKey: key, kind: .queueBlocked, tone: tone, title: title, detail: detail, projectID: project?.id, chatID: nil,
@@ -521,8 +550,8 @@ struct BatchPoolStatusSnapshot: Codable, Equatable, Sendable {
             if tree != new.testedTree {
                 let result = try await runner.verifyStack(stack.map(\.candidate), in: project.path)
                 let isBaseSuspect = result.failed.count > 1 && result.passed.isEmpty
-                for member in stack { if let code = result.failed[member.entry.entryID] {
-                    await leave(member.entry, isBaseSuspect ? .needsAttention : .failed, code: isBaseSuspect ? "every_change_failed" : code)
+                for member in stack { if let failure = result.failed[member.entry.entryID] {
+                    await leave(member.entry, isBaseSuspect ? .needsAttention : .failed, code: isBaseSuspect ? "every_change_failed" : failure.code, failure: failure)
                 } }
                 stack.removeAll { result.failed[$0.entry.entryID] != nil }
                 guard !stack.isEmpty else { return await close() }
@@ -569,8 +598,8 @@ struct BatchPoolStatusSnapshot: Codable, Equatable, Sendable {
         // After the end of the app nothing is stored; the next start returns the entries.
         guard !isStopping else { return }
         guard !left.isEmpty else { return await close() }
-        if case .commandFailed = failure, left.count == 1 {
-            await leave(left[0], .failed, code: "build_failed")
+        if case .commandFailed(_, let log) = failure, left.count == 1 {
+            await leave(left[0], .failed, code: "build_failed", failure: .parseFailure(code: "build_failed", stage: .swiftBuild, log: log))
             return await close()
         }
         let passes = [.queueBusy, .staleBase, .revoked, .remoteUnreachable, .slotDisplaced].contains(failure)
@@ -953,7 +982,7 @@ struct BatchPoolStatusSnapshot: Codable, Equatable, Sendable {
             let base = try await currentBase(project), batchID = release?.trainID ?? "fast-lane", stack = await compose(entries, on: base, project, batchID: batchID)
             guard !stack.isEmpty else { return left.filter { entry($0.entryID)?.status.isIntegrating == true } }
             let result = try await runner.verifyStack(stack.map(\.candidate), in: project.path)
-            for member in stack where result.failed[member.entry.entryID] != nil { await leave(member.entry, .failed, code: result.failed[member.entry.entryID] ?? "tests_failed") }
+            for member in stack { if let failure = result.failed[member.entry.entryID] { await leave(member.entry, .failed, code: failure.code, failure: failure) } }
             for member in stack where result.failed[member.entry.entryID] == nil {
                 let id = member.entry.entryID, tip = try await currentBase(project)
                 guard let next = await review(self.entry(id) ?? member.entry, on: tip, project, batchID: batchID) else { continue }

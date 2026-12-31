@@ -246,11 +246,20 @@ extension WorkspaceModel {
         if let id = SlotOwnerID.chatID(of: ownerID) { return chat(id).map { $0.isArchived ? [] : [$0] } ?? [] }
         return state.chats.filter { !$0.isArchived && $0.worktree?.poolOwnerID == ownerID }.sorted { $0.updated < $1.updated }
     }
-    /// Tells the chat of a branch why it was not released. Only the app's own code travels, never the output of a test. False when no chat can take it.
-    func wakePoolAuthor(_ entry: BatchPoolEntry, code: String) -> Bool {
+    /// Tells the chat of a branch why it was not released. The message has the user's role, so the output of a test never travels: only the app's own
+    /// codes, the plain identifiers of `AutonomyStackFailure` and the path of the redacted log. False when no chat can take it.
+    func wakePoolAuthor(_ entry: BatchPoolEntry, code: String, failure: AutonomyStackFailure? = nil, logPath: String? = nil) -> Bool {
         guard let chat = poolChats(of: entry.ownerID).last else { return false }
         let next = entry.status == .conflict || code.hasSuffix("conflict") ? "Rebase the branch on origin/main, run the affected tests" : "Find the cause, commit a fix, run the affected tests"
-        return queueContinuation(chat.id, text: "Switchboard release pool: commit \(entry.pinnedHeadSHA.prefix(12)) was not released. Code: \(code). \(next), then call park_branch again. The pool does not take the same commit back after a revert.",
+        var details = ""
+        if let failure {
+            func list(_ names: [String]) -> String { names.map { "\"\($0)\"" }.joined(separator: ", ") }
+            details += " Stage: \(failure.stage.rawValue)."
+            if !failure.failedTests.isEmpty { details += " Failing tests: \(list(failure.failedTests))." }
+            else if !failure.compileLocations.isEmpty { details += " Compile errors at: \(list(failure.compileLocations))." }
+        }
+        if let logPath { details += " Redacted log: \(logPath)." }
+        return queueContinuation(chat.id, text: "Switchboard release pool: commit \(entry.pinnedHeadSHA.prefix(12)) was not released. Code: \(code). \(next), then call park_branch again. The pool does not take the same commit back after a revert." + details,
                                  localID: "batch-pool-wake:\(entry.entryID.uuidString):\(code)")
     }
     func poolEntryShipped(_ entry: BatchPoolEntry, commit: String) {
