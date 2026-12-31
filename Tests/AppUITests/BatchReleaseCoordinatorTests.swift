@@ -394,6 +394,71 @@ import Testing
         await fixture.finish()
     }
 
+    @Test func aPendingRestartIsShownAsTheReasonToWait() async throws {
+        let fixture = try await Fixture(), model = fixture.model, store = fixture.pool.statusStore
+        let entry = try await fixture.park("A", ["Sources/App/A.swift": "let a = 1\n"])
+        try await fixture.look()
+        #expect(model.batchPoolStatus.phaseCode == "idle" && model.batchPoolStatus.canFlush)
+        model.restartRequested = true
+        let seen = model.batchPoolStatus
+        #expect(seen.phaseCode == "waiting_for_queue" && seen.errorCode == "restart_pending" && !seen.canFlush && seen.readyCount == 1)
+        try await fixture.eventually { store.status == seen }
+        #expect(await model.flushBatchPool(projectPath: fixture.repository, expectedPoolDigest: BatchRelease.digest([entry])) == .unavailable)
+        model.restartRequested = false
+        try await fixture.eventually { store.status.phaseCode == "idle" && store.status.canFlush && store.status.errorCode == nil }
+        await fixture.finish()
+    }
+
+    /// The queue as `verification_queue.py` writes it; nil frees it.
+    private func setQueue(_ fields: String?, _ fixture: Fixture) async throws {
+        let folder = URL(fileURLWithPath: fixture.repository + "/.build/verification")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try Data(#"{"schemaVersion":1,"tasks":[]\#(fields.map { "," + $0 } ?? "")}"#.utf8).write(to: folder.appendingPathComponent("status.json"))
+        await fixture.model.verificationObserver.reconcileAllAsync()
+    }
+
+    @Test func aBusyVerificationQueueIsShownAsTheReasonToWait() async throws {
+        let fixture = try await Fixture(), model = fixture.model, store = fixture.pool.statusStore
+        let entry = try await fixture.park("A", ["Sources/App/A.swift": "let a = 1\n"])
+        try await fixture.look()
+        model.verificationObserver.start(model: model)
+        try await setQueue(#""release_slot":{"slot_id":"\#(UUID().uuidString)","generation":1,"holder_title":"T","stage":"preparing","acquired_at":1,"stage_updated_at":1}"#, fixture)
+        let seen = model.batchPoolStatus
+        #expect(seen.phaseCode == "waiting_for_queue" && seen.errorCode == "verification_queue_busy" && !seen.canFlush)
+        // Without a look of the pool.
+        try await fixture.eventually { store.status == seen }
+        #expect(await model.flushBatchPool(projectPath: fixture.repository, expectedPoolDigest: BatchRelease.digest([entry])) == .unavailable)
+        try await setQueue(nil, fixture)
+        try await fixture.eventually { store.status.phaseCode == "idle" && store.status.canFlush && store.status.errorCode == nil }
+        model.verificationObserver.stop()
+        await fixture.finish()
+    }
+
+    @Test func theTrainOfTheStagedBuildDoesNotBlockItsOwnRestart() async throws {
+        let fixture = try await Fixture(), model = fixture.model
+        model.autonomyBacklogExecutor.idleWindow = AutonomyRepairFixture.window(night: false); model.userActivityClock.recordLocalActivity()
+        _ = try await fixture.park("A", "B", "C")
+        try await fixture.look(); try await fixture.reach(.stagedAwaitingRestart)
+        model.verificationObserver.start(model: model)
+        func train(_ batch: String) -> String { #""active_train":{"id":"t","state":"awaiting_install","base_head_sha":"b","batch_id":"\#(batch)","task_ids":[]}"# }
+        try await setQueue(train(try #require(fixture.pool.release?.batchID)), fixture)
+        #expect(model.verificationObserver.snapshots[fixture.repository]?.status?.active_train != nil && model.batchPoolStatus.canFlush)
+        try await setQueue(train("other"), fixture)
+        #expect(!model.batchPoolStatus.canFlush)
+        model.verificationObserver.stop()
+        await fixture.finish()
+    }
+
+    @Test func aPoolThatCannotBeReleasedIsNotCalledReady() {
+        var status = BatchPoolStatusSnapshot(phaseCode: "idle", errorCode: nil, readyCount: 2, poolDigest: "x", blockingChatTitle: nil, canFlush: true)
+        #expect(ReleasePoolText.phase(status) == L10n.text("Готово к выпуску: 2", "Ready to release: 2"))
+        status.canFlush = false
+        #expect(ReleasePoolText.phase(status) == L10n.text("В пачке: 2", "Queued in batch: 2"))
+        for code in ["restart_pending", "verification_queue_busy", "starting_up", "autonomy_paused", "missing_release_access"] {
+            #expect(!ReleasePoolText.error(code).contains(code), "\(code)")
+        }
+    }
+
     @Test func anOlderOrUnknownPoolSummaryStillDecodes() throws {
         let empty = try JSONDecoder().decode(RemoteReadyPoolSummary.self, from: Data("{}".utf8))
         #expect(empty == .init(phaseCode: "idle", readyCount: 0, canFlush: false))

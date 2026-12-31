@@ -2,6 +2,7 @@ import { useState, type ReactNode } from 'react'
 import { t } from '../i18n'
 import { s, type StringKey } from '../i18n/strings'
 import { commands, flushPoolPrefix, hostHealthDismissPrefix, hostNoticeDismissPrefix } from '../protocol/commands'
+import type { MacRestart } from '../protocol/realtime'
 import type { RemoteCommand, RemoteDevice, RemoteHostHealthAlert, RemoteReadyPoolSummary } from '../protocol/types'
 import { uiActions, UIElementID } from '../telemetry/uiActions'
 import { ControlNotice, useControlCommand } from './ControlNotice'
@@ -14,7 +15,7 @@ import { useEngineSelector } from './useEngineSelector'
 type Base = { owner: string; device: string; project: string }
 
 /** What the Mac reports outside the chats: a crash loop of a macOS service, the error and the warning of its window, then the release pool. */
-export function HostBanners({ engine, device }: { engine: EngineLike; device: RemoteDevice }) {
+export function HostBanners({ engine, device, restart }: { engine: EngineLike; device: RemoteDevice; restart?: MacRestart | null }) {
   const { projects } = device.snapshot
   const sick = projects.find((project) => project.hostHealthAlert)
   const noticed = projects.find((project) => project.hostNotices)
@@ -41,10 +42,14 @@ export function HostBanners({ engine, device }: { engine: EngineLike; device: Re
           <span className="host-banner-text">{warning}</span>
         </HostBanner>
       )}
-      {pooled?.readyPool && <ReleasePoolBanner key={'pool' + device.id + pooled.id} engine={engine} device={device.id} project={pooled.id} pool={pooled.readyPool} />}
+      {pooled?.readyPool && !(restart && onlyWaitsForRestart(pooled.readyPool)) && <ReleasePoolBanner key={'pool' + device.id + pooled.id} engine={engine} device={device.id} project={pooled.id} pool={pooled.readyPool} />}
     </>
   )
 }
+
+/** The restart banner already says all that this pool would. */
+const onlyWaitsForRestart = ({ phaseCode, errorCode, canFlush }: RemoteReadyPoolSummary) =>
+  phaseCode === 'idle' || (phaseCode === 'waiting_for_queue' && errorCode === 'restart_pending') || (phaseCode === 'staged_awaiting_restart' && !canFlush)
 
 const poolPhases = new Map<string, StringKey>([
   ['building', 'poolBuilding'], ['waiting_for_queue', 'poolWaiting'], ['integrating', 'poolIntegrating'], ['staged_awaiting_restart', 'poolStaged'],
@@ -56,6 +61,7 @@ const poolErrors = new Map<string, StringKey>([
   ['build_failed', 'poolErrorBuild'], ['merge_conflict', 'poolErrorConflict'], ['build_conflict', 'poolErrorConflict'], ['unresolved_conflict', 'poolErrorConflict'],
   ['stale_base', 'poolErrorBase'], ['main_keeps_moving', 'poolErrorBase'], ['restart_failed', 'poolErrorRestart'], ['not_working', 'poolErrorNotWorking'],
   ['live_check_timed_out', 'poolErrorLiveCheck'], ['push_uncertain', 'poolErrorPush'], ['timed_out', 'poolErrorTime'],
+  ['restart_pending', 'poolErrorRestartPending'], ['starting_up', 'poolErrorStartingUp'], ['autonomy_paused', 'poolErrorAutonomyPaused'], ['missing_release_access', 'poolErrorMissingAccess'],
 ])
 
 function poolErrorText(code: string): string {
@@ -72,9 +78,11 @@ function ReleasePoolBanner({ engine, device, project, pool }: { engine: EngineLi
   const online = useEngineSelector(engine, (state) => state.macs.has(device.toLowerCase()))
   const { phaseCode, errorCode, readyCount, poolDigest, blockingChatTitle, canFlush } = pool
   const phase = poolPhases.get(phaseCode)
-  const label = phaseCode === 'staged_awaiting_restart' && canFlush ? s('poolRestartNow')
+  const label = phaseCode === 'staged_awaiting_restart' ? s('poolRestartNow')
     : readyCount > 0 ? t(`Собрать пачку (${readyCount})`, `Build batch (${readyCount})`) : null
-  const blocked = control.busy || !online || !canFlush || !poolDigest
+  const flushable = canFlush && !!poolDigest && label !== null
+  const blocked = control.busy || !online || !flushable
+  const unavailable = phaseCode === 'idle' && readyCount > 0 && !canFlush && !control.busy
   const changed = offer !== null && offer.digest !== poolDigest
   const tone = phaseCode === 'failed' || phaseCode === 'reverted' ? 'problem' : phaseCode === 'awaiting_manual_live' ? 'attention' : 'neutral'
   const confirm = () => {
@@ -88,17 +96,21 @@ function ReleasePoolBanner({ engine, device, project, pool }: { engine: EngineLi
     <div className={'banner host-banner pool-banner ' + tone} role="status">
       <Icon name={tone === 'neutral' ? 'tray' : 'warning'} />
       <div className="banner-body">
-        <strong>{phase ? s(phase) : phaseCode === 'idle' ? t(`Готово к выпуску: ${readyCount}`, `Ready to release: ${readyCount}`) : s('poolUnknown')}</strong>
+        <strong>{phase ? s(phase) : unavailable ? t(`В пачке: ${readyCount}`, `Queued in batch: ${readyCount}`)
+          : phaseCode === 'idle' ? t(`Готово к выпуску: ${readyCount}`, `Ready to release: ${readyCount}`) : s('poolUnknown')}</strong>
         {errorCode && <span title={errorCode}>{poolErrorText(errorCode)}</span>}
+        {unavailable && !errorCode && <span>{s('poolFlushUnavailable')}</span>}
         {blockingChatTitle && <span className="host-banner-text">{t(`Ждёт чат: ${blockingChatTitle}`, `Waits for the chat: ${blockingChatTitle}`)}</span>}
         {control.sent?.status === 'rejected' && sentDigest !== poolDigest && <span>{s('poolChanged')}</span>}
+        {!online && flushable && <span className="host-banner-text">{s('macOffline')}</span>}
         <ControlNotice engine={engine} control={control} />
       </div>
-      {label && (
+      {(control.busy || flushable) && (
         <div className="banner-actions">
-          <button type="button" className="button" disabled={blocked} onClick={() => poolDigest && setOffer({ digest: poolDigest, label })}>
+          <button type="button" className="button" disabled={blocked} title={online ? undefined : s('macOffline')}
+            onClick={() => poolDigest && label && setOffer({ digest: poolDigest, label })}>
             {control.busy && <span className="spinner small" aria-hidden="true" />}
-            {label}
+            {control.busy ? s(phaseCode === 'staged_awaiting_restart' ? 'poolRestartingAction' : 'poolBuildingAction') : label}
           </button>
         </div>
       )}

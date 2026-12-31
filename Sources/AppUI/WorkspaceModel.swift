@@ -467,13 +467,14 @@ struct ChatRunState: Equatable {
                 mobileRemote.restart = restartRequested ? .pending : nil
                 directRemote.restart = restartRequested ? .pending : nil
                 verificationObserver.reconcileAll(forceWritePaths: Set(state.projects.map(\.path)))
+                batchReleases.refreshStatus()
                 if restartRequested {
                     pauseActiveHandoffPlanCountdowns(reason: .restartPending)
                     cancelAutonomyTriage()
                     cancelAutonomyBacklogGrooming()
                     autonomyEngine.stopStalledTasksForRestart()
                     autonomySelfCheck.abortForRestart()
-                } else { reconcileAutonomyTriage(); autonomyEngine.reconcile(); planQueue.reconcile(); reconcileAutonomyBacklogGrooming(); autonomyBacklogExecutor.reconcile() }
+                } else { reconcileAutonomyTriage(); autonomyEngine.reconcile(); planQueue.reconcile(); reconcileAutonomyBacklogGrooming(); autonomyBacklogExecutor.reconcile(); batchReleases.reconcile() }
             }
         }
     }

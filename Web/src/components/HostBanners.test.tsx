@@ -106,6 +106,7 @@ describe('release pool', () => {
     expect(dialog()).toBeNull()
     expect(button()!.disabled).toBe(true)
     expect(button()!.querySelector('.spinner')).not.toBeNull()
+    expect(button()!.textContent).toBe('Building batch…')
   })
 
   it('does not confirm a pool that changed, and waits while the Mac cannot take it', () => {
@@ -115,11 +116,53 @@ describe('release pool', () => {
     expect(confirm().disabled).toBe(true)
     expect(dialog()!.textContent).toContain(s('poolChanged'))
     showPool({ readyCount: 1, phaseCode: 'building', poolDigest: digest, canFlush: false })
-    expect(button()!.disabled).toBe(true)
+    expect(button()).toBeNull()
     showPool({ phaseCode: 'staged_awaiting_restart', poolDigest: digest, canFlush: true })
     expect(button()!.textContent).toBe(s('poolRestartNow'))
     patch({ macs: new Map() })
     expect(button()!.disabled).toBe(true)
+    expect(button()!.title).toBe(s('macOffline'))
+    expect(banner()!.textContent).toContain(s('macOffline'))
+  })
+
+  it('leaves a pending restart to the restart banner, but still shows trouble', () => {
+    const id = engine.getState().devices[0]!.id.toLowerCase()
+    const waiting = { phaseCode: 'waiting_for_queue', errorCode: 'restart_pending', readyCount: 1, poolDigest: digest }
+    showPool(waiting)
+    expect(banner()!.querySelector('strong')!.textContent).toBe(s('poolWaiting'))
+    expect(banner()!.textContent).toContain(s('poolErrorRestartPending'))
+    expect(button()).toBeNull()
+    patch({ macs: new Map([[id, 'pending']]) })
+    expect(host.textContent).toContain(s('appRestartPending'))
+    for (const pool of [waiting, { readyCount: 1, poolDigest: digest }, { phaseCode: 'staged_awaiting_restart', poolDigest: digest }]) {
+      showPool(pool)
+      expect(banner()).toBeNull()
+    }
+    for (const phaseCode of ['failed', 'reverted', 'awaiting_manual_live']) {
+      showPool({ phaseCode })
+      expect(banner()).not.toBeNull()
+    }
+  })
+
+  it('explains a busy queue without a button', () => {
+    showPool({ phaseCode: 'waiting_for_queue', errorCode: 'verification_queue_busy', readyCount: 1, poolDigest: digest })
+    expect(banner()!.querySelector('strong')!.textContent).toBe(s('poolWaiting'))
+    expect(banner()!.textContent).toContain(s('poolErrorQueue'))
+    expect(button()).toBeNull()
+  })
+
+  it('never calls a pool ready that cannot be released', () => {
+    showPool({ readyCount: 1, poolDigest: digest })
+    expect(banner()!.querySelector('strong')!.textContent).toBe('Queued in batch: 1')
+    expect(banner()!.textContent).toContain(s('poolFlushUnavailable'))
+    expect(button()).toBeNull()
+    showPool({ readyCount: 1, poolDigest: digest, errorCode: 'autonomy_paused' })
+    expect(banner()!.textContent).toContain(s('poolErrorAutonomyPaused'))
+    expect(banner()!.textContent).not.toContain(s('poolFlushUnavailable'))
+    showPool({ readyCount: 1, poolDigest: digest, canFlush: true })
+    expect(banner()!.querySelector('strong')!.textContent).toBe('Ready to release: 1')
+    expect(button()!.textContent).toBe('Build batch (1)')
+    expect(button()!.disabled).toBe(false)
   })
 })
 

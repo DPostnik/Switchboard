@@ -156,6 +156,7 @@ struct BatchPoolStatusSnapshot: Codable, Equatable, Sendable {
     }
     /// Called at every change of the work in the app, so it ends at once while nothing waits for a build.
     func projectActivityChanged() {
+        if isReady, !isStopping, !pending.isEmpty { noteStatus() }
         guard isReady, !isStopping, !model.shuttingDown, release == nil, flushIDs.isEmpty, !pending.isEmpty, let project else { return }
         let isActive = hasActiveProjectWork(project)
         guard isActive == (projectIdleSince != nil) else { return }
@@ -281,16 +282,25 @@ struct BatchPoolStatusSnapshot: Codable, Equatable, Sendable {
         let signature = BatchRelease.digest(waiting)
         if projectIdleSince == nil || lastIdlePoolSignature != signature { projectIdleSince = clock(); lastIdlePoolSignature = signature }
     }
-    /// Work that may soon park another branch, or that needs the build machine or the lane first.
-    private func hasActiveProjectWork(_ project: Project) -> Bool {
-        let id = project.id
-        if integration != nil || deployment.isSeriousRepairPending { return true }
+    /// Something other than the pool has the lane or the verification queue, so no batch can start now.
+    private func isReleaseLaneBusy(_ project: Project) -> Bool {
+        if deployment.isSeriousRepairPending { return true }
         switch deployment.holder {
         case nil, .batchPool: break
         default: return true
         }
-        if executor.runs.contains(where: { $0.poolEntryID == nil && $0.projectID == id && ($0.state.holdsLiveSlot || $0.state.holdsDeploymentLane) }) { return true }
-        if let queue = model.verificationObserver.snapshots[project.path], queue.executorActive || queue.status?.release_slot != nil || queue.status?.active_train != nil { return true }
+        if executor.runs.contains(where: { $0.poolEntryID == nil && $0.projectID == project.id && ($0.state.holdsLiveSlot || $0.state.holdsDeploymentLane) }) { return true }
+        guard let queue = model.verificationObserver.snapshots[project.path] else { return false }
+        if queue.executorActive { return true }
+        // The queue still shows the slot and the train of the pool's own staged build.
+        func isOther(_ batchID: String?) -> Bool { batchID == nil || batchID != release?.batchID }
+        if let slot = queue.status?.release_slot, !queue.forceReleasedSlotIDs.contains(slot.slot_id), isOther(slot.batch_id) { return true }
+        return queue.status?.active_train.map { isOther($0.batch_id) } == true
+    }
+    /// Work that may soon park another branch, or that needs the build machine or the lane first.
+    private func hasActiveProjectWork(_ project: Project) -> Bool {
+        let id = project.id
+        if integration != nil || isReleaseLaneBusy(project) { return true }
         // Only a running countdown is here; a plan that waits for this very release has none.
         if model.handoffPlanCountdowns.values.contains(where: { $0.config.targetProjectID == id }) { return true }
         let ledger = model.jobLedger
@@ -490,7 +500,7 @@ struct BatchPoolStatusSnapshot: Codable, Equatable, Sendable {
         func real(_ path: String) -> String { URL(fileURLWithPath: path).resolvingSymlinksInPath().standardizedFileURL.path }
         func mayFlush() -> Bool {
             guard let project else { return false }
-            return isReady && !isStopping && !model.shuttingDown && !model.restartRequested && real(project.path) == real(projectPath) && mayRelease(project)
+            return isReady && !isStopping && !model.shuttingDown && !model.restartRequested && real(project.path) == real(projectPath) && mayRelease(project) && !isReleaseLaneBusy(project)
         }
         guard mayFlush(), let id = project?.id else { return .unavailable }
         await intake.settle()
@@ -513,6 +523,8 @@ struct BatchPoolStatusSnapshot: Codable, Equatable, Sendable {
         return .started
     }
 
+    /// For changes outside the pool that decide whether it can be released, such as a requested restart.
+    func refreshStatus() { noteStatus() }
     /// Tells the views and the Web once after the changes of one step.
     private func noteStatus() {
         guard !isStatusNoted else { return }
@@ -529,7 +541,8 @@ struct BatchPoolStatusSnapshot: Codable, Equatable, Sendable {
     }
     /// Codes only: the Mac and the Web put them into words.
     func statusSnapshot() -> BatchPoolStatusSnapshot {
-        let release = release, chosen = Self.flushable(entries, release), waits = !flushIDs.isEmpty
+        let release = release, chosen = Self.flushable(entries, release), waits = !flushIDs.isEmpty, waiting = pending
+        let restartPending = model.restartRequested || model.shuttingDown || isStopping, laneBusy = project.map(isReleaseLaneBusy) == true
         // An older failure is no news once something else moved.
         let latest = entries.filter { $0.status != .withdrawn }.max { $0.updatedAt < $1.updatedAt }
         let phase: BatchPoolPhaseCode = switch release?.phase {
@@ -541,7 +554,7 @@ struct BatchPoolStatusSnapshot: Codable, Equatable, Sendable {
         case .rollingBack: .reverted
         case .unknown: .failed
         case nil:
-            if isBuilding { .building } else if entries.contains(where: \.awaitsIntegrator) { .integrating } else if waits { .waitingForQueue } else {
+            if isBuilding { .building } else if entries.contains(where: \.awaitsIntegrator) { .integrating } else if waits || !waiting.isEmpty && (restartPending || laneBusy) { .waitingForQueue } else {
                 switch latest?.status {
                 case .reverted: .reverted
                 case .failed, .conflict, .needsAttention, .installedUnpublished: .failed
@@ -549,15 +562,18 @@ struct BatchPoolStatusSnapshot: Codable, Equatable, Sendable {
                 }
             }
         }
+        let isOpen = release == nil || release?.phase == .waitingForQueue || release?.phase == .stagedAwaitingRestart && release?.skipsIdleWindow != true && deployment.watchdogStatus() == .current
+        let canFlush = isOpen && !chosen.isEmpty && !waits && !isBuilding && isReady && !restartPending && !laneBusy && project.map(mayRelease) == true
         let error: String? = switch phase {
-        case .waitingForQueue: entries.first { $0.status == .waitingForQueue }?.detail
+        case .waitingForQueue: entries.first { $0.status == .waitingForQueue }?.detail ?? (restartPending ? "restart_pending" : laneBusy ? "verification_queue_busy" : nil)
         case .reverted, .failed: release?.failureCode ?? latest?.detail
+        case .idle where !waiting.isEmpty && !canFlush:
+            !isReady ? "starting_up" : model.state.autonomyCircuitBreaker?.isOpen == true ? "autonomy_paused" : "missing_release_access"
         default: nil
         }
-        let isOpen = release == nil || release?.phase == .waitingForQueue || release?.phase == .stagedAwaitingRestart && release?.skipsIdleWindow != true && deployment.watchdogStatus() == .current
-        return .init(phaseCode: phase.rawValue, errorCode: error, readyCount: pending.count, poolDigest: chosen.isEmpty ? nil : BatchRelease.digest(chosen),
+        return .init(phaseCode: phase.rawValue, errorCode: error, readyCount: waiting.count, poolDigest: chosen.isEmpty ? nil : BatchRelease.digest(chosen),
                      blockingChatTitle: release?.phase == .stagedAwaitingRestart ? model.restartBlockingChatTitle : nil,
-                     canFlush: isOpen && !chosen.isEmpty && !waits && !isBuilding && isReady && !isStopping && !model.shuttingDown && !model.restartRequested && project.map(mayRelease) == true)
+                     canFlush: canFlush)
     }
 
     // MARK: - Tests and build

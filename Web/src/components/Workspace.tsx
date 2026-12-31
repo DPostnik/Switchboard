@@ -449,7 +449,7 @@ export function WorkspaceShell({ engine, lang, theme, onToggleLanguage, onSignOu
               </div>
             </div>
           )}
-          {state.synced && device && <HostBanners engine={engine} device={device} />}
+          {state.synced && device && <HostBanners engine={engine} device={device} restart={restart} />}
           {main}
         </main>
       </div>
