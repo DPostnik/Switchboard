@@ -360,7 +360,7 @@ Check this list before treating a failure as a new defect.
 | Roles, add-ons, resolution per chat | `Sources/AppCore/AgentRoles.swift`, `Sources/AppUI/WorkspaceModelPermissions.swift` |
 | Access sets, command sandbox compile | `Sources/AppCore/AccessPresets.swift` |
 | Named Keychain items: validation, reserved list, argument forms, card lines | `Sources/AppCore/KeychainItems.swift` |
-| Nightly local and encrypted S3/R2 SQLite backups (host-only Keychain) | `Sources/AppCore/SQLiteBackupManager.swift`, `Sources/AppUI/WorkspaceModel+Backups.swift` |
+| Nightly local and encrypted Google Drive or S3/R2 SQLite backups (host-only Keychain and `<dataRoot>/rclone.conf`) | `Sources/AppCore/SQLiteBackupManager.swift`, `Sources/AppCore/RcloneGoogleDriveTransport.swift`, `Sources/AppUI/WorkspaceModel+Backups.swift` |
 | Trusted-command matcher & Bash matrix | `Sources/AppCore/AgentCommandPolicy.swift` |
 | Approval metadata & coordinator classifier | `Sources/AgentContract/AgentRuntimeEvents.swift`, `Sources/AppCore/CoordinatorApprovalClassifier.swift` |
 | External boundary: helper check, planner, policy, launch, teardown | `Sources/AppCore/ExternalSandbox.swift`, `NonoRuntime/`, `scripts/prepare-nono.py` |

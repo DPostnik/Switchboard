@@ -4,6 +4,10 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Add `BackupRemoteTransport` and `RcloneGoogleDriveTransport` using Homebrew `rclone` with an isolated app-owned `<dataRoot>/rclone.conf` (`0600`), MD5/size upload verification, Google Drive Trash on delete, and typed remote error codes.
+
+- Extend `SQLiteBackupConfig` with Google Drive fields, local-only validation branching, 14-day Drive-only backup rotation preserving at least one verified archive without touching `sessions/`, and key-recreation protection when exported keys, cold sessions, or Drive archives exist.
+
 - Auto-flush parked branches in the release pool after 90 seconds of project quiet when no other chat, coding worker, handoff plan countdown, scheduled job, or verification build is active for that project.
 
 - Name the failed stage, tests or compile errors when the release pool sets a branch aside, and keep a redacted log for its author.

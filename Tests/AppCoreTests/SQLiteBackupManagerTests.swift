@@ -401,6 +401,150 @@ struct SQLiteBackupManagerTests {
         }
     }
 
+    // MARK: Google Drive
+
+    private func driveManager(_ root: URL, _ fake: FakeRclone, _ vault: Vault) -> SQLiteBackupManager {
+        SQLiteBackupManager(dataRoot: root, keychain: vault.keychain, rcloneExecutables: [fake.executable], appVersion: "1")
+    }
+    private func archive(_ day: String) -> String { "switchboard-backup-daily-\(day)T030000Z.tar.gz.enc" }
+    private static var withKey: Vault { Vault([.encryptionKey: Data(repeating: 7, count: 32)]) }
+
+    @Test func driveKeepsFourteenDaysAndNeverTouchesSessions() async throws {
+        try await withFolder { root in
+            try makeDatabase(root)
+            let fake = try FakeRclone(in: root), vault = Self.withKey, manager = driveManager(root, fake, vault)
+            try Data("[switchboard-gdrive]\n".utf8).write(to: root.appendingPathComponent("rclone.conf"))
+            for day in ["2026-12-01", "2026-12-13", "2026-12-14", "2026-12-20"] { try fake.add("Switchboard/backups/" + archive(day)) }
+            try fake.add("Switchboard/backups/keep.txt")
+            try fake.add("Switchboard/sessions/" + archive("2026-01-01"))
+            let config = SQLiteBackupConfig(remoteEnabled: true), now = try date("2026-12-28T03:00:00Z")
+            let status = try await manager.runBackup(config: config, now: now, forceTier: .daily)
+            #expect(status.lastError == nil && status.lastErrorCode == nil && status.remoteStatus == .ok && status.remoteCount == 3 && status.lastRemoteUploadAt == now)
+            #expect(fake.names("Switchboard/backups") == ["keep.txt"] + ["2026-12-14", "2026-12-20", "2026-12-28"].map(archive))
+            #expect(fake.trashed == ["2026-12-01", "2026-12-13"].map(archive))
+            #expect(fake.names("Switchboard/sessions") == [archive("2026-01-01")])
+
+            let target = root.appendingPathComponent("restored", isDirectory: true)
+            try await manager.restoreRemote(key: "backups/" + archive("2026-12-28"), config: config, to: target)
+            #expect(names(target) == ["metadata.sqlite"])
+            // Results of one storage say nothing about another.
+            #expect(await manager.status(config: remoteConfig("a.example.com")).lastRemoteUploadAt == nil)
+        }
+    }
+
+    @Test func anUnverifiedUploadRemovesNothing() async throws {
+        try await withFolder { root in
+            try makeDatabase(root)
+            let fake = try FakeRclone(in: root)
+            try fake.add("Switchboard/backups/" + archive("2026-01-01"))
+            try fake.set("corrupt")
+            let status = try await driveManager(root, fake, Self.withKey).runBackup(config: SQLiteBackupConfig(remoteEnabled: true), now: date("2026-12-28T03:00:00Z"))
+            #expect(status.lastErrorCode == .checksumMismatch && status.localCount == 1 && status.lastRemoteUploadAt == nil)
+            #expect(fake.trashed == [] && fake.names("Switchboard/backups").contains(archive("2026-01-01")))
+        }
+    }
+
+    @Test func rotationByAgeKeepsTheNewestArchive() throws {
+        let now = try date("2026-12-28T03:00:00Z"), old = ["2026-01-01", "2026-01-03", "2026-01-02"].map(archive)
+        #expect(SQLiteBackupRetention.prunableByAge(old + ["notes.txt", "sessions/" + old[0]], now: now, retentionDays: 14) == [old[2], old[0]])
+        #expect(SQLiteBackupRetention.prunableByAge([old[0]], now: now, retentionDays: 14) == [])
+        #expect(SQLiteBackupRetention.prunableByAge([], now: now, retentionDays: 14) == [])
+        // Exactly fourteen days is not older.
+        #expect(SQLiteBackupRetention.prunableByAge(["2026-12-28", "2026-12-14", "2026-12-13"].map(archive), now: now, retentionDays: 14) == [archive("2026-12-13")])
+    }
+
+    @Test func driveFailuresKeepTheLocalBackupAndHaveACode() async throws {
+        try await withFolder { root in
+            try makeDatabase(root)
+            let config = SQLiteBackupConfig(remoteEnabled: true)
+            let missing = SQLiteBackupManager(dataRoot: root, keychain: Self.withKey.keychain, rcloneExecutables: [], appVersion: "1")
+            var status = try await missing.runBackup(config: config, now: date("2026-12-28T03:00:00Z"))
+            #expect(status.localCount == 1 && status.lastErrorCode == .rcloneNotInstalled && status.remoteStatus == .notConfigured)
+            var remoteOnly = config; remoteOnly.localEnabled = false
+            await #expect(throws: SQLiteBackupError.remote(.rcloneNotInstalled)) { try await missing.runBackup(config: remoteOnly) }
+            // Uploads that are off need no rclone at all.
+            status = try await missing.runBackup(config: .stored(in: root.appendingPathComponent("empty")), now: date("2026-12-29T03:00:00Z"))
+            #expect(status.lastError == nil && status.lastErrorCode == nil && status.remoteStatus == .disabled && status.localCount == 2)
+
+            let fake = try FakeRclone(in: root)
+            try fake.set("fail", "1 didn't find section in config file")
+            status = try await driveManager(root, fake, Self.withKey).runBackup(config: config, now: date("2026-12-30T03:00:00Z"))
+            #expect(status.lastErrorCode == .authRequired && status.remoteStatus == .notConfigured && status.localCount == 3)
+
+            let locked = SQLiteBackupKeychain(storage: .init(read: { _ in throw SQLiteBackupError.keychain(-25308) }, write: { _, _ in }, exists: { _ in true }))
+            status = try await SQLiteBackupManager(dataRoot: root, keychain: locked, rcloneExecutables: [fake.executable], appVersion: "1")
+                .runBackup(config: config, now: date("2026-12-31T03:00:00Z"))
+            #expect(status.lastErrorCode == .keychainUnavailable && status.localCount == 4)
+        }
+    }
+
+    @Test func aLostKeyIsNotReplacedWhileDataNeedsIt() async throws {
+        let refusal = SQLiteBackupError.keyRecreationRefused.localizedDescription
+        func result(_ config: SQLiteBackupConfig = SQLiteBackupConfig(remoteEnabled: true), _ prepare: (URL, FakeRclone) throws -> Void) async throws -> (error: String?, hasKey: Bool) {
+            var result: (String?, Bool) = (nil, false)
+            try await withFolder { root in
+                let fake = try FakeRclone(in: root), vault = Vault.withCredentials
+                try prepare(root, fake)
+                let status = try await driveManager(root, fake, vault).runBackup(config: config)
+                #expect(status.localCount == 1)
+                result = (status.lastError, vault[.encryptionKey] != nil)
+            }
+            return result
+        }
+        func state(_ root: URL, _ sql: String) throws {
+            let db = try open(root.appendingPathComponent("metadata.sqlite"))
+            defer { sqlite3_close(db) }
+            try run(db, "CREATE TABLE state (key TEXT PRIMARY KEY, value BLOB); CREATE TABLE chats (id TEXT PRIMARY KEY, insertion_seq INTEGER, payload BLOB); " + sql)
+        }
+        let cold = #"{"id":"a","coldSessionRef":{"keyID":"k"}}"#
+
+        // A first run makes the key; chats without an encrypted session do not matter.
+        let fresh = try await result { root, fake in
+            try fake.add("Switchboard/backups/keep.txt")
+            try state(root, #"INSERT INTO state VALUES ('app', CAST('{"chats":[{"id":"a"}]}' AS BLOB)); INSERT INTO chats VALUES ('b', 1, CAST('{"id":"b","coldSessionRef":{}}' AS BLOB))"#)
+        }
+        #expect(fresh.error == nil && fresh.hasKey)
+
+        let confirmed = try await result(SQLiteBackupConfig(remoteEnabled: true, keyExportConfirmedKeyID: "k")) { root, _ in try makeDatabase(root) }
+        #expect(confirmed.error == refusal && !confirmed.hasKey)
+        let row = try await result { root, _ in try state(root, "INSERT INTO chats VALUES ('a', 1, CAST('\(cold)' AS BLOB))") }
+        #expect(row.error == refusal && !row.hasKey)
+        let list = try await result { root, _ in try state(root, "INSERT INTO state VALUES ('app', CAST('{\"chats\":[\(cold)]}' AS BLOB))") }
+        #expect(list.error == refusal && !list.hasKey)
+        // A state that cannot be read may hide such a chat.
+        let damaged = try await result { root, _ in try state(root, "INSERT INTO state VALUES ('app', CAST('{' AS BLOB))") }
+        #expect(damaged.error != nil && !damaged.hasKey)
+        let uploaded = try await result { root, fake in try makeDatabase(root); try fake.add("Switchboard/backups/" + archive("2026-12-20")) }
+        #expect(uploaded.error == refusal && !uploaded.hasKey)
+    }
+
+    @Test func aKeyIDIsStableAndNamesOneKey() throws {
+        let key = try SQLiteBackupCrypto.key(Data(count: 32))
+        #expect(SQLiteBackupCrypto.keyID(for: key) == "66687aadf862bd77")
+        #expect(try SQLiteBackupCrypto.keyID(for: SQLiteBackupCrypto.key(Data(repeating: 1, count: 32))) != SQLiteBackupCrypto.keyID(for: key))
+    }
+
+    @Test func theProviderFollowsOldSettingsAndDriveNeedsNoBucket() throws {
+        func decoded(_ json: String) throws -> SQLiteBackupConfig { try JSONDecoder().decode(SQLiteBackupConfig.self, from: Data(json.utf8)) }
+        #expect(try decoded(#"{"endpoint":"https://a.example.com","bucket":"abc"}"#).remoteProvider == .s3)
+        let fresh = try decoded("{}")
+        #expect(fresh.remoteProvider == .googleDrive && fresh.rcloneRemoteName == "switchboard-gdrive" && fresh.googleDriveRootPath == "Switchboard")
+        #expect(fresh.remoteRetentionDays == 14 && fresh.keyExportConfirmedKeyID == nil)
+        let custom = SQLiteBackupConfig(remoteEnabled: true, rcloneRemoteName: "mine", googleDriveRootPath: "/My Mac/Switchboard/", remoteRetentionDays: 30, keyExportConfirmedKeyID: "k")
+        #expect(try JSONDecoder().decode(SQLiteBackupConfig.self, from: JSONEncoder().encode(custom)) == custom)
+        #expect(try custom.validated().googleDriveRootPath == "My Mac/Switchboard")
+        #expect(throws: SQLiteBackupConfig.ValidationError.endpoint) { try SQLiteBackupConfig(remoteEnabled: true, remoteProvider: .s3).validated() }
+        for name in ["a:b", "-a", "a,b=c", "a b"] {
+            #expect(throws: SQLiteBackupConfig.ValidationError.rcloneRemoteName, "\(name)") { try SQLiteBackupConfig(rcloneRemoteName: name).validated() }
+        }
+        for path in ["..", "a/../b", "a//b", "a:b"] {
+            #expect(throws: SQLiteBackupConfig.ValidationError.googleDriveRootPath, "\(path)") { try SQLiteBackupConfig(googleDriveRootPath: path).validated() }
+        }
+        #expect(throws: SQLiteBackupConfig.ValidationError.remoteRetentionDays) { try SQLiteBackupConfig(remoteRetentionDays: 0).validated() }
+        // The payload of the web client knows only S3.
+        #expect(throws: RemoteFailure.self) { try RemoteBackupConfig(SQLiteBackupConfig(remoteEnabled: true)).validated() }
+    }
+
     // MARK: settings, Keychain and commands
 
     @Test func backupKeychainItemsAreNeverGranted() {

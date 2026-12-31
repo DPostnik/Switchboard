@@ -56,6 +56,7 @@
     "**/WorkspaceApp.swift",
     "**/AppStore.swift",
     "**/TranscriptBlobCodec.swift",
+    "**/RcloneGoogleDriveTransport.swift",
     "**/UserActivityClock.swift",
     "**/TurnStallMonitoring.swift",
     "**/AppLog.swift",

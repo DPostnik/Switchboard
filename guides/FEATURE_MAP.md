@@ -128,7 +128,7 @@ Concise index of Switchboard's user-facing screens, panels, and flows mapped to 
 | Root settings, search & advanced tab (настройки приложения, поиск настроек) | `Sources/AppUI/RootSettingsView.swift`, `Sources/AppUI/SettingsSearch.swift`, `Sources/AppUI/SettingsAdvanced.swift` |
 | Project settings, MCP servers & editors (настройки проекта, MCP, редакторы) | `Sources/AppUI/ProjectSettingsView.swift`, `Sources/AppUI/AgentServersView.swift`, `Sources/AppUI/EditorSettings.swift` |
 | App state store & persistence (база метаданных, сохранение состояния) | `Sources/AppUI/WorkspaceModel.swift`, `Sources/AppUI/WorkspaceModelStores.swift`, `Sources/AppCore/AppStore.swift` |
-| Nightly local & encrypted S3/R2 SQLite backups (бэкапы, дампы баз, Cloudflare R2) | `Sources/AppCore/SQLiteBackupManager.swift`, `Sources/AppUI/WorkspaceModel+Backups.swift`, `Web/src/components/SettingsPage.tsx` |
+| Nightly local & encrypted Google Drive or S3/R2 SQLite backups (бэкапы, дампы баз, Cloudflare R2, rclone) | `Sources/AppCore/SQLiteBackupManager.swift`, `Sources/AppCore/RcloneGoogleDriveTransport.swift`, `Sources/AppUI/WorkspaceModel+Backups.swift`, `Web/src/components/SettingsPage.tsx` |
 | App restart, keep-awake & orphan cleanup (перезапуск приложения, App Nap) | `Sources/AppUI/AppRestart.swift`, `Sources/AppUI/KeepAwake.swift`, `Sources/AppUI/OrphanProcesses.swift` |
 | Engine compatibility & version policy (совместимость CLI, версии) | `Sources/AppUI/EngineCompatibilityView.swift`, `Sources/AgentContract/AgentVersionPolicy.swift`, `Sources/AppCore/CompatibilityDrift.swift` |
 | Claude Code adapter (адаптер Claude) | `Sources/ClaudeAdapter/ClaudeIntegration.swift`, `Sources/ClaudeAdapter/ClaudeWire.swift`, `Sources/ClaudeAdapter/ClaudePermissions.swift` |

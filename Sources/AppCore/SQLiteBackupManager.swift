@@ -6,10 +6,18 @@ import os
 
 // MARK: - Settings and status
 
+public enum SQLiteBackupRemoteProvider: String, Codable, Sendable, CaseIterable { case s3, googleDrive = "google_drive" }
+
 /// Backup settings in `SavedState`. The credentials and the encryption key live only in the Keychain (`SQLiteBackupKeychain`).
 public struct SQLiteBackupConfig: Codable, Equatable, Sendable {
     public static let defaultRegion = "auto"
     public static let defaultPrefix = "switchboard-backups/"
+    public static let defaultRcloneRemoteName = "switchboard-gdrive"
+    public static let defaultGoogleDriveRootPath = "Switchboard"
+    public static let defaultRemoteRetentionDays = 14
+    /// Folder of the archives under `googleDriveRootPath`; its neighbour `sessions/` is never rotated.
+    public static let googleDriveBackupsPrefix = "backups/"
+    private static let retentionDaysRange = 1...3650
     public static let `default` = SQLiteBackupConfig()
 
     public var localEnabled: Bool
@@ -21,11 +29,29 @@ public struct SQLiteBackupConfig: Codable, Equatable, Sendable {
     public var prefix: String
     /// Local hour of the nightly run.
     public var nightlyHour: Int
+    public var remoteProvider: SQLiteBackupRemoteProvider
+    /// Name of the remote in the app-owned `rclone.conf`.
+    public var rcloneRemoteName: String
+    public var googleDriveRootPath: String
+    /// Age limit of the archives in Google Drive. S3 and the Mac keep a number of archives instead.
+    public var remoteRetentionDays: Int
+    /// `SQLiteBackupCrypto.keyID` of the key that the user has exported.
+    public var keyExportConfirmedKeyID: String?
 
+    /// Without `remoteProvider`, an endpoint or a bucket means S3.
     public init(localEnabled: Bool = true, remoteEnabled: Bool = false, endpoint: String = "", bucket: String = "",
-                region: String = defaultRegion, prefix: String = defaultPrefix, nightlyHour: Int = 3) {
+                region: String = defaultRegion, prefix: String = defaultPrefix, nightlyHour: Int = 3,
+                remoteProvider: SQLiteBackupRemoteProvider? = nil, rcloneRemoteName: String = defaultRcloneRemoteName,
+                googleDriveRootPath: String = defaultGoogleDriveRootPath, remoteRetentionDays: Int = defaultRemoteRetentionDays,
+                keyExportConfirmedKeyID: String? = nil) {
         self.localEnabled = localEnabled; self.remoteEnabled = remoteEnabled; self.endpoint = endpoint; self.bucket = bucket
         self.region = region; self.prefix = prefix; self.nightlyHour = nightlyHour
+        self.remoteProvider = remoteProvider ?? Self.inferredProvider(endpoint: endpoint, bucket: bucket)
+        self.rcloneRemoteName = rcloneRemoteName; self.googleDriveRootPath = googleDriveRootPath
+        self.remoteRetentionDays = remoteRetentionDays; self.keyExportConfirmedKeyID = keyExportConfirmedKeyID
+    }
+    private static func inferredProvider(endpoint: String, bucket: String) -> SQLiteBackupRemoteProvider {
+        endpoint.isEmpty && bucket.isEmpty ? .googleDrive : .s3
     }
     /// A missing key takes its default: one absent field must not make the whole saved state unreadable.
     public init(from decoder: Decoder) throws {
@@ -37,10 +63,19 @@ public struct SQLiteBackupConfig: Codable, Equatable, Sendable {
         region = try values.decodeIfPresent(String.self, forKey: .region) ?? base.region
         prefix = try values.decodeIfPresent(String.self, forKey: .prefix) ?? base.prefix
         nightlyHour = try values.decodeIfPresent(Int.self, forKey: .nightlyHour) ?? base.nightlyHour
+        remoteProvider = try values.decodeIfPresent(SQLiteBackupRemoteProvider.self, forKey: .remoteProvider)
+            ?? Self.inferredProvider(endpoint: endpoint, bucket: bucket)
+        rcloneRemoteName = try values.decodeIfPresent(String.self, forKey: .rcloneRemoteName) ?? base.rcloneRemoteName
+        googleDriveRootPath = try values.decodeIfPresent(String.self, forKey: .googleDriveRootPath) ?? base.googleDriveRootPath
+        remoteRetentionDays = try values.decodeIfPresent(Int.self, forKey: .remoteRetentionDays) ?? base.remoteRetentionDays
+        keyExportConfirmedKeyID = try values.decodeIfPresent(String.self, forKey: .keyExportConfirmedKeyID)
     }
 
+    /// Start of every archive key in the selected storage.
+    var remotePrefix: String { remoteProvider == .s3 ? prefix : Self.googleDriveBackupsPrefix }
+
     public enum ValidationError: Error, Equatable, Sendable, LocalizedError {
-        case endpoint, bucket, region, prefix, nightlyHour
+        case endpoint, bucket, region, prefix, nightlyHour, rcloneRemoteName, googleDriveRootPath, remoteRetentionDays
         public var errorDescription: String? {
             switch self {
             case .endpoint: L10n.text("Адрес S3/R2 должен быть HTTPS-адресом без пути, параметров и имени пользователя.",
@@ -50,6 +85,12 @@ public struct SQLiteBackupConfig: Codable, Equatable, Sendable {
             case .region: L10n.text("Недопустимый регион S3/R2.", "Invalid S3/R2 region.")
             case .prefix: L10n.text("Недопустимый префикс: до 128 символов, без «..».", "Invalid prefix: up to 128 characters, without \"..\".")
             case .nightlyHour: L10n.text("Час ночного дампа должен быть от 0 до 23.", "The hour of the nightly backup must be from 0 to 23.")
+            case .rcloneRemoteName: L10n.text("Недопустимое имя подключения rclone: до 64 латинских букв, цифр, точек, дефисов или подчёркиваний.",
+                                              "Invalid rclone remote name: up to 64 Latin letters, digits, dots, hyphens or underscores.")
+            case .googleDriveRootPath: L10n.text("Недопустимая папка Google Drive: до 128 символов, без «..» и «:».",
+                                                 "Invalid Google Drive folder: up to 128 characters, without \"..\" and \":\".")
+            case .remoteRetentionDays: L10n.text("Срок хранения в Google Drive должен быть от 1 до 3650 дней.",
+                                                 "The Google Drive retention must be from 1 to 3650 days.")
             }
         }
     }
@@ -65,21 +106,26 @@ public struct SQLiteBackupConfig: Codable, Equatable, Sendable {
         if value.prefix.isEmpty { value.prefix = Self.defaultPrefix }
         if !value.prefix.hasSuffix("/") { value.prefix += "/" }
         value.nightlyHour = min(max(nightlyHour, 0), 23)
+        value.rcloneRemoteName = trimmed(rcloneRemoteName).isEmpty ? Self.defaultRcloneRemoteName : trimmed(rcloneRemoteName)
+        value.googleDriveRootPath = googleDriveRootPath.trimmingCharacters(in: .whitespacesAndNewlines.union(CharacterSet(charactersIn: "/")))
+        if value.googleDriveRootPath.isEmpty { value.googleDriveRootPath = Self.defaultGoogleDriveRootPath }
+        value.remoteRetentionDays = min(max(remoteRetentionDays, Self.retentionDaysRange.lowerBound), Self.retentionDaysRange.upperBound)
         return value
     }
 
-    /// The normalized settings, or why they are refused. An empty endpoint and bucket are allowed while uploads are off.
+    /// The normalized settings, or why they are refused. An empty endpoint and bucket are allowed while S3 uploads are off.
     public func validated() throws(ValidationError) -> Self {
         guard (0...23).contains(nightlyHour) else { throw .nightlyHour }
-        let value = normalized()
-        if value.remoteEnabled || !value.endpoint.isEmpty {
+        guard Self.retentionDaysRange.contains(remoteRetentionDays) else { throw .remoteRetentionDays }
+        let value = normalized(), needsS3 = value.remoteEnabled && value.remoteProvider == .s3
+        if needsS3 || !value.endpoint.isEmpty {
             guard let parts = URLComponents(string: value.endpoint), parts.scheme?.lowercased() == "https",
                   let host = parts.host, !host.contains("*"), AllowedDomainRule.normalize(host) != nil,
                   parts.port.map({ (1...65_535).contains($0) }) ?? true,
                   parts.user == nil, parts.password == nil, parts.query == nil, parts.fragment == nil, parts.path.isEmpty else { throw .endpoint }
         }
         func lowercaseOrDigit(_ character: Character) -> Bool { character.isASCII && (character.isLowercase || character.isNumber) }
-        if value.remoteEnabled || !value.bucket.isEmpty {
+        if needsS3 || !value.bucket.isEmpty {
             guard (3...63).contains(value.bucket.count), !value.bucket.contains(".."),
                   value.bucket.allSatisfy({ lowercaseOrDigit($0) || $0 == "." || $0 == "-" }),
                   let first = value.bucket.first, let last = value.bucket.last, lowercaseOrDigit(first), lowercaseOrDigit(last) else { throw .bucket }
@@ -87,6 +133,12 @@ public struct SQLiteBackupConfig: Codable, Equatable, Sendable {
         guard value.region.count <= 32, value.region.allSatisfy({ lowercaseOrDigit($0) || $0 == "-" }) else { throw .region }
         guard value.prefix.count <= 128, !value.prefix.contains(".."), !value.prefix.contains("//"),
               value.prefix.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || "/-_.".contains($0)) }) else { throw .prefix }
+        // Both go into an rclone path: a colon or a comma there selects another remote or its options.
+        guard value.rcloneRemoteName.count <= 64, value.rcloneRemoteName.first.map({ $0.isLetter || $0.isNumber }) == true,
+              value.rcloneRemoteName.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || "-_.".contains($0)) }) else { throw .rcloneRemoteName }
+        let folders = value.googleDriveRootPath.split(separator: "/", omittingEmptySubsequences: false)
+        guard value.googleDriveRootPath.count <= 128, folders.allSatisfy({ !["", ".", ".."].contains($0) }),
+              value.googleDriveRootPath.allSatisfy({ $0.isLetter || $0.isNumber || "/-_. ".contains($0) }) else { throw .googleDriveRootPath }
         return value
     }
 }
@@ -139,10 +191,52 @@ public struct SQLiteBackupStatus: Codable, Equatable, Sendable {
     public var lastRemoteUploadAt: Date?
     public var remoteCount: Int?
     public var lastError: String?
+    /// Kind of `lastError` when it is known.
+    public var lastErrorCode: BackupRemoteErrorCode?
+    /// Absent in a status of an older version, which knew only S3.
+    public var remoteProvider: SQLiteBackupRemoteProvider?
+    public var rcloneRemoteName: String?
+    public var googleDriveRootPath: String?
 
     public init(config: SQLiteBackupConfig) {
         localEnabled = config.localEnabled; remoteEnabled = config.remoteEnabled; endpoint = config.endpoint; bucket = config.bucket
         region = config.region; prefix = config.prefix; nightlyHour = config.nightlyHour
+        remoteProvider = config.remoteProvider; rcloneRemoteName = config.rcloneRemoteName; googleDriveRootPath = config.googleDriveRootPath
+    }
+
+    /// True when both statuses describe the same place in the cloud.
+    func hasSameRemote(as other: Self) -> Bool {
+        let provider = remoteProvider ?? .s3
+        guard provider == other.remoteProvider ?? .s3 else { return false }
+        return switch provider {
+        case .s3: endpoint == other.endpoint && bucket == other.bucket && prefix == other.prefix
+        case .googleDrive: rcloneRemoteName == other.rcloneRemoteName && googleDriveRootPath == other.googleDriveRootPath
+        }
+    }
+}
+
+/// Kinds of failure that a client can explain and act on.
+public enum BackupRemoteErrorCode: String, Codable, Sendable, CaseIterable {
+    case authRequired = "auth_required", network, quotaExceeded = "quota_exceeded", rcloneNotInstalled = "rclone_not_installed"
+    case checksumMismatch = "checksum_mismatch", keychainUnavailable = "keychain_unavailable"
+
+    public init?(_ error: Error) {
+        switch error {
+        case SQLiteBackupError.remote(let code): self = code
+        case SQLiteBackupError.keychain: self = .keychainUnavailable
+        case is URLError: self = .network
+        default: return nil
+        }
+    }
+    var text: String {
+        switch self {
+        case .authRequired: L10n.text("Нужно подключить Google Drive заново.", "Google Drive must be connected again.")
+        case .network: L10n.text("Google Drive недоступен: ошибка сети или истекло время ожидания.", "Google Drive is not reachable: network error or timeout.")
+        case .quotaExceeded: L10n.text("Превышена квота Google Drive.", "The Google Drive quota is exceeded.")
+        case .rcloneNotInstalled: L10n.text("Не найден rclone. Установи его: brew install rclone.", "rclone was not found. Install it: brew install rclone.")
+        case .checksumMismatch: L10n.text("Загруженный файл не прошёл проверку контрольной суммы.", "The uploaded file failed its checksum verification.")
+        case .keychainUnavailable: L10n.text("Связка ключей недоступна.", "The Keychain is not available.")
+        }
     }
 }
 
@@ -152,6 +246,11 @@ public enum SQLiteBackupError: Error, Equatable, Sendable, LocalizedError {
     case keyMissing, keyInvalid, decryption, credentialsMissing, credentialsInvalid, keychain(Int32)
     case destinationNotEmpty(String)
     case http(Int, code: String?), response
+    /// An encryption key was used before and is gone; a new one would hide the loss.
+    case keyRecreationRefused
+    case remote(BackupRemoteErrorCode)
+    /// Exit code of a failure that has no `BackupRemoteErrorCode`.
+    case rclone(Int32)
 
     public var errorDescription: String? {
         switch self {
@@ -168,7 +267,12 @@ public enum SQLiteBackupError: Error, Equatable, Sendable, LocalizedError {
         case .keychain(let code): L10n.text("Связка ключей недоступна (код \(code)).", "The Keychain is not available (code \(code)).")
         case .destinationNotEmpty(let name): L10n.text("В папке назначения уже есть \(name). Выбери другую папку.", "The destination folder already has \(name). Choose another folder.")
         case .http(let status, let code): L10n.text("Хранилище S3/R2 ответило ошибкой \(status)", "The S3/R2 storage answered with error \(status)") + (code.map { " (\($0))" } ?? "")
-        case .response: L10n.text("Непонятный ответ хранилища S3/R2.", "Unexpected response of the S3/R2 storage.")
+        case .response: L10n.text("Непонятный ответ облачного хранилища.", "Unexpected response of the cloud storage.")
+        case .keyRecreationRefused:
+            L10n.text("Ключ шифрования пропал из Связки ключей, но им уже зашифрованы данные. Новый ключ не создан: восстанови прежний.",
+                      "The encryption key is missing from the Keychain, but data is already encrypted with it. No new key was created: restore the old one.")
+        case .remote(let code): code.text
+        case .rclone(let status): L10n.text("rclone завершился с ошибкой (код \(status)).", "rclone failed (code \(status)).")
         }
     }
 
@@ -481,6 +585,8 @@ public enum SQLiteBackupCrypto {
         guard data.count == 32 else { throw SQLiteBackupError.keyInvalid }
         return SymmetricKey(data: data)
     }
+    /// Names a key without revealing it: the first 16 hex digits of its SHA-256.
+    public static func keyID(for key: SymmetricKey) -> String { String(hex(key.withUnsafeBytes { SHA256.hash(data: $0) }).prefix(16)) }
     public static func seal(_ plaintext: Data, key: SymmetricKey) throws -> Data {
         guard let combined = try AES.GCM.seal(plaintext, using: key, authenticating: magic).combined else { throw SQLiteBackupError.decryption }
         return magic + combined
@@ -527,9 +633,11 @@ public struct SQLiteBackupKeychain: Sendable {
     public func encryptionKey() async throws -> SymmetricKey? {
         try await KeychainOffMain.run { [storage] in try storage.read(.encryptionKey) }.map(SQLiteBackupCrypto.key)
     }
-    /// The stored key, created before the first encrypted backup.
-    func encryptionKeyCreatingIfMissing() async throws -> SymmetricKey {
+    /// The stored key, created before the first encrypted backup. `keyInUse` is asked only when the Keychain has no key:
+    /// true, or a check that fails, means that no new key is made.
+    func encryptionKeyCreatingIfMissing(keyInUse: @Sendable () async throws -> Bool = { false }) async throws -> SymmetricKey {
         if let key = try await encryptionKey() { return key }
+        guard try await !keyInUse() else { throw SQLiteBackupError.keyRecreationRefused }
         let fresh = SQLiteBackupCrypto.generateKey().withUnsafeBytes { Data($0) }
         try await KeychainOffMain.run { [storage] in try storage.write(fresh, .encryptionKey) }
         // Only a key that can be read back may encrypt a backup.
@@ -558,6 +666,44 @@ public struct SQLiteBackupKeychain: Sendable {
             try storage.write(nil, .accessKeyID)
             try storage.write(nil, .secretAccessKey)
         }
+    }
+}
+
+// MARK: - Remote storage
+
+public struct BackupRemoteObject: Equatable, Sendable {
+    /// Full key, prefix included.
+    public let key: String
+    /// Absent when the listing of the storage does not tell it.
+    public var size: Int64?
+    public var md5: String?
+}
+
+/// A place for encrypted archives. Keys are relative to the root of the storage, with `/` between folders.
+public protocol BackupRemoteTransport: Sendable {
+    func listObjects(prefix: String) async throws -> [BackupRemoteObject]
+    func putObject(_ data: Data, key: String) async throws
+    func getObject(_ key: String) async throws -> Data
+    /// Moves the object to the trash when the storage has one.
+    func trashObject(_ key: String) async throws
+    /// Throws unless the storage holds the object as `data`.
+    func verifyObject(_ key: String, matches data: Data) async throws
+    /// Writes, checks, reads and removes a small object under `prefix`.
+    func testConnection(prefix: String) async throws
+}
+
+extension BackupRemoteTransport {
+    public func testConnection(prefix: String) async throws {
+        let key = prefix + "connection-test-" + UUID().uuidString, data = Data(key.utf8)
+        try await putObject(data, key: key)
+        do {
+            try await verifyObject(key, matches: data)
+            guard try await getObject(key) == data else { throw SQLiteBackupError.remote(.checksumMismatch) }
+        } catch {
+            try? await trashObject(key)
+            throw error
+        }
+        try await trashObject(key)
     }
 }
 
@@ -608,7 +754,7 @@ struct S3SigV4Signer: Sendable {
 }
 
 /// Path-style client of one bucket (Cloudflare R2, AWS S3, Railway).
-struct S3BackupClient: Sendable {
+struct S3BackupClient: BackupRemoteTransport {
     private static let maximumPages = 100
     private let endpoint: URLComponents, bucket: String, signer: S3SigV4Signer, session: URLSession
 
@@ -621,15 +767,20 @@ struct S3BackupClient: Sendable {
 
     func putObject(_ data: Data, key: String) async throws { _ = try await send("PUT", key: key, body: data) }
     func getObject(_ key: String) async throws -> Data { try await send("GET", key: key) }
-    func deleteObject(_ key: String) async throws { _ = try await send("DELETE", key: key) }
-    /// Keys of every object under `prefix` (ListObjectsV2).
-    func listObjects(prefix: String) async throws -> [String] {
+    /// S3 has no trash: the object is deleted.
+    func trashObject(_ key: String) async throws { _ = try await send("DELETE", key: key) }
+    /// The storage checks the signed SHA-256 of an upload itself, so a listed object is a complete one.
+    func verifyObject(_ key: String, matches _: Data) async throws {
+        guard try await listObjects(prefix: key).contains(where: { $0.key == key }) else { throw SQLiteBackupError.response }
+    }
+    /// Every object under `prefix` (ListObjectsV2).
+    func listObjects(prefix: String) async throws -> [BackupRemoteObject] {
         var keys: [String] = [], token: String?
         for _ in 0..<Self.maximumPages {
             let data = try await send("GET", query: [("list-type", "2"), ("prefix", prefix)] + (token.map { [("continuation-token", $0)] } ?? []))
             let page = try S3ListParser.parse(data)
             keys += page.keys
-            guard page.isTruncated else { return keys }
+            guard page.isTruncated else { return keys.map { BackupRemoteObject(key: $0) } }
             guard let next = page.nextToken, next != token else { throw SQLiteBackupError.response }
             token = next
         }
@@ -735,6 +886,11 @@ public enum SQLiteBackupRetention {
         let archives = names.compactMap(parse).sorted { $0.date > $1.date }
         return archives.filter { $0.tier == .daily }.dropFirst(maxDaily).map(\.name) + archives.filter { $0.tier == .weekly }.dropFirst(maxWeekly).map(\.name)
     }
+    /// Names to delete in Google Drive: older than `retentionDays`, but never the newest archive.
+    static func prunableByAge(_ names: [String], now: Date, retentionDays: Int) -> [String] {
+        let limit = now.addingTimeInterval(-Double(max(retentionDays, 1)) * day)
+        return names.compactMap(parse).sorted { $0.date > $1.date }.dropFirst().filter { $0.date < limit }.map(\.name)
+    }
 }
 
 public enum SQLiteBackupSchedule {
@@ -749,7 +905,7 @@ public enum SQLiteBackupSchedule {
 
 // MARK: - Manager
 
-/// Backs up the databases of the data folder to `backups/` and, encrypted, to an S3-compatible bucket.
+/// Backs up the databases of the data folder to `backups/` and, encrypted, to Google Drive or an S3-compatible bucket.
 public actor SQLiteBackupManager {
     private static let log = Logger(subsystem: AppIdentity.logSubsystem, category: "sqlite-backup")
     private static let stagingPrefix = ".staging-"
@@ -757,17 +913,17 @@ public actor SQLiteBackupManager {
     private static let queue = DispatchQueue(label: "switchboard.sqlite-backup", qos: .utility)
 
     public nonisolated let backupsDirectory: URL
-    private let dataRoot: URL, keychain: SQLiteBackupKeychain, session: URLSession, appVersion: String
+    private let dataRoot: URL, keychain: SQLiteBackupKeychain, session: URLSession, appVersion: String, rcloneExecutables: [URL]
     private let onStatus: (@Sendable (SQLiteBackupStatus) -> Void)?
     private var current: Task<SQLiteBackupStatus, Error>?
     private var uploading = false
 
-    /// `onStatus` gets the state while a backup runs. Tests replace `keychain` and `session`.
+    /// `onStatus` gets the state while a backup runs. Tests replace `keychain`, `session` and `rcloneExecutables`.
     public init(dataRoot: URL, backupsDirectory: URL? = nil, keychain: SQLiteBackupKeychain = .live, session: URLSession? = nil,
-                appVersion: String, onStatus: (@Sendable (SQLiteBackupStatus) -> Void)? = nil) {
+                rcloneExecutables: [URL] = RcloneGoogleDriveTransport.homebrewPaths, appVersion: String, onStatus: (@Sendable (SQLiteBackupStatus) -> Void)? = nil) {
         self.dataRoot = dataRoot
         self.backupsDirectory = backupsDirectory ?? dataRoot.appendingPathComponent("backups", isDirectory: true)
-        self.keychain = keychain; self.appVersion = appVersion; self.onStatus = onStatus
+        self.keychain = keychain; self.appVersion = appVersion; self.rcloneExecutables = rcloneExecutables; self.onStatus = onStatus
         self.session = session ?? {
             let configuration = URLSessionConfiguration.ephemeral
             configuration.timeoutIntervalForRequest = 120
@@ -790,14 +946,14 @@ public actor SQLiteBackupManager {
 
     private func perform(config raw: SQLiteBackupConfig, now: Date, forceTier: SQLiteBackupTier?, flush: (@Sendable () async -> Void)?) async throws -> SQLiteBackupStatus {
         var record = storedStatus(raw)
-        record.lastError = nil
+        record.lastError = nil; record.lastErrorCode = nil
         let failure: Error?
         do {
             onStatus?(await status(config: raw))
             try await back(up: raw.validated(), now: now, forceTier: forceTier, flush: flush, record: &record)
             failure = nil
         } catch { failure = error }
-        if let failure { record.lastError = SQLiteBackupError.concise(failure) }
+        if let failure { record.lastError = SQLiteBackupError.concise(failure); record.lastErrorCode = BackupRemoteErrorCode(failure) }
         if let text = record.lastError { Self.log.error("Backup failed: \(text, privacy: .public)") }
         store(record)
         uploading = false; current = nil
@@ -811,13 +967,14 @@ public actor SQLiteBackupManager {
                       record: inout SQLiteBackupStatus) async throws {
         guard config.localEnabled || config.remoteEnabled else { throw SQLiteBackupError.nothingEnabled }
         await flush?()
-        var client: S3BackupClient?, clientFailure: Error?
+        let prefix = config.remotePrefix
+        var client: (any BackupRemoteTransport)?, clientFailure: Error?
         if config.remoteEnabled {
             // The cloud must not hold back the local copy.
             do { client = try await makeClient(config) } catch { clientFailure = error }
             if client == nil, !config.localEnabled { throw clientFailure ?? SQLiteBackupError.credentialsMissing }
         }
-        let existing = config.localEnabled ? localArchives() : try await client?.listObjects(prefix: config.prefix).map { String($0.dropFirst(config.prefix.count)) } ?? []
+        let existing = config.localEnabled ? localArchives() : try await client?.listObjects(prefix: prefix).map { String($0.key.dropFirst(prefix.count)) } ?? []
         let tier = forceTier ?? SQLiteBackupRetention.tier(now: now, existing: existing)
         let name = SQLiteBackupRetention.fileName(tier: tier, date: now)
 
@@ -846,23 +1003,35 @@ public actor SQLiteBackupManager {
             guard let client else { return } // No credentials: the status says so.
             uploading = true
             onStatus?(await status(config: config))
-            let key = try await keychain.encryptionKeyCreatingIfMissing()
+            let key = try await keychain.encryptionKeyCreatingIfMissing { [dataRoot] in
+                if try config.keyExportConfirmedKeyID != nil || Self.hasColdSessions(in: dataRoot) { return true }
+                // shortcut: S3 keeps its behaviour of making a new key beside old archives, until the user asks to change it.
+                guard config.remoteProvider == .googleDrive else { return false }
+                return try await client.listObjects(prefix: prefix).contains {
+                    $0.key.hasSuffix(SQLiteBackupRetention.encryptedSuffix) && SQLiteBackupRetention.parse(String($0.key.dropFirst(prefix.count))) != nil
+                }
+            }
             let sealed = try await Self.offload { [archive] in try SQLiteBackupCrypto.seal(Data(contentsOf: archive, options: .mappedIfSafe), key: key) }
-            let object = config.prefix + name + SQLiteBackupRetention.encryptedSuffix
+            let object = prefix + name + SQLiteBackupRetention.encryptedSuffix
             try await client.putObject(sealed, key: object)
+            // For S3 the listing below is the check.
+            if config.remoteProvider == .googleDrive { try await client.verifyObject(object, matches: sealed) }
             record.lastRemoteUploadAt = now; record.remoteStatus = .ok
             if !config.localEnabled { done() }
-            let keys = try await client.listObjects(prefix: config.prefix)
+            let keys = try await client.listObjects(prefix: prefix).map(\.key)
             // Old copies go only after the storage confirms the new one.
             guard keys.contains(object) else { throw SQLiteBackupError.response }
-            let names = keys.map { String($0.dropFirst(config.prefix.count)) }
-            let old = SQLiteBackupRetention.prunable(names)
-            for name in old { try await client.deleteObject(config.prefix + name) }
+            let names = keys.map { String($0.dropFirst(prefix.count)) }
+            let old = switch config.remoteProvider {
+            case .s3: SQLiteBackupRetention.prunable(names)
+            case .googleDrive: SQLiteBackupRetention.prunableByAge(names, now: now, retentionDays: config.remoteRetentionDays)
+            }
+            for name in old { try await client.trashObject(prefix + name) }
             record.remoteCount = names.compactMap(SQLiteBackupRetention.parse).count - old.count
         } catch {
             record.remoteStatus = .error
             guard config.localEnabled else { throw error }
-            record.lastError = SQLiteBackupError.concise(error)
+            record.lastError = SQLiteBackupError.concise(error); record.lastErrorCode = BackupRemoteErrorCode(error)
         }
     }
 
@@ -881,8 +1050,37 @@ public actor SQLiteBackupManager {
         try SQLiteBackupArchive.create(at: archive, databases: copies, createdAt: now, tier: tier, appVersion: appVersion)
     }
 
-    /// Nil without stored credentials.
-    private func makeClient(_ config: SQLiteBackupConfig) async throws -> S3BackupClient? {
+    /// True when a chat has its session files only in the cloud, encrypted with a key that `keyID` names.
+    static func hasColdSessions(in dataRoot: URL) throws -> Bool {
+        let file = dataRoot.appendingPathComponent("metadata.sqlite")
+        guard FileManager.default.fileExists(atPath: file.path) else { return false }
+        var db: OpaquePointer?
+        defer { sqlite3_close(db) }
+        let failed = SQLiteBackupError.database(file.lastPathComponent)
+        guard sqlite3_open_v2(file.path, &db, SQLITE_OPEN_READONLY, nil) == SQLITE_OK else { throw failed }
+        sqlite3_busy_timeout(db, 5000)
+        func isTrue(_ sql: String) throws -> Bool {
+            var statement: OpaquePointer?
+            defer { sqlite3_finalize(statement) }
+            guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK, sqlite3_step(statement) == SQLITE_ROW else { throw failed }
+            return sqlite3_column_int(statement, 0) != 0
+        }
+        func hasTable(_ name: String) throws -> Bool { try isTrue("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = '\(name)')") }
+        // Chats are rows of their own from version 3 and a list in the `app` row before it.
+        if try hasTable("chats"), try isTrue("""
+            SELECT EXISTS(SELECT 1 FROM chats WHERE json_extract(CAST(payload AS TEXT), '$.coldSessionRef.keyID') IS NOT NULL)
+            """) { return true }
+        return try hasTable("state") && isTrue("""
+            SELECT EXISTS(SELECT 1 FROM state, json_each(CAST(state.value AS TEXT), '$.chats') AS chat
+                          WHERE state.key = 'app' AND json_extract(chat.value, '$.coldSessionRef.keyID') IS NOT NULL)
+            """)
+    }
+
+    /// Nil without stored S3 credentials.
+    private func makeClient(_ config: SQLiteBackupConfig) async throws -> (any BackupRemoteTransport)? {
+        if config.remoteProvider == .googleDrive {
+            return try RcloneGoogleDriveTransport(config: config, dataRoot: dataRoot, executables: rcloneExecutables)
+        }
         guard let credentials = try await keychain.credentials() else { return nil }
         return try S3BackupClient(config: config, credentials: credentials, session: session)
     }
@@ -944,14 +1142,18 @@ public actor SQLiteBackupManager {
 
     public func status(config: SQLiteBackupConfig) async -> SQLiteBackupStatus {
         let hasCredentials = await keychain.isConfigured(.accessKeyID, .secretAccessKey), hasKey = await keychain.isConfigured(.encryptionKey)
+        let hasRemote = switch config.remoteProvider {
+        case .s3: hasCredentials
+        case .googleDrive: RcloneGoogleDriveTransport.isConfigured(remoteName: config.normalized().rcloneRemoteName, dataRoot: dataRoot)
+        }
         var status = storedStatus(config)
         status.running = current != nil
         status.credentialsConfigured = hasCredentials; status.encryptionKeyConfigured = hasKey
         status.localCount = localArchives().count
         if !config.remoteEnabled { status.remoteStatus = .disabled }
-        else if !hasCredentials { status.remoteStatus = .notConfigured }
+        else if !hasRemote { status.remoteStatus = .notConfigured }
         else if uploading { status.remoteStatus = .uploading }
-        if status.running { status.lastError = nil }
+        if status.running { status.lastError = nil; status.lastErrorCode = nil }
         return status
     }
 
@@ -963,7 +1165,8 @@ public actor SQLiteBackupManager {
         guard let data = try? Data(contentsOf: statusFile), let stored = try? decoder.decode(SQLiteBackupStatus.self, from: data) else { return status }
         status.lastBackupAt = stored.lastBackupAt; status.lastBackupTier = stored.lastBackupTier
         status.lastCompressedBytes = stored.lastCompressedBytes; status.lastError = stored.lastError
-        if stored.endpoint == config.endpoint, stored.bucket == config.bucket, stored.prefix == config.prefix {
+        status.lastErrorCode = stored.lastErrorCode
+        if stored.hasSameRemote(as: status) {
             status.lastRemoteUploadAt = stored.lastRemoteUploadAt; status.remoteCount = stored.remoteCount
             if stored.remoteStatus == .error { status.remoteStatus = .error }
         }

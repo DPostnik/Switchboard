@@ -772,7 +772,9 @@ public struct RemoteBackupConfig: Codable, Sendable, Equatable {
     public func validated() throws -> SQLiteBackupConfig {
         do {
             return try SQLiteBackupConfig(localEnabled: localEnabled, remoteEnabled: remoteEnabled, endpoint: endpoint, bucket: bucket,
-                                          region: region, prefix: prefix, nightlyHour: nightlyHour).validated()
+                                          region: region, prefix: prefix, nightlyHour: nightlyHour,
+                                          // This payload has no Google Drive settings, so an upload it turns on means S3.
+                                          remoteProvider: remoteEnabled ? .s3 : nil).validated()
         } catch { throw RemoteFailure.invalidCommand }
     }
 }

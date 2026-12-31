@@ -85,6 +85,15 @@ Retained until 7-day Wave 7 soak completes (Wave 4A-4):
   and bridge keys on the Mac Studio) and `Switchboard.Bridge.v1` (the bridge key on the MacBook).
   Under `nono`, bare unquoted `security find-identity` and listed item reads pass the role hook so
   `nono` enforces the exact policy.
+- **Google Drive backups through `rclone` (2026-12-31):** only the Switchboard host process starts
+  Homebrew's `rclone`, outside `nono`; it is not a mediated command and agents get no grant.
+  - The Google sign-in lives in the app-owned `<dataRoot>/rclone.conf`. Before each run the host creates it or
+    sets it to `0600`, and refuses a link. The app data folder is refused as a root for agents (`PERMISSIONS.md`, invariant 3).
+  - Every run gets `--config <dataRoot>/rclone.conf` and a new environment with the same `RCLONE_CONFIG`; other
+    `RCLONE_*` variables are not inherited. The user's `~/.config/rclone/rclone.conf` is never read or changed.
+  - Deletes go to the Drive trash (`--drive-use-trash=true`). Rotation touches only `<root>/backups/`, never `<root>/sessions/`.
+  - A missing encryption key is not replaced when the user has exported one, a chat has a cold session, or
+    Drive already holds encrypted archives (`keyRecreationRefused`).
 - **Direct Remote surface (2026-12-30; reserved now, the server ships later):** the Direct Tailscale
   server, its supervised `tailscale serve` child and `direct-admin.sock` belong to the Switchboard
   host process, outside `nono`, like the existing mobile remote. Agents get no new grant.
