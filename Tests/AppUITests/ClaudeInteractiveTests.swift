@@ -3088,7 +3088,6 @@ func claudeBoundaryStartupFailsBeforeInitialize(_ mode: String) async throws {
                                              providerExecutable: fixture.binary, resources: fixture.resources, workerID: "rw" + String(UUID().uuidString.prefix(6)),
                                              home: fixture.root.appendingPathComponent("user-home"))
     input.settingsFile = true
-    input.sandboxRoot = fixture.root.appendingPathComponent("sandbox")
     let plan = try ExternalSandboxPlanner.plan(input, helper: .success(ExternalSandboxHelper(executable: fixture.binary, version: "0.81.0"))).get()
     try plan.materialize()
     defer { plan.removeWorkerFolder() }

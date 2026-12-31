@@ -45,6 +45,11 @@ import Testing
                                             options: RemoteChatOptions(model: "fixture-model", addOns: [ssh]))
             await #expect(throws: RemoteFailure.self) { try await model.executeRemote(new) }
             #expect(model.state.chats.count == 1)
+            // SSH is chat-only: enabling it as a project default add-on via Direct Remote is always refused.
+            let target = String(decoding: try JSONEncoder().encode(DirectProjectActionTarget(project: project.id.uuidString, value: ssh)), as: UTF8.self)
+            let confirm = await model.confirmDirectDangerousAction(.init(action: DirectDangerousAction.enableProjectAddOn.rawValue, target: target), sessionID: UUID())
+            guard case .failure(let error) = confirm else { Issue.record("Expected enableProjectAddOn(ssh) to be refused"); return }
+            #expect(error.status == 400 && error.errorCode == "invalid_target")
         }
     }
 
