@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Auto-flush parked branches in the release pool after 90 seconds of project quiet when no other chat, coding worker, handoff plan countdown, scheduled job, or verification build is active for that project.
+
 - Name the failed stage, tests or compile errors when the release pool sets a branch aside, and keep a redacted log for its author.
 
 - Check agent prompt budgets by adapter total with a documented update protocol, so safety rules are not shortened to fit small limits.

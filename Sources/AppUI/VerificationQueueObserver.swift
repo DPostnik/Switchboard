@@ -929,7 +929,9 @@ enum VerificationQueuePolicy {
         }
     }
 
-    @Published private(set) var snapshots: [String: ProjectVerificationSnapshot] = [:]
+    @Published private(set) var snapshots: [String: ProjectVerificationSnapshot] = [:] {
+        didSet { model?.batchReleases.projectActivityChanged() }
+    }
     let runningBuild: RunningBuildMonitor
     private weak var model: WorkspaceModel?
     private let hostStateURL: URL

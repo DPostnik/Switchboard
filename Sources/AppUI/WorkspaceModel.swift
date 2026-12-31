@@ -207,6 +207,7 @@ struct ChatRunState: Equatable {
             guard oldValue.keys != codingWorkers.keys else { return }
             runsRevision &+= 1
             objectWillChange.send()
+            batchReleases.projectActivityChanged()
         }
     }
     /// Workers told to stop whose process may still run, by chat. A newer stop of the same chat replaces the entry and waits for the older one.
@@ -216,6 +217,7 @@ struct ChatRunState: Equatable {
             guard oldValue.keys != stoppingWorkers.keys else { return }
             runsRevision &+= 1
             objectWillChange.send()
+            batchReleases.projectActivityChanged()
         }
     }
     var codingWorkerInboxRoot = CodingWorkerInbox.defaultRoot()
@@ -752,7 +754,7 @@ struct ChatRunState: Equatable {
     private(set) var storeLoadFailed = false
     /// Run flags per chat; they change at turn and send boundaries. The live activity line is in `activity.statuses`.
     @Published var runs: [String: ChatRunState] = [:] {
-        didSet { runsRevision &+= 1; syncHistoryState() }
+        didSet { runsRevision &+= 1; syncHistoryState(); batchReleases.projectActivityChanged() }
     }
     /// Values that change many times per turn, observed per property by the views that show them (`ChatActivityStore`).
     let activity = ChatActivityStore()
@@ -916,7 +918,7 @@ struct ChatRunState: Equatable {
     var handoffPlansLoaded = false
     var handoffPlanCountdowns: [String: HandoffPlanAutoAdvanceCountdown] {
         get { handoffPlanCountdownStore.countdowns }
-        set { handoffPlanCountdownStore.replace(newValue) }
+        set { handoffPlanCountdownStore.replace(newValue); batchReleases.projectActivityChanged() }
     }
     var handoffPlanCountdownTasks: [String: Task<Void, Never>] = [:]
     var handoffPlanCountdownDuration: TimeInterval = 5

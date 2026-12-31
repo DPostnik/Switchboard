@@ -67,6 +67,8 @@ struct BatchPoolStatusSnapshot: Codable, Equatable, Sendable {
     private var integrated: (entry: BatchPoolEntry, outcome: BatchIntegrator.Outcome)?
     /// When the app first wanted to resolve a conflict; the time limit of the integrator counts from here.
     private var integrationSince: [UUID: Date] = [:]
+    /// Since when nothing else of the project works, and the entries that waited then. A change of either starts the quiet time again.
+    private var projectIdleSince: Date?, lastIdlePoolSignature: String?
 
     init(model: WorkspaceModel) { self.model = model }
     deinit { schedule?.cancel(); passTask?.cancel(); soakTask?.cancel(); wakeTask?.cancel(); integration?.task.cancel() }
@@ -152,6 +154,14 @@ struct BatchPoolStatusSnapshot: Codable, Equatable, Sendable {
             if self.needsAnotherPass, !Task.isCancelled { self.needsAnotherPass = false; self.reconcile() }
         }
     }
+    /// Called at every change of the work in the app, so it ends at once while nothing waits for a build.
+    func projectActivityChanged() {
+        guard isReady, !isStopping, !model.shuttingDown, release == nil, flushIDs.isEmpty, !pending.isEmpty, let project else { return }
+        let isActive = hasActiveProjectWork(project)
+        guard isActive == (projectIdleSince != nil) else { return }
+        if isActive { clearIdle() }
+        reconcile()
+    }
     /// No look is under way.
     var isSettled: Bool { isReady && passTask == nil }
     private func lookAgain(at date: Date) {
@@ -228,6 +238,7 @@ struct BatchPoolStatusSnapshot: Codable, Equatable, Sendable {
         await settleIntegration()
         await model.settleBatchPublishWaits(limit: Self.planWaitLimit, now: clock())
         guard let project, !isStopping, !model.shuttingDown, !model.restartRequested else { return }
+        if release != nil { clearIdle() }
         if let release, release.phase != .waitingForQueue { return await follow(release, project) }
         guard mayRelease(project) else { return }
         if release == nil {
@@ -241,9 +252,14 @@ struct BatchPoolStatusSnapshot: Codable, Equatable, Sendable {
             if release != nil { await close() }
             return
         }
-        guard release != nil || !flushIDs.isEmpty || isDue(waiting) else {
-            if let oldest = waiting.map(\.createdAt).min() { lookAgain(at: oldest.addingTimeInterval(model.state.resolvedAutonomyDeploymentTiming.batchFlushMaxAgeSeconds)) }
-            return
+        if release == nil, flushIDs.isEmpty {
+            noteIdle(waiting, project)
+            let timing = model.state.resolvedAutonomyDeploymentTiming, idleEnd = projectIdleSince?.addingTimeInterval(timing.batchFlushIdleDebounceSeconds)
+            guard isDue(waiting) || idleEnd.map({ clock() >= $0 }) == true else {
+                let ageEnd = waiting.map(\.createdAt).min()?.addingTimeInterval(timing.batchFlushMaxAgeSeconds)
+                if let next = [ageEnd, idleEnd].compactMap(\.self).min() { lookAgain(at: next) }
+                return
+            }
         }
         await build(waiting, project)
     }
@@ -257,6 +273,34 @@ struct BatchPoolStatusSnapshot: Codable, Equatable, Sendable {
     private func isDue(_ waiting: [BatchPoolEntry]) -> Bool {
         let timing = model.state.resolvedAutonomyDeploymentTiming
         return waiting.count >= timing.batchFlushThreshold || waiting.contains { clock().timeIntervalSince($0.createdAt) >= timing.batchFlushMaxAgeSeconds }
+    }
+
+    private func clearIdle() { projectIdleSince = nil; lastIdlePoolSignature = nil }
+    private func noteIdle(_ waiting: [BatchPoolEntry], _ project: Project) {
+        guard !hasActiveProjectWork(project) else { return clearIdle() }
+        let signature = BatchRelease.digest(waiting)
+        if projectIdleSince == nil || lastIdlePoolSignature != signature { projectIdleSince = clock(); lastIdlePoolSignature = signature }
+    }
+    /// Work that may soon park another branch, or that needs the build machine or the lane first.
+    private func hasActiveProjectWork(_ project: Project) -> Bool {
+        let id = project.id
+        if integration != nil || deployment.isSeriousRepairPending { return true }
+        switch deployment.holder {
+        case nil, .batchPool: break
+        default: return true
+        }
+        if executor.runs.contains(where: { $0.poolEntryID == nil && $0.projectID == id && ($0.state.holdsLiveSlot || $0.state.holdsDeploymentLane) }) { return true }
+        if let queue = model.verificationObserver.snapshots[project.path], queue.executorActive || queue.status?.release_slot != nil || queue.status?.active_train != nil { return true }
+        // Only a running countdown is here; a plan that waits for this very release has none.
+        if model.handoffPlanCountdowns.values.contains(where: { $0.config.targetProjectID == id }) { return true }
+        let ledger = model.jobLedger
+        if ledger.runs.contains(where: { run in
+            run.status.active && (run.threadID.flatMap { model.chat($0)?.projectID } ?? ledger.jobs.first { $0.id == run.jobID }?.projectID) == id
+        }) { return true }
+        let queued = model.queuedMessages.map(\.threadID).filter { model.runs[$0]?.queuePaused == false }
+        return model.chatStateBackground.union(model.busyChatIDs).union(model.pending.map(\.threadID)).union(queued).contains { chatID in
+            model.chat(chatID).map { $0.projectID == id && !$0.isArchived } == true
+        }
     }
 
     private func follow(_ release: BatchRelease, _ project: Project) async {

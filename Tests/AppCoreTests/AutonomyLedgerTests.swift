@@ -933,9 +933,11 @@ struct AutonomyLedgerTests {
 
     @Test func deploymentTimingOfAnOlderBuildGetsTheBatchDefaults() throws {
         let old = try JSONDecoder().decode(AutonomyDeploymentTiming.self, from: Data(#"{"backlogCooldown":600,"postRestartSoak":200}"#.utf8))
-        #expect(old == .init(backlogCooldown: 600, postRestartSoak: 200, batchFlushThreshold: 3, batchFlushMaxAgeSeconds: 1800))
-        let wide = AutonomyDeploymentTiming(backlogCooldown: 600, postRestartSoak: 200, batchFlushThreshold: 0, batchFlushMaxAgeSeconds: 9000)
+        #expect(old == .init(backlogCooldown: 600, postRestartSoak: 200, batchFlushThreshold: 3, batchFlushMaxAgeSeconds: 1800, batchFlushIdleDebounceSeconds: 90))
+        let wide = AutonomyDeploymentTiming(backlogCooldown: 600, postRestartSoak: 200, batchFlushThreshold: 0, batchFlushMaxAgeSeconds: 9000, batchFlushIdleDebounceSeconds: 9000)
         #expect(try JSONDecoder().decode(AutonomyDeploymentTiming.self, from: JSONEncoder().encode(wide)) == wide)
-        #expect(wide.clamped.batchFlushThreshold == 1 && wide.clamped.batchFlushMaxAgeSeconds == 7200)
+        #expect(wide.clamped.batchFlushThreshold == 1 && wide.clamped.batchFlushMaxAgeSeconds == 7200 && wide.clamped.batchFlushIdleDebounceSeconds == 1800)
+        func debounce(_ value: TimeInterval) -> TimeInterval { AutonomyDeploymentTiming(backlogCooldown: 600, postRestartSoak: 200, batchFlushIdleDebounceSeconds: value).clamped.batchFlushIdleDebounceSeconds }
+        #expect(debounce(-1) == 0 && debounce(0) == 0 && debounce(.nan) == 90)
     }
 }

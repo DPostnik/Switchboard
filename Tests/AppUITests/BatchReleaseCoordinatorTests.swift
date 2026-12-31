@@ -550,23 +550,134 @@ import Testing
         await fixture.finish()
     }
 
+    @Test func aBranchOfAQuietProjectIsBuiltAfterTheDebounce() async throws {
+        let fixture = try await Fixture()
+        try await fixture.park("A", ["Sources/App/A.swift": "let a = 1\n"])
+        try await fixture.look()
+        fixture.later = 80
+        try await fixture.look()
+        #expect(fixture.verifier.log.isEmpty && fixture.pool.release == nil)
+        fixture.later = 91
+        try await fixture.look(); try await fixture.reach(.restartIssued)
+        #expect(fixture.verifier.log == ["tests", "build"])
+        await fixture.finish()
+    }
+
+    @Test func theQuietTimeEndsWithoutAnotherEvent() async throws {
+        let fixture = try await Fixture()
+        fixture.model.state.autonomyDeploymentTiming = .init(backlogCooldown: 480, postRestartSoak: 180, batchFlushIdleDebounceSeconds: 1)
+        try await fixture.park("A", ["Sources/App/A.swift": "let a = 1\n"])
+        try await fixture.look()
+        #expect(fixture.verifier.log.isEmpty)
+        try await fixture.reach(.restartIssued)
+        await fixture.finish()
+    }
+
+    enum Work: CaseIterable { case turn, codingWorker, crossReview, countdown, job, verification }
+    @Test(arguments: Work.allCases) func otherWorkOfTheProjectHoldsTheQuietTimeBack(_ work: Work) async throws {
+        let fixture = try await Fixture(), model = fixture.model, project = model.state.projects[0]
+        let chat = Chat(session: .init(connection: .appClaude, nativeID: UUID().uuidString), projectID: project.id, title: "T", model: "")
+        model.state.chats = [chat]
+        try await fixture.park("A", ["Sources/App/A.swift": "let a = 1\n"])
+        let queue = URL(fileURLWithPath: project.path + "/.build/verification"), status = queue.appendingPathComponent("status.json")
+        switch work {
+        case .turn: model.runs[chat.id] = ChatRunState(running: true, turnID: "t")
+        case .codingWorker: model.codingWorkers[chat.id] = CodingWorkerRun(id: "w", projectID: project.id)
+        case .crossReview: model.crossReviews[chat.id] = try testCrossReview(chatID: chat.id, root: fixture.root)
+        case .countdown:
+            model.handoffPlanCountdowns["p"] = HandoffPlanAutoAdvanceCountdown(
+                planID: "p", currentStepID: "1", nextStepID: "2", nextStepPosition: 2, totalSteps: 2, nextStepTitle: "S", targetProjectName: "P", proposalID: "h", sourceChatID: "c", creatorChatID: "c",
+                summary: nil, nextStepNotes: nil,
+                config: .init(planID: "p", currentStepID: "1", nextStepID: "2", proposalID: "h", targetProjectID: project.id, agent: .appClaude, roleID: nil, effectiveRoleID: "default", model: nil, effort: nil, openChat: false),
+                startedAt: Date(), fireAt: Date(), remainingSeconds: 5)
+        case .job:
+            var job = ManagedJob(); job.projectID = project.id
+            model.jobLedger.jobs = [job]; model.jobLedger.runs = [JobRun(jobID: job.id, engine: .codex, name: "J", started: Date())]
+        case .verification:
+            try FileManager.default.createDirectory(at: queue, withIntermediateDirectories: true)
+            try Data(#"{"schemaVersion":1,"tasks":[],"release_slot":{"slot_id":"\#(UUID().uuidString)","generation":1,"holder_title":"T","stage":"preparing","acquired_at":1,"stage_updated_at":1}}"#.utf8).write(to: status)
+            model.verificationObserver.start(model: model)
+            await model.verificationObserver.reconcileAllAsync()
+            #expect(model.verificationObserver.snapshots[project.path]?.status?.release_slot != nil)
+        }
+        try await fixture.look()
+        fixture.later = 10 * 60
+        try await fixture.look()
+        #expect(fixture.verifier.log.isEmpty && fixture.pool.release == nil)
+
+        switch work {
+        case .turn: model.runs[chat.id] = ChatRunState()
+        case .codingWorker: model.codingWorkers = [:]
+        case .crossReview: model.crossReviews = [:]
+        case .countdown: model.handoffPlanCountdowns = [:]
+        case .job: model.jobLedger.runs = []
+        case .verification:
+            try Data(#"{"schemaVersion":1,"tasks":[]}"#.utf8).write(to: status)
+            await model.verificationObserver.reconcileAllAsync()
+            model.verificationObserver.stop()
+        }
+        // The quiet time begins now, not when the branch was parked.
+        try await fixture.look()
+        #expect(fixture.verifier.log.isEmpty)
+        fixture.later += 91
+        try await fixture.look(); try await fixture.reach(.restartIssued)
+        await fixture.finish()
+    }
+
+    @Test func workDuringTheQuietTimeStartsItAgain() async throws {
+        let fixture = try await Fixture(), model = fixture.model
+        let chat = Chat(session: .init(connection: .appClaude, nativeID: UUID().uuidString), projectID: model.state.projects[0].id, title: "T", model: "")
+        model.state.chats = [chat]
+        try await fixture.park("A", ["Sources/App/A.swift": "let a = 1\n"])
+        try await fixture.look()
+        fixture.later = 60
+        // The change itself is the event; nobody asks for a look.
+        model.runs[chat.id] = ChatRunState(running: true, turnID: "t")
+        try await fixture.eventually { fixture.pool.isSettled }
+        model.runs[chat.id] = ChatRunState()
+        try await fixture.eventually { fixture.pool.isSettled }
+        fixture.later = 120
+        try await fixture.look()
+        #expect(fixture.verifier.log.isEmpty && fixture.pool.release == nil)
+        fixture.later = 60 + 91
+        try await fixture.look(); try await fixture.reach(.restartIssued)
+        await fixture.finish()
+    }
+
+    @Test func anotherParkedBranchStartsTheQuietTimeAgainAndAThirdEndsIt() async throws {
+        let fixture = try await Fixture()
+        _ = try await fixture.park("A")
+        try await fixture.look()
+        fixture.later = 60
+        _ = try await fixture.park("B")
+        try await fixture.look()
+        fixture.later = 120
+        try await fixture.look()
+        #expect(fixture.verifier.log.isEmpty && fixture.pool.release == nil)
+        _ = try await fixture.park("C")
+        try await fixture.look(); try await fixture.reach(.restartIssued)
+        #expect(fixture.verifier.trains[0].count == 3)
+        await fixture.finish()
+    }
+
     @Test func rollbackCompatibilityWithOlderDecoders() throws {
         // Older decoder that only knows the two original fields of AutonomyDeploymentTiming.
         struct LegacyTiming: Codable, Equatable {
             var backlogCooldown: TimeInterval
             var postRestartSoak: TimeInterval
         }
-        let encodedNew = try JSONEncoder().encode(AutonomyDeploymentTiming(backlogCooldown: 600, postRestartSoak: 240, batchFlushThreshold: 4, batchFlushMaxAgeSeconds: 2400))
+        let encodedNew = try JSONEncoder().encode(AutonomyDeploymentTiming(backlogCooldown: 600, postRestartSoak: 240, batchFlushThreshold: 4, batchFlushMaxAgeSeconds: 2400, batchFlushIdleDebounceSeconds: 45))
         let legacyDecoded = try JSONDecoder().decode(LegacyTiming.self, from: encodedNew)
         #expect(legacyDecoded == LegacyTiming(backlogCooldown: 600, postRestartSoak: 240))
 
-        // New decoder reading legacy JSON without batchFlushThreshold / batchFlushMaxAgeSeconds.
+        // New decoder reading legacy JSON without the batchFlush fields.
         let encodedLegacy = try JSONEncoder().encode(LegacyTiming(backlogCooldown: 500, postRestartSoak: 200))
         let upgraded = try JSONDecoder().decode(AutonomyDeploymentTiming.self, from: encodedLegacy)
         #expect(upgraded.backlogCooldown == 500)
         #expect(upgraded.postRestartSoak == 200)
         #expect(upgraded.batchFlushThreshold == AutonomyDeploymentTiming.defaultBatchFlushThreshold)
         #expect(upgraded.batchFlushMaxAgeSeconds == AutonomyDeploymentTiming.defaultBatchFlushMaxAgeSeconds)
+        #expect(upgraded.batchFlushIdleDebounceSeconds == AutonomyDeploymentTiming.defaultBatchFlushIdleDebounceSeconds)
 
         // The new fields of the pool are optional both ways.
         let entry = BatchPoolEntry(projectID: UUID(), ownerID: "chat:a", sourceKind: .interactiveChat, pinnedHeadSHA: "1", baseSHA: "0", title: "T", needsManualLive: false, createdAt: .distantPast)

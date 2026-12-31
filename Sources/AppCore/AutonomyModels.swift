@@ -242,8 +242,10 @@ public struct AutonomyDeploymentTiming: Codable, Hashable, Sendable {
     public static let postRestartSoakRange: ClosedRange<TimeInterval> = 180...1800
     public static let defaultBatchFlushThreshold = 3
     public static let defaultBatchFlushMaxAgeSeconds: TimeInterval = 1800
+    public static let defaultBatchFlushIdleDebounceSeconds: TimeInterval = 90
     public static let batchFlushThresholdRange: ClosedRange<Int> = 1...6
     public static let batchFlushMaxAgeRange: ClosedRange<TimeInterval> = 300...7200
+    public static let batchFlushIdleDebounceRange: ClosedRange<TimeInterval> = 0...1800
     public static let `default` = Self(backlogCooldown: defaultBacklogCooldown, postRestartSoak: defaultPostRestartSoak)
 
     /// The least time between two restarts for backlog work.
@@ -253,17 +255,21 @@ public struct AutonomyDeploymentTiming: Codable, Hashable, Sendable {
     /// The release pool is built at this many ready entries, or when the oldest one is `batchFlushMaxAgeSeconds` old.
     public var batchFlushThreshold: Int
     public var batchFlushMaxAgeSeconds: TimeInterval
+    /// It is built earlier when no other work of the project ran, and nothing else was parked, for this long.
+    public var batchFlushIdleDebounceSeconds: TimeInterval
     public init(backlogCooldown: TimeInterval, postRestartSoak: TimeInterval, batchFlushThreshold: Int = defaultBatchFlushThreshold,
-                batchFlushMaxAgeSeconds: TimeInterval = defaultBatchFlushMaxAgeSeconds) {
+                batchFlushMaxAgeSeconds: TimeInterval = defaultBatchFlushMaxAgeSeconds, batchFlushIdleDebounceSeconds: TimeInterval = defaultBatchFlushIdleDebounceSeconds) {
         self.backlogCooldown = backlogCooldown; self.postRestartSoak = postRestartSoak
         self.batchFlushThreshold = batchFlushThreshold; self.batchFlushMaxAgeSeconds = batchFlushMaxAgeSeconds
+        self.batchFlushIdleDebounceSeconds = batchFlushIdleDebounceSeconds
     }
     public init(from decoder: any Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         self.init(backlogCooldown: try values.decode(TimeInterval.self, forKey: .backlogCooldown),
                   postRestartSoak: try values.decode(TimeInterval.self, forKey: .postRestartSoak),
                   batchFlushThreshold: try values.decodeIfPresent(Int.self, forKey: .batchFlushThreshold) ?? Self.defaultBatchFlushThreshold,
-                  batchFlushMaxAgeSeconds: try values.decodeIfPresent(TimeInterval.self, forKey: .batchFlushMaxAgeSeconds) ?? Self.defaultBatchFlushMaxAgeSeconds)
+                  batchFlushMaxAgeSeconds: try values.decodeIfPresent(TimeInterval.self, forKey: .batchFlushMaxAgeSeconds) ?? Self.defaultBatchFlushMaxAgeSeconds,
+                  batchFlushIdleDebounceSeconds: try values.decodeIfPresent(TimeInterval.self, forKey: .batchFlushIdleDebounceSeconds) ?? Self.defaultBatchFlushIdleDebounceSeconds)
     }
 
     public var clamped: Self {
@@ -273,7 +279,8 @@ public struct AutonomyDeploymentTiming: Codable, Hashable, Sendable {
         return .init(backlogCooldown: clamp(backlogCooldown, Self.backlogCooldownRange, Self.defaultBacklogCooldown),
                      postRestartSoak: clamp(postRestartSoak, Self.postRestartSoakRange, Self.defaultPostRestartSoak),
                      batchFlushThreshold: min(max(batchFlushThreshold, Self.batchFlushThresholdRange.lowerBound), Self.batchFlushThresholdRange.upperBound),
-                     batchFlushMaxAgeSeconds: clamp(batchFlushMaxAgeSeconds, Self.batchFlushMaxAgeRange, Self.defaultBatchFlushMaxAgeSeconds))
+                     batchFlushMaxAgeSeconds: clamp(batchFlushMaxAgeSeconds, Self.batchFlushMaxAgeRange, Self.defaultBatchFlushMaxAgeSeconds),
+                     batchFlushIdleDebounceSeconds: clamp(batchFlushIdleDebounceSeconds, Self.batchFlushIdleDebounceRange, Self.defaultBatchFlushIdleDebounceSeconds))
     }
 }
 
