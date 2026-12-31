@@ -670,12 +670,12 @@ private func planBranchFixture(_ policy: HandoffPlanDeliveryPolicy?, steps count
         HandoffProposal.resolvedPlanStepPrompt(plan: plan, step: plan.steps[index], stepPosition: index + 1, control: nil, sourceChatID: "chat", sourceChatTitle: nil, sourceProjectName: nil,
                                                targetProjectID: plan.steps[index].targetProjectID, targetProjectName: "App", useWorktree: true, language: language)
     }
-    let submit = #"submit-commits --range origin/main..HEAD --worktree "/slots/slot-0""#, ownRules = "governed solely by"
-    #expect(prompt(0).contains("do NOT submit") && !prompt(0).contains("submit-commits") && prompt(0).contains("changelog.d/<slug>.md"))
-    #expect(prompt(1).contains(submit) && !prompt(1).contains("do NOT submit"))
+    let park = "Call `park_branch`", noQueue = "Do NOT run `scripts/verify-project.py`", ownRules = "governed solely by"
+    #expect(prompt(0).contains("do NOT call `park_branch`") && !prompt(0).contains(park) && prompt(0).contains("changelog.d/<slug>.md"))
+    #expect(prompt(1).contains(park) && prompt(1).contains("needs_manual_live") && prompt(1).contains(noQueue) && !prompt(1).contains("do NOT call `park_branch`"))
     #expect(!prompt(0).contains(ownRules) && prompt(0, language: .russian).contains("## Plan Branch Delivery"))
     plan.steps[0].isReleaseCheckpoint = true
-    #expect(prompt(0).contains(submit))
+    #expect(prompt(0).contains(park) && prompt(0).contains(noQueue))
     plan.deliveryPolicy = nil
     #expect(prompt(0).contains(ownRules) && !prompt(0).contains("## Plan Branch Delivery"))
 }

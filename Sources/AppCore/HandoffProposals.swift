@@ -284,14 +284,13 @@ public struct HandoffProposal: Codable, Identifiable, Equatable, Sendable {
         ]
         if isCheckpoint {
             lines += [
-                "- This step is a release checkpoint: it delivers every unpublished commit of the branch, also those of earlier steps. Run `git fetch origin main`, rebase the branch on `origin/main` if it moved, then submit the stack with `python3 scripts/verify-project.py submit-commits --range origin/main..HEAD --worktree \"\(folder)\"`.",
-                "- Continue with the project's normal queue flow for that batch: run, install, restart, live check and publish.",
-                "- Published commits get new IDs. After `publish`, run `git fetch origin main` and `git rebase --onto origin/main HEAD`, so the branch starts from the published state.",
-                "- Call `complete_handoff_step` only after the stack is published.",
+                "- This step is a release checkpoint: it hands every unpublished commit of the branch (including earlier steps) to the release pool. Call `park_branch` with a concise `title` (set `needs_manual_live: true` and `verify_hint` when a human live check is required).",
+                "- Do NOT run `scripts/verify-project.py` (`submit-commits`, `submit-files`, `install`) or `request_app_restart` from this linked worktree: `--pool-no-restart` omits `request_app_restart`, and the host release pool (`BatchReleaseCoordinator`) handles V1 tests, V2 build, automatic watchdog restart, soak, and publication.",
+                "- Call `complete_handoff_step` with the `commit_sha` of your last commit after `park_branch` succeeds.",
             ]
         } else {
             lines += [
-                "- This is an intermediate step: do NOT submit to the verification queue, build or install the app, publish, or call `request_app_restart`. A later step delivers the whole branch.",
+                "- This is an intermediate step: do NOT call `park_branch`, submit to the verification queue, build or install the app, publish, or call `request_app_restart`. A later step delivers the whole branch.",
                 "- Then call `complete_handoff_step` with the `commit_sha` of your last commit.",
             ]
         }

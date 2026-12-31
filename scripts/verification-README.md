@@ -229,6 +229,7 @@ python3 scripts/verify-project.py publish BATCH_ID --expected-remote-base FULL_C
 - App code in any commit adds a build and defaults the stack to `needs_live`. A build/toolchain input in any commit permits `--full-native-tests`.
 - The range must be linear, with its base an ancestor of its tip. The command refuses merge and empty commits, a missing message, `Co-Authored-By:`, `docs/`, build folders, secret env files, symlinks, submodules, newly added gitignored files and invalid `changelog.d/` fragments. It also refuses uncommitted changes to tracked files without `--allow-dirty`; they never enter the stack.
 - A stack never rides a train. A repeated command finds its queued tasks; after a failure it creates `-r2` tasks. If a commit cannot be submitted, the command cancels the tasks it added before it.
+- Warm worktree pool slots (`slot-<digits>` linked worktrees) run with `--pool-no-restart` (no `request_app_restart`), so `submit-files`, `submit-commits`, and `install` refuse them unless `--solo` is passed and steer to Channel 3 `park_branch`.
 - Keep local `main` at the base. Published commits have new IDs, so a stack committed directly on local `main` blocks the local synchronization after `publish`.
 
 ## Bors-style train batching and culprit finding (SQLite schema v3)

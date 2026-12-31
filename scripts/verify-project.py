@@ -324,6 +324,50 @@ def _origin_main_sha(repo):
     return None
 
 
+_POOL_SLOT_RE = re.compile(r'^slot-[0-9]+$')
+
+
+def pool_slot_worktree_root(path):
+    """Return the top-level path when `path` is inside a linked git worktree warm pool slot (`slot-<digits>`), else None."""
+    if path is None:
+        return None
+    target = Path(path)
+    if not target.exists():
+        return None
+    env = _git_env()
+    res = subprocess.run(
+        ['git', '-C', str(target), 'rev-parse', '--show-toplevel', '--git-dir', '--git-common-dir'],
+        capture_output=True, text=True, env=env,
+    )
+    if res.returncode != 0:
+        return None
+    lines = res.stdout.splitlines()
+    if len(lines) < 3:
+        return None
+    toplevel = Path(lines[0].strip())
+    if not _POOL_SLOT_RE.fullmatch(toplevel.name):
+        return None
+    git_dir = os.path.realpath(os.path.join(str(target), lines[1].strip()))
+    common_dir = os.path.realpath(os.path.join(str(target), lines[2].strip()))
+    return toplevel if git_dir != common_dir else None
+
+
+def refuse_pool_slot(action, paths, solo=False):
+    """Block queue submission/install from warm linked worktree pool slots unless `--solo` is explicitly set."""
+    if solo:
+        return
+    for candidate in paths:
+        slot_root = pool_slot_worktree_root(candidate)
+        if slot_root is not None:
+            raise ValueError(
+                f'{action} refused from warm worktree pool slot ({slot_root}): linked worktree pool slots run with '
+                '--pool-no-restart and do not have request_app_restart, so installing here stalls in waiting_for_restart. '
+                'Commit your changes with changelog.d/<slug>.md and call park_branch (set needs_manual_live: true and '
+                'verify_hint when a manual live check is required) so BatchReleaseCoordinator handles build and automatic '
+                'restart. Pass --solo only for an explicit manual override.'
+            )
+
+
 def validate_worktree(repo, worktree_path):
     """Verify worktree_path is a checkout belonging to the same git common dir as repo."""
     wt = Path(worktree_path)
@@ -829,6 +873,7 @@ def handle_submit_files(queue, repo, state_dir, args, requester, directives, now
     if args.commit_message is not None and not args.commit_message.strip():
         raise ValueError('--commit-message must be non-empty')
     src_root = validate_worktree(repo, args.worktree) if args.worktree else repo.resolve()
+    refuse_pool_slot('submit-files', (src_root, Path.cwd()), solo=args.solo)
     rel_files = [validate_submit_file(src_root, raw) for raw in args.files]
     base_sha = subprocess.check_output(
         ['git', '-C', str(src_root), 'rev-parse', '--verify', args.base + '^{commit}'],
@@ -972,6 +1017,7 @@ def handle_submit_commits(queue, repo, state_dir, args, requester, directives):
     from verification_queue import TERMINAL, requester_key
     from verification_snapshot import git, read_commit_stack
     src_root = validate_worktree(repo, args.worktree) if args.worktree else repo.resolve()
+    refuse_pool_slot('submit-commits', (src_root, Path.cwd()), solo=args.solo)
     base_sha, tip_sha, commits = read_commit_stack(src_root, args.range)
     for commit in commits:
         validate_stack_commit(src_root, commit)
@@ -1108,6 +1154,7 @@ def main():
     sc.add_argument('--worktree', type=Path, default=None, help='checkout that resolves the range, for example its HEAD')
     sc.add_argument('--title', default='commits', help='name of the stack in its task IDs; each task takes its title from its commit')
     sc.add_argument('--allow-dirty', action='store_true', help='submit although tracked files have uncommitted changes, which stay out')
+    sc.add_argument('--solo', action='store_true', help='allow submitting from a warm worktree pool slot instead of calling park_branch')
     add_check_flags(sc)
     status_cmd = subs.add_parser('status')
     status_cmd.add_argument('--full', action='store_true', help='print the full projection without compact trimming')
@@ -1169,6 +1216,7 @@ def main():
     install.add_argument('--take-over', action='store_true',
                          help='install even while another batch holds the installed bundle; only with the user')
     install.add_argument('--claim-expired', action='store_true', help=claim_help)
+    install.add_argument('--solo', action='store_true', help='allow installing from a warm worktree pool slot without request_app_restart')
     publish = subs.add_parser('publish')
     add_batch_target(publish)
     publish.add_argument('messages', nargs='?', type=Path, default=None, help='JSON map of task IDs to commit messages; default: the messages stored at submission')
@@ -1261,7 +1309,7 @@ def main():
             emit(queue.prune_batches(keep_recent=args.keep, max_age_days=args.max_age_days, now=now, dry_run=args.dry_run))
         elif args.action == 'install':
             emit(install_batch(queue, args.repo, args.state_dir, args.batch_id, take_over=args.take_over, requester=requester, directives=directives,
-                               claim_expired=args.claim_expired))
+                               claim_expired=args.claim_expired, allow_pool_slot=args.solo))
         elif args.action == 'train-run':
             code, _ = handle_train_run(queue, args.repo, args.state_dir, requester, directives, train_id=args.train_id,
                                        no_debounce=args.no_debounce, reclaim_reason=args.reclaim_reason)
@@ -1921,8 +1969,9 @@ def report_installed_app(repo, state_dir, batch_id, result, plan=None):
 
 
 def install_batch(queue, repo, state_dir, batch_id, take_over=False, now=time.time, requester=None, directives=None,
-                  claim_expired=False):
+                  claim_expired=False, allow_pool_slot=False):
     """Publish bundle locally once; stage beside a live bundle that promotes on exit, else retain old bundle."""
+    refuse_pool_slot('install', (repo, Path.cwd()), solo=allow_pool_slot)
     with queue.executor():
         ts = now()
         # First of all: a restart wait that ran out gives up its lease, which would otherwise refuse this install.

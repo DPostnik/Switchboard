@@ -1146,6 +1146,37 @@ class ChangelogFragmentTests(unittest.TestCase):
             module.submit_task_object(self.queue, self.repo, self.state, dict(id='link', base=self.base, patch=str(link), checks=[dict(kind='verification-tests')]))
         self.assertEqual(self.queue.db.execute('SELECT count(*) FROM tasks').fetchone()[0], 0)
 
+    def test_warm_pool_slot_refuses_submit_and_install_without_solo(self):
+        slot = Path(self.temp.name) / 'slot-0'
+        self.git('worktree', 'add', '-q', '-b', 'plan-branch', str(slot), self.base)
+        self.commit('Step 1', {'a.txt': 'from-slot\n'}, slot)
+        self.assertEqual(module.pool_slot_worktree_root(slot), slot.resolve())
+        sub = slot / 'nested'
+        sub.mkdir()
+        self.assertEqual(module.pool_slot_worktree_root(sub), slot.resolve())
+        self.assertIsNone(module.pool_slot_worktree_root(self.repo))
+
+        with self.assertRaisesRegex(ValueError, r'submit-commits refused.*park_branch.*--pool-no-restart|submit-commits refused.*--pool-no-restart.*park_branch'):
+            self.submit_commits(self.base + '..HEAD', '--worktree', str(slot))
+        solo_commits = self.submit_commits(self.base + '..HEAD', '--worktree', str(slot), '--solo')
+        self.assertEqual(len(solo_commits['tasks']), 1)
+
+        (slot / 'a.txt').write_text('dirty-slot\n')
+        with self.assertRaisesRegex(ValueError, r'submit-files refused.*--pool-no-restart.*park_branch'):
+            self.submit_files('a.txt', '--worktree', str(slot))
+        solo_files = self.submit_files('a.txt', '--worktree', str(slot), '--solo')
+        self.assertEqual(self.queue.status(solo_files)['status'], 'queued')
+
+        old_cwd = Path.cwd()
+        try:
+            os.chdir(slot)
+            with self.assertRaisesRegex(ValueError, r'install refused.*--pool-no-restart.*park_branch'):
+                module.install_batch(self.queue, self.repo, self.state, 'missing-batch')
+            with self.assertRaisesRegex(ValueError, 'unknown batch'):
+                module.install_batch(self.queue, self.repo, self.state, 'missing-batch', allow_pool_slot=True)
+        finally:
+            os.chdir(old_cwd)
+
 
 def web_package(version='1.0.0', **extra):
     return dict(version=version, integrity='sha512-' + version, resolved='https://registry.test/' + version, **extra)

@@ -4,6 +4,10 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Align `plan_branch` release-checkpoint step instructions with `park_branch` so warm-slot chats do not run `verify-project.py submit-commits` without `request_app_restart`.
+
+- Refuse `verify-project.py` `submit-files`, `submit-commits`, and `install` from `slot-*` linked worktrees without `--solo`, steering agents to `park_branch` for automatic batch build and restart.
+
 - Read compressed chat transcripts and the separate chat table of the next storage format, in the app and in the agent tools; existing data stays in the current format.
 
 - Keep edits when this build opens storage that a newer build already converted, and report an unsupported storage format instead of showing empty chats.

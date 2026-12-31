@@ -103,8 +103,11 @@ Transport and formatting flags (excluded from functional gate checks): `--chat`,
     steps in one project; a cross-project or single-step plan is always `per_step`. The app applies it only in a project with
     `scripts/verify-project.py`. All steps then work in one warm slot of `plan:<planID>` on one branch, and archiving a step's
     chat keeps the slot. It is given back when the plan is finished, cancelled, closed or replaced and none of its chats
-    needs the folder. The step prompt forbids queue submission, install and restart in intermediate steps; a checkpoint (the last
-    step by default) submits `origin/main..HEAD`. This is an instruction, not a grant or a block: tools and rights stay the same.
+    needs the folder. The step prompt forbids `park_branch`, queue submission, install and restart in intermediate steps; a
+    checkpoint (the last step by default) parks the branch via `park_branch` (forbidding `verify-project.py` queue submission
+    and `request_app_restart` from the `--pool-no-restart` slot). `verify-project.py` also refuses `submit-files`,
+    `submit-commits` and `install` from a `slot-*` linked worktree unless `--solo` is explicitly passed. This is an
+    instruction/script guard, not a grant or a block: tools and rights stay the same.
     `plan_branch` and an explicit `release_checkpoint` are part of the approved digests, so changing them needs a new
     approval; plans without them keep their digests. Between steps auto-advance needs a new commit and a clean tree
     (`stepNotDone`) instead of a merge into `HEAD`.
