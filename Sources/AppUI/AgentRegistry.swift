@@ -29,6 +29,8 @@ struct AgentAppTraits: OptionSet, Sendable {
     /// "Find with agent" chat search runs on the first agent with this trait (its recipe and model are Claude's).
     /// Separate from `chatDirectory`: other agents may get the chat tools without hosting the search.
     static let chatSearchHost = Self(rawValue: 1 << 8)
+    /// The adapter can move a session's files away and back (`sessionOffloadPlan`), so old chats may go to Google Drive.
+    static let sessionOffload = Self(rawValue: 1 << 9)
 }
 
 /// Whether an agent's CLI is present, for agents the app does not ship or install itself. A missing CLI keeps the agent
@@ -70,7 +72,7 @@ struct AgentProfile: Sendable {
     let name: String
     /// Product name of the engine in settings and version notices ("Codex", "Claude Code").
     let productName: String
-    let traits: AgentAppTraits
+    var traits: AgentAppTraits
     /// Account line in the sidebar for the connection's state.
     let accountLine: @MainActor @Sendable (AgentConnectionState) -> String
     /// Account label after a successful account read.

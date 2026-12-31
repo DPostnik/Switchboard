@@ -1060,6 +1060,19 @@ describe('refusals, stops and limits of a chat', () => {
     expect(container.querySelector('.limit-resume')).toBeNull()
   })
 
+  it('restores a cold session above the composer and shows only a refusal of the command', async () => {
+    const restore = () => button(s('coldSessionRestore')) as HTMLButtonElement
+    await show({ coldSession: { state: 'cold' } })
+    expect(container.querySelector('.composer-area')).not.toBeNull()
+    await press(s('coldSessionRestore'))
+    expect(sent()).toEqual([['cold-restore:c', { action: 'restore_cold_session', chat: 'c' }]])
+    expect(restore().disabled).toBe(true)
+    for (const [id, command] of stored) stored.set(id, { ...command, status: 'rejected' })
+    await act(() => (engine as unknown as { synchronize(): Promise<void> }).synchronize())
+    expect(restore().disabled).toBe(false)
+    expect(container.querySelector('.cold-session .status-line.bad')).not.toBeNull()
+  })
+
   it('stops a running chat that has no turn', async () => {
     await show({ running: true, turn: null })
     await press(s('stopResponse'))

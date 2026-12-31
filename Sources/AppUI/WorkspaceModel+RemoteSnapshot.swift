@@ -73,6 +73,7 @@ struct RemoteChatCacheKey: Equatable {
     var totalMessages: Int?
     var turnSummaries: [RemoteTurnSummary]?
     var canStopCrossReview: Bool
+    var coldSession: RemoteColdSession?
     var canRetryStuckTurn: Bool?
     var stopped: Bool?
     var limitResume: RemoteLimitResume?
@@ -330,6 +331,7 @@ struct RemoteChatCacheKey: Equatable {
                 totalMessages: chat.isWakeupAudit || totalMessages == 0 ? nil : totalMessages, // `chat_history` refuses a wakeup log.
                 turnSummaries: chat.isWakeupAudit || turnSummaries.isEmpty ? nil : turnSummaries,
                 canStopCrossReview: crossReviews[chat.id] != nil,
+                coldSession: remoteColdSession(chat),
                 canRetryStuckTurn: canRetryStuckTurn(chat.id) ? true : nil,
                 stopped: canContinueStoppedChat(chat.id) ? true : nil,
                 limitResume: remoteLimitResume(chat, now: snapshotNow),
@@ -414,6 +416,7 @@ struct RemoteChatCacheKey: Equatable {
             remote.stopped = cacheKey.stopped
             remote.limitResume = cacheKey.limitResume
             remote.codingWorkers = cacheKey.codingWorkers
+            remote.coldSession = cacheKey.coldSession
             if useCache {
                 remoteChatCache[slot] = (cacheKey, remote)
             }

@@ -550,6 +550,13 @@ struct ChatRunState: Equatable {
     lazy var coldSessionManager = makeColdSessionManager()
     var coldSessionLoop: Task<Void, Never>?
     var coldOffloadTasks: [String: Task<ColdSessionRef, Error>] = [:]
+    /// The nightly or manual run over all old chats, and the progress of the current or last one.
+    var coldOffloadBatch: Task<Void, Never>?
+    @Published var coldOffloadProgress = ColdOffloadProgress()
+    /// Old chats that turned out to have no session files on this Mac.
+    var chatsWithoutSessionFiles: Set<String> = []
+    /// Why the last restore of a chat's session failed, until the next attempt.
+    @Published var coldRestoreErrors: [String: ColdSessionErrorCode] = [:]
     @Published var restoringChatIDs: Set<String> = []
     var coldRestoreRetries: [String: ColdRestoreRetry] = [:]
     /// Waits before the second and later attempts of a queue to restore its session; tests shorten them.
@@ -2141,6 +2148,7 @@ struct ChatRunState: Equatable {
         if let native = removed?.nativeSession?.nativeID { ChatEventLog.remove(chat: native) }
         state.chats.removeAll { $0.id == id }
         forgetColdRestore(id)
+        coldRestoreErrors[id] = nil
         if let removed {
             trashColdSession(of: removed)
             try? FileManager.default.removeItem(at: RemoteGeneratedImagePreviews.historyFolder(project: removed.projectID, chat: id))

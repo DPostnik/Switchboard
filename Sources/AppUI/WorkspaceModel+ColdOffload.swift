@@ -10,6 +10,20 @@ struct ColdRestoreRetry {
     var timer: Task<Void, Never>?
 }
 
+/// The current or last run of `runColdOffloadBatch`.
+struct ColdOffloadProgress: Equatable {
+    var running = false
+    /// Sessions moved to Google Drive.
+    var completed = 0
+    var total = 0
+    var lastErrorCode: ColdSessionErrorCode?
+}
+
+/// What the open chat and the web client say about a session that is not on this Mac.
+enum ColdSessionNotice: Equatable {
+    case cold, restoring, failed(ColdSessionErrorCode)
+}
+
 /// Sessions of old chats in Google Drive. The engine is `ColdSessionOffloadManager`.
 @MainActor extension WorkspaceModel {
     /// Not part of `isChangingChat`: a message, a compaction or a deletion stops the offload instead of waiting for it.
@@ -35,12 +49,20 @@ struct ColdRestoreRetry {
 
     /// Those of `chats` that are old enough and that nothing in the app uses.
     func offloadCandidates(in chats: [Chat]) -> [Chat] {
-        let unused = chats.filter { chat in
+        // The age check first: it leaves few chats for the others, and every remote snapshot counts the candidates.
+        let old = ColdSessionOffloadManager.candidates(in: chats, queued: queuedMessages, runs: jobLedger.runs, inUse: offloadingChatIDs,
+                                                       inactivityDays: currentBackupConfig.coldOffloadInactivityDays)
+        guard !old.isEmpty else { return [] }
+        let backgroundWork = backgroundWorkChatIDs
+        return old.filter { chat in
             let id = chat.id
             return !isChatWorking(id) && !isSending(threadID: id) && !isChangingChat(id) && !isSummarizingArchiveChat(id) && !restoringChatIDs.contains(id)
-                && !backgroundWorkChatIDs.contains(id) && !pending.contains { $0.threadID == id } && !isChatProtectedByActiveHandoffPlan(chat)
+                && !backgroundWork.contains(id) && !pending.contains { $0.threadID == id } && !isChatProtectedByActiveHandoffPlan(chat)
         }
-        return ColdSessionOffloadManager.candidates(in: unused, queued: queuedMessages, runs: jobLedger.runs, inUse: offloadingChatIDs)
+    }
+    /// All chats that a run would offload now, the oldest first.
+    var coldOffloadCandidates: [Chat] {
+        offloadCandidates(in: state.chats.filter { traits($0.nativeSession?.connection).contains(.sessionOffload) && !chatsWithoutSessionFiles.contains($0.id) })
     }
     /// Moves the raw session of one old chat to Google Drive.
     func offloadSession(forChat id: String) async throws {
@@ -70,7 +92,133 @@ struct ColdRestoreRetry {
         for task in tasks { _ = await task.result }
     }
 
+    // MARK: runs
+
+    /// Google Drive is selected and connected, and the user has the current recovery key.
+    var canOffloadColdSessions: Bool { canOffloadColdSessions(with: currentBackupConfig) }
+    func canOffloadColdSessions(with config: SQLiteBackupConfig) -> Bool {
+        config.remoteProvider == .googleDrive && sqliteBackupStatus?.googleDriveConfigured == true && sqliteBackupStatus?.keyExportConfirmed == true
+    }
+    /// Offloads the oldest chats one after another and returns at the end. `maxDuration` limits the start of the next chat.
+    func runColdOffloadBatch(manual: Bool, maxChats: Int = 50, maxDuration: Duration = .seconds(1200)) async {
+        guard coldOffloadBatch == nil, !shuttingDown, !restartRequested, canOffloadColdSessions, manual || currentBackupConfig.coldOffloadEnabled else { return }
+        let task = Task { await offloadOldChats(maxChats: maxChats, maxDuration: maxDuration) }
+        coldOffloadBatch = task
+        await task.value
+        coldOffloadBatch = nil
+        AppLog.lifecycle.notice("Cold offload finished: \(self.coldOffloadProgress.completed, privacy: .public) of \(self.coldOffloadProgress.total, privacy: .public), error \(self.coldOffloadProgress.lastErrorCode?.rawValue ?? "-", privacy: .public)")
+    }
+    private func offloadOldChats(maxChats: Int, maxDuration: Duration) async {
+        let start = ContinuousClock.now
+        var waiting = coldOffloadCandidates[...], attempts = 0, transportFailures = 0
+        coldOffloadProgress = ColdOffloadProgress(running: true, total: min(waiting.count, maxChats))
+        defer { coldOffloadProgress.running = false }
+        for agent in Set(waiting.compactMap { $0.nativeSession?.connection }) where !agentState(agent).connected { await connect(agent) }
+        while attempts < maxChats, let chat = waiting.popFirst() {
+            if anyChatRunsOrSends { try? await Task.sleep(for: activityCleanupBusyPause) }
+            guard !Task.isCancelled, !shuttingDown, !restartRequested, ContinuousClock.now - start < maxDuration else { return }
+            do {
+                // It refuses a chat that is in use by now.
+                try await offloadSession(forChat: chat.id)
+                attempts += 1; transportFailures = 0
+                coldOffloadProgress.completed += 1
+            } catch {
+                let code = Self.coldSessionCode(error)
+                switch code {
+                // The chat is in use, or its user has just come back to it.
+                case .sessionBusy, .cancelled: break
+                case .sessionMissing: chatsWithoutSessionFiles.insert(chat.id)
+                default:
+                    attempts += 1
+                    coldOffloadProgress.lastErrorCode = code
+                }
+                switch code {
+                // Every other chat would fail too.
+                case .keyExportRequired, .keyMissing, .unsupportedProvider: return
+                case .authRequired, .network, .quotaExceeded, .rcloneNotInstalled, .keychainUnavailable:
+                    transportFailures += 1
+                    if transportFailures == Self.coldOffloadTransportFailureLimit { return }
+                default: break
+                }
+            }
+            guard !Task.isCancelled else { return }
+            let total = min(attempts + waiting.count, maxChats)
+            if coldOffloadProgress.total != total { coldOffloadProgress.total = total }
+        }
+    }
+    /// Failures in a row that end a run: Google Drive does not answer.
+    private static let coldOffloadTransportFailureLimit = 3
+    /// Returns when the run has ended. The sessions that are already in Google Drive stay there.
+    func cancelColdOffloadBatch() async {
+        guard let batch = coldOffloadBatch else { return }
+        batch.cancel()
+        await cancelAllOffloads()
+        await batch.value
+    }
+    /// The next run tries the chats again that the engine gave up on.
+    func resetSkippedColdSessions() async throws {
+        chatsWithoutSessionFiles = []
+        for index in state.chats.indices where state.chats[index].coldSessionRef?.skippedReason != nil {
+            state.chats[index].coldSessionRef?.skippedReason = nil
+            state.chats[index].coldSessionRef?.failureCount = 0
+            state.chats[index].coldSessionRef?.nextRetryAt = nil
+        }
+        try await store.save(state)
+    }
+    var coldOffloadStatus: RemoteColdOffloadStatus {
+        let config = currentBackupConfig, progress = coldOffloadProgress
+        var status = RemoteColdOffloadStatus(enabled: config.coldOffloadEnabled, inactivityDays: config.coldOffloadInactivityDays, canEnable: canOffloadColdSessions,
+                                             running: progress.running, completed: progress.completed, total: progress.total,
+                                             candidateCount: coldOffloadCandidates.count, lastErrorCode: progress.lastErrorCode)
+        for ref in state.chats.lazy.compactMap(\.coldSessionRef) {
+            if ref.state == .cold { status.coldCount += 1; status.freedBytes += ref.originalBytes ?? 0 }
+            if ref.skippedReason != nil { status.skippedCount += 1 }
+        }
+        return status
+    }
+
     // MARK: restore
+
+    /// Nil for a chat whose session is on this Mac, and for an archived chat, which takes no messages.
+    func coldSessionNotice(for chat: Chat) -> ColdSessionNotice? {
+        if restoringChatIDs.contains(chat.id) { return .restoring }
+        guard !chat.isArchived else { return nil }
+        if let code = coldRestoreErrors[chat.id] { return .failed(code) }
+        return chat.coldSessionRef.map { [.cold, .restoring].contains($0.state) } == true ? .cold : nil
+    }
+    func remoteColdSession(_ chat: Chat) -> RemoteColdSession? {
+        guard let notice = coldSessionNotice(for: chat) else { return nil }
+        let ref = chat.coldSessionRef
+        var remote = RemoteColdSession(state: notice == .restoring ? .restoring : .cold, offloadedAt: ref?.offloadedAt.map(Self.remoteTimestampFormatter.string(from:)),
+                                       originalBytes: ref?.originalBytes)
+        if case .failed(let code) = notice { remote.errorCode = code }
+        return remote
+    }
+    /// The user's "Restore" and "Retry" in the chat. `coldRestoreErrors` has the result of a failure.
+    func restoreColdSessionNow(forChat id: String) async {
+        guard !shuttingDown, let chat = chat(id), !isChangingChat(id), !restoringChatIDs.contains(id), let connection = chat.nativeSession?.connection else { return }
+        if !chatConnected(id) { await connect(connection) }
+        guard chatConnected(id) else {
+            coldRestoreErrors[id] = .failed
+            return
+        }
+        // Without `restoredAt` the next nightly run takes the session away again.
+        if (try? await ensureHotSession(forChat: id)) != nil, let index = chatIndex(id) {
+            state.chats[index].restoredAt = Date()
+            persist()
+        }
+        // Messages that came during the restore.
+        if hasChat(id) { scheduleQueue(threadID: id) }
+    }
+    /// A new chat of the same project with the text that waits in the cold one, which keeps its copy.
+    func openNewChatFromCold(chatID id: String) {
+        guard let chat = chat(id), project(chat.projectID)?.isRemoved == false else { return }
+        let text = draft(chatID: id)
+        projectID = chat.projectID
+        newChat()
+        if !text.isEmpty, !draft.contains(text) { draft = draft.isEmpty ? text : draft + "\n\n" + text }
+    }
+
 
     /// False when the agent already works with the session, so no restore can be necessary.
     func sessionMayBeAway(_ id: String) -> Bool {
@@ -82,6 +230,7 @@ struct ColdRestoreRetry {
         await cancelOffload(forChat: id)
         // Without its agent the resume itself reports the problem.
         guard sessionMayBeAway(id), let chat = chat(id), chatConnected(id), let client = try? clientForChat(id) else { return }
+        if coldRestoreErrors[id] != nil { coldRestoreErrors[id] = nil }
         if let ref = chat.coldSessionRef, ref.state != .hot { noteRestoring(id) }
         defer { if restoringChatIDs.remove(id) != nil { updateQueueWait(id) } }
         do {
@@ -90,7 +239,9 @@ struct ColdRestoreRetry {
                 AppLog.lifecycle.notice("Session of chat \(id, privacy: .public) restored from Google Drive")
             }
         } catch {
-            AppLog.lifecycle.error("Session of chat \(id, privacy: .public) not restored: \(Self.coldSessionCode(error).rawValue, privacy: .public)")
+            let code = Self.coldSessionCode(error)
+            AppLog.lifecycle.error("Session of chat \(id, privacy: .public) not restored: \(code.rawValue, privacy: .public)")
+            if hasChat(id) { coldRestoreErrors[id] = code }
             throw error
         }
         resumeAfterColdRestore(id)
@@ -182,6 +333,7 @@ struct ColdRestoreRetry {
     func stopColdSessionOffload() async {
         coldSessionLoop?.cancel(); coldSessionLoop = nil
         for id in Array(coldRestoreRetries.keys) { forgetColdRestore(id) }
+        await cancelColdOffloadBatch()
         await cancelAllOffloads()
     }
     /// Moves the archive of a deleted chat to the trash of Google Drive. The engine repeats it while Drive does not answer.

@@ -497,6 +497,7 @@ private let longLine = String(repeating: "A long line about /Users/example/proje
 /// What can take room from the conversation. Add a new card of the chat here.
 private enum ChatCard: String, CaseIterable, Sendable {
     case handoffWithWarning, approval, approvalWithCoordinatorNote, accessRequest, errorAndWarning, highContextNudge, everythingAtOnce, handoffWithWarningAndFiles
+    case coldSessionBanner, coldSessionErrorBanner
 
     @MainActor func show(in fixture: ModeFixture) async throws {
         let model = fixture.model
@@ -542,6 +543,13 @@ private enum ChatCard: String, CaseIterable, Sendable {
         case .handoffWithWarningAndFiles:
             try await fixture.showHandoffWithWarning()
             model.navigation.filesToggle.send()
+        case .coldSessionBanner:
+            let index = try #require(model.state.chats.firstIndex(where: { $0.id == "a" }))
+            model.state.chats[index].coldSessionRef = ColdSessionRef(state: .cold, remoteName: "sessions/a")
+            #expect(model.coldSessionNotice(for: model.state.chats[index]) == .cold)
+        case .coldSessionErrorBanner:
+            try await Self.coldSessionBanner.show(in: fixture)
+            model.coldRestoreErrors = ["a": .quotaExceeded]
         }
     }
 }

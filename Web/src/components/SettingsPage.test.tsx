@@ -279,6 +279,72 @@ describe('SettingsPage backups', () => {
     await act(async () => saveButton().click())
     expect(JSON.parse(engine.state.commands[0]!.text).backupConfig).toMatchObject({ remoteProvider: 'google_drive', googleDriveRootPath: 'My Mac', remoteRetentionDays: 30, bucket: 'my-backups' })
   })
+
+  const offload = { enabled: false, inactivityDays: 30, canEnable: true, running: false, completed: 0, total: 0, candidateCount: 7, coldCount: 3, skippedCount: 0, freedBytes: 6.8 * 1024 ** 3 }
+  const section = () => container.querySelector('.cold-offload')
+  const toggle = () => section()!.querySelector<HTMLButtonElement>('[role="switch"]')!
+  const action = (label: string) => [...section()!.querySelectorAll<HTMLButtonElement>('.cold-offload-actions button')].find((button) => button.textContent!.startsWith(label))
+  const last = () => engine.state.commands[0]!
+
+  it('omits the offload on an older Mac and explains why it is locked', async () => {
+    await show(drive)
+    expect(section()).toBeNull()
+    await show({ ...drive, coldOffload: { ...offload, canEnable: false } })
+    expect(section()!.textContent).toContain('needs a connected Google Drive and an exported recovery key')
+    expect(toggle().disabled).toBe(true)
+    expect(action('Offload old now')!.disabled).toBe(true)
+    // What is on can always be turned off.
+    await show({ ...drive, coldOffload: { ...offload, canEnable: false, enabled: true } })
+    expect(toggle().disabled).toBe(false)
+    await show({ ...drive, coldOffload: offload }, { online: false })
+    expect(action('Offload old now')!.disabled).toBe(true)
+  })
+
+  it('saves the offload settings with the backup settings', async () => {
+    await show({ ...drive, coldOffload: offload })
+    expect(section()!.textContent).not.toContain('needs a connected Google Drive')
+    expect(container.querySelector<HTMLInputElement>('.backup-field-coldOffloadInactivityDays input')!.value).toBe('30')
+    await act(async () => toggle().click())
+    expect(toggle().getAttribute('aria-checked')).toBe('true')
+    await type('coldOffloadInactivityDays', '0')
+    expect(container.querySelector('.backup-error')!.textContent).toContain('from 1 to 3650')
+    expect(saveButton().disabled).toBe(true)
+    await type('coldOffloadInactivityDays', '45')
+    await act(async () => saveButton().click())
+    expect(JSON.parse(last().text).backupConfig).toMatchObject({ coldOffloadEnabled: true, coldOffloadInactivityDays: 45, remoteProvider: 'google_drive' })
+    await act(async () => engine.settle('submitted'))
+    await show({ ...drive, coldOffload: { ...offload, enabled: true, inactivityDays: 45 } })
+    await show({ ...drive, coldOffload: { ...offload, enabled: false, inactivityDays: 60 } })
+    expect(toggle().getAttribute('aria-checked')).toBe('false')
+    expect(container.querySelector<HTMLInputElement>('.backup-field-coldOffloadInactivityDays input')!.value).toBe('60')
+  })
+
+  it('runs, follows and cancels an offload, and resets the skipped chats', async () => {
+    await show({ ...drive, coldOffload: offload })
+    for (const text of ['Sessions in Google Drive3', 'Ready to offload7', 'Freed on the Mac6.8 GB']) expect(section()!.textContent).toContain(text)
+    expect(action('Reset skipped')).toBeUndefined()
+    expect(action('Offload old now')!.textContent).toBe('Offload old now (7)')
+    await act(async () => action('Offload old now')!.click())
+    expect(last()).toMatchObject({ project: projectID, chat: 'cold-offload:run', kind: 'control' })
+    expect(action('Offload old now')!.disabled).toBe(true)
+    await act(async () => engine.settle('rejected'))
+    expect(section()!.querySelector('[role="alert"]')!.textContent).toContain('The Mac did not run the command')
+    expect(action('Offload old now')!.disabled).toBe(false)
+
+    await show({ ...drive, coldOffload: { ...offload, running: true, completed: 2, total: 7, skippedCount: 1 } })
+    expect(section()!.querySelector('[role="status"]')!.textContent).toContain('2 / 7')
+    expect(action('Offload old now')).toBeUndefined()
+    expect(action('Reset skipped')!.disabled).toBe(true)
+    await act(async () => action('Cancel')!.click())
+    expect(last().chat).toBe('cold-offload:cancel')
+    await act(async () => engine.settle('submitted'))
+
+    await show({ ...drive, coldOffload: { ...offload, candidateCount: 0, skippedCount: 2, lastErrorCode: 'quota_exceeded' } })
+    expect(action('Offload old now')!.disabled).toBe(true)
+    expect(section()!.querySelector('[role="alert"]')!.textContent).toBe('The Google Drive quota is exceeded.')
+    await act(async () => action('Reset skipped')!.click())
+    expect(last().chat).toBe('cold-offload:reset')
+  })
 })
 
 describe('SettingsPage automatic summary', () => {

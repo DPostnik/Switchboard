@@ -4,6 +4,12 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Add nightly Cold Session Offload scheduler (runs after idle vacuum and nightly backup, 50-chat / 20-minute cap, yields to busy chats, 3-error transport circuit breaker) with manual batch offload, cancel, and reset-skipped controls.
+
+- Add Mac and Web cold-session chat banners (idle restore, restoring progress distinct from chat startup, and mobile-friendly error recovery preserving drafts) plus Storage Offload settings in Mac Backup Settings and Web Settings.
+
+- Extend MobileRemote protocol with typed `coldSession` and `coldOffload` status payloads and control commands.
+
 - Add Claude cold session offload and restore engine (`SessionArchive` streaming chunked AES-GCM container, `ColdSessionOffloadManager`, and `ClaudeIntegration` offload/restore contract with `cleanupPeriodDays: 90`).
 
 - Wire unified `ensureHotSession` into chat delivery, compaction, and browser profile routing with minute-scale queue restore retries (`1m -> 5m -> 15m`) and `.coldRestore` Overview attention alerts.

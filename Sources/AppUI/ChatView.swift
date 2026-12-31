@@ -473,6 +473,7 @@ struct ChatView: View {
             }
             if let chat = model.selectedChat { CrossReviewBar(model: model, chatID: chat.id, columnWidth: columnWidth) }
             if let chat = model.selectedChat { TurnStallBanner(model: model, chatID: chat.id, columnWidth: columnWidth) }
+            if let chat = model.selectedChat { ColdSessionBanner(model: model, chat: chat, columnWidth: columnWidth) }
             if let chat = model.selectedChat { LimitResumeBar(model: model, chat: chat, columnWidth: columnWidth) }
             if let chat = model.selectedChat { StoppedChatBar(model: model, chat: chat, columnWidth: columnWidth) }
             if let chat = model.selectedChat { HighContextNudgeBar(model: model, chat: chat, columnWidth: columnWidth) }
@@ -835,6 +836,45 @@ struct StoppedChatBar: View {
             .frame(maxWidth: columnWidth, alignment: .leading)
             .padding(.horizontal, .ui(24)).padding(.vertical, .ui(8))
         }
+    }
+}
+
+/// Says that the open chat's session is in Google Drive, comes back, or did not come back.
+struct ColdSessionBanner: View {
+    @ObservedObject var model: WorkspaceModel
+    let chat: Chat
+    let columnWidth: CGFloat
+
+    var body: some View {
+        if let notice = model.coldSessionNotice(for: chat) {
+            HStack(spacing: .ui(8)) {
+                switch notice {
+                case .cold:
+                    text(L10n.text("Сессия в Google Drive · при отправке восстановится автоматически", "Session in Google Drive · sending a message restores it"), icon: "cloud")
+                    Button(L10n.text("Вернуть", "Restore")) { restore() }.fixedSize()
+                case .restoring:
+                    ProgressView().controlSize(.mini)
+                    text(L10n.text("Сессия возвращается из Google Drive…", "Restoring the session from Google Drive…"))
+                case .failed(let code):
+                    text(L10n.text("Сессия не вернулась из Google Drive. ", "The session did not come back from Google Drive. ") + code.text, icon: "exclamationmark.icloud", lines: 2)
+                    Button(L10n.text("Повторить", "Retry")) { restore() }.fixedSize()
+                    Button(L10n.text("Открыть новый чат", "Open new chat")) { model.openNewChatFromCold(chatID: chat.id) }.fixedSize()
+                        .help(L10n.text("Черновик перейдёт в новый чат.", "The draft goes to the new chat."))
+                }
+            }
+            .buttonStyle(AppButtonStyle(compact: true))
+            .font(.ui(.callout)).foregroundStyle(AppPalette.inkSoft)
+            .frame(maxWidth: columnWidth, alignment: .leading)
+            .padding(.horizontal, .ui(24)).padding(.vertical, .ui(6))
+        }
+    }
+    private func restore() { Task { await model.restoreColdSessionNow(forChat: chat.id) } }
+    private func text(_ value: String, icon: String? = nil, lines: Int = 1) -> some View {
+        HStack(spacing: .ui(6)) {
+            if let icon { Image(systemName: icon).accessibilityHidden(true) }
+            Text(value).lineLimit(lines).help(value)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 

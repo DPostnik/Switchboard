@@ -121,6 +121,7 @@ private actor ColdAgent: AgentIntegration {
 
         var profile = AgentIntegrationFactory.antigravityProfile
         profile.installation = nil
+        profile.traits.insert(.sessionOffload)
         let agent = ColdAgent(profile.connection, folder: home)
         let model = WorkspaceModel(agents: [AgentRegistration(profile: profile, integration: agent, home: home, generationHome: home, generationExecutable: nil)],
                                    store: AppStore(file: root.appendingPathComponent("state.sqlite")),
@@ -140,12 +141,27 @@ private actor ColdAgent: AgentIntegration {
         chat.updated = Date().addingTimeInterval(-31 * 24 * 3600)
         model.state.chats = [chat]
         try Data("transcript".utf8).write(to: fixture.transcript)
+        // Not from `refreshBackupStatusNow`: it reads the Keychain of the user.
+        var status = SQLiteBackupStatus(config: model.currentBackupConfig)
+        status.googleDriveConfigured = true; status.keyExportConfirmed = true
+        model.sqliteBackupStatus = status
         await model.connect(profile.connection)
         try await body(fixture)
         try? fixture.clear("hold")
         await model.stopColdSessionOffload()
     }
 
+    /// Newer than the first chat, and in this order.
+    func addOldChats(_ count: Int) throws {
+        for index in 1...count {
+            var chat = Chat(session: .init(connection: model.state.chats[0].nativeSession!.connection, nativeID: "native-\(index)"), projectID: project.id, title: "Old \(index)", model: "m")
+            chat.id = "old-\(index)"
+            chat.updated = Date().addingTimeInterval(-31 * 24 * 3600 + Double(index))
+            model.state.chats.append(chat)
+            try Data("transcript".utf8).write(to: root.appendingPathComponent("agent/native-\(index).jsonl"))
+        }
+    }
+    var coldIDs: [String] { model.state.chats.filter { $0.coldSessionRef?.state == .cold }.map(\.id) }
     func set(_ name: String) throws { try Data().write(to: drive.appendingPathComponent(name)) }
     func clear(_ name: String) throws { try FileManager.default.removeItem(at: drive.appendingPathComponent(name)) }
     func files(_ folder: String) -> [String] { (try? FileManager.default.contentsOfDirectory(atPath: drive.path + "/" + folder)) ?? [] }
@@ -359,6 +375,110 @@ private actor ColdAgent: AgentIntegration {
             #expect(isCandidate())
             model.restartRequested = true
             await #expect(throws: ColdSessionFailure(.sessionBusy)) { try await model.offloadSession(forChat: id) }
+        }
+    }
+
+    @Test func aRunIsLimitedAndLeavesUsedChatsAlone() async throws {
+        try await ColdFixture.with { fixture in
+            let model = fixture.model, id = fixture.id
+            try fixture.addOldChats(4)
+            await model.runColdOffloadBatch(manual: false)
+            #expect(fixture.coldIDs.isEmpty && model.coldOffloadProgress == ColdOffloadProgress())
+            model.state.sqliteBackup?.coldOffloadEnabled = true
+            model.sqliteBackupStatus?.keyExportConfirmed = false
+            await model.runColdOffloadBatch(manual: true)
+            #expect(fixture.coldIDs.isEmpty && !model.coldOffloadStatus.canEnable)
+            model.sqliteBackupStatus?.keyExportConfirmed = true
+            await model.runColdOffloadBatch(manual: false, maxDuration: .zero)
+            #expect(fixture.coldIDs.isEmpty && model.coldOffloadProgress == ColdOffloadProgress(total: 5))
+
+            // The oldest chat works, and the files of the next one are gone: neither takes a place of the run.
+            model.activityCleanupBusyPause = .milliseconds(1)
+            model.runs[id] = ChatRunState(running: true)
+            try FileManager.default.removeItem(at: fixture.root.appendingPathComponent("agent/native-1.jsonl"))
+            await model.runColdOffloadBatch(manual: false, maxChats: 2)
+            #expect(fixture.coldIDs == ["old-2", "old-3"] && model.coldOffloadProgress == ColdOffloadProgress(completed: 2, total: 2))
+            #expect(model.coldOffloadCandidates.map(\.id) == ["old-4"])
+            let status = model.coldOffloadStatus
+            #expect(status.coldCount == 2 && status.freedBytes == 20 && status.candidateCount == 1 && status.enabled && !status.running)
+
+            model.state.sqliteBackup?.coldOffloadInactivityDays = 40
+            #expect(model.coldOffloadCandidates.isEmpty)
+        }
+    }
+
+    @Test func aRunEndsWhenDriveDoesNotAnswerAndTheUserCanTryAgain() async throws {
+        try await ColdFixture.with { fixture in
+            let model = fixture.model
+            try fixture.addOldChats(4)
+            try fixture.set("fail")
+            await model.runColdOffloadBatch(manual: true)
+            #expect(model.state.chats.map { $0.coldSessionRef?.failureCount ?? 0 } == [1, 1, 1, 0, 0])
+            #expect(model.coldOffloadProgress == ColdOffloadProgress(total: 5, lastErrorCode: .network))
+
+            try fixture.clear("fail")
+            model.state.chats[0].coldSessionRef?.skippedReason = .network
+            #expect(model.coldOffloadStatus.skippedCount == 1 && model.coldOffloadCandidates.map(\.id) == ["old-3", "old-4"])
+            try await model.resetSkippedColdSessions()
+            #expect(model.coldOffloadStatus.skippedCount == 0 && model.coldOffloadCandidates.map(\.id) == [fixture.id, "old-3", "old-4"])
+            #expect(try await model.store.load().chats.first?.coldSessionRef?.failureCount == 0)
+        }
+    }
+
+    @Test func theUserStopsARun() async throws {
+        try await ColdFixture.with { fixture in
+            let model = fixture.model
+            try fixture.addOldChats(2)
+            try fixture.set("hold")
+            let run = Task { await model.runColdOffloadBatch(manual: true) }
+            try await fixture.waitUntilHeld()
+            #expect(model.coldOffloadStatus.running && model.offloadingChatIDs == [fixture.id])
+            await model.cancelColdOffloadBatch()
+            await run.value
+            #expect(fixture.coldIDs.isEmpty && fixture.isLocal && model.offloadingChatIDs.isEmpty && model.coldOffloadBatch == nil)
+            #expect(model.coldOffloadProgress == ColdOffloadProgress(total: 3))
+        }
+    }
+
+    @Test func theChatSaysWhereItsSessionIs() async throws {
+        try await ColdFixture.with { fixture in
+            let model = fixture.model, id = fixture.id
+            @MainActor func remote() throws -> RemoteColdSession? { model.remoteColdSession(try #require(model.chat(id))) }
+            #expect(try remote() == nil)
+            try await fixture.goCold()
+            #expect(try remote()?.state == .cold && remote()?.errorCode == nil && remote()?.originalBytes == 10 && remote()?.offloadedAt != nil)
+
+            try fixture.set("fail")
+            await model.restoreColdSessionNow(forChat: id)
+            #expect(try model.coldRestoreErrors == [id: .network] && remote()?.state == .cold && remote()?.errorCode == .network)
+            model.updateDraft(chatID: id) { _ in "Draft" }
+            model.openNewChatFromCold(chatID: id)
+            #expect(model.chatID == nil && model.projectID == fixture.project.id && model.draft == "Draft" && model.draft(chatID: id) == "Draft")
+
+            try fixture.clear("fail")
+            await model.restoreColdSessionNow(forChat: id)
+            #expect(try fixture.state == .hot && fixture.isLocal && model.coldRestoreErrors.isEmpty && remote() == nil)
+            // The next run leaves it here.
+            #expect(model.coldOffloadCandidates.isEmpty)
+        }
+    }
+
+    @Test func theWebClientControlsTheOffload() async throws {
+        try await ColdFixture.with { fixture in
+            let model = fixture.model, id = fixture.id, owner = UUID().uuidString, device = UUID().uuidString, project = fixture.project.id.uuidString
+            #expect(try await model.executeRemote(.runColdOffloadNow(owner: owner, device: device, project: project)) == "submitted")
+            try await fixture.wait("not offloaded") { fixture.state == .cold && model.coldOffloadBatch == nil }
+            #expect(model.remoteBackupStatus()?.coldOffload?.coldCount == 1)
+            #expect(await model.remoteSnapshot(projects: [project]).chats.first { $0.id == id }?.coldSession?.state == .cold)
+            #expect(try await model.executeRemote(.restoreColdSession(owner: owner, device: device, project: project, chat: id)) == "submitted")
+            try await fixture.wait("not restored") { fixture.state == .hot && model.restoringChatIDs.isEmpty }
+            #expect(await model.remoteSnapshot(projects: [project]).chats.first { $0.id == id }?.coldSession == nil)
+
+            var config = model.currentBackupConfig
+            config.coldOffloadEnabled = true
+            model.sqliteBackupStatus?.keyExportConfirmed = false
+            await #expect(throws: RemoteFailure.self) { try await model.configureRemoteBackup(RemoteBackupConfig(config)) }
+            #expect(!model.currentBackupConfig.coldOffloadEnabled)
         }
     }
 

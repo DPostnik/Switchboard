@@ -54,7 +54,6 @@ public actor ColdSessionOffloadManager {
     /// Saves the new record of a chat. It must be durable when it returns.
     public typealias Commit = @Sendable (_ chatID: String, _ ref: ColdSessionRef) async throws -> Void
 
-    public static let inactivity: TimeInterval = 30 * day
     private static let day: TimeInterval = 24 * 3600
     private static let retryDelays = [1 * day, 3 * day, 7 * day]
     private static let absenceLifetime: TimeInterval = 600
@@ -94,12 +93,14 @@ public actor ColdSessionOffloadManager {
 
     /// Chats to offload, the oldest first. `inUse` holds the chats that the app itself works with: a running or sending turn, a
     /// change, an archive summary in progress, a step of an active handoff plan.
-    public static func candidates(in chats: [Chat], queued: [QueuedMessage], runs: [JobRun], inUse: Set<String>, now: Date = Date()) -> [Chat] {
+    public static func candidates(in chats: [Chat], queued: [QueuedMessage], runs: [JobRun], inUse: Set<String>,
+                                  inactivityDays: Int = SQLiteBackupConfig.defaultColdOffloadInactivityDays, now: Date = Date()) -> [Chat] {
         let held = inUse.union(queued.map(\.threadID)).union(runs.filter { $0.status.blocksDuplicate }.compactMap(\.threadID))
-        return chats.filter { !held.contains($0.id) && isInactive($0, now: now) }.sorted { $0.updated < $1.updated }
+        let limit = now.addingTimeInterval(-Double(inactivityDays) * day)
+        return chats.filter { !held.contains($0.id) && isInactive($0, since: limit, now: now) }.sorted { $0.updated < $1.updated }
     }
-    private static func isInactive(_ chat: Chat, now: Date) -> Bool {
-        guard chat.nativeSession != nil, max(chat.updated, chat.restoredAt ?? .distantPast) < now.addingTimeInterval(-inactivity),
+    private static func isInactive(_ chat: Chat, since limit: Date, now: Date) -> Bool {
+        guard chat.nativeSession != nil, max(chat.updated, chat.restoredAt ?? .distantPast) < limit,
               !chat.isPinned, !chat.isProtectedFromAutoArchive, !chat.isCoordinator, !chat.isOverviewHandler, !chat.isScheduledRecord,
               chat.scheduledJobID == nil, !chat.isWakeupAudit, !chat.hasNoEngineSession, !chat.isBatchIntegrator, chat.turnInFlightID == nil,
               chat.allCodingWorkers.allSatisfy(\.status.isTerminal), chat.crossReview.map({ [.completed, .failed].contains($0.status) }) ?? true else { return false }

@@ -1186,7 +1186,7 @@ function sameDockProps(
 
 const ChatDock = memo(function ChatDock({ engine, state, device, chat, onOpen, onNewChat }: DockProps) {
   return (
-    <Dock engine={engine} state={state} device={device} chat={chat} onOpen={onOpen}>
+    <Dock engine={engine} state={state} device={device} chat={chat} onOpen={onOpen} onNewChat={onNewChat}>
       <Composer engine={engine} state={state} device={device} chat={chat} onOpen={onOpen} onNewChat={onNewChat} />
     </Dock>
   )

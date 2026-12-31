@@ -721,6 +721,42 @@ public struct RemoteAccountLimits: Codable, Sendable, Equatable {
         self.providers = providers; self.canRefresh = canRefresh
     }
 }
+/// The session of a `RemoteChat` that is not on the Mac. Codes only: the client writes the text.
+public struct RemoteColdSession: Codable, Sendable, Equatable {
+    /// `cold`, or `restoring` while the Mac brings the session back.
+    public var state: ColdSessionState
+    /// Why the last restore failed; nil when none did.
+    public var errorCode: ColdSessionErrorCode?
+    /// ISO 8601.
+    public var offloadedAt: String?
+    public var originalBytes: Int64?
+    public init(state: ColdSessionState, errorCode: ColdSessionErrorCode? = nil, offloadedAt: String? = nil, originalBytes: Int64? = nil) {
+        self.state = state; self.errorCode = errorCode; self.offloadedAt = offloadedAt; self.originalBytes = originalBytes
+    }
+}
+/// Offloading of old sessions to Google Drive, with the progress of the current or last run. Codes only.
+public struct RemoteColdOffloadStatus: Codable, Sendable, Equatable {
+    /// The nightly run.
+    public var enabled: Bool
+    public var inactivityDays: Int
+    /// Google Drive is selected and connected, and the user has the current recovery key.
+    public var canEnable: Bool
+    public var running: Bool
+    public var completed: Int
+    public var total: Int
+    public var candidateCount: Int
+    public var coldCount: Int
+    /// Chats that the app gave up on; `RemoteControl.resetSkippedColdSessions` clears them.
+    public var skippedCount: Int
+    public var freedBytes: Int64
+    public var lastErrorCode: ColdSessionErrorCode?
+    public init(enabled: Bool, inactivityDays: Int, canEnable: Bool, running: Bool = false, completed: Int = 0, total: Int = 0,
+                candidateCount: Int = 0, coldCount: Int = 0, skippedCount: Int = 0, freedBytes: Int64 = 0, lastErrorCode: ColdSessionErrorCode? = nil) {
+        self.enabled = enabled; self.inactivityDays = inactivityDays; self.canEnable = canEnable; self.running = running
+        self.completed = completed; self.total = total; self.candidateCount = candidateCount; self.coldCount = coldCount
+        self.skippedCount = skippedCount; self.freedBytes = freedBytes; self.lastErrorCode = lastErrorCode
+    }
+}
 /// `SQLiteBackupStatus` for the web client; dates are ISO 8601. It never holds a secret, only whether one is stored.
 public struct RemoteBackupStatus: Codable, Sendable, Equatable {
     public var running: Bool
@@ -755,6 +791,8 @@ public struct RemoteBackupStatus: Codable, Sendable, Equatable {
     public var googleDriveConfigured: Bool?
     /// Only whether the user has the current recovery key, never the key or its ID.
     public var keyExportConfirmed: Bool?
+    /// Nil on older hosts.
+    public var coldOffload: RemoteColdOffloadStatus?
     public init(_ status: SQLiteBackupStatus, canControl: Bool? = nil, timestamp: (Date) -> String) {
         running = status.running; localEnabled = status.localEnabled; remoteEnabled = status.remoteEnabled
         endpoint = status.endpoint; bucket = status.bucket; region = status.region; prefix = status.prefix; nightlyHour = status.nightlyHour
@@ -781,10 +819,14 @@ public struct RemoteBackupConfig: Codable, Sendable, Equatable {
     public var remoteProvider: SQLiteBackupRemoteProvider?
     public var googleDriveRootPath: String?
     public var remoteRetentionDays: Int?
+    /// Absent, like the field below, in a command of a client that does not know offloading.
+    public var coldOffloadEnabled: Bool?
+    public var coldOffloadInactivityDays: Int?
     public init(_ config: SQLiteBackupConfig) {
         localEnabled = config.localEnabled; remoteEnabled = config.remoteEnabled; endpoint = config.endpoint; bucket = config.bucket
         region = config.region; prefix = config.prefix; nightlyHour = config.nightlyHour
         remoteProvider = config.remoteProvider; googleDriveRootPath = config.googleDriveRootPath; remoteRetentionDays = config.remoteRetentionDays
+        coldOffloadEnabled = config.coldOffloadEnabled; coldOffloadInactivityDays = config.coldOffloadInactivityDays
     }
     /// The normalized configuration to store; an invalid one throws. What the payload does not have stays as in `existing`.
     public func validated(merging existing: SQLiteBackupConfig? = nil) throws -> SQLiteBackupConfig {
@@ -796,6 +838,8 @@ public struct RemoteBackupConfig: Codable, Sendable, Equatable {
         config.region = region; config.prefix = prefix; config.nightlyHour = nightlyHour
         if let googleDriveRootPath { config.googleDriveRootPath = googleDriveRootPath }
         if let remoteRetentionDays { config.remoteRetentionDays = remoteRetentionDays }
+        if let coldOffloadEnabled { config.coldOffloadEnabled = coldOffloadEnabled }
+        if let coldOffloadInactivityDays { config.coldOffloadInactivityDays = coldOffloadInactivityDays }
         do { return try config.validated() } catch { throw RemoteFailure.invalidCommand }
     }
 }
@@ -1291,6 +1335,8 @@ public struct RemoteChat: Codable, Identifiable, Sendable, Equatable {
     public var limitResume: RemoteLimitResume?
     /// The chat's latest coding workers, newest first; nil when none or on older hosts.
     public var codingWorkers: [RemoteCodingWorker]?
+    /// Set while the chat's session is in Google Drive or its restore failed; nil otherwise and on older hosts.
+    public var coldSession: RemoteColdSession?
     public static let activityLimit = 160
     public init(id: String, project: String, title: String, running: Bool, messages: [RemoteMessage], approvals: [RemoteApproval], turn: String? = nil) { self.id = id; self.project = project; self.title = title; self.running = running; self.messages = messages; self.approvals = approvals; self.turn = turn; supportsPhotos = true }
     public static var readOnlyNotice: String {
@@ -3710,6 +3756,20 @@ public struct RemoteCommand: Codable, Identifiable, Sendable {
         return Self(owner: owner, device: device, project: project, chat: RemoteControl.backupConfigChatPrefix, kind: controlKind,
                     text: String(decoding: try JSONEncoder().encode(control), as: UTF8.self))
     }
+    /// Brings the session of a chat back from Google Drive (`RemoteChat.coldSession`).
+    public static func restoreColdSession(owner: String, device: String, project: String, chat: String) throws -> Self {
+        try chatControl(RemoteControl.restoreColdSession, prefix: RemoteControl.restoreColdSessionPrefix, owner: owner, device: device, project: project, chat: chat)
+    }
+    /// "Offload old now" of the backup settings.
+    public static func runColdOffloadNow(owner: String, device: String, project: String) throws -> Self {
+        try control(RemoteControl(action: RemoteControl.runColdOffloadNow), column: RemoteControl.runColdOffloadChat, owner: owner, device: device, project: project)
+    }
+    public static func cancelColdOffload(owner: String, device: String, project: String) throws -> Self {
+        try control(RemoteControl(action: RemoteControl.cancelColdOffload), column: RemoteControl.cancelColdOffloadChat, owner: owner, device: device, project: project)
+    }
+    public static func resetSkippedColdSessions(owner: String, device: String, project: String) throws -> Self {
+        try control(RemoteControl(action: RemoteControl.resetSkippedColdSessions), column: RemoteControl.resetSkippedColdSessionsChat, owner: owner, device: device, project: project)
+    }
     /// Stops the chat's running `/cross-review` (`RemoteCrossReview.canStop`) with its current turn.
     public static func stopCrossReview(owner: String, device: String, project: String, chat: String) throws -> Self {
         try chatControl(RemoteControl.stopCrossReview, prefix: RemoteControl.stopCrossReviewPrefix, owner: owner, device: device, project: project, chat: chat)
@@ -3919,6 +3979,14 @@ public struct RemoteCommand: Codable, Identifiable, Sendable {
             case RemoteControl.configureBackup:
                 guard chat == RemoteControl.backupConfigChatPrefix, let config = control.backupConfig else { throw RemoteFailure.invalidCommand }
                 _ = try config.validated()
+            case RemoteControl.restoreColdSession:
+                try requireChat(control, prefix: RemoteControl.restoreColdSessionPrefix)
+            case RemoteControl.runColdOffloadNow:
+                guard chat == RemoteControl.runColdOffloadChat else { throw RemoteFailure.invalidCommand }
+            case RemoteControl.cancelColdOffload:
+                guard chat == RemoteControl.cancelColdOffloadChat else { throw RemoteFailure.invalidCommand }
+            case RemoteControl.resetSkippedColdSessions:
+                guard chat == RemoteControl.resetSkippedColdSessionsChat else { throw RemoteFailure.invalidCommand }
             case RemoteControl.setProjectHidden:
                 guard control.hidden != nil, chat == RemoteControl.projectHiddenPrefix + project.lowercased() else { throw RemoteFailure.invalidCommand }
             case RemoteControl.setAutonomyEnabled:
@@ -4220,6 +4288,20 @@ public struct RemoteControl: Codable, Sendable, Equatable {
     public static let configureBackup = "configure_backup"
     /// The whole synthetic chat column of `configureBackup`.
     public static let backupConfigChatPrefix = "backup:config"
+    /// Brings the session of `chat` back from Google Drive.
+    public static let restoreColdSession = "restore_cold_session"
+    /// Synthetic chat column prefix (`cold-restore:<chatID>`).
+    public static let restoreColdSessionPrefix = "cold-restore:"
+    /// Moves the sessions of old chats to Google Drive now, also while the nightly run is off. The whole synthetic chat column follows
+    /// each of these actions.
+    public static let runColdOffloadNow = "run_cold_offload_now"
+    public static let runColdOffloadChat = "cold-offload:run"
+    /// Stops the running offload; the sessions that are already in Google Drive stay there.
+    public static let cancelColdOffload = "cancel_cold_offload"
+    public static let cancelColdOffloadChat = "cold-offload:cancel"
+    /// Lets the app try the chats again that it gave up on.
+    public static let resetSkippedColdSessions = "reset_skipped_cold_sessions"
+    public static let resetSkippedColdSessionsChat = "cold-offload:reset"
     /// Hides the command's project in the Mac's sidebar, or shows it again (`hidden`).
     public static let setProjectHidden = "set_project_hidden"
     /// Synthetic chat column prefix (`project-hidden:<lowercase project ID>`).

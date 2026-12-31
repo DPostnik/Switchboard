@@ -17,6 +17,7 @@ public struct SQLiteBackupConfig: Codable, Equatable, Sendable {
     public static let defaultRemoteRetentionDays = 14
     /// Folder of the archives under `googleDriveRootPath`; its neighbour `sessions/` is never rotated.
     public static let googleDriveBackupsPrefix = "backups/"
+    public static let defaultColdOffloadInactivityDays = 30
     private static let retentionDaysRange = 1...3650
     public static let `default` = SQLiteBackupConfig()
 
@@ -37,18 +38,24 @@ public struct SQLiteBackupConfig: Codable, Equatable, Sendable {
     public var remoteRetentionDays: Int
     /// `SQLiteBackupCrypto.keyID` of the key that the user has exported.
     public var keyExportConfirmedKeyID: String?
+    /// The nightly run also moves the sessions of old chats to Google Drive (`ColdSessionOffloadManager`).
+    public var coldOffloadEnabled: Bool
+    /// Days without use after which a chat is old.
+    public var coldOffloadInactivityDays: Int
 
     /// Without `remoteProvider`, an endpoint or a bucket means S3.
     public init(localEnabled: Bool = true, remoteEnabled: Bool = false, endpoint: String = "", bucket: String = "",
                 region: String = defaultRegion, prefix: String = defaultPrefix, nightlyHour: Int = 3,
                 remoteProvider: SQLiteBackupRemoteProvider? = nil, rcloneRemoteName: String = defaultRcloneRemoteName,
                 googleDriveRootPath: String = defaultGoogleDriveRootPath, remoteRetentionDays: Int = defaultRemoteRetentionDays,
-                keyExportConfirmedKeyID: String? = nil) {
+                keyExportConfirmedKeyID: String? = nil, coldOffloadEnabled: Bool = false,
+                coldOffloadInactivityDays: Int = defaultColdOffloadInactivityDays) {
         self.localEnabled = localEnabled; self.remoteEnabled = remoteEnabled; self.endpoint = endpoint; self.bucket = bucket
         self.region = region; self.prefix = prefix; self.nightlyHour = nightlyHour
         self.remoteProvider = remoteProvider ?? Self.inferredProvider(endpoint: endpoint, bucket: bucket)
         self.rcloneRemoteName = rcloneRemoteName; self.googleDriveRootPath = googleDriveRootPath
         self.remoteRetentionDays = remoteRetentionDays; self.keyExportConfirmedKeyID = keyExportConfirmedKeyID
+        self.coldOffloadEnabled = coldOffloadEnabled; self.coldOffloadInactivityDays = coldOffloadInactivityDays
     }
     private static func inferredProvider(endpoint: String, bucket: String) -> SQLiteBackupRemoteProvider {
         endpoint.isEmpty && bucket.isEmpty ? .googleDrive : .s3
@@ -69,6 +76,8 @@ public struct SQLiteBackupConfig: Codable, Equatable, Sendable {
         googleDriveRootPath = try values.decodeIfPresent(String.self, forKey: .googleDriveRootPath) ?? base.googleDriveRootPath
         remoteRetentionDays = try values.decodeIfPresent(Int.self, forKey: .remoteRetentionDays) ?? base.remoteRetentionDays
         keyExportConfirmedKeyID = try values.decodeIfPresent(String.self, forKey: .keyExportConfirmedKeyID)
+        coldOffloadEnabled = try values.decodeIfPresent(Bool.self, forKey: .coldOffloadEnabled) ?? base.coldOffloadEnabled
+        coldOffloadInactivityDays = try values.decodeIfPresent(Int.self, forKey: .coldOffloadInactivityDays) ?? base.coldOffloadInactivityDays
     }
 
     /// Start of every archive key in the selected storage.
@@ -76,6 +85,7 @@ public struct SQLiteBackupConfig: Codable, Equatable, Sendable {
 
     public enum ValidationError: Error, Equatable, Sendable, LocalizedError {
         case endpoint, bucket, region, prefix, nightlyHour, rcloneRemoteName, googleDriveRootPath, remoteRetentionDays
+        case coldOffloadInactivityDays
         public var errorDescription: String? {
             switch self {
             case .endpoint: L10n.text("Адрес S3/R2 должен быть HTTPS-адресом без пути, параметров и имени пользователя.",
@@ -91,6 +101,8 @@ public struct SQLiteBackupConfig: Codable, Equatable, Sendable {
                                                  "Invalid Google Drive folder: up to 128 characters, without \"..\" and \":\".")
             case .remoteRetentionDays: L10n.text("Срок хранения в Google Drive должен быть от 1 до 3650 дней.",
                                                  "The Google Drive retention must be from 1 to 3650 days.")
+            case .coldOffloadInactivityDays: L10n.text("Срок неактивности чата для выгрузки должен быть от 1 до 3650 дней.",
+                                                       "The chat inactivity for offloading must be from 1 to 3650 days.")
             }
         }
     }
@@ -110,6 +122,7 @@ public struct SQLiteBackupConfig: Codable, Equatable, Sendable {
         value.googleDriveRootPath = googleDriveRootPath.trimmingCharacters(in: .whitespacesAndNewlines.union(CharacterSet(charactersIn: "/")))
         if value.googleDriveRootPath.isEmpty { value.googleDriveRootPath = Self.defaultGoogleDriveRootPath }
         value.remoteRetentionDays = min(max(remoteRetentionDays, Self.retentionDaysRange.lowerBound), Self.retentionDaysRange.upperBound)
+        value.coldOffloadInactivityDays = min(max(coldOffloadInactivityDays, Self.retentionDaysRange.lowerBound), Self.retentionDaysRange.upperBound)
         return value
     }
 
@@ -117,6 +130,7 @@ public struct SQLiteBackupConfig: Codable, Equatable, Sendable {
     public func validated() throws(ValidationError) -> Self {
         guard (0...23).contains(nightlyHour) else { throw .nightlyHour }
         guard Self.retentionDaysRange.contains(remoteRetentionDays) else { throw .remoteRetentionDays }
+        guard Self.retentionDaysRange.contains(coldOffloadInactivityDays) else { throw .coldOffloadInactivityDays }
         let value = normalized(), needsS3 = value.remoteEnabled && value.remoteProvider == .s3
         if needsS3 || !value.endpoint.isEmpty {
             guard let parts = URLComponents(string: value.endpoint), parts.scheme?.lowercased() == "https",

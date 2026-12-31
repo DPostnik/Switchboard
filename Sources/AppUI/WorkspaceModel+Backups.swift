@@ -42,6 +42,8 @@ extension WorkspaceModel {
                 // Stopped during the compaction: `stopSQLiteBackups` had no backup to cancel yet.
                 guard !Task.isCancelled else { return }
                 await backUpDatabases()
+                guard !Task.isCancelled else { return }
+                await runColdOffloadBatch(manual: false)
             }
         }
     }
@@ -118,7 +120,10 @@ extension WorkspaceModel {
     // MARK: Remote client
 
     func remoteBackupStatus() -> RemoteBackupStatus? {
-        sqliteBackupStatus.map { RemoteBackupStatus($0, canControl: true, timestamp: Self.remoteTimestampFormatter.string(from:)) }
+        guard let sqliteBackupStatus else { return nil }
+        var status = RemoteBackupStatus(sqliteBackupStatus, canControl: true, timestamp: Self.remoteTimestampFormatter.string(from:))
+        status.coldOffload = coldOffloadStatus
+        return status
     }
     /// Starts the backup and returns; the snapshot shows its progress and result.
     func runRemoteBackupNow() throws {
@@ -126,8 +131,15 @@ extension WorkspaceModel {
         AppLog.remote.notice("Remote client starts a database backup")
         Task { await runBackupNow() }
     }
+    /// Starts the run and returns, like the backup.
+    func runRemoteColdOffloadNow() throws {
+        guard !shuttingDown, coldOffloadBatch == nil, canOffloadColdSessions else { throw RemoteFailure.invalidCommand }
+        AppLog.remote.notice("Remote client starts an offload of old sessions")
+        Task { await runColdOffloadBatch(manual: true) }
+    }
     func configureRemoteBackup(_ config: RemoteBackupConfig) async throws {
         let merged = try config.validated(merging: state.sqliteBackup)
+        guard !merged.coldOffloadEnabled || currentBackupConfig.coldOffloadEnabled || canOffloadColdSessions(with: merged) else { throw RemoteFailure.invalidCommand }
         try await updateBackupConfig { $0 = merged }
     }
 }

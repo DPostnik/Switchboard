@@ -1,16 +1,19 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { language, t, tx } from '../i18n'
 import { s, type StringKey } from '../i18n/strings'
-import { allowChatDecision, allowTurnDecision, commands, fullApprovalDecision, interactionAnswerPrefix, isValidAnswers, limitResumePrefix, projectSettingsDecision, queueClearChatPrefix, queueRetryChatPrefix, validateAnswers } from '../protocol/commands'
+import { allowChatDecision, allowTurnDecision, commands, fullApprovalDecision, interactionAnswerPrefix, isValidAnswers, limitResumePrefix, projectSettingsDecision, queueClearChatPrefix, queueRetryChatPrefix, restoreColdSessionPrefix, validateAnswers } from '../protocol/commands'
 import { uiActions, UIElementID } from '../telemetry/uiActions'
 import { isActivePlan } from '../protocol/overview'
-import { chatKey } from '../protocol/receipts'
+import { dropImageMarkers } from '../protocol/inlineImages'
+import { chatKey, creationKey } from '../protocol/receipts'
+import { newChatProjects } from '../protocol/snapshot'
 import { deliveryPhase, waitsInQueue } from '../protocol/outgoing'
 import { displayPastedTexts } from '../protocol/pastedText'
-import type { LimitResumeChoice, LoadedInteraction, QueueWaitReasonCode, RemoteApproval, RemoteChat, RemoteCommand, RemoteDevice, RemoteInteraction, RemoteLimitResume, RemoteQuestion, RemoteQueuedMessage, RemoteQueuedMessageDetail } from '../protocol/types'
+import type { LimitResumeChoice, LoadedInteraction, QueueWaitReasonCode, RemoteApproval, RemoteChat, RemoteColdSession, RemoteCommand, RemoteDevice, RemoteInteraction, RemoteLimitResume, RemoteQuestion, RemoteQueuedMessage, RemoteQueuedMessageDetail } from '../protocol/types'
 import { describeError } from '../sync/errors'
 import type { Engine, EngineState } from '../sync/engine'
 import type { EngineLike } from './engineLike'
+import { coldSessionErrorText } from './backupErrors'
 import { commandStatusText, formatClockTime, statusTone } from './format'
 import { HandoffCard, useOpenLaunchedChat } from './HandoffCard'
 import { HandoffPlanCard } from './HandoffPlanCard'
@@ -19,6 +22,7 @@ import { ControlNotice, useControlCommand } from './ControlNotice'
 import { Icon } from './Icon'
 import { shouldSubmitOnEnter } from './keys'
 import { approvalCommand, chatOutgoing, deliveryText, handoffCommand, latestOwnCommand, unlistedQueueCommands } from './selectors'
+import { readDraft, writeDraft } from './storage'
 
 /** The real engine loads what the snapshot cut; the preview has no Mac to ask. */
 type DockEngine = EngineLike & Partial<Pick<Engine, 'fetchApprovalDetail' | 'fetchInteractionDetail' | 'fetchQueueList'>>
@@ -101,7 +105,12 @@ function WaitingCards({ cards }: { cards: WaitingCard[] }) {
 
 /** Everything under a chat's transcript, in the composer's column: delivery notice, the requests waiting for an answer
  *  (approvals, then questions, then handoffs), the active handoff plan, the desktop queue, then the composer. The working row sits at the end of the transcript. */
-export function Dock({ engine, state, device, chat, onOpen, children }: { engine: DockEngine; state: EngineState; device: RemoteDevice; chat: RemoteChat; onOpen?: (chatID: string) => void; children: ReactNode }) {
+export function Dock({ engine, state, device, chat, onOpen, onNewChat, children }: {
+  engine: DockEngine; state: EngineState; device: RemoteDevice; chat: RemoteChat; onOpen?: (chatID: string) => void
+  /** Opens the new chat form for a project. */
+  onNewChat?: (project: string) => void
+  children: ReactNode
+}) {
   // The launched card leaves the chat before the new chat is on the list, so the dock waits for it.
   const onLaunch = useOpenLaunchedChat(device, onOpen)
   const key = chatKey(device.id, chat.id)
@@ -133,10 +142,52 @@ export function Dock({ engine, state, device, chat, onOpen, children }: { engine
           locked={engine.isBlocked(key)} sentCommands={state.commands} lang={language()} />
       )}
       <ChatWorkBar engine={engine} state={state} device={device} chat={chat} />
+      {chat.coldSession && <ColdSessionBanner key={'cold|' + chat.id} engine={engine} device={device} chat={chat} session={chat.coldSession} onNewChat={onNewChat} />}
       {chat.limitResume && !chat.running && !chat.readOnly && <LimitResumeBar key={chat.id} engine={engine} device={device} chat={chat} resume={chat.limitResume} />}
       {canContinueStoppedChat(chat) && <StoppedChatBar key={'stopped|' + chat.id} engine={engine} state={state} device={device} chat={chat} />}
       <QueueList key={'queue:' + chat.id} engine={engine} state={state} device={device} chat={chat} />
       {children}
+    </div>
+  )
+}
+
+/** The chat's session is in Google Drive, comes back, or did not come back. */
+function ColdSessionBanner({ engine, device, chat, session, onNewChat }: {
+  engine: EngineLike; device: RemoteDevice; chat: RemoteChat; session: RemoteColdSession; onNewChat?: (project: string) => void
+}) {
+  const control = useControlCommand(engine, device.id, restoreColdSessionPrefix + chat.id)
+  if (session.state === 'restoring') {
+    return (
+      <div className="cold-session restoring" role="status">
+        <span className="spinner small" aria-hidden="true" />
+        <span className="cold-session-text">{s('coldSessionRestoring')}</span>
+      </div>
+    )
+  }
+  const failed = session.errorCode != null
+  const text = failed ? `${s('coldSessionFailed')} ${s(coldSessionErrorText(session.errorCode!))}` : s('coldSessionIdle')
+  const target = newChatProjects(device).find((project) => project.id.toLowerCase() === chat.project.toLowerCase())
+  const restore = () => void engine.perform((owner) => commands.restoreColdSession({ owner, device: device.id, project: chat.project }, chat.id))
+  /** Copies the draft: this chat keeps its own, as on the Mac. */
+  const openNewChat = (project: string) => {
+    // The photos stay behind.
+    const draft = dropImageMarkers(readDraft(chatKey(device.id, chat.id)), 0)
+    const key = creationKey(device.id, project)
+    const waiting = readDraft(key)
+    if (draft.trim() !== '' && !waiting.includes(draft)) writeDraft(key, waiting.trim() === '' ? draft : waiting + '\n\n' + draft)
+    onNewChat?.(project)
+  }
+  return (
+    <div className={'cold-session' + (failed ? ' failed' : '')} role={failed ? 'alert' : 'status'}>
+      <Icon name={failed ? 'warning' : 'archive'} size={14} />
+      <span className="cold-session-text" title={text}>{text}</span>
+      <div className="cold-session-actions">
+        <button type="button" className="button" disabled={control.busy} onClick={restore}>{s(failed ? 'coldSessionRetry' : 'coldSessionRestore')}</button>
+        {failed && onNewChat && target && (
+          <button type="button" className="button" title={s('coldSessionNewChatHint')} onClick={() => openNewChat(target.id)}>{s('coldSessionNewChat')}</button>
+        )}
+      </div>
+      <ControlNotice engine={engine} control={control} />
     </div>
   )
 }

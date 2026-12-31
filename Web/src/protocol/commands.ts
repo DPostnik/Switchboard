@@ -161,6 +161,12 @@ export const allAccountLimits = 'all'
 /** The whole synthetic chat columns of the `control` commands about database backups. */
 export const backupNowChat = 'backup:now'
 export const backupConfigChat = 'backup:config'
+/** Synthetic chat column of `restore_cold_session`, before the chat ID. */
+export const restoreColdSessionPrefix = 'cold-restore:'
+/** The whole synthetic chat columns of the actions on all old sessions. */
+const coldOffloadChats = new Map([
+  ['run_cold_offload_now', 'cold-offload:run'], ['cancel_cold_offload', 'cold-offload:cancel'], ['reset_skipped_cold_sessions', 'cold-offload:reset'],
+])
 /** Synthetic chat columns of the `control` commands about a chat's queue, its archiving and its deletion. */
 export const queueRetryChatPrefix = 'queue-retry:'
 export const queueClearChatPrefix = 'queue-clear:'
@@ -198,7 +204,7 @@ const chatControlPrefixes = new Map([
   ['retry_queue', queueRetryChatPrefix], ['clear_queue', queueClearChatPrefix], ['archive_chat', archiveChatPrefix], ['delete_chat', deleteChatPrefix],
   ['compact_chat', compactChatPrefix], ['stop_cross_review', stopCrossReviewPrefix], ['retry_stuck_turn', retryStuckTurnPrefix],
   ['limit_resume', limitResumePrefix], ['stop_background_task', stopBackgroundTaskPrefix], ['stop_coding_worker', stopCodingWorkerPrefix],
-  ['answer_interaction', interactionAnswerPrefix],
+  ['answer_interaction', interactionAnswerPrefix], ['restore_cold_session', restoreColdSessionPrefix],
 ])
 /** Actions on a routine: the prefix of the chat column, and the field whose ID follows it. */
 const jobControls = new Map<string, { prefix: string; id: 'job' | 'request' }>([
@@ -598,6 +604,22 @@ export const commands = {
   configureBackup(base: Base, config: RemoteBackupConfig): RemoteCommand {
     return make(base, backupConfigChat, 'control', { text: JSON.stringify({ action: 'configure_backup', backupConfig: normalizeBackupConfig(config) }) })
   },
+  /** Brings the session of a chat back from Google Drive; `RemoteChat.coldSession` reports the result. */
+  restoreColdSession(base: Base, chat: string): RemoteCommand {
+    return make(base, restoreColdSessionPrefix + chat, 'control', { text: JSON.stringify({ action: 'restore_cold_session', chat }) })
+  },
+  /** Moves the sessions of old chats to Google Drive now, also while the nightly run is off. */
+  runColdOffloadNow(base: Base): RemoteCommand {
+    return coldOffload(base, 'run_cold_offload_now')
+  },
+  /** Stops the running offload; the sessions that are already in Google Drive stay there. */
+  cancelColdOffload(base: Base): RemoteCommand {
+    return coldOffload(base, 'cancel_cold_offload')
+  },
+  /** Lets the Mac try the chats again that it gave up on. */
+  resetSkippedColdSessions(base: Base): RemoteCommand {
+    return coldOffload(base, 'reset_skipped_cold_sessions')
+  },
   /** Requests an immediate live progress digest refresh on the Mac for the observed running turn. */
   refreshProgress(base: Base, chat: string, turnID: string): RemoteCommand {
     return make(base, chat, 'queue', { text: progressRefreshPrefix + turnID })
@@ -786,11 +808,15 @@ export const commands = {
   },
 }
 
+function coldOffload(base: Base, action: string): RemoteCommand {
+  return make(base, coldOffloadChats.get(action)!, 'control', { text: JSON.stringify({ action }) })
+}
+
 function fail(reason: string): never {
   throw new InvalidCommandError(reason)
 }
 
-export type BackupConfigField = 'endpoint' | 'bucket' | 'region' | 'prefix' | 'nightlyHour' | 'googleDriveRootPath' | 'remoteRetentionDays'
+export type BackupConfigField = 'endpoint' | 'bucket' | 'region' | 'prefix' | 'nightlyHour' | 'googleDriveRootPath' | 'remoteRetentionDays' | 'coldOffloadInactivityDays'
 
 /** Mirrors `SQLiteBackupConfig.normalized()`, but keeps invalid numbers for validation. Copies the known fields only, and the optional ones only when they are set. */
 export function normalizeBackupConfig(config: RemoteBackupConfig): RemoteBackupConfig {
@@ -806,6 +832,8 @@ export function normalizeBackupConfig(config: RemoteBackupConfig): RemoteBackupC
     ...(config.remoteProvider != null && { remoteProvider: config.remoteProvider }),
     ...(config.googleDriveRootPath != null && { googleDriveRootPath: config.googleDriveRootPath.replace(/^[\s/]+|[\s/]+$/g, '') || 'Switchboard' }),
     ...(config.remoteRetentionDays != null && { remoteRetentionDays: config.remoteRetentionDays }),
+    ...(config.coldOffloadEnabled != null && { coldOffloadEnabled: config.coldOffloadEnabled }),
+    ...(config.coldOffloadInactivityDays != null && { coldOffloadInactivityDays: config.coldOffloadInactivityDays }),
   }
 }
 
@@ -817,11 +845,14 @@ function isHTTPSOrigin(value: string): boolean {
     && (match[2] === undefined || (Number(match[2]) >= 1 && Number(match[2]) <= 65_535))
 }
 
+const isDayCount = (value: number) => Number.isInteger(value) && value >= 1 && value <= 3650
+
 /** The first field that `SQLiteBackupConfig.validated()` refuses. An empty endpoint and bucket are allowed while S3 uploads are off. */
 export function invalidBackupField(config: RemoteBackupConfig): BackupConfigField | null {
   if (!Number.isInteger(config.nightlyHour) || config.nightlyHour < 0 || config.nightlyHour > 23) return 'nightlyHour'
-  const { remoteEnabled, endpoint, bucket, region, prefix, remoteProvider, googleDriveRootPath, remoteRetentionDays } = normalizeBackupConfig(config)
-  if (remoteRetentionDays != null && (!Number.isInteger(remoteRetentionDays) || remoteRetentionDays < 1 || remoteRetentionDays > 3650)) return 'remoteRetentionDays'
+  const { remoteEnabled, endpoint, bucket, region, prefix, remoteProvider, googleDriveRootPath, remoteRetentionDays, coldOffloadInactivityDays } = normalizeBackupConfig(config)
+  if (remoteRetentionDays != null && !isDayCount(remoteRetentionDays)) return 'remoteRetentionDays'
+  if (coldOffloadInactivityDays != null && !isDayCount(coldOffloadInactivityDays)) return 'coldOffloadInactivityDays'
   const needsS3 = remoteEnabled && remoteProvider !== 'google_drive'
   if ((needsS3 || endpoint) && !isHTTPSOrigin(endpoint)) return 'endpoint'
   if ((needsS3 || bucket) && (!/^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$/.test(bucket) || bucket.includes('..'))) return 'bucket'
@@ -832,17 +863,19 @@ export function invalidBackupField(config: RemoteBackupConfig): BackupConfigFiel
   return null
 }
 
-type BackupDriveField = 'remoteProvider' | 'googleDriveRootPath' | 'remoteRetentionDays'
-const backupConfigTypes: Record<Exclude<keyof RemoteBackupConfig, BackupDriveField>, string> = {
+type BackupOptionalField = 'remoteProvider' | 'googleDriveRootPath' | 'remoteRetentionDays' | 'coldOffloadEnabled' | 'coldOffloadInactivityDays'
+const backupConfigTypes: Record<Exclude<keyof RemoteBackupConfig, BackupOptionalField>, string> = {
   localEnabled: 'boolean', remoteEnabled: 'boolean', endpoint: 'string', bucket: 'string', region: 'string', prefix: 'string', nightlyHour: 'number',
 }
-const backupDriveTypes: Record<BackupDriveField, string> = { remoteProvider: 'string', googleDriveRootPath: 'string', remoteRetentionDays: 'number' }
+const backupOptionalTypes: Record<BackupOptionalField, string> = {
+  remoteProvider: 'string', googleDriveRootPath: 'string', remoteRetentionDays: 'number', coldOffloadEnabled: 'boolean', coldOffloadInactivityDays: 'number',
+}
 
 /** Only the known fields: anything else, such as a key, must not reach the cloud queue. */
 function isBackupConfig(value: unknown): value is RemoteBackupConfig {
   if (typeof value !== 'object' || value === null) return false
   const fields = value as Record<string, unknown>
-  const types: Record<string, string> = { ...backupConfigTypes, ...backupDriveTypes }
+  const types: Record<string, string> = { ...backupConfigTypes, ...backupOptionalTypes }
   return Object.keys(backupConfigTypes).every((key) => Object.hasOwn(fields, key))
     && Object.entries(fields).every(([key, field]) => Object.hasOwn(types, key) && typeof field === types[key])
     && (fields.remoteProvider === undefined || fields.remoteProvider === 's3' || fields.remoteProvider === 'google_drive')
@@ -953,6 +986,8 @@ export function validateCommand(command: RemoteCommand): void {
     if (action === 'run_backup_now' && (command.chat !== backupNowChat || backupConfig !== undefined)) fail('run backup')
     if (action === 'configure_backup' && (command.chat !== backupConfigChat || !isBackupConfig(backupConfig)
       || invalidBackupField(backupConfig) !== null)) fail('configure backup')
+    const offloadChat = coldOffloadChats.get(action)
+    if (offloadChat !== undefined && command.chat !== offloadChat) fail('cold offload')
   }
   if (kind === 'interrupt' && !turn) fail('interrupt turn')
   if ((kind === 'queue' || kind === 'interrupt') && approval != null) fail('approval')

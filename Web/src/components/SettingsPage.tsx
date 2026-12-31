@@ -5,14 +5,14 @@ import { formatBytes } from '../protocol/attachments'
 import { commands, invalidBackupField, normalizeBackupConfig, type BackupConfigField } from '../protocol/commands'
 import { autonomyTarget, watchdogTarget } from '../protocol/directTransport'
 import { remoteEditors } from '../protocol/remoteEditors'
-import type { BackupProvider, RemoteAutonomyState, RemoteBackupConfig, RemoteBackupStatus, RemoteCommand, RemoteDevice } from '../protocol/types'
+import type { BackupProvider, RemoteAutonomyState, RemoteBackupConfig, RemoteBackupStatus, RemoteColdOffloadStatus, RemoteCommand, RemoteDevice } from '../protocol/types'
 import type { WebPushController } from '../protocol/webPush'
 import { isRemarqEnabled, setRemarqEnabled, subscribeRemarq } from '../remarq'
 import type { Connection } from '../sync/engine'
 import { uiActions, UIElementID } from '../telemetry/uiActions'
 import { ChoiceMenu } from './ComposerMenus'
 import { CopyLine, sshProblem } from './DevServersStrip'
-import { backupErrorText } from './backupErrors'
+import { backupErrorText, coldSessionErrorText } from './backupErrors'
 import { DirectConfirmDialog } from './DirectActionsContext'
 import { useDirectBridge, type DirectBridge } from './DirectBridgeContext'
 import type { EngineLike } from './engineLike'
@@ -334,7 +334,7 @@ const backupRemoteText = new Map<string, StringKey>([
 const backupRemoteTone = new Map([['not_configured', 'wait'], ['uploading', 'wait'], ['ok', 'ok'], ['error', 'bad']])
 const backupFieldError: Record<BackupConfigField, StringKey> = {
   endpoint: 'backupErrorEndpoint', bucket: 'backupErrorBucket', region: 'backupErrorRegion', prefix: 'backupErrorPrefix', nightlyHour: 'backupErrorHour',
-  googleDriveRootPath: 'backupErrorDriveFolder', remoteRetentionDays: 'backupErrorRetention',
+  googleDriveRootPath: 'backupErrorDriveFolder', remoteRetentionDays: 'backupErrorRetention', coldOffloadInactivityDays: 'coldOffloadDaysError',
 }
 const backupHours = Array.from({ length: 24 }, (_, hour) => hour)
 
@@ -453,7 +453,9 @@ function Problem({ text }: { text: string }) {
 
 function BackupSettings({ engine, device, project, enabled, online, status }: BackupPartProps & { online: boolean }) {
   const id = useId()
-  const stored = normalizeBackupConfig(status)
+  const offload = status.coldOffload
+  // Only a Mac that knows offloading gets its settings back.
+  const stored = normalizeBackupConfig(offload ? { ...status, coldOffloadEnabled: offload.enabled, coldOffloadInactivityDays: offload.inactivityDays } : status)
   const storedKey = JSON.stringify(stored)
   /** Edits that the Mac does not have yet. */
   const [draft, setDraft] = useState<RemoteBackupConfig | null>(null)
@@ -541,6 +543,21 @@ function BackupSettings({ engine, device, project, enabled, online, status }: Ba
             </select>
           </label>
         </div>
+        {offload && (
+          <ColdOffload engine={engine} device={device} project={project} enabled={enabled && online} offload={offload} allowed={offload.canEnable && isDrive}>
+            <div className="cold-offload-line">
+              <span>{s('coldOffloadNightly')}</span>
+              <Switch label={s('coldOffloadNightly')} on={config.coldOffloadEnabled === true} disabled={locked || !((offload.canEnable && isDrive) || config.coldOffloadEnabled)}
+                onClick={() => change({ coldOffloadEnabled: !config.coldOffloadEnabled })} />
+            </div>
+            <label className="field backup-field-coldOffloadInactivityDays">
+              <span>{s('coldOffloadDays')}</span>
+              <input className="field-input" type="number" inputMode="numeric" min={1} max={3650} disabled={locked} placeholder="30"
+                value={config.coldOffloadInactivityDays || ''} aria-invalid={invalid === 'coldOffloadInactivityDays'} aria-describedby={invalid === 'coldOffloadInactivityDays' ? id : undefined}
+                onChange={(event) => change({ coldOffloadInactivityDays: Number(event.target.value) })} />
+            </label>
+          </ColdOffload>
+        )}
         {invalid && <p id={id} className="backup-error" role="alert">{s(backupFieldError[invalid])}</p>}
         {save.failed && <p className="backup-error" role="alert">{s('backupSaveFailed')}</p>}
         <button type="submit" className="button backup-save" disabled={locked || !online || !dirty || invalid !== null}>
@@ -549,6 +566,54 @@ function BackupSettings({ engine, device, project, enabled, online, status }: Ba
         </button>
       </form>
     </>
+  )
+}
+
+/** `formatBytes` stops at megabytes, and the sessions take gigabytes. */
+const formatFreed = (bytes: number) => (bytes >= 1024 ** 3 ? `${(bytes / 1024 ** 3).toFixed(1)} GB` : formatBytes(bytes))
+
+/** Old sessions in Google Drive: the settings (`children`, saved with the backups), the numbers and a run by hand. */
+function ColdOffload({ engine, device, project, enabled, offload, allowed, children }: Omit<BackupPartProps, 'status'> & {
+  offload: RemoteColdOffloadStatus; allowed: boolean; children: ReactNode
+}) {
+  const command = useMacCommand(engine)
+  const locked = !enabled || command.busy
+  const send = (make: typeof commands.runColdOffloadNow) => {
+    if (project) void command.send((owner) => make({ owner, device, project }))
+  }
+  const line = (label: StringKey, value: string | number) => <div className="cold-offload-line"><span>{s(label)}</span><span>{value}</span></div>
+  return (
+    <div className="cold-offload" role="group" aria-label={s('coldOffloadTitle')}>
+      <strong>{s('coldOffloadTitle')}</strong>
+      <p>{s('coldOffloadHint')}</p>
+      {!allowed && <p className="cold-offload-locked">{s('coldOffloadLocked')}</p>}
+      {children}
+      {line('coldOffloadCold', offload.coldCount)}
+      {line('coldOffloadCandidates', offload.candidateCount)}
+      {line('coldOffloadFreed', formatFreed(offload.freedBytes))}
+      <div className="cold-offload-actions">
+        {offload.running ? (
+          <>
+            <span className="cold-offload-progress" role="status">
+              <span className="spinner small" aria-hidden="true" />
+              {s('coldOffloadRunning')}: {offload.completed} / {offload.total}
+            </span>
+            <button type="button" className="button" disabled={locked} onClick={() => send(commands.cancelColdOffload)}>{s('cancel')}</button>
+          </>
+        ) : (
+          <button type="button" className="button" disabled={locked || !allowed || offload.candidateCount === 0} onClick={() => send(commands.runColdOffloadNow)}>
+            {s('coldOffloadRun')} ({offload.candidateCount})
+          </button>
+        )}
+        {offload.skippedCount > 0 && (
+          <button type="button" className="button" disabled={locked || offload.running} onClick={() => send(commands.resetSkippedColdSessions)}>
+            {s('coldOffloadReset')} ({offload.skippedCount})
+          </button>
+        )}
+      </div>
+      {offload.lastErrorCode && <p className="backup-error" role="alert">{s(coldSessionErrorText(offload.lastErrorCode))}</p>}
+      {command.failed && <p className="backup-error" role="alert">{s('coldOffloadCommandFailed')}</p>}
+    </div>
   )
 }
 

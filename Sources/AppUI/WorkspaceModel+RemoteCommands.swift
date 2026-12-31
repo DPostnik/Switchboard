@@ -381,6 +381,24 @@ extension RemoteCommand {
                 try await configureRemoteBackup(config)
             }
             return "submitted"
+        case RemoteControl.restoreColdSession:
+            let id = try remoteControlChat(command, control, prefix: RemoteControl.restoreColdSessionPrefix)
+            guard let chat = chat(id), coldSessionNotice(for: chat) != nil else { throw RemoteFailure.invalidCommand }
+            // The download takes longer than a command may; `RemoteChat.coldSession` reports the result.
+            Task { await restoreColdSessionNow(forChat: id) }
+            return "submitted"
+        case RemoteControl.runColdOffloadNow:
+            try requireRemoteProject(command)
+            try runRemoteColdOffloadNow()
+            return "submitted"
+        case RemoteControl.cancelColdOffload:
+            try requireRemoteProject(command)
+            await cancelColdOffloadBatch()
+            return "submitted"
+        case RemoteControl.resetSkippedColdSessions:
+            try requireRemoteProject(command)
+            try await resetSkippedColdSessions()
+            return "submitted"
         case RemoteControl.retryQueue:
             let id = try remoteControlChat(command, control, prefix: RemoteControl.queueRetryChatPrefix)
             guard !isWorktreeMissing(forChat: id) else { markChatWorktreeMissing(id); throw RemoteFailure.invalidCommand }

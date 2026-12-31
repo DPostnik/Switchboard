@@ -219,6 +219,60 @@ struct ColdSessionOffloadTests {
         #expect(ColdSessionOffloadManager.candidates(in: [used, older], queued: [], runs: [], inUse: [], now: now).map(\.id) == [older.id, used.id])
     }
 
+    @Test func theOffloadSettingsAreTolerantAndChecked() throws {
+        let old = try JSONDecoder().decode(SQLiteBackupConfig.self, from: Data("{}".utf8))
+        #expect(!old.coldOffloadEnabled && old.coldOffloadInactivityDays == 30)
+        for days in [0, 3651] { #expect(throws: SQLiteBackupConfig.ValidationError.coldOffloadInactivityDays) { try SQLiteBackupConfig(coldOffloadInactivityDays: days).validated() } }
+
+        var chat = Chat(session: .init(connection: .appClaude, nativeID: "n"), projectID: UUID(), title: "t", model: "m")
+        chat.updated = Date().addingTimeInterval(-10 * 24 * 3600)
+        for (days, count) in [(9, 1), (11, 0)] {
+            #expect(ColdSessionOffloadManager.candidates(in: [chat], queued: [], runs: [], inUse: [], inactivityDays: days).count == count)
+        }
+
+        let stored = SQLiteBackupConfig(coldOffloadEnabled: true, coldOffloadInactivityDays: 60)
+        var remote = RemoteBackupConfig(stored)
+        #expect(try JSONDecoder().decode(RemoteBackupConfig.self, from: JSONEncoder().encode(remote)).validated() == stored)
+        // A client that does not know the fields keeps them.
+        remote.coldOffloadEnabled = nil; remote.coldOffloadInactivityDays = nil
+        #expect(try remote.validated(merging: stored) == stored)
+        remote.coldOffloadInactivityDays = 0
+        #expect(throws: RemoteFailure.self) { try remote.validated(merging: stored) }
+    }
+
+    @Test func theWebProtocolCarriesCodesOnly() throws {
+        func roundTrip<T: Codable>(_ value: T) throws -> (T, String) {
+            let data = try JSONEncoder().encode(value)
+            return (try JSONDecoder().decode(T.self, from: data), String(decoding: data, as: UTF8.self))
+        }
+        var chat = RemoteChat(id: "c", project: "p", title: "t", running: false, messages: [], approvals: [])
+        #expect(try roundTrip(chat).0.coldSession == nil)
+        chat.coldSession = RemoteColdSession(state: .cold, errorCode: .remoteMissing, offloadedAt: "2026-12-31T00:00:00Z", originalBytes: 5)
+        let (decoded, text) = try roundTrip(chat)
+        #expect(decoded == chat && text.contains(#""errorCode":"remote_missing""#) && !text.contains(ColdSessionErrorCode.remoteMissing.text))
+
+        var status = RemoteBackupStatus(SQLiteBackupStatus(config: .default)) { _ in "" }
+        #expect(try roundTrip(status).0.coldOffload == nil)
+        status.coldOffload = RemoteColdOffloadStatus(enabled: true, inactivityDays: 30, canEnable: true, running: true, completed: 1, total: 3, candidateCount: 2,
+                                                     coldCount: 4, skippedCount: 5, freedBytes: 6, lastErrorCode: .authRequired)
+        let (sent, json) = try roundTrip(status)
+        #expect(sent == status && json.contains(#""lastErrorCode":"auth_required""#) && !json.contains(ColdSessionErrorCode.authRequired.text))
+
+        let owner = UUID().uuidString, device = UUID().uuidString, project = UUID().uuidString
+        let commands: [(RemoteCommand, String, String)] = try [
+            (.restoreColdSession(owner: owner, device: device, project: project, chat: "c"), "cold-restore:c", "restore_cold_session"),
+            (.runColdOffloadNow(owner: owner, device: device, project: project), "cold-offload:run", "run_cold_offload_now"),
+            (.cancelColdOffload(owner: owner, device: device, project: project), "cold-offload:cancel", "cancel_cold_offload"),
+            (.resetSkippedColdSessions(owner: owner, device: device, project: project), "cold-offload:reset", "reset_skipped_cold_sessions"),
+        ]
+        for (command, column, action) in commands {
+            try command.validate()
+            #expect(try command.chat == column && command.control().action == action)
+            var misplaced = command; misplaced.chat = "backup:now"
+            #expect(throws: RemoteFailure.self, "\(action)") { try misplaced.validate() }
+        }
+    }
+
     @Test func recordsAreTolerantAndNamesAreSafe() throws {
         let session = AgentSessionReference(connection: .appClaude, nativeID: "n-1")
         #expect(ColdSessionOffloadManager.remoteName(chatID: "mobile:A/../b", session: session) == "sessions/mobile-A-..-b__n-1.tar.gz.enc")

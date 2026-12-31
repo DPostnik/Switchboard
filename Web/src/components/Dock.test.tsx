@@ -6,10 +6,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { setLanguage } from '../i18n'
 import { s, type StringKey } from '../i18n/strings'
 import { validateCommand } from '../protocol/commands'
-import type { RemoteApproval, RemoteChat, RemoteCommand, RemoteDevice, RemoteInteraction, RemoteQueuedMessage, RemoteQueuedMessageDetail } from '../protocol/types'
+import { chatKey, creationKey } from '../protocol/receipts'
+import type { ColdSessionErrorCode, RemoteApproval, RemoteChat, RemoteColdSession, RemoteCommand, RemoteDevice, RemoteInteraction, RemoteQueuedMessage, RemoteQueuedMessageDetail } from '../protocol/types'
 import { Engine } from '../sync/engine'
+import { coldSessionErrorText } from './backupErrors'
 import { Dock } from './Dock'
 import type { EngineLike } from './engineLike'
+import { clearDrafts, readDraft, writeDraft } from './storage'
 
 const owner = '11111111-1111-4111-8111-111111111111'
 const deviceID = '22222222-2222-4222-8222-222222222222'
@@ -417,5 +420,99 @@ describe('Dock requests', () => {
       expect(rows()).toHaveLength(10)
       expect(container.querySelector<HTMLButtonElement>('.queue-more')!.disabled).toBe(false)
     })
+  })
+})
+
+describe('Dock cold session', () => {
+  let container: HTMLElement, root: Root, sent: RemoteCommand[]
+  const onNewChat = vi.fn()
+
+  beforeEach(() => {
+    ;(globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+    setLanguage('en')
+    clearDrafts()
+    onNewChat.mockReset()
+    sent = []
+    container = document.body.appendChild(document.createElement('div'))
+    root = createRoot(container)
+  })
+  afterEach(() => {
+    act(() => root.unmount())
+    container.remove()
+    clearDrafts()
+  })
+
+  async function render(coldSession: RemoteColdSession | null, canCreateChat = true) {
+    const chat: RemoteChat = { id: 'chat-1', project, title: 'Work', running: false, messages: [], approvals: [], coldSession }
+    const device: RemoteDevice = {
+      id: deviceID, owner, name: 'Mac', seen: '', revision: 1, projects: [project],
+      snapshot: { version: 1, projects: [{ id: project, name: 'switchboard', canUseWeb: true, canCreateChat }], chats: [chat] },
+    }
+    const base = new Engine({} as SupabaseClient, owner)
+    const engine: EngineLike = Object.assign(base, { perform: async (make: (owner: string) => RemoteCommand) => {
+      sent.push(make(owner))
+      return sent.at(-1)!
+    } })
+    await act(async () => root.render(<Dock engine={engine} state={base.getState()} device={device} chat={chat} onNewChat={onNewChat}>{null}</Dock>))
+  }
+  const banner = () => container.querySelector('.cold-session')
+  const labels = () => [...banner()!.querySelectorAll('button')].map((button) => button.textContent)
+  const click = (label: StringKey) => act(async () => [...banner()!.querySelectorAll('button')].find((button) => button.textContent === s(label))!.click())
+
+  it('shows nothing for a session on the Mac', async () => {
+    await render(null)
+    expect(banner()).toBeNull()
+  })
+
+  it('offers to restore an idle cold session', async () => {
+    await render({ state: 'cold' })
+    expect(banner()!.querySelector('.cold-session-text')!.textContent).toBe(s('coldSessionIdle'))
+    expect(labels()).toEqual([s('coldSessionRestore')])
+    await click('coldSessionRestore')
+    expect(sent).toHaveLength(1)
+    expect(sent[0]).toMatchObject({ kind: 'control', chat: 'cold-restore:chat-1', text: JSON.stringify({ action: 'restore_cold_session', chat: 'chat-1' }) })
+    validateCommand(sent[0]!)
+  })
+
+  it.each(['en', 'ru'] as const)('tells a restore from a starting chat (%s)', async (lang) => {
+    setLanguage(lang)
+    await render({ state: 'restoring' })
+    expect(banner()!.textContent).toBe(s('coldSessionRestoring'))
+    expect(banner()!.querySelector('.spinner')).not.toBeNull()
+    expect(labels()).toEqual([])
+    expect(container.textContent).not.toContain(s('chatStarting'))
+    expect(container.querySelector('.working-row, .pulse-dot')).toBeNull()
+  })
+
+  it('retries a failed restore, or opens a new chat with a copy of the draft', async () => {
+    writeDraft(chatKey(deviceID, 'chat-1'), 'My question')
+    await render({ state: 'cold', errorCode: 'network' })
+    expect(banner()!.className).toBe('cold-session failed')
+    expect(banner()!.textContent).toContain(s('backupCodeNetwork'))
+    expect(labels()).toEqual([s('coldSessionRetry'), s('coldSessionNewChat')])
+    await click('coldSessionRetry')
+    expect(sent[0]!.chat).toBe('cold-restore:chat-1')
+    await click('coldSessionNewChat')
+    expect(onNewChat).toHaveBeenCalledWith(project)
+    expect(readDraft(chatKey(deviceID, 'chat-1'))).toBe('My question')
+    expect(readDraft(creationKey(deviceID, project))).toBe('My question')
+    // A second click adds nothing, and an older draft of the new chat stays.
+    await click('coldSessionNewChat')
+    expect(readDraft(creationKey(deviceID, project))).toBe('My question')
+    writeDraft(creationKey(deviceID, project), 'Older')
+    await click('coldSessionNewChat')
+    expect(readDraft(creationKey(deviceID, project))).toBe('Older\n\nMy question')
+  })
+
+  it('offers no new chat where the project takes none', async () => {
+    await render({ state: 'cold', errorCode: 'failed' }, false)
+    expect(labels()).toEqual([s('coldSessionRetry')])
+  })
+
+  it('has its own text for every error code', () => {
+    const codes: ColdSessionErrorCode[] = ['too_large', 'key_export_required', 'unsupported_provider', 'unsupported_agent', 'session_busy', 'session_missing', 'remote_missing', 'archive_damaged',
+      'key_missing', 'cancelled', 'failed', 'auth_required', 'network', 'quota_exceeded', 'rclone_not_installed', 'checksum_mismatch', 'keychain_unavailable']
+    expect(new Set(codes.map(coldSessionErrorText)).size).toBe(codes.length)
+    expect(coldSessionErrorText('from_the_future')).toBe('coldCodeFailed')
   })
 })

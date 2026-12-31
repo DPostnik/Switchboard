@@ -42,6 +42,8 @@ struct BackupSettingsView: View {
             if let message { note(message.text, tone: message.isError ? AppPalette.problemInk : AppPalette.positive) }
             Divider()
             recovery
+            Divider()
+            storage
         }
         .onAppear { draft = model.currentBackupConfig }
         .onDisappear { if activity == .connect { task?.cancel() } }
@@ -252,6 +254,51 @@ struct BackupSettingsView: View {
         }
     }
 
+    // MARK: old sessions
+
+    private var storage: some View {
+        let offload = model.coldOffloadStatus, allowed = model.canOffloadColdSessions(with: draft)
+        let days = L10n.text("Дней без активности", "Days without activity")
+        return VStack(alignment: .leading, spacing: .ui(10)) {
+            Text(L10n.text("Выгрузка старых сессий", "Storage offload")).font(.ui(.callout).weight(.semibold)).foregroundStyle(AppPalette.ink)
+            note(L10n.text("Файлы сессий старых чатов Claude переходят в Google Drive в зашифрованном виде. История чата остаётся на Mac, а сессия возвращается при отправке сообщения.",
+                           "The session files of old Claude chats move to Google Drive, encrypted. The chat history stays on the Mac, and the session comes back when you send a message."))
+            if !allowed {
+                note(L10n.text("Нужны подключённый Google Drive и экспортированный ключ восстановления.", "This needs a connected Google Drive and an exported recovery key."), tone: AppPalette.attentionInk)
+            }
+            Toggle(L10n.text("Выгружать старые сессии каждую ночь", "Offload old sessions every night"), isOn: $draft.coldOffloadEnabled)
+                .pointingHandCursor().disabled(busy || !(allowed || draft.coldOffloadEnabled))
+            VStack(alignment: .leading, spacing: .ui(4)) {
+                Text(days).font(.ui(.caption).weight(.medium))
+                TextField(String(SQLiteBackupConfig.defaultColdOffloadInactivityDays), value: $draft.coldOffloadInactivityDays, format: .number.grouping(.never))
+                    .textFieldStyle(.roundedBorder).frame(width: .ui(90)).accessibilityLabel(days)
+            }
+            .disabled(busy)
+            row(L10n.text("Сессий в Google Drive", "Sessions in Google Drive"), String(offload.coldCount), tone: offload.coldCount > 0 ? AppPalette.positive : AppPalette.muted)
+            row(L10n.text("Освобождено на Mac", "Freed on the Mac"), offload.freedBytes.formatted(.byteCount(style: .file).locale(Self.locale)),
+                tone: offload.freedBytes > 0 ? AppPalette.positive : AppPalette.muted)
+            HStack(spacing: .ui(8)) {
+                if offload.running {
+                    ProgressView().controlSize(.small)
+                    Text("\(offload.completed) / \(offload.total)").font(.ui(.callout).monospacedDigit()).foregroundStyle(AppPalette.inkSoft)
+                    Button(L10n.text("Отменить", "Cancel")) { Task { await model.cancelColdOffloadBatch() } }
+                } else {
+                    // Not part of the action: a run takes minutes and must not block the other settings.
+                    Button(L10n.text("Выгрузить старые сейчас", "Offload old now") + " (\(offload.candidateCount))") {
+                        perform(.saving) { Task { await model.runColdOffloadBatch(manual: true) } }
+                    }
+                    .disabled(busy || !allowed || offload.candidateCount == 0)
+                }
+                if offload.skippedCount > 0 {
+                    Button(L10n.text("Сбросить пропущенные", "Reset skipped") + " (\(offload.skippedCount))") { perform(.saving) { try await model.resetSkippedColdSessions() } }
+                        .disabled(busy || offload.running)
+                }
+            }
+            .buttonStyle(AppButtonStyle(compact: true))
+            if let code = offload.lastErrorCode { note(code.text, tone: AppPalette.problemInk) }
+        }
+    }
+
     // MARK: actions
 
     private func connect() {
@@ -284,8 +331,9 @@ struct BackupSettingsView: View {
 
     // MARK: parts
 
+    private static var locale: Locale { Locale(identifier: L10n.language == .russian ? "ru_RU" : "en_US") }
     private static func date(_ date: Date) -> String {
-        date.formatted(Date.FormatStyle(date: .abbreviated, time: .shortened, locale: Locale(identifier: L10n.language == .russian ? "ru_RU" : "en_US")))
+        date.formatted(Date.FormatStyle(date: .abbreviated, time: .shortened, locale: locale))
     }
     private func row(_ title: String, _ value: String, tone: Color) -> some View {
         HStack(spacing: .ui(8)) {

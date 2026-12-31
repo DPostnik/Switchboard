@@ -672,6 +672,39 @@ describe('backup commands', () => {
     for (const googleDriveRootPath of ['a/../b', 'a//b', '..', 'a:b', 'a,b', 'a'.repeat(129)]) expect(invalidBackupField({ ...drive, googleDriveRootPath }), googleDriveRootPath).toBe('googleDriveRootPath')
     expect(invalidBackupField({ ...drive, googleDriveRootPath: 'Мой Mac/Копии' })).toBeNull()
   })
+
+  it('sends the offload settings only when they are set, and checks their days', () => {
+    const offload: RemoteBackupConfig = { ...config, coldOffloadEnabled: false, coldOffloadInactivityDays: 30 }
+    const configure = commands.configureBackup(base, offload)
+    expect(JSON.parse(configure.text).backupConfig).toEqual(offload)
+    validateCommand(configure)
+    expect(JSON.parse(commands.configureBackup(base, config).text).backupConfig).toEqual(config)
+    for (const coldOffloadInactivityDays of [1, 3650]) expect(invalidBackupField({ ...offload, coldOffloadInactivityDays })).toBeNull()
+    for (const coldOffloadInactivityDays of [0, 3651, 1.5, Number.NaN]) {
+      expect(invalidBackupField({ ...offload, coldOffloadInactivityDays })).toBe('coldOffloadInactivityDays')
+      invalid(commands.configureBackup(base, { ...offload, coldOffloadInactivityDays }))
+    }
+    for (const extra of [{ coldOffloadEnabled: 'yes' }, { coldOffloadInactivityDays: '30' }]) {
+      invalid({ ...configure, text: JSON.stringify({ action: 'configure_backup', backupConfig: { ...offload, ...extra } }) })
+    }
+  })
+
+  it('builds the cold session commands in their own columns', () => {
+    const restore = commands.restoreColdSession(base, 'web:c')
+    expect([restore.kind, restore.chat, JSON.parse(restore.text)]).toEqual(['control', 'cold-restore:web:c', { action: 'restore_cold_session', chat: 'web:c' }])
+    validateCommand(restore)
+    invalid({ ...restore, chat: 'cold-restore:other' })
+    invalid({ ...restore, text: JSON.stringify({ action: 'restore_cold_session' }) })
+    for (const [command, chat, action] of [
+      [commands.runColdOffloadNow(base), 'cold-offload:run', 'run_cold_offload_now'],
+      [commands.cancelColdOffload(base), 'cold-offload:cancel', 'cancel_cold_offload'],
+      [commands.resetSkippedColdSessions(base), 'cold-offload:reset', 'reset_skipped_cold_sessions'],
+    ] as const) {
+      expect([command.kind, command.chat, JSON.parse(command.text)]).toEqual(['control', chat, { action }])
+      validateCommand(command)
+      invalid({ ...command, chat: 'cold-offload:other' })
+    }
+  })
 })
 
 describe('plan steps, plan queue, events and loaded cards', () => {

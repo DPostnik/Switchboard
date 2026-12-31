@@ -378,6 +378,47 @@ export interface RemoteBackupConfig {
   googleDriveRootPath?: string | null
   /** 1–3650, for the archives in Google Drive only. */
   remoteRetentionDays?: number | null
+  /** Offloads old sessions every night. Sent only to a Mac that publishes `coldOffload`. */
+  coldOffloadEnabled?: boolean | null
+  /** 1–3650 days without activity before a session is offloaded. */
+  coldOffloadInactivityDays?: number | null
+}
+
+/** Where the agent's session of a chat is. The Mac publishes `cold` and `restoring`. */
+export type ColdSessionState = 'hot' | 'offloading' | 'verifyingUpload' | 'cold' | 'restoring'
+
+/** Why a session was not offloaded or restored. */
+export type ColdSessionErrorCode =
+  | 'too_large' | 'key_export_required' | 'unsupported_provider' | 'unsupported_agent' | 'session_busy' | 'session_missing'
+  | 'remote_missing' | 'archive_damaged' | 'key_missing' | 'cancelled' | 'failed'
+  | 'auth_required' | 'network' | 'quota_exceeded' | 'rclone_not_installed' | 'checksum_mismatch' | 'keychain_unavailable'
+
+/** The session of a chat that is not on the Mac. */
+export interface RemoteColdSession {
+  state: ColdSessionState
+  /** Why the last restore failed; absent when none did. */
+  errorCode?: ColdSessionErrorCode | null
+  /** ISO 8601. */
+  offloadedAt?: string | null
+  originalBytes?: number | null
+}
+
+/** Offloading of old sessions to Google Drive, with the progress of the current or last run. */
+export interface RemoteColdOffloadStatus {
+  /** The nightly run. */
+  enabled: boolean
+  inactivityDays: number
+  /** Google Drive is selected and connected, and the user has the current recovery key. */
+  canEnable: boolean
+  running: boolean
+  completed: number
+  total: number
+  candidateCount: number
+  coldCount: number
+  /** Chats that the Mac gave up on until `commands.resetSkippedColdSessions`. */
+  skippedCount: number
+  freedBytes: number
+  lastErrorCode?: ColdSessionErrorCode | null
 }
 
 export interface RemoteBackupStatus extends RemoteBackupConfig {
@@ -403,6 +444,8 @@ export interface RemoteBackupStatus extends RemoteBackupConfig {
   googleDriveConfigured?: boolean | null
   /** Whether the user has exported the current recovery key on the Mac. */
   keyExportConfirmed?: boolean | null
+  /** Absent on older hosts. */
+  coldOffload?: RemoteColdOffloadStatus | null
   /** True when the Mac and cloud schema accept `run_backup_now` and `configure_backup`. */
   canControl?: boolean | null
 }
@@ -1462,6 +1505,8 @@ export interface RemoteChat {
   backgroundTasks?: RemoteBackgroundTask[] | null
   /** The latest coding workers of this chat, newest first; absent when none or on older hosts. */
   codingWorkers?: RemoteCodingWorker[] | null
+  /** Set while the chat's session is in Google Drive or its restore failed; absent otherwise and on older hosts. */
+  coldSession?: RemoteColdSession | null
   /** Set while the idle chat stopped on a usage limit; absent otherwise and on older hosts. */
   limitResume?: RemoteLimitResume | null
   /** True when the idle chat stopped (last turn cancelled) and can be resumed with one click; absent otherwise and on older hosts. */

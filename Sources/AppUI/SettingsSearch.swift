@@ -418,6 +418,15 @@ enum AppSettingsCatalog {
                 keywords: ["бэкап", "backup", "дамп", "копия", "google drive", "rclone", "s3", "r2", "облако", "cloud", "ключ восстановления", "recovery key", "восстановление", "restore"]
             ),
             .init(
+                id: "advanced.cold-offload",
+                target: .init(tab: .advanced, advancedPanel: .system, anchor: "advanced.backups"),
+                title: L10n.text("Выгрузка старых сессий", "Storage offload"),
+                subtitle: L10n.text("Файлы сессий старых чатов в Google Drive, освобождённое место", "Session files of old chats in Google Drive, freed space"),
+                location: "\(advanced) → \(AdvancedSettings.Panel.system.title)",
+                icon: "icloud.and.arrow.up",
+                keywords: ["выгрузка", "offload", "старые чаты", "old chats", "сессии", "sessions", "место на диске", "disk space", "google drive", "cold"]
+            ),
+            .init(
                 id: "advanced.processes",
                 target: .init(tab: .advanced, advancedPanel: .system, anchor: "advanced.processes"),
                 title: L10n.text("Процессы завершённых чатов", "Processes of finished chats"),
