@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import os
 import TestSupport
 import AgentContract
 @testable import ACPAdapter
@@ -409,6 +410,8 @@ private func waitFor(_ condition: @escaping () async -> Bool) async throws {
     #expect(methods.contains("session/set_config_option"))
     #expect(methods.firstIndex(of: "session/set_config_option")! < methods.firstIndex(of: "session/prompt")!)
     // Unknown agent requests are refused with -32601; known but unadvertised ones too (and only counted, not drift).
+    // The agent reads the refusals after it ended the turn.
+    try await waitFor { fixture.received().count { $0["error"] != .null } >= 2 }
     let errors = fixture.received().filter { $0["error"] != .null }
     #expect(Set(errors.compactMap { $0["id"].string }) == ["u1", "u2"])
     #expect(errors.allSatisfy { $0["error"]["code"].int == -32601 })
@@ -1721,6 +1724,20 @@ private func waitFor(_ condition: @escaping () async -> Bool) async throws {
     await adapter.disconnect()
 }
 
+/// Two workers that write the shared zsh startup files at once can fail with EPERM: rarely, so this checks the overlap itself.
+@Test func acpWorkersStartingTogetherWriteTheirSharedFilesOneAtATime() {
+    let writers = OSAllocatedUnfairLock(initialState: (now: 0, most: 0, done: 0))
+    DispatchQueue.concurrentPerform(iterations: 8) { _ in
+        try? ACPConnection.writeSharedFiles {
+            writers.withLock { $0.now += 1; $0.most = max($0.most, $0.now) }
+            usleep(5_000)
+            writers.withLock { $0.now -= 1; $0.done += 1 }
+        }
+    }
+    #expect(writers.withLock { $0.most } == 1)
+    #expect(writers.withLock { $0.done } == 8)
+}
+
 /// nono 0.83.0 leaves a mediated command running after its shim is gone; the session itself may not signal it.
 @Test(arguments: [true, false]) func acpStoppedBackgroundTaskEndsItsMediatedCommand(taskOnly: Bool) async throws {
     let fixture = try ACPFixture(["capabilities": ["loadSession": true, "sessionCapabilities": ["resume": [:]]]],
@@ -2635,7 +2652,7 @@ private func waitFor(_ condition: @escaping () async -> Bool) async throws {
                                                                         readOnlyProject: access, resources: resources), willStart: {})
         await adapter.disconnect()
         let received = fixture.received()
-        return (result, try #require(received.last { $0["method"].string == "session/new" })["params"],
+        return (result, try #require(received.last { $0["method"].string == "session/new" }, "\(result)")["params"],
                 received.last { $0["method"].string == "session/prompt" }?["params"]["prompt"].array.first?["text"].string ?? "",
                 received.last { $0["id"].string == "rp1" } ?? .null, fixture.project, workspace)
     }

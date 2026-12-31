@@ -6,6 +6,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 - Fixed: stopping an Antigravity background task or turn inside the external boundary now also ends its `gh`, `git` and other mediated commands; before, they kept running after the task was reported as stopped.
 
+- Fixed: an Antigravity chat could fail to start when several chats started at the same moment.
+
 - Add nightly Cold Session Offload scheduler (runs after idle vacuum and nightly backup, 50-chat / 20-minute cap, yields to busy chats, 3-error transport circuit breaker) with manual batch offload, cancel, and reset-skipped controls.
 
 - Add Mac and Web cold-session chat banners (idle restore, restoring progress distinct from chat startup, and mobile-friendly error recovery preserving drafts) plus Storage Offload settings in Mac Backup Settings and Web Settings.
