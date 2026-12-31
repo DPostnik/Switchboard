@@ -77,13 +77,16 @@ def _with_ctx(ctx, root=None, index=None):
 
 
 def _registered_matches(ctx, query):
-    """Registered projects that `query` identifies (UUID, path, name or folder name); empty without a readable app state."""
+    """Registered projects that `query` identifies (UUID, path, name or folder name); empty without a readable app state.
+    A state of a newer app raises."""
     common = _common()
     if ctx is None or not ctx.root or not query.strip():
         return []
     try:
         projects = ctx.load_app_state().get("projects")
-    except common.StoreError:
+    except common.StoreError as exc:
+        if exc.code in common.UNSUPPORTED_CODES:
+            raise
         return []
     return common.match_projects(projects if isinstance(projects, list) else [], query, include_removed=True)
 

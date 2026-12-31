@@ -17,6 +17,9 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "ChatDirectoryRuntime"))
+from _common import StoreError, decode_state_blob  # noqa: E402
+
 DEFAULT_DB = Path.home() / "Library/Application Support/Switchboard/metadata.sqlite"
 DEFAULT_BIN = Path.home() / "Library/Application Support/Switchboard/funes/bin/funes"
 DEFAULT_HF_HOME = Path.home() / "Library/Application Support/Switchboard/funes/hf-cache"
@@ -37,9 +40,9 @@ def export_sample(db_path, out_dir, limit):
     for key, blob in rows:
         chat_id = key.split(":", 1)[1].replace(":", "-")
         try:
-            snap = json.loads(blob)
-        except Exception:
-            continue
+            snap = json.loads(decode_state_blob(blob))
+        except (StoreError, ValueError) as exc:
+            sys.exit(f"Could not decode {key}: {exc}")
         items = snap.get("items") or []
         turns = []
         seq = 0

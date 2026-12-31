@@ -55,6 +55,7 @@
     "**/AppRestart*.swift",
     "**/WorkspaceApp.swift",
     "**/AppStore.swift",
+    "**/TranscriptBlobCodec.swift",
     "**/UserActivityClock.swift",
     "**/TurnStallMonitoring.swift",
     "**/AppLog.swift",

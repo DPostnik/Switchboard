@@ -93,10 +93,21 @@ def tilde(path):
 
 def app_state(file):
     with contextlib.closing(connect(file)) as connection:
+        # One read transaction: the app row and the chats must come from the same commit.
+        connection.execute('BEGIN')
         row = connection.execute("SELECT value FROM state WHERE key='app'").fetchone()
-    if not row:
-        fail(f'no app state in {file}')
-    state = json.loads(row[0])
+        if not row:
+            fail(f'no app state in {file}')
+        try:
+            state = json.loads(row[0])
+            version = state.get('identityVersion') or 1
+            if version > 3:
+                fail(f'unsupported_version: identityVersion {version} in {file}; update this script with the app change')
+            if version == 3:
+                state['chats'] = [json.loads(chat) for chat, in connection.execute('SELECT payload FROM chats ORDER BY insertion_seq')]
+        except (ValueError, AttributeError) as error:
+            fail(f'unsupported_format: app state in {file}: {error}')
+        connection.execute('COMMIT')
     return {p['id']: p for p in state.get('projects', [])}, {c['id']: c for c in state.get('chats', [])}
 
 

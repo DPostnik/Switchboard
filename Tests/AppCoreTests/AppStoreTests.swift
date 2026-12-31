@@ -1,3 +1,4 @@
+import Compression
 import Foundation
 import Testing
 import TestSupport
@@ -531,4 +532,265 @@ private func savedChat(_ store: AppStore, id: String = "chat") async throws -> (
     let fromSecond = try #require(try await second.loadTranscript(conversationID: chat.id))
     #expect(fromSecond.revision == baseline.revision)
     #expect(fromSecond.items == baseline.items)
+}
+
+// MARK: Compressed transcripts (read only)
+
+private func deflated(_ data: Data) throws -> Data {
+    var output = Data([TranscriptBlobCodec.deflateMarker])
+    let filter = try OutputFilter(.compress, using: .zlib) { if let chunk = $0 { output.append(chunk) } }
+    try filter.write(data)
+    try filter.finalize()
+    return output
+}
+private func rawPut(_ db: OpaquePointer, _ sql: String, _ id: String, _ value: Data, sequence: Int64? = nil) throws {
+    var statement: OpaquePointer?; defer { sqlite3_finalize(statement) }
+    try #require(sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK)
+    let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+    _ = id.withCString { sqlite3_bind_text(statement, 1, $0, -1, transient) }
+    _ = value.withUnsafeBytes { sqlite3_bind_blob(statement, 2, $0.baseAddress, Int32($0.count), transient) }
+    if let sequence { sqlite3_bind_int64(statement, 3, sequence) }
+    #expect(sqlite3_step(statement) == SQLITE_DONE)
+}
+private func putState(_ db: OpaquePointer, _ key: String, _ value: Data) throws {
+    try rawPut(db, "INSERT OR REPLACE INTO state(key,value) VALUES(?,?)", key, value)
+}
+
+@Test(.tags(.critical)) func transcriptBlobsDecodeBothFormatsAndRefuseEverythingElse() throws {
+    let json = Data((#"{"items":["# + String(repeating: #""Привет","#, count: 60_000) + #"""]}"#).utf8)
+    #expect(try TranscriptBlobCodec.decode(json) == json)
+    #expect(try TranscriptBlobCodec.decode(Data(" \n\t{}".utf8)) == Data(" \n\t{}".utf8))
+    let packed = try deflated(json)
+    #expect(packed.count < json.count)
+    #expect(try TranscriptBlobCodec.decode(packed) == json)
+    // A slice keeps the indices of its parent.
+    #expect(try TranscriptBlobCodec.decode((Data([9, 9]) + packed).dropFirst(2)) == json)
+    let refused: [Data] = [Data(), Data("   ".utf8), Data([0x01]), Data([0x02]) + packed.dropFirst(), Data("[]".utf8), Data("text".utf8),
+                           packed.dropLast(), packed.prefix(packed.count / 2), packed + [0], packed + packed, Data([0x01, 0xFF, 0xFF, 0xFF, 0xFF])]
+    for blob in refused {
+        #expect(throws: ClientFailure.self, "\(blob.count) bytes") { try TranscriptBlobCodec.decode(blob) }
+    }
+    // The limit counts the decoded bytes: exactly the limit passes.
+    #expect(try TranscriptBlobCodec.decode(packed, limit: json.count) == json)
+    #expect(throws: ClientFailure.self) { try TranscriptBlobCodec.decode(packed, limit: json.count - 1) }
+    #expect(TranscriptBlobCodec.maxDecodedBytes == 128 * 1024 * 1024)
+}
+
+@Test(.tags(.critical)) func everyTranscriptReaderAcceptsACompressedBlobAndNoneHidesAnUnknownOne() async throws {
+    let file = temporaryStoreFile()
+    defer { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
+    let store = AppStore(file: file, flushDelay: .seconds(30), flushInterval: .seconds(30))
+    let (chat, source) = try await savedChat(store)
+    let tool = TranscriptItem(id: "t", kind: "activity", text: "Bash ls\n" + String(repeating: "output\n", count: 500))
+    let snapshot = try LocalHistory.snapshot(conversation: chat.conversationID, source: source,
+        items: [TranscriptItem(id: "u", kind: "user", text: "Вопрос"), tool, TranscriptItem(id: "a", kind: "assistant", text: "Answer")])
+    try await store.saveTranscript(snapshot)
+    let json = try #require(try withRawDatabase(file) { try rawBlob($0, "transcript:" + chat.id) })
+    // This build still writes plain JSON.
+    #expect(json.first == UInt8(ascii: "{"))
+    let packed = try deflated(json)
+    try withRawDatabase(file) { try putState($0, "transcript:" + chat.id, packed) }
+
+    #expect(try await AppStore(file: file).loadTranscript(conversationID: chat.id) == snapshot)
+    #expect(try await AppStore(file: file).loadTranscriptItems(conversationID: chat.id)?.map(\.id) == ["u", "t", "a"])
+    #expect(try await AppStore(file: file).recentMessages(conversationID: chat.id, limit: 5).map(\.text) == ["Вопрос", "Answer"])
+    #expect(try await AppStore(file: file).transcriptBlobs(conversationIDs: [chat.id, "missing"]) == [chat.id: json])
+    // Both sizes of a reduction are JSON sizes.
+    let sizes = try #require(try await AppStore(file: file).reduceTranscript(conversationID: chat.id))
+    #expect(sizes.before == json.count && sizes.after < sizes.before)
+
+    for blob in [Data([0x02, 1, 2, 3]), packed.dropLast(4)] {
+        try withRawDatabase(file) { try putState($0, "transcript:" + chat.id, blob) }
+        let reader = AppStore(file: file)
+        await #expect(throws: ClientFailure.self) { try await reader.loadTranscript(conversationID: chat.id) }
+        await #expect(throws: ClientFailure.self) { try await reader.loadTranscriptItems(conversationID: chat.id) }
+        await #expect(throws: ClientFailure.self) { try await reader.recentMessages(conversationID: chat.id, limit: 5) }
+        await #expect(throws: ClientFailure.self) { try await reader.transcriptBlobs(conversationIDs: [chat.id]) }
+    }
+}
+
+// MARK: Chat table (version 3)
+
+/// The file as a newer build left it. Sequence numbers have gaps, as after deletions.
+private func writeV3(_ file: URL, _ state: SavedState, sequences: [Int64], payload: (Chat) throws -> Data = { try JSONEncoder().encode($0) }) throws {
+    try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+    var row = state; row.identityVersion = 3; row.chats = []
+    try withRawDatabase(file) { db in
+        #expect(sqlite3_exec(db, """
+            PRAGMA journal_mode=WAL;
+            CREATE TABLE state (key TEXT PRIMARY KEY, value BLOB NOT NULL);
+            CREATE TABLE chats (id TEXT PRIMARY KEY, insertion_seq INTEGER NOT NULL, payload BLOB NOT NULL);
+            """, nil, nil, nil) == SQLITE_OK)
+        try putState(db, "app", JSONEncoder().encode(row))
+        for (chat, sequence) in zip(state.chats, sequences) {
+            try rawPut(db, "INSERT INTO chats(id,payload,insertion_seq) VALUES(?,?,?)", chat.id, payload(chat), sequence: sequence)
+        }
+    }
+}
+private func chatRows(_ file: URL) throws -> [String] {
+    try withRawDatabase(file) { db in
+        var statement: OpaquePointer?; defer { sqlite3_finalize(statement) }
+        try #require(sqlite3_prepare_v2(db, "SELECT id || ':' || insertion_seq FROM chats ORDER BY insertion_seq", -1, &statement, nil) == SQLITE_OK)
+        var rows: [String] = []
+        while sqlite3_step(statement) == SQLITE_ROW { rows.append(String(cString: try #require(sqlite3_column_text(statement, 0)))) }
+        return rows
+    }
+}
+private func storedApp(_ file: URL) throws -> SavedState {
+    try JSONDecoder().decode(SavedState.self, from: #require(try withRawDatabase(file) { try rawBlob($0, "app") }))
+}
+private func threeChats() -> SavedState {
+    var state = SavedState()
+    state.chats = ["a", "b", "c"].map { Chat(id: $0, projectID: UUID(), title: "Title " + $0, model: "model") }
+    return state
+}
+
+@Test(.tags(.critical)) func aVersion3DatabaseKeepsEditsAdditionsAndDeletionsInItsChatTable() async throws {
+    let file = temporaryStoreFile()
+    defer { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
+    // The row order differs from the numbers.
+    let fixture = threeChats()
+    try writeV3(file, fixture, sequences: [7, 2, 5])
+    let store = AppStore(file: file)
+    var state = try await store.load()
+    #expect(state.identityVersion == 3 && state.chats.map(\.id) == ["b", "c", "a"])
+    #expect(Set(state.chats) == Set(fixture.chats))
+    #expect(try await store.hasOpenTransaction() == false)
+
+    state.chats[1].title = "Edited"
+    state.chats.insert(Chat(id: "new", projectID: UUID(), title: "New", model: "model"), at: 0)
+    state.model = "other-model"
+    try await store.save(state)
+    #expect(try chatRows(file) == ["b:2", "c:5", "a:7", "new:8"])
+    state.chats.removeAll { $0.id == "a" }
+    try await store.saveDeletingChat(state, threadID: "a")
+    #expect(try chatRows(file) == ["b:2", "c:5", "new:8"])
+
+    let raw = try storedApp(file)
+    #expect(raw.identityVersion == 3 && raw.chats.isEmpty && raw.model == "other-model")
+    let reopened = try await AppStore(file: file).load()
+    #expect(reopened.identityVersion == 3 && reopened.model == "other-model")
+    #expect(reopened.chats.map(\.title) == ["Title b", "Edited", "New"])
+    // The session of a stored chat stays fixed, and a refused save leaves nothing behind.
+    var moved = reopened
+    moved.chats[0].title = "Lost"
+    moved.chats[1].nativeSession = AgentSessionReference(connection: .originalCodex, nativeID: "replacement")
+    await #expect(throws: ClientFailure.self) { try await store.save(moved) }
+    #expect(try await store.load().chats.map(\.title) == ["New", "Title b", "Edited"])
+    #expect(try await AppStore(file: file).load().chats == reopened.chats)
+}
+
+@Test(.tags(.critical)) func everyWritePathOfAVersion3DatabaseUpdatesTheChatTable() async throws {
+    let file = temporaryStoreFile()
+    defer { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
+    try writeV3(file, threeChats(), sequences: [1, 2, 3])
+    let store = AppStore(file: file)
+    var state = try await store.load()
+    // A caller with a state of version 2 does not turn the database back.
+    state.identityVersion = 2
+    state.chats[0].archived = true
+    var summary = ArchiveSummaryRecord(threadID: "a", projectID: state.chats[0].projectID); summary.status = .ready
+    try await store.saveArchivingChat(state, summary: summary)
+    state.chats[1].title = "Digest"
+    try await store.saveCoordinatorDigestDelivery(state: state, coordinatorChatID: "b", digests: [])
+    let source = try #require(state.chats[2].nativeSession)
+    try await store.saveTranscript(LocalHistory.snapshot(conversation: state.chats[2].conversationID, source: source,
+                                                         items: [TranscriptItem(id: "u", kind: "user", text: "Kept")]))
+    state.chats[2].title = "Moved"
+    try await store.save(state, movingTranscriptOf: "c", to: source)
+
+    let reader = AppStore(file: file), reopened = try await reader.load()
+    #expect(try chatRows(file) == ["a:1", "b:2", "c:3"])
+    #expect(try storedApp(file).identityVersion == 3)
+    #expect(try storedApp(file).chats.isEmpty)
+    #expect(reopened.chats.map(\.isArchived) == [true, false, false])
+    #expect(reopened.chats.map(\.title) == ["Title a", "Digest", "Moved"])
+    #expect(try await reader.loadArchiveSummaries()["a"]?.status == .ready)
+    #expect(try await reader.loadTranscript(conversationID: "c")?.items.map(\.text) == ["Kept"])
+    // Two connections: the second one sees the commit of the first before it numbers a new chat.
+    var second = reopened
+    second.chats.append(Chat(id: "d", projectID: UUID(), title: "D", model: "model"))
+    try await reader.save(second)
+    var first = try await store.load()
+    first.chats.append(Chat(id: "e", projectID: UUID(), title: "E", model: "model"))
+    try await store.save(first)
+    #expect(try chatRows(file) == ["a:1", "b:2", "c:3", "d:4", "e:5"])
+}
+
+@Test(.tags(.critical)) func aFailedVersion3WriteRollsBackTheAppRowAndTheChats() async throws {
+    let file = temporaryStoreFile()
+    defer { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
+    try writeV3(file, threeChats(), sequences: [1, 2, 3])
+    try withRawDatabase(file) { db in
+        #expect(sqlite3_exec(db, "CREATE TRIGGER fail_chat BEFORE UPDATE ON chats WHEN NEW.id='c' BEGIN SELECT RAISE(ABORT, 'fixture'); END", nil, nil, nil) == SQLITE_OK)
+    }
+    let store = AppStore(file: file)
+    let before = try await store.load()
+    var state = before
+    state.model = "changed"
+    state.chats.remove(at: 0)
+    for index in state.chats.indices { state.chats[index].title = "Changed" }
+    await #expect(throws: ClientFailure.self) { try await store.save(state) }
+    #expect(try chatRows(file) == ["a:1", "b:2", "c:3"])
+    for reader in [store, AppStore(file: file)] {
+        let kept = try await reader.load()
+        #expect(kept.chats == before.chats && kept.model == before.model)
+    }
+}
+
+@Test(.tags(.critical)) func aLossyChatRowIsBackedUpBeforeTheFirstWriteAndUntouchedRowsKeepTheirValue() async throws {
+    let file = temporaryStoreFile()
+    defer { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
+    var fixture = threeChats()
+    fixture.chats[0].job = ChatJob(doneWhen: "Checks pass")
+    func newer(_ chat: Chat) throws -> Data {
+        let text = String(decoding: try JSONEncoder().encode(chat), as: UTF8.self)
+        return Data(text.replacingOccurrences(of: #""status":"active""#, with: #""status":"from_newer_build""#).utf8)
+    }
+    try writeV3(file, fixture, sequences: [1, 2, 3], payload: newer)
+    let store = AppStore(file: file)
+    var state = try await store.load()
+    #expect(state.chats[0].job?.status == .cancelled)
+    let backup = try #require(await store.consumeDowngradeBackup())
+    #expect(try chatRows(backup) == ["a:1", "b:2", "c:3"])
+    func status(_ file: URL) throws -> String? {
+        try withRawDatabase(file) { try rawText($0, "SELECT json_extract(CAST(payload AS TEXT), '$.job.status') FROM chats WHERE id='a'") }
+    }
+    state.chats[1].title = "Edited"
+    try await store.save(state)
+    #expect(try status(file) == "from_newer_build")
+    state.chats[0].title = "Edited too"
+    try await store.save(state)
+    #expect(try status(file) == "cancelled")
+    #expect(try status(backup) == "from_newer_build")
+}
+
+@Test(.tags(.critical)) func aVersion3DatabaseWithoutReadableChatsFailsClosed() async throws {
+    for damage in ["DROP TABLE chats", "UPDATE chats SET payload=x'02' WHERE id='b'", "UPDATE chats SET id='other' WHERE id='b'"] {
+        let file = temporaryStoreFile()
+        defer { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
+        try writeV3(file, threeChats(), sequences: [1, 2, 3])
+        try withRawDatabase(file) { #expect(sqlite3_exec($0, damage, nil, nil, nil) == SQLITE_OK) }
+        let store = AppStore(file: file)
+        await #expect(throws: (any Error).self, "\(damage)") { try await store.load() }
+        await #expect(throws: (any Error).self, "\(damage)") { try await store.save(SavedState()) }
+    }
+}
+
+@Test(.tags(.critical)) func aVersion2DatabaseStaysAtVersion2() async throws {
+    let file = temporaryStoreFile()
+    defer { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
+    let store = AppStore(file: file)
+    var state = threeChats()
+    // Even a state that came from a version 3 database.
+    state.identityVersion = 3
+    try await store.save(state)
+    state.chats[0].title = "Edited"
+    try await store.save(state)
+    state.chats.removeLast()
+    try await store.saveDeletingChat(state, threadID: "c")
+    let raw = try storedApp(file)
+    #expect(raw.identityVersion == 2 && raw.chats == state.chats)
+    #expect(try withRawDatabase(file) { try rawText($0, "SELECT name FROM sqlite_master WHERE name='chats'") } == nil)
+    #expect(try await AppStore(file: file).load().identityVersion == 2)
 }

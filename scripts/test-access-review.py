@@ -54,6 +54,30 @@ class AccessReviewTests(unittest.TestCase):
             text = output.getvalue()
             return json.loads(text) if '--format' not in arguments else text
 
+    def app_state(self, state, chats=None):
+        with tempfile.TemporaryDirectory() as tmp:
+            metadata = Path(tmp) / 'metadata.sqlite'
+            with contextlib.closing(sqlite3.connect(metadata)) as connection, connection:
+                connection.execute('CREATE TABLE state (key TEXT PRIMARY KEY, value BLOB NOT NULL)')
+                connection.execute("INSERT INTO state VALUES ('app', ?)", (state if isinstance(state, bytes) else json.dumps(state).encode(),))
+                if chats is not None:
+                    connection.execute('CREATE TABLE chats (id TEXT PRIMARY KEY, insertion_seq INTEGER NOT NULL, payload BLOB NOT NULL)')
+                    connection.executemany('INSERT INTO chats VALUES (?, ?, ?)', chats)
+            return review.app_state(metadata)
+
+    def test_app_state_reads_the_chat_table_and_refuses_unsupported_storage(self):
+        def chat(name, title):
+            return json.dumps({'id': name, 'title': title}).encode()
+        state = {'identityVersion': 3, 'projects': [{'id': PROJECT}], 'chats': []}
+        projects, chats = self.app_state(state, [('C2', 9, chat('C2', 'Second')), ('C1', 4, chat('C1', 'First'))])
+        self.assertEqual(list(projects), [PROJECT])
+        self.assertEqual([(key, value['title']) for key, value in chats.items()], [('C1', 'First'), ('C2', 'Second')])
+        self.assertEqual(list(self.app_state({'identityVersion': 2, 'chats': [{'id': 'C1'}]})[1]), ['C1'])
+        for stored, rows, code in (({**state, 'identityVersion': 4}, [], 'unsupported_version'), (b'\x01\x02', None, 'unsupported_format'),
+                                   (state, [('C1', 1, b'\x02')], 'unsupported_format')):
+            with self.subTest(code=code, rows=rows), self.assertRaisesRegex(SystemExit, code):
+                self.app_state(stored, rows)
+
     def row(self, chat, capability, target, decision='asked', tool='Bash', age=60):
         return (time.time() - age, chat, PROJECT, 'developer', 'claude-code', tool, capability, target, decision, 0)
 

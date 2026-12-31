@@ -16,6 +16,7 @@ import threading
 import time
 import unittest
 import uuid
+import zlib
 from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
@@ -245,6 +246,156 @@ def create_chat_index_db(path, chats, messages, origin=False):
         conn.commit()
     finally:
         conn.close()
+
+
+def deflated(value):
+    packer = zlib.compressobj(9, zlib.DEFLATED, -15)
+    return b"\x01" + packer.compress(json.dumps(value, ensure_ascii=False).encode("utf-8")) + packer.flush()
+
+
+class StorageFormatTests(unittest.TestCase):
+    """identityVersion 3 (`chats` table) and 0x01 + raw deflate values; formats of a newer app are errors, not empty chats."""
+    FIRST, SECOND = "11111111-1111-4111-8111-111111111111", "22222222-2222-4222-8222-222222222222"
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.db_path = self.root / "metadata.sqlite"
+        self.common = load_module("_test_common_storage", RUNTIME_DIR / "_common.py")
+
+    def create(self, version=3, rows=(), app=None):
+        create_metadata_db(self.db_path, app or {"identityVersion": version, "projects": [{"id": "p1", "name": "demo"}], "chats": []})
+        conn = sqlite3.connect(str(self.db_path))
+        try:
+            conn.execute("CREATE TABLE chats (id TEXT PRIMARY KEY, insertion_seq INTEGER NOT NULL, payload BLOB NOT NULL)")
+            for sequence, chat in ((8, self.SECOND), (3, self.FIRST)):
+                conn.execute("INSERT INTO chats VALUES (?, ?, ?)",
+                             [chat, sequence, json.dumps({"id": chat, "projectID": "p1", "title": f"Chat {sequence}"}).encode()])
+            conn.executemany("INSERT INTO state VALUES (?, ?)", rows)
+            conn.commit()
+        finally:
+            conn.close()
+
+    def execute(self, sql, *values):
+        conn = sqlite3.connect(str(self.db_path))
+        try:
+            conn.execute(sql, values)
+            conn.commit()
+        finally:
+            conn.close()
+
+    def context(self):
+        ctx = self.common.RuntimeContext(root=str(self.root))
+        self.addCleanup(ctx.close)
+        return ctx
+
+    def inspect(self, wanted, *extra):
+        snap = self.root / "chat-directory.json"
+        snap.write_text(json.dumps({"generatedAt": "2026-12-31T10:00:00Z", "chats": []}), encoding="utf-8")
+        replies, _ = run_mcp(RUNTIME_DIR / "server.py", ["--snapshot", str(snap), "--root", str(self.root), "--chat", "own", *extra], [
+            {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "inspect_chat", "arguments": {"id": wanted}}}])
+        result = replies[1]["result"]
+        return bool(result.get("isError")), result["content"][0]["text"]
+
+    def test_blob_decoding_is_strict_and_bounded(self):
+        decode = self.common.decode_state_blob
+        value = {"items": ["Привет"] * 5000}
+        packed = deflated(value)
+        self.assertEqual(json.loads(decode(packed)), value)
+        self.assertEqual(json.loads(decode(json.dumps(value))), value)
+        self.assertEqual(json.loads(decode(b" \n[1]")), [1])
+        for bad in (b"", b"\x01", b"\x02{}", packed[:-1], packed[:40], packed + b"\0", b"\x01\xff\xff\xff", b"text", None):
+            with self.subTest(bad=(bad or b"")[:8]), self.assertRaises(self.common.StoreError) as raised:
+                decode(bad)
+            self.assertEqual(raised.exception.code, "unsupported_format")
+        size = len(json.dumps(value, ensure_ascii=False).encode("utf-8"))
+        self.common.MAX_DECODED_BLOB_BYTES = size
+        self.assertEqual(len(decode(packed)), size)
+        self.common.MAX_DECODED_BLOB_BYTES = size - 1
+        with self.assertRaisesRegex(self.common.StoreError, "maximum supported size"):
+            decode(packed)
+
+    def test_app_state_joins_the_chat_table_in_one_transaction(self):
+        self.create()
+        ctx = self.context()
+        statements = []
+        conn = ctx.connect_ro(self.db_path)
+        conn.set_trace_callback(statements.append)
+        self.assertEqual([chat["title"] for chat in ctx.load_app_state()["chats"]], ["Chat 3", "Chat 8"])
+        self.assertFalse(conn.in_transaction)
+        begin, commit = statements.index("BEGIN"), statements.index("COMMIT")
+        reads = [index for index, sql in enumerate(statements) if sql.startswith("SELECT")]
+        self.assertEqual(len(reads), 2)
+        self.assertTrue(all(begin < index < commit for index in reads))
+        # A change of one chat row alone refreshes the cache.
+        self.execute("UPDATE chats SET payload = ? WHERE id = ?", json.dumps({"id": self.FIRST, "title": "Renamed"}).encode(), self.FIRST)
+        self.assertEqual(ctx.load_app_state()["chats"][0]["title"], "Renamed")
+        self.execute("DROP TABLE chats")
+        with self.assertRaises(self.common.StoreError) as raised:
+            ctx.load_app_state()
+        self.assertEqual(raised.exception.code, "corrupt")
+
+    def test_inspect_chat_reads_a_compressed_transcript_of_a_version_3_store(self):
+        self.create(rows=[("transcript:" + self.FIRST, deflated({"items": [{"id": "u", "kind": "user", "text": "Сжатый вопрос"}]}))])
+        for wanted in (self.FIRST, self.FIRST[:8]):
+            failed, text = self.inspect(wanted)
+            self.assertFalse(failed, text)
+            view = json.loads(text)
+            self.assertEqual((view["title"], view["project"]), ("Chat 3", "demo"))
+            self.assertEqual([event["text"] for event in view["transcript_events"]], ["Сжатый вопрос"])
+
+    def test_unsupported_formats_and_versions_reach_the_caller(self):
+        self.create(rows=[("transcript:" + self.FIRST, b"\x02new"), ("transcript:" + self.SECOND, deflated({"items": []})[:-1])])
+        for wanted in (self.FIRST, self.SECOND):
+            failed, text = self.inspect(wanted)
+            self.assertTrue(failed, text)
+            self.assertIn("unsupported_format", text)
+        self.execute("UPDATE chats SET payload = ? WHERE id = ?", b"\x02", self.SECOND)
+        self.assertIn("unsupported_format", self.inspect(self.FIRST)[1])
+        self.execute("UPDATE state SET value = ? WHERE key = 'app'", json.dumps({"identityVersion": 4, "projects": [], "chats": []}))
+        for wanted in (self.FIRST, self.FIRST[:8]):
+            failed, text = self.inspect(wanted)
+            self.assertTrue(failed, text)
+            self.assertIn("unsupported_version", text)
+        with self.assertRaises(self.common.StoreError) as raised:
+            self.context().state_value("app")
+        self.assertEqual(raised.exception.code, "unsupported_version")
+        # The handoff tools and the project filter of the chat search use the same reader.
+        inbox = self.root / "inbox"
+        inbox.mkdir(mode=0o700)
+        index = self.root / "chat-index.sqlite"
+        create_chat_index_db(index, [], [])
+        replies, _ = run_mcp(RUNTIME_DIR / "server.py", ["--root", str(self.root), "--chat", "own", "--handoff-inbox", str(inbox), "--index", str(index)], [
+            {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "list_projects", "arguments": {}}},
+            {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "search_chats", "arguments": {"query": "word", "project": "demo"}}}])
+        for reply in replies.values():
+            self.assertTrue(reply["result"].get("isError"), reply)
+            self.assertIn("unsupported_version", reply["result"]["content"][0]["text"])
+
+    def test_the_history_and_benchmark_scripts_read_the_same_formats(self):
+        summary = {"threadID": self.FIRST, "status": "ready", "updatedAt": 0}
+        self.create(rows=[("archiveSummary:" + self.FIRST, json.dumps(summary)),
+                          ("transcript:" + self.FIRST, deflated({"items": [{"kind": "user", "text": "Packed"}]}))])
+        self.execute("UPDATE chats SET payload = ? WHERE id = ?",
+                     json.dumps({"id": self.FIRST, "projectID": "p1", "title": "T", "archived": True}), self.FIRST)
+        history = load_module("_test_read_summaries", ROOT / "Skills/history-patterns/scripts/read_summaries.py")
+        result = history.read(self.db_path)
+        self.assertEqual((result["chatCount"], [item["threadID"] for item in result["summaries"]]), (2, [self.FIRST]))
+        benchmark = load_module("_test_benchmark_funes", ROOT / "scripts/benchmark-funes-ru-en.py")
+        out = self.root / "out"
+        out.mkdir()
+        self.assertEqual(benchmark.export_sample(self.db_path, out, 5), 1)
+        self.assertIn("Packed", (out / f"{self.FIRST}.funes.jsonl").read_text(encoding="utf-8"))
+        self.execute("UPDATE state SET value = ? WHERE key LIKE 'transcript:%'", b"\x02")
+        with self.assertRaisesRegex(SystemExit, "unsupported_format"):
+            benchmark.export_sample(self.db_path, out, 5)
+        self.execute("UPDATE chats SET payload = ? WHERE id = ?", b"\x02", self.SECOND)
+        with self.assertRaisesRegex(ValueError, "unsupported_format"):
+            history.read(self.db_path)
+        self.execute("UPDATE state SET value = ? WHERE key = 'app'", json.dumps({"identityVersion": 4}))
+        with self.assertRaisesRegex(ValueError, "unsupported_version"):
+            history.read(self.db_path)
 
 
 class Phase2ChatUpgradesTests(unittest.TestCase):

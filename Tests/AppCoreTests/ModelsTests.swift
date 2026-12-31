@@ -265,3 +265,24 @@ private final class NewerBuildDatabase {
     await #expect(throws: ClientFailure.self) { try await store.save(state) }
     #expect(try database.app(in: database.file) == newer)
 }
+
+@Test func identityVersionsUpTo3AreAcceptedAndNeverLowered() throws {
+    var state = SavedState()
+    state.chats = [Chat(id: "chat", projectID: UUID(), title: "Title", model: "model")]
+    for (stored, expected) in [(nil, 2), (1, 2), (2, 2), (3, 3)] as [(Int?, Int)] {
+        state.identityVersion = stored
+        #expect(try ConversationIdentity.migrated(state).identityVersion == expected)
+    }
+    for unsupported in [-1, 0, 4, 99] {
+        state.identityVersion = unsupported
+        #expect(throws: ClientFailure.self) { try ConversationIdentity.migrated(state) }
+    }
+    // Only a state before version 2 gets the missing references filled in.
+    state.chats[0].nativeSession = nil; state.defaultConnection = nil
+    state.identityVersion = 1
+    #expect(try ConversationIdentity.migrated(state).chats[0].nativeSession?.nativeID == "chat")
+    for version in [2, 3] {
+        state.identityVersion = version
+        #expect(throws: ClientFailure.self) { try ConversationIdentity.migrated(state) }
+    }
+}

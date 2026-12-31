@@ -15,10 +15,10 @@ public enum ConversationIdentity {
     /// reference those keys, so no cross-file remapping or partial rename is needed.
     public static func migrated(_ source: SavedState) throws -> SavedState {
         var value = source
-        guard value.identityVersion == nil || value.identityVersion == 1 || value.identityVersion == 2 else {
+        guard (1...3).contains(value.identityVersion ?? 1) else {
             throw invalidStorage
         }
-        let legacy = value.identityVersion != 2
+        let legacy = (value.identityVersion ?? 1) < 2
         if legacy && value.defaultConnection == nil { value.defaultConnection = .originalCodex }
         guard value.defaultConnection != nil else { throw invalidStorage }
         var ids = Set<String>(), sessions = Set<AgentSessionReference>()
@@ -32,7 +32,8 @@ public enum ConversationIdentity {
                   sessions.insert(session).inserted else { throw invalidStorage }
         }
         // Missing-chat queues remain stored and paused; never attach them to a new chat.
-        value.identityVersion = 2
+        // Version 3 keeps the chats in their own table (`AppStore`); the identities are those of version 2.
+        value.identityVersion = max(value.identityVersion ?? 2, 2)
         return value
     }
 

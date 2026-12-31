@@ -1,7 +1,7 @@
 """App-owned handoff and handoff-plan tools (`list_projects`, `prepare_handoff`, `create_handoff_plan`, `complete_handoff_step`).
 
 Standalone sibling module loaded lazily by `ChatDirectoryRuntime/server.py` under `/usr/bin/python3 -I -B`.
-Does not depend on `_common.py` so handoff tools remain autonomous.
+Only `state_value` uses `_common.py`; without it `list_projects` and `prepare_handoff` still work from the snapshot.
 """
 import sys
 
@@ -10,10 +10,10 @@ sys.dont_write_bytecode = True
 import contextlib
 import fcntl
 import hashlib
+import importlib.util
 import json
 import os
 import re
-import sqlite3
 import subprocess
 import tempfile
 import time
@@ -22,6 +22,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 CHAT_ID = re.compile(r"(?:web:)?[A-Za-z0-9-]{1,100}")
+_COMMON_MODULE = None
 
 def load(path):
     try:
@@ -31,44 +32,40 @@ def load(path):
         return None
 
 
-def connect(path):
-    resolved = os.path.realpath(str(path))
-    uri = Path(resolved).as_uri() + "?mode=ro"
-    connection = sqlite3.connect(uri, uri=True, timeout=5)
+def _common():
+    global _COMMON_MODULE
+    if _COMMON_MODULE is not None:
+        return _COMMON_MODULE
+    existing = sys.modules.get("_swb_chatdir__common")
+    if existing is not None:
+        _COMMON_MODULE = existing
+        return _COMMON_MODULE
+    mod_path = os.path.join(os.path.dirname(os.path.realpath(__file__)), "_common.py")
+    spec = importlib.util.spec_from_file_location("_swb_chatdir__common", mod_path)
+    if spec is None or spec.loader is None:
+        raise RuntimeError("Runtime module _common.py is unavailable")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules["_swb_chatdir__common"] = module
     try:
-        connection.row_factory = sqlite3.Row
-        connection.execute("PRAGMA query_only = ON")
-        connection.execute("PRAGMA data_version").fetchone()
-        return connection
-    except sqlite3.Error as exc:
-        with contextlib.suppress(Exception):
-            connection.close()
-        if "unable to open" in str(exc).lower() and not os.path.exists(resolved + "-shm"):
-            wal = resolved + "-wal"
-            try:
-                wal_empty = (not os.path.exists(wal)) or os.stat(wal).st_size == 0
-                with open(resolved, "rb") as handle:
-                    hdr = handle.read(20)
-            except OSError:
-                wal_empty, hdr = False, b""
-            if wal_empty and len(hdr) == 20 and hdr[:16] == b"SQLite format 3\x00" and hdr[18] == 2 and hdr[19] == 2:
-                connection = sqlite3.connect(uri + "&immutable=1", uri=True, timeout=5)
-                connection.row_factory = sqlite3.Row
-                connection.execute("PRAGMA query_only = ON")
-                return connection
-        raise
+        spec.loader.exec_module(module)
+    except Exception as exc:
+        sys.modules.pop("_swb_chatdir__common", None)
+        raise RuntimeError(f"Failed to load _common.py: {exc}") from None
+    _COMMON_MODULE = module
+    return _COMMON_MODULE
 
 
 def state_value(root, key):
+    """A value of metadata.sqlite, or None when it cannot be read; a format of a newer app raises `StoreError`."""
     try:
-        with contextlib.closing(connect(os.path.join(str(root), "metadata.sqlite"))) as db:
-            row = db.execute("SELECT value FROM state WHERE key = ?", [key]).fetchone()
-    except sqlite3.Error:
-        return None
+        common = _common()
+    except RuntimeError:
+        return None  # The project list then comes from the snapshot.
+    ctx = common.RuntimeContext(root=root)
     try:
-        return json.loads(row["value"]) if row else None
-    except ValueError:
-        return None
+        return ctx.state_value(key)
+    finally:
+        ctx.close()
 
 
 HANDOFF_MAX_TITLE = 160

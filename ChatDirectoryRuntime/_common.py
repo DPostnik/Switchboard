@@ -12,6 +12,7 @@ import json
 import os
 import re
 import sqlite3
+import zlib
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import urlsplit, urlunsplit
@@ -22,6 +23,12 @@ TEXT_LIMIT = 400
 MESSAGE_LIMIT = 4000
 MAX_MESSAGE_LIMIT = 50000
 MAX_OVERRIDE_OBSERVATION_BYTES = 220_000
+# Mirrors `TranscriptBlobCodec` in the app: 0x01 + raw deflate of the JSON.
+DEFLATE_MARKER = 0x01
+MAX_DECODED_BLOB_BYTES = 128 * 1024 * 1024
+MAX_IDENTITY_VERSION = 3
+# A newer app wrote these; callers must report them instead of showing an empty chat.
+UNSUPPORTED_CODES = ("unsupported_format", "unsupported_version")
 STATES = ["needs-approval", "needs-answer", "failed", "unread", "working", "idle"]
 PROTECTED_ID_KEYS = frozenset({
     "id",
@@ -120,6 +127,40 @@ def classify_sqlite_error(exc, path, label="database"):
     if "no such table" in text:
         return StoreError("corrupt", f"{label} schema is missing expected table")
     return StoreError("corrupt", f"{label} error: {exc}")
+
+
+def _is_json_start(data):
+    return data[:64].lstrip(b" \t\r\n")[:1] in (b"{", b"[")
+
+
+def decode_state_blob(raw):
+    """JSON bytes of a value from metadata.sqlite: plain JSON, or 0x01 followed by raw deflate of it."""
+    data = raw.encode("utf-8") if isinstance(raw, str) else raw
+    if not isinstance(data, bytes) or not data:
+        raise StoreError("unsupported_format", "Unsupported value in metadata.sqlite")
+    if data[0] == DEFLATE_MARKER:
+        inflater = zlib.decompressobj(-15)
+        try:
+            data = inflater.decompress(data[1:], MAX_DECODED_BLOB_BYTES + 1)
+        except zlib.error as exc:
+            raise StoreError("unsupported_format", f"Corrupt compressed value in metadata.sqlite: {exc}") from None
+        if len(data) > MAX_DECODED_BLOB_BYTES:
+            raise StoreError("unsupported_format", "Compressed value in metadata.sqlite exceeds the maximum supported size")
+        if not inflater.eof or inflater.unused_data:
+            raise StoreError("unsupported_format", "Corrupt compressed value in metadata.sqlite")
+    if not _is_json_start(data):
+        raise StoreError("unsupported_format", "Unsupported value format in metadata.sqlite; a newer Switchboard may have written it")
+    return data
+
+
+def _load_json_blob(raw, label):
+    try:
+        data = json.loads(decode_state_blob(raw))
+    except ValueError as exc:
+        raise StoreError("corrupt", f"Corrupt {label} JSON in metadata.sqlite: {exc}") from None
+    if not isinstance(data, dict):
+        raise StoreError("corrupt", f"Invalid {label} state shape in metadata.sqlite")
+    return data
 
 
 def _is_checkpointed_wal_without_shm(resolved):
@@ -260,29 +301,44 @@ class RuntimeContext:
                 and self._app_cache_data is not None
             ):
                 return self._app_cache_data
-            row = conn.execute("SELECT value FROM state WHERE key = 'app'").fetchone()
+            # One read transaction: a commit between the two reads must not mix two states.
+            conn.execute("BEGIN")
+            try:
+                data = self._read_app(conn)
+            finally:
+                if conn.in_transaction:
+                    conn.execute("COMMIT")
         except sqlite3.Error as exc:
             self.drop_connection(db_path)
             raise classify_sqlite_error(exc, db_path, label="metadata.sqlite") from None
-
-        if row is None:
-            raise StoreError("missing", "metadata.sqlite has no 'app' state")
-        try:
-            data = json.loads(row["value"])
-        except (ValueError, TypeError) as exc:
-            raise StoreError("corrupt", f"Corrupt 'app' JSON in metadata.sqlite: {exc}") from None
-        if not isinstance(data, dict):
-            raise StoreError("corrupt", "Invalid 'app' state shape in metadata.sqlite")
         self._app_cache_conn = conn
         self._app_cache_version = version
         self._app_cache_data = data
         return data
 
+    @staticmethod
+    def _read_app(conn):
+        """The `app` row; from identityVersion 3 its chats come from the `chats` table."""
+        row = conn.execute("SELECT value FROM state WHERE key = 'app'").fetchone()
+        if row is None:
+            raise StoreError("missing", "metadata.sqlite has no 'app' state")
+        data = _load_json_blob(row["value"], "'app'")
+        version = data.get("identityVersion")
+        if isinstance(version, (int, float)) and version > MAX_IDENTITY_VERSION:
+            raise StoreError("unsupported_version", f"metadata.sqlite has identityVersion {version}; this build reads up to {MAX_IDENTITY_VERSION}")
+        if version == 3:
+            rows = conn.execute("SELECT payload FROM chats ORDER BY insertion_seq ASC").fetchall()
+            data["chats"] = [_load_json_blob(chat["payload"], "chat") for chat in rows]
+        return data
+
     def state_value(self, key, root=None):
+        """The decoded value, or None when it is missing or unreadable; a format of a newer app raises `StoreError`."""
         if key == "app":
             try:
                 return self.load_app_state(root)
-            except StoreError:
+            except StoreError as exc:
+                if exc.code in UNSUPPORTED_CODES:
+                    raise
                 return None
         try:
             db_path = self.metadata_path(root)
@@ -293,8 +349,8 @@ class RuntimeContext:
         if row is None:
             return None
         try:
-            return json.loads(row["value"])
-        except (ValueError, TypeError):
+            return json.loads(decode_state_blob(row["value"]))
+        except ValueError:
             return None
 
 

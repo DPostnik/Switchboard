@@ -59,9 +59,13 @@ public actor AppStore {
         var bytes: Data?
         var state: SavedState?
         var chatMeta: [String: ChatMeta]
-        init(bytes: Data?, state: SavedState?) {
+        /// `insertion_seq` of each row of the `chats` table; empty before version 3.
+        var chatSequence: [String: Int64]
+        var usesChatTable: Bool { state?.identityVersion == 3 }
+        init(bytes: Data?, state: SavedState?, chatSequence: [String: Int64] = [:]) {
             self.bytes = bytes
             self.state = state
+            self.chatSequence = chatSequence
             if let state {
                 var meta: [String: ChatMeta] = [:]
                 meta.reserveCapacity(state.chats.count)
@@ -226,12 +230,19 @@ public actor AppStore {
         return Data(bytes: data, count: Int(sqlite3_column_bytes(stmt, 0)))
     }
 
-    private func transaction(_ conn: Connection, failure: ClientFailure, _ body: () throws -> Void) throws {
-        guard sqlite3_exec(conn.db, "BEGIN IMMEDIATE", nil, nil, nil) == SQLITE_OK else { throw failure }
+    private func transaction<T>(_ conn: Connection, begin: String = "BEGIN IMMEDIATE", failure: ClientFailure, _ body: () throws -> T) throws -> T {
+        guard sqlite3_exec(conn.db, begin, nil, nil, nil) == SQLITE_OK else { throw failure }
         do {
-            try body()
+            let result = try body()
             guard sqlite3_exec(conn.db, "COMMIT", nil, nil, nil) == SQLITE_OK else { throw failure }
-        } catch { sqlite3_exec(conn.db, "ROLLBACK", nil, nil, nil); throw error }
+            return result
+        } catch {
+            // The rollback resets the error code that `withDatabase` would look at.
+            let isBroken = Self.needsReopen(sqlite3_errcode(conn.db))
+            sqlite3_exec(conn.db, "ROLLBACK", nil, nil, nil)
+            if isBroken { closeConnection() }
+            throw error
+        }
     }
 
     private func markWALDirty() {
@@ -285,14 +296,47 @@ public actor AppStore {
         return downgradeBackup
     }
 
-    /// Every read of the `app` row goes through here, so no write can precede the backup: a failed backup fails the read,
+    private struct StoredApp {
+        var bytes: Data
+        var state: SavedState
+        var chatSequence: [String: Int64] = [:]
+    }
+
+    /// Reads the `app` row and, from version 3, the `chats` table in one snapshot. Nil when nothing is stored.
+    private func readApp(_ conn: Connection) throws -> StoredApp? {
+        guard sqlite3_get_autocommit(conn.db) != 0 else { return try decodeApp(conn) }
+        return try transaction(conn, begin: "BEGIN", failure: ConversationIdentity.invalidStorage) { try decodeApp(conn) }
+    }
+
+    /// Every read of the app state goes through here, so no write can precede the backup: a failed backup fails the read,
     /// and writes need a successful read first.
-    private func decodeState(_ data: Data) throws -> SavedState {
+    private func decodeApp(_ conn: Connection) throws -> StoredApp? {
+        guard let data = try bytes(conn: conn, key: "app") else { return nil }
         let report = DowngradeReport(), decoder = JSONDecoder()
         decoder.userInfo[SavedState.downgradeReportKey] = report
-        let state = try decoder.decode(SavedState.self, from: data)
+        var stored = StoredApp(bytes: data, state: try decoder.decode(SavedState.self, from: data))
+        if stored.state.identityVersion == 3 {
+            (stored.state.chats, stored.chatSequence) = try readChats(conn, decoder: decoder)
+        }
         if report.isLossy { downgradeBackup = try backUpBeforeDowngrade() }
-        return state
+        return stored
+    }
+
+    private func readChats(_ conn: Connection, decoder: JSONDecoder) throws -> ([Chat], [String: Int64]) {
+        let stmt = try conn.statement("SELECT id, insertion_seq, payload FROM chats ORDER BY insertion_seq ASC", failure: ConversationIdentity.invalidStorage)
+        defer { sqlite3_reset(stmt) }
+        var chats: [Chat] = [], sequence: [String: Int64] = [:]
+        var result = sqlite3_step(stmt)
+        while result == SQLITE_ROW {
+            guard let id = sqlite3_column_text(stmt, 0), let payload = sqlite3_column_blob(stmt, 2) else { throw ConversationIdentity.invalidStorage }
+            let chat = try decoder.decode(Chat.self, from: Data(bytes: payload, count: Int(sqlite3_column_bytes(stmt, 2))))
+            guard chat.id == String(cString: id) else { throw ConversationIdentity.invalidStorage }
+            chats.append(chat)
+            sequence[chat.id] = sqlite3_column_int64(stmt, 1)
+            result = sqlite3_step(stmt)
+        }
+        guard result == SQLITE_DONE else { throw ConversationIdentity.invalidStorage }
+        return (chats, sequence)
     }
 
     /// The backup API includes commits that are still in the WAL. It reads through its own connection because the store's
@@ -402,17 +446,18 @@ public actor AppStore {
     /// therefore remain valid throughout the SQLite transaction, including a crash.
     /// Runs once per connection and seeds the state cache.
     private func migrateIdentities(_ conn: Connection) throws {
-        guard let data = try bytes(conn: conn, key: "app") else { app = CachedApp(bytes: nil, state: nil); return }
-        let existing = try decodeState(data)
-        if existing.identityVersion == 2 { app = CachedApp(bytes: data, state: try ConversationIdentity.migrated(existing)); return }
+        guard let existing = try readApp(conn) else { app = CachedApp(bytes: nil, state: nil); return }
+        if existing.state.identityVersion == 2 || existing.state.identityVersion == 3 {
+            app = CachedApp(bytes: existing.bytes, state: try ConversationIdentity.migrated(existing.state), chatSequence: existing.chatSequence)
+            return
+        }
         guard sqlite3_exec(conn.db, "BEGIN IMMEDIATE", nil, nil, nil) == SQLITE_OK else { throw ConversationIdentity.invalidStorage }
         do {
             // Re-read after acquiring the write lock; another process may have migrated.
-            guard let current = try bytes(conn: conn, key: "app") else { throw ConversationIdentity.invalidStorage }
-            let source = try decodeState(current)
-            let migrated = try ConversationIdentity.migrated(source)
-            var stored = current
-            if source.identityVersion != 2 {
+            guard let current = try readApp(conn) else { throw ConversationIdentity.invalidStorage }
+            let migrated = try ConversationIdentity.migrated(current.state)
+            var stored = current.bytes
+            if (current.state.identityVersion ?? 1) < 2 {
                 var statement: OpaquePointer?
                 guard sqlite3_prepare_v2(conn.db, "SELECT key,value FROM state WHERE key LIKE 'archiveSummary:%'", -1, &statement, nil) == SQLITE_OK else { throw ConversationIdentity.invalidStorage }
                 var summaries: [(String, ArchiveSummaryRecord)] = []
@@ -436,32 +481,77 @@ public actor AppStore {
                 try putRaw(conn, key: "app", bytes: stored)
             }
             guard sqlite3_exec(conn.db, "COMMIT", nil, nil, nil) == SQLITE_OK else { throw ConversationIdentity.invalidStorage }
-            app = CachedApp(bytes: stored, state: migrated)
+            app = CachedApp(bytes: stored, state: migrated, chatSequence: current.chatSequence)
         } catch { sqlite3_exec(conn.db, "ROLLBACK", nil, nil, nil); throw error }
     }
 
     private func cachedApp(_ conn: Connection) throws -> CachedApp {
         if let app { return app }
         let loaded: CachedApp
-        if let data = try bytes(conn: conn, key: "app") {
-            loaded = CachedApp(bytes: data, state: try ConversationIdentity.migrated(decodeState(data)))
+        if let stored = try readApp(conn) {
+            loaded = CachedApp(bytes: stored.bytes, state: try ConversationIdentity.migrated(stored.state), chatSequence: stored.chatSequence)
         } else { loaded = CachedApp(bytes: nil, state: nil) }
         app = loaded
         return loaded
     }
 
-    /// Identity check against the cached old state, then the write. Callers update the cache after their commit.
-    private func putApp(_ conn: Connection, bytes: Data, state: SavedState) throws {
-        let previous = try cachedApp(conn).chatMeta
+    /// `state` with the version of the open database, and its `app` row. A database of version 3 keeps the chats in their
+    /// own table; any other one stays at version 2 (nothing here turns 2 into 3).
+    private func appRow(_ conn: Connection, _ state: SavedState) throws -> (state: SavedState, bytes: Data) {
+        var state = state
+        let usesChatTable = try cachedApp(conn).usesChatTable
+        state.identityVersion = usesChatTable ? 3 : 2
+        var row = state
+        if usesChatTable { row.chats = [] }
+        return (state, try Self.stableEncoder.encode(row))
+    }
+
+    private struct ChatRowChanges {
+        var upserts: [(chat: Chat, sequence: Int64)] = []
+        var deletes: [String] = []
+        /// `insertion_seq` of every chat after the write.
+        var sequence: [String: Int64] = [:]
+        var isEmpty: Bool { upserts.isEmpty && deletes.isEmpty }
+    }
+    /// Rows of the `chats` table that differ from the stored ones. A kept chat keeps its number, a new one gets the next.
+    private static func chatRowChanges(from cached: CachedApp, to chats: [Chat]) -> ChatRowChanges {
+        let stored = Dictionary((cached.state?.chats ?? []).map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        var changes = ChatRowChanges(), last = cached.chatSequence.values.max() ?? 0
+        for chat in chats {
+            let sequence: Int64
+            if let kept = cached.chatSequence[chat.id] { sequence = kept } else { last += 1; sequence = last }
+            changes.sequence[chat.id] = sequence
+            if stored[chat.id] != chat { changes.upserts.append((chat, sequence)) }
+        }
+        changes.deletes = cached.chatSequence.keys.filter { changes.sequence[$0] == nil }
+        return changes
+    }
+
+    /// Identity check against the stored state, then the write. Call it inside a write transaction, before its other
+    /// writes; the caller puts the result into the cache after the commit.
+    private func putApp(_ conn: Connection, _ prepared: (state: SavedState, bytes: Data)) throws -> CachedApp {
+        // Another connection may have committed before the write lock was taken.
+        try validateCaches(conn)
+        let cached = try cachedApp(conn)
+        let row = cached.usesChatTable == (prepared.state.identityVersion == 3) ? prepared : try appRow(conn, prepared.state)
+        let previous = cached.chatMeta
         if !previous.isEmpty {
-            for chat in state.chats {
+            for chat in row.state.chats {
                 if let existing = previous[chat.id] {
                     // Only a wakeup log gets its engine session later (`save(_:movingTranscriptOf:to:)`).
                     guard existing.session == chat.nativeSession || chat.isWakeupAudit else { throw ConversationIdentity.invalidStorage }
                 }
             }
         }
-        try putRaw(conn, key: "app", bytes: bytes)
+        guard cached.usesChatTable else {
+            try putRaw(conn, key: "app", bytes: row.bytes)
+            return CachedApp(bytes: row.bytes, state: row.state)
+        }
+        if cached.bytes != row.bytes { try putRaw(conn, key: "app", bytes: row.bytes) }
+        let changes = Self.chatRowChanges(from: cached, to: row.state.chats)
+        for id in changes.deletes { try deleteChatRow(conn, id) }
+        for (chat, sequence) in changes.upserts { try putChatRow(conn, chat, sequence: sequence) }
+        return CachedApp(bytes: row.bytes, state: row.state, chatSequence: changes.sequence)
     }
 
     private func checkIdentity(_ conn: Connection, conversationID: String, source: AgentSessionReference) throws {
@@ -476,34 +566,36 @@ public actor AppStore {
     public func save(_ state: SavedState) throws {
         var timing = Perf.Phases()
         let migrated = try ConversationIdentity.migrated(state)
-        let bytes = try Self.stableEncoder.encode(migrated)
-        timing.mark("encode")
-        try withDatabase { conn in
-            if try cachedApp(conn).bytes == bytes { return }
-            try putApp(conn, bytes: bytes, state: migrated)
-            app = CachedApp(bytes: bytes, state: migrated)
+        let count = try withDatabase { conn in
+            let row = try appRow(conn, migrated), cached = try cachedApp(conn)
+            timing.mark("encode")
+            if cached.bytes == row.bytes, !cached.usesChatTable || Self.chatRowChanges(from: cached, to: row.state.chats).isEmpty { return row.bytes.count }
+            app = try transaction(conn, failure: ClientFailure(L10n.text("Не удалось сохранить состояние", "Could not save state"))) {
+                try putApp(conn, row)
+            }
+            return row.bytes.count
         }
         timing.mark("write")
-        timing.log("state.save bytes=\(bytes.count)")
+        timing.log("state.save bytes=\(count)")
     }
     /// Saves a state in which the chat has another engine session, together with the chat's transcript under that session: a
     /// transcript of any other one is refused.
     public func save(_ state: SavedState, movingTranscriptOf id: String, to source: AgentSessionReference) throws {
         let migrated = try ConversationIdentity.migrated(state)
-        let bytes = try Self.stableEncoder.encode(migrated)
         try withDatabase { conn in
+            let row = try appRow(conn, migrated)
             let moved = try transcriptEntry(conn, id).map { _ in
                 let old = try materialized(id).snapshot
                 return AgentTranscriptSnapshot(conversation: old.conversation, source: source, revision: old.revision, capturedAt: old.capturedAt,
                                                completeness: old.completeness, items: old.items)
             }
-            try transaction(conn, failure: ClientFailure(L10n.text("Не удалось сохранить историю чата", "Could not save the chat history"))) {
-                try putApp(conn, bytes: bytes, state: migrated)
-                guard let moved else { return }
+            app = try transaction(conn, failure: ClientFailure(L10n.text("Не удалось сохранить историю чата", "Could not save the chat history"))) {
+                let saved = try putApp(conn, row)
+                guard let moved else { return saved }
                 try putRaw(conn, key: "transcript:" + id, bytes: JSONEncoder().encode(moved))
                 try putRaw(conn, key: "transcript-revision:" + id, bytes: JSONEncoder().encode(TranscriptStamp(moved)))
+                return saved
             }
-            app = CachedApp(bytes: bytes, state: migrated)
             guard let moved else { return }
             cancelFlush(id)
             stamps[id] = TranscriptStamp(moved)
@@ -513,16 +605,16 @@ public actor AppStore {
     }
     public func saveDeletingChat(_ state: SavedState, threadID: String, handoffID: UUID? = nil) throws {
         let migrated = try ConversationIdentity.migrated(state)
-        let bytes = try Self.stableEncoder.encode(migrated)
         let dropHandoff = handoffID.flatMap { id in
             migrated.chats.contains(where: { $0.handoffOrigin?.id == id }) ? nil : "handoff:" + id.uuidString
         }
         try withDatabase { conn in
+            let row = try appRow(conn, migrated)
             guard sqlite3_exec(conn.db, "BEGIN IMMEDIATE", nil, nil, nil) == SQLITE_OK else {
                 throw ClientFailure(L10n.text("Не удалось начать удаление чата", "Could not begin deleting the chat"))
             }
             do {
-                try putApp(conn, bytes: bytes, state: migrated)
+                let saved = try putApp(conn, row)
                 let stmt = try conn.statement(
                     "DELETE FROM state WHERE key=? OR key=? OR key=? OR key=? OR key=? OR key=? OR key=? OR key=? OR key=?",
                     failure: ClientFailure(L10n.text("Не удалось удалить метрики чата", "Could not delete chat metrics"))
@@ -546,7 +638,7 @@ public actor AppStore {
                       sqlite3_exec(conn.db, "COMMIT", nil, nil, nil) == SQLITE_OK else {
                     throw ClientFailure(L10n.text("Не удалось сохранить удаление чата", "Could not save the chat deletion"))
                 }
-                app = CachedApp(bytes: bytes, state: migrated)
+                app = saved
                 // Pending items and usage of a deleted chat are dropped with it.
                 dropTranscript(threadID)
                 pendingUsage[threadID] = nil; writtenUsage[threadID] = nil
@@ -633,14 +725,14 @@ public actor AppStore {
     }
     public func saveArchivingChats(_ state: SavedState, summaries: [ArchiveSummaryRecord]) throws {
         let migrated = try ConversationIdentity.migrated(state)
-        let bytes = try Self.stableEncoder.encode(migrated)
         try withDatabase { db in
+            let row = try appRow(db, migrated)
             let failure = ClientFailure(L10n.text("Не удалось сохранить архив", "Could not save archive"))
-            try transaction(db, failure: failure) {
-                try putApp(db, bytes: bytes, state: migrated)
+            app = try transaction(db, failure: failure) {
+                let saved = try putApp(db, row)
                 for summary in summaries { try putRaw(db, key: "archiveSummary:" + summary.threadID, bytes: JSONEncoder().encode(summary)) }
+                return saved
             }
-            app = CachedApp(bytes: bytes, state: migrated)
             // An archived chat records nothing more: its pending items are written now, not at the next interval.
             for chat in migrated.chats where chat.isArchived && transcripts[chat.id]?.dirty == true {
                 do { try flushEntry(db, chat.id); cancelFlush(chat.id) }
@@ -755,14 +847,14 @@ public actor AppStore {
     /// `digests` replaces the stored list.
     public func saveCoordinatorDigestDelivery(state: SavedState, coordinatorChatID: String, digests: [AnchoredCoordinatorDigest]) throws {
         let migrated = try ConversationIdentity.migrated(state)
-        let bytes = try Self.stableEncoder.encode(migrated)
         let stored = try JSONEncoder().encode(Array(digests.suffix(AnchoredCoordinatorDigest.chatLimit)))
         try withDatabase { conn in
-            try transaction(conn, failure: ClientFailure(L10n.text("Не удалось сохранить сводку координатора", "Could not save the coordinator digest"))) {
-                try putApp(conn, bytes: bytes, state: migrated)
+            let row = try appRow(conn, migrated)
+            app = try transaction(conn, failure: ClientFailure(L10n.text("Не удалось сохранить сводку координатора", "Could not save the coordinator digest"))) {
+                let saved = try putApp(conn, row)
                 try putRaw(conn, key: "coordinatorDigests:" + coordinatorChatID, bytes: stored)
+                return saved
             }
-            app = CachedApp(bytes: bytes, state: migrated)
         }
     }
 
@@ -809,7 +901,7 @@ public actor AppStore {
                 try checkIdentity(conn, conversationID: id, source: entry.snapshot.source)
                 return entry.items ?? LocalHistory.items(entry.snapshot)
             }
-            guard let data = try bytes(conn: conn, key: "transcript:" + id) else { return nil }
+            guard let data = try transcriptJSON(conn, id) else { return nil }
             let snapshot = try JSONDecoder().decode(AgentTranscriptSnapshot.self, from: data)
             guard snapshot.version == AgentTranscriptSnapshot.schemaVersion, snapshot.conversation.value == id else { throw ConversationIdentity.invalidStorage }
             try checkIdentity(conn, conversationID: id, source: snapshot.source)
@@ -833,7 +925,7 @@ public actor AppStore {
                 try checkIdentity(conn, conversationID: id, source: entry.snapshot.source)
                 items = entry.items ?? LocalHistory.items(entry.snapshot)
             } else {
-                guard let data = try bytes(conn: conn, key: "transcript:" + id) else { return ([], nil, [], 0, []) }
+                guard let data = try transcriptJSON(conn, id) else { return ([], nil, [], 0, []) }
                 let light = try JSONDecoder().decode(MessagesOnly.self, from: data)
                 guard light.version == AgentTranscriptSnapshot.schemaVersion, light.conversation.value == id else { throw ConversationIdentity.invalidStorage }
                 try checkIdentity(conn, conversationID: id, source: light.source)
@@ -877,12 +969,12 @@ public actor AppStore {
         let source: AgentSessionReference
         let items: [Item]
     }
-    /// Undecoded transcript blobs for the chat search index, which checks identity itself; pending items are written first.
+    /// Transcripts as JSON, not decoded further, for the chat search index, which checks identity itself; pending items are written first.
     public func transcriptBlobs(conversationIDs: [String]) throws -> [String: Data] {
         try withDatabase { conn in
             for id in conversationIDs where transcripts[id]?.dirty == true { try flushEntry(conn, id); cancelFlush(id) }
             var result: [String: Data] = [:]
-            for id in conversationIDs { result[id] = try bytes(conn: conn, key: "transcript:" + id) }
+            for id in conversationIDs { result[id] = try transcriptJSON(conn, id) }
             return result
         }
     }
@@ -964,10 +1056,14 @@ public actor AppStore {
         return try LocalHistory.snapshot(conversation: snapshot.conversation, source: snapshot.source, items: items,
                                          completeness: snapshot.completeness, capturedAt: snapshot.capturedAt)
     }
+    /// The stored transcript as JSON, also when a newer build compressed it.
+    private func transcriptJSON(_ conn: Connection, _ id: String) throws -> Data? {
+        try bytes(conn: conn, key: "transcript:" + id).map { try TranscriptBlobCodec.decode($0) }
+    }
     /// Cached entry, or the decoded blob inserted into the cache; nil when no transcript is stored.
     private func transcriptEntry(_ conn: Connection, _ id: String) throws -> TranscriptEntry? {
         if let entry = transcripts[id] { touch(id); return entry }
-        guard let data = try bytes(conn: conn, key: "transcript:" + id) else { return nil }
+        guard let data = try transcriptJSON(conn, id) else { return nil }
         let decoded = try JSONDecoder().decode(AgentTranscriptSnapshot.self, from: data)
         guard decoded.version == AgentTranscriptSnapshot.schemaVersion, decoded.conversation.value == id else {
             throw ConversationIdentity.invalidStorage
@@ -1046,7 +1142,7 @@ public actor AppStore {
     // MARK: Retention
 
     /// Rewrites an archived chat's stored transcript with its tool bodies reduced to headline and metadata
-    /// (`ActivityRetention.reduce`). Returns the blob size before and after, or nil when nothing is stored or the stored
+    /// (`ActivityRetention.reduce`). Returns the size of its JSON before and after, or nil when nothing is stored or the stored
     /// stamp already says the blob is reduced (the cheap check the launch cleanup relies on). A blob without bodies
     /// only gets its stamp updated, so the next pass skips the decode.
     public func reduceTranscript(conversationID id: String) throws -> (before: Int, after: Int)? {
@@ -1056,7 +1152,7 @@ public actor AppStore {
             try checkIdentity(conn, conversationID: id, source: entry.snapshot.source)
             if entry.dirty { try flushEntry(conn, id); cancelFlush(id) }
             let snapshot = try materialized(id).snapshot
-            let before = try bytes(conn: conn, key: "transcript:" + id)?.count ?? 0
+            let before = try transcriptJSON(conn, id)?.count ?? 0
             let reduced = try ActivityRetention.reduce(snapshot)
             // Same revision: no bodies to drop; the stamp alone was refreshed.
             guard let after = try writeTranscript(conn, reduced) else { return nil }
@@ -1147,6 +1243,26 @@ public actor AppStore {
         _ = key.withCString { sqlite3_bind_text(stmt, 1, $0, -1, Self.sqliteTransient) }
         _ = bytes.withUnsafeBytes { sqlite3_bind_blob(stmt, 2, $0.baseAddress, Int32($0.count), Self.sqliteTransient) }
         guard sqlite3_step(stmt) == SQLITE_DONE else { throw ClientFailure(L10n.text("Не удалось сохранить состояние", "Could not save state")) }
+        markWALDirty()
+    }
+    private func putChatRow(_ conn: Connection, _ chat: Chat, sequence: Int64) throws {
+        let failure = ClientFailure(L10n.text("Не удалось сохранить состояние", "Could not save state"))
+        let payload = try Self.stableEncoder.encode(chat)
+        let stmt = try conn.statement(
+            "INSERT INTO chats(id,insertion_seq,payload) VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET payload=excluded.payload", failure: failure)
+        defer { sqlite3_reset(stmt); sqlite3_clear_bindings(stmt) }
+        _ = chat.id.withCString { sqlite3_bind_text(stmt, 1, $0, -1, Self.sqliteTransient) }
+        sqlite3_bind_int64(stmt, 2, sequence)
+        _ = payload.withUnsafeBytes { sqlite3_bind_blob(stmt, 3, $0.baseAddress, Int32($0.count), Self.sqliteTransient) }
+        guard sqlite3_step(stmt) == SQLITE_DONE else { throw failure }
+        markWALDirty()
+    }
+    private func deleteChatRow(_ conn: Connection, _ id: String) throws {
+        let failure = ClientFailure(L10n.text("Не удалось сохранить состояние", "Could not save state"))
+        let stmt = try conn.statement("DELETE FROM chats WHERE id=?", failure: failure)
+        defer { sqlite3_reset(stmt); sqlite3_clear_bindings(stmt) }
+        _ = id.withCString { sqlite3_bind_text(stmt, 1, $0, -1, Self.sqliteTransient) }
+        guard sqlite3_step(stmt) == SQLITE_DONE else { throw failure }
         markWALDirty()
     }
 }
