@@ -1501,6 +1501,22 @@ private extension ExternalSandboxCommand.ArgumentRule {
     #expect(exited)
 }
 
+@Test func testProcessesNeverResolveTheSandboxFolderOfTheUser() {
+    let temporary = URL(fileURLWithPath: "/tmp/t", isDirectory: true), real = AppIdentity.sandboxDirName
+    func root(_ environment: [String: String], isTest: Bool) -> String {
+        ExternalSandboxLocations.resolvedRoot(environment: environment, isTestProcess: isTest, temporaryDirectory: temporary).path
+    }
+    #expect(ExternalSandboxLocations.isRunningUnderTests)
+    for isTest in [true, false] { #expect(root(["SWITCHBOARD_DATA_ROOT": "/tmp/x/data"], isTest: isTest) == "/tmp/x/" + real) }
+    for environment in [[:], ["SWITCHBOARD_DATA_ROOT": ""]] {
+        let isolated = root(environment, isTest: true)
+        #expect(isolated.hasPrefix("/tmp/t/switchboard-test-sandbox-\(getpid())-") && isolated.hasSuffix("/" + real))
+        #expect(isolated == root(environment, isTest: true))
+        #expect(root(environment, isTest: false) == Locations.root.deletingLastPathComponent().appendingPathComponent(real).path)
+    }
+    #expect(ExternalSandboxLocations.root.path != NSHomeDirectory() + "/Library/Application Support/" + real)
+}
+
 @Test func sweepOrphanedWorkersRemovesStaleDeadWorkersAndKeepsFreshOnes() throws {
     let fm = FileManager.default
     let root = fm.temporaryDirectory.appendingPathComponent("sandbox-workers-\(UUID().uuidString)", isDirectory: true)

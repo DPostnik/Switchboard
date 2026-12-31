@@ -216,7 +216,7 @@ enum AutonomyVerificationStage: String, Equatable, Sendable {
 }
 
 /// Why one change was set aside. The names come from the output of untrusted code and may enter a message to an agent, so every instance
-/// holds only short, plain identifiers. `logTail` is for a file, never for a message.
+/// holds only short, plain identifiers. `logTail` is the kept part of the output, see `extractFailureLog`. It is for a file, never for a message.
 struct AutonomyStackFailure: Equatable, Sendable {
     static let maximumTests = 8, maximumLocations = 5, maximumIdentifier = 120
     let code: String
@@ -235,23 +235,40 @@ struct AutonomyStackFailure: Equatable, Sendable {
         let text = CodingWorkerRedaction.redact(withoutEscapes(log))
         var tests: [String] = [], webTests: [String] = [], locations: [String] = []
         for line in text.split(whereSeparator: \.isNewline) {
-            if let match = line.firstMatch(of: #/^\s*[✘◇]\s+Test\s+("(?:[^"\\]|\\.)*"|`[^`]+`\([^)]*\)|[^\s"`(]+\([^)]*\))\s+(?:with \d+ test cases? )?(?:failed|recorded an issue)\b/#) {
-                tests.append(String(match.1))
-            } else if let match = line.firstMatch(of: #/^\s*Test Case '([^']+)' failed\b/#) {
-                tests.append(String(match.1))
-            } else if let match = line.firstMatch(of: #/^\s*FAIL\s+(\S.*)$/#) {
-                tests.append(String(match.1))
-            } else if let match = line.firstMatch(of: #/^\s*×\s+(\S.*?)(?:\s+\d+(?:\.\d+)?\s?m?s)?\s*$/#) {
-                webTests.append(String(match.1))
-            // XCTest writes a failed assertion like a compiler error, with the test after it.
-            } else if let match = line.firstMatch(of: #/^\s*(\S.*?\.swift):(\d+):(?:\d+:)?\s*error:(?!\s*-\[)/#) {
-                locations.append(relative(match.1) + ":" + match.2)
-            } else if let match = line.firstMatch(of: #/^\s*([^\s(].*?\.[cm]?tsx?)(?:\((\d+),\d+\):|:(\d+):\d+ -)\s*error TS\d+/#) {
-                locations.append(relative(match.1) + ":" + (match.2 ?? match.3 ?? ""))
+            switch finding(in: line) {
+            case .test(let name): tests.append(name)
+            case .webTest(let name): webTests.append(name)
+            case .location(let place): locations.append(place)
+            case nil: break
             }
         }
         // Vitest names a test in its list and again, with the file, after `FAIL`.
         return .init(code: code, stage: stage, failedTests: tests.isEmpty ? webTests : tests, compileLocations: locations, logTail: text)
+    }
+
+    enum Finding: Hashable { case test(String), webTest(String), location(String) }
+    /// The failed test or the compile error that a line names.
+    static func finding(in line: Substring) -> Finding? {
+        if let match = line.firstMatch(of: #/^\s*[✘◇]\s+Test\s+("(?:[^"\\]|\\.)*"|`[^`]+`\([^)]*\)|[^\s"`(]+\([^)]*\))\s+(?:with \d+ test cases? )?(?:failed|recorded an issue)\b/#) {
+            return .test(String(match.1))
+        } else if let match = line.firstMatch(of: #/^\s*Test Case '([^']+)' failed\b/#) {
+            return .test(String(match.1))
+        } else if let match = line.firstMatch(of: #/^\s*FAIL\s+(\S.*)$/#) {
+            return .test(String(match.1))
+        // pytest: "FAILED path::test - reason"; unittest: "FAIL: test (module.Class.test)".
+        } else if let match = line.firstMatch(of: #/^\s*FAILED\s+(\S+::\S.*?)(?:\s+-\s.*)?$/#) {
+            return .test(String(match.1))
+        } else if let match = line.firstMatch(of: #/^\s*(?:FAIL|ERROR):\s+([\w.]+\s+\([^\s)]+\))/#) {
+            return .test(String(match.1))
+        } else if let match = line.firstMatch(of: #/^\s*×\s+(\S.*?)(?:\s+\d+(?:\.\d+)?\s?m?s)?\s*$/#) {
+            return .webTest(String(match.1))
+        // XCTest writes a failed assertion like a compiler error, with the test after it.
+        } else if let match = line.firstMatch(of: #/^\s*(\S.*?\.swift):(\d+):(?:\d+:)?\s*error:(?!\s*-\[)/#) {
+            return .location(relative(match.1) + ":" + match.2)
+        } else if let match = line.firstMatch(of: #/^\s*([^\s(].*?\.[cm]?tsx?)(?:\((\d+),\d+\):|:(\d+):\d+ -)\s*error TS\d+/#) {
+            return .location(relative(match.1) + ":" + (match.2 ?? match.3 ?? ""))
+        }
+        return nil
     }
 
     static func withoutEscapes(_ log: String) -> String { log.replacing(#/\u{1B}\[[0-9;?]*[A-Za-z]/#, with: "") }
@@ -420,7 +437,7 @@ enum AutonomyGit {
     }
     struct Completion: Equatable, Sendable {
         let status: Int32
-        /// Only the end of the output.
+        /// The end of the output of a command that succeeded, the failures of one that did not.
         let log: String
         /// Whether the whole output proves tests that ran and passed; nil reads it from `log`.
         var provesTests: Bool?
@@ -591,10 +608,13 @@ enum AutonomyGit {
         environment.merge(plan.environment) { _, new in new }
         environment.merge(command.extraEnvironment) { _, new in new }
         environment.merge(ProcessLabels.environment(chat: label)) { _, new in new }
+        let testData = Self.isolatedTestData(for: command.stage, environment: environment, temporary: plan.temporary)
+        if let testData { environment["SWITCHBOARD_DATA_ROOT"] = testData.path }
         child.environment = environment
         ProcessSweeper.shared.begin(chat: label)
         defer { ProcessSweeper.shared.end(chat: label) }
         do {
+            if let testData { try FileManager.default.createDirectory(at: testData, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700]) }
             try child.run()
             try? pipe.fileHandleForWriting.close()
         } catch {
@@ -619,8 +639,14 @@ enum AutonomyGit {
         guard await Self.confirmExit(of: child, group: group, label: label) else { throw .processesAlive }
         await drain.value
         if let failure { throw failure }
-        return Completion(status: child.terminationReason == .exit ? child.terminationStatus : 128 + child.terminationStatus, log: Self.tail(log),
+        let status = child.terminationReason == .exit ? child.terminationStatus : 128 + child.terminationStatus
+        return Completion(status: status, log: status == 0 ? Self.tail(log) : await Task.detached { Self.failureLog(log) }.value,
                           provesTests: command.stage == .tests ? await Task.detached { (try? Data(contentsOf: log)).map { Self.provesTests(String(decoding: $0, as: UTF8.self)) } ?? false }.value : nil)
+    }
+    /// The data folder of a test run without its own one. `scripts/swift-task.py` gives local runs the same layout.
+    nonisolated static func isolatedTestData(for stage: Stage, environment: [String: String], temporary: URL) -> URL? {
+        guard stage == .tests, environment["SWITCHBOARD_DATA_ROOT"] == nil else { return nil }
+        return temporary.appendingPathComponent("switchboard-test-data/\(AppIdentity.dataDirName)", isDirectory: true)
     }
     /// Distinguishes runtime/sandbox startup crashes (e.g. `SIGABRT` before tests load, missing tool, `dyld` or `nono` errors)
     /// from genuine test or build failures so environment crashes never burn a worker attempt.
@@ -671,15 +697,97 @@ enum AutonomyGit {
     }
 
     static func tail(_ file: URL, limit: Int = AutonomyFixEvaluator.maximumLogBytes) -> String {
+        suffix(CodingWorkerRedaction.redact(end(of: file, window: limit * 8)), limit)
+    }
+    /// A secret cut in half would no longer look like one, so a partial first line goes.
+    private nonisolated static func end(of file: URL, window: Int) -> String {
         guard let handle = try? FileHandle(forReadingFrom: file) else { return "" }
         defer { try? handle.close() }
-        let size = (try? handle.seekToEnd()) ?? 0, window = UInt64(limit * 8)
+        let size = (try? handle.seekToEnd()) ?? 0, window = UInt64(window)
         try? handle.seek(toOffset: size > window ? size - window : 0)
         var data = (try? handle.readToEnd()) ?? Data()
-        // A secret cut in half would no longer look like one, so the first, partial line goes.
         if size > window { data = data.firstIndex(of: UInt8(ascii: "\n")).map { data.suffix(from: $0 + 1) } ?? Data() }
-        let text = CodingWorkerRedaction.redact(String(decoding: data, as: UTF8.self))
-        return String(decoding: text.utf8.suffix(limit).drop { $0 & 0xC0 == 0x80 }, as: UTF8.self)
+        return String(decoding: data, as: UTF8.self)
+    }
+    private nonisolated static func suffix(_ text: String, _ limit: Int) -> String {
+        String(decoding: text.utf8.suffix(limit).drop { $0 & 0xC0 == 0x80 }, as: UTF8.self)
+    }
+
+    nonisolated static let maximumFailureLogBytes = 24_576
+    private nonisolated static let failureLogWindow = 4 * 1024 * 1024
+    private nonisolated static let failureMarker = marker([
+        #"^\s*✘\s"#, #"^\s*◇\s+Test\s.*\b(?:failed|recorded an issue)\b"#, "Issue recorded", "Expectation failed", "Test Case '[^']*' failed",
+        #"(?:^|:)\s*(?:fatal )?error:"#, #"\berror TS\d"#, "error during build", #"^\s*(?:FAIL|×)\s"#, "AssertionError",
+        #"\bFAILED\b"#, #"^\s*(?:FAIL|ERROR):\s"#, #"^\s*Traceback"#, "Fatal error:", "Abort trap:", "nono: error", "sandbox-exec: sandbox_apply", #"\bdyld[\[:]"#,
+    ])
+    private nonisolated static let passingMarker = marker([#"\bwith 0 failures\b"#, #"\b0 failed\b"#, #"^\s*[✔✓]\s"#, #"^\s*◇\s.*\bstarted\.?$"#])
+    private nonisolated static func marker(_ patterns: [String]) -> NSRegularExpression? {
+        // The patterns are constants; the tests cover them.
+        try? NSRegularExpression(pattern: patterns.joined(separator: "|"))
+    }
+
+    /// What a failed command says about its failures, from the last 4 MiB of its output.
+    nonisolated static func failureLog(_ file: URL, limit: Int = maximumFailureLogBytes) -> String {
+        extractFailureLog(from: end(of: file, window: failureLogWindow), limit: limit)
+    }
+    /// A short output stays whole. Of a long one the failures stay with the lines around them, because passing tests may follow them.
+    nonisolated static func extractFailureLog(from raw: String, limit: Int = maximumFailureLogBytes) -> String {
+        let text = CodingWorkerRedaction.redact(AutonomyStackFailure.withoutEscapes(raw))
+        guard text.utf8.count > limit else { return text }
+        let lines = text.split(whereSeparator: \.isNewline)
+        // `parseFailure` reads this many names of each kind. Their lines come first, so that many issues of one test cannot displace another test.
+        let maximumNamed = 2 * AutonomyStackFailure.maximumTests + AutonomyStackFailure.maximumLocations
+        var names: Set<AutonomyStackFailure.Finding> = [], tests = 0, webTests = 0, locations = 0
+        var named: [Int] = [], failures: [Int] = []
+        for (index, line) in lines.enumerated() {
+            let string = String(line), range = NSRange(string.startIndex..., in: string)
+            guard failureMarker?.firstMatch(in: string, range: range) != nil else { continue }
+            let finding = AutonomyStackFailure.finding(in: line)
+            guard finding != nil || passingMarker?.firstMatch(in: string, range: range) == nil else { continue }
+            failures.append(index)
+            guard let finding, names.insert(finding).inserted else { continue }
+            let isRead: Bool
+            switch finding {
+            case .test: tests += 1; isRead = tests <= AutonomyStackFailure.maximumTests
+            case .webTest: webTests += 1; isRead = webTests <= AutonomyStackFailure.maximumTests
+            case .location: locations += 1; isRead = locations <= AutonomyStackFailure.maximumLocations
+            }
+            if isRead { named.append(index) }
+        }
+
+        let gap = "[...]", tailTitle = "--- Tail ---"
+        var kept: [Int: String] = [:], left = limit
+        func clipped(_ line: Substring) -> String {
+            let maximum = limit / (maximumNamed + 1) - gap.utf8.count - 2
+            guard line.utf8.count > maximum else { return String(line) }
+            return String(decoding: line.utf8.prefix(max(0, maximum - 3)), as: UTF8.self).replacing(#/\u{FFFD}+$/#, with: "") + "…"
+        }
+        func keep(_ index: Int) {
+            guard kept[index] == nil else { return }
+            // Every line pays for a gap before it, whether it gets one or not.
+            let line = clipped(lines[index]), cost = line.utf8.count + gap.utf8.count + 2
+            if cost <= left { kept[index] = line; left -= cost }
+        }
+        named.forEach(keep)
+        failures.forEach(keep)
+        for index in failures { (max(0, index - 2)...min(lines.count - 1, index + 4)).forEach(keep) }
+        guard let last = kept.keys.max() else { return suffix(text, limit) }
+
+        var result: [String] = [], previous = -1
+        for index in kept.keys.sorted() {
+            if index != previous + 1 { result.append(gap) }
+            result.append(kept[index] ?? "")
+            previous = index
+        }
+        left -= tailTitle.utf8.count + 1
+        var tail: [String] = []
+        for index in stride(from: lines.count - 1, to: max(last, lines.count - 21), by: -1) {
+            let line = clipped(lines[index])
+            guard line.utf8.count + 1 <= left else { break }
+            tail.append(line); left -= line.utf8.count + 1
+        }
+        if !tail.isEmpty { result += [tailTitle] + tail.reversed() }
+        return result.joined(separator: "\n")
     }
 
     // MARK: - Files

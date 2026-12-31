@@ -571,6 +571,53 @@ private let realHelper: ExternalSandboxHelper? = {
         #expect(log.utf8.count <= 8192 && log.hasSuffix("end") && !log.contains(token) && !log.contains("\u{FFFD}"))
     }
 
+    @Test func onlyTheTestsGetTheirOwnDataFolder() {
+        let temporary = URL(fileURLWithPath: "/tmp/w/tmp", isDirectory: true)
+        #expect(Runner.isolatedTestData(for: .tests, environment: [:], temporary: temporary)?.path == "/tmp/w/tmp/switchboard-test-data/Switchboard")
+        #expect(Runner.isolatedTestData(for: .tests, environment: ["SWITCHBOARD_DATA_ROOT": "/tmp/own"], temporary: temporary) == nil)
+        for stage in Runner.Stage.allCases where stage != .tests { #expect(Runner.isolatedTestData(for: stage, environment: [:], temporary: temporary) == nil) }
+    }
+
+    @Test func aFailureBeforeALongPassingEndIsKept() throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: file) }
+        let token = "ghp_" + String(repeating: "a1B2", count: 9)
+        let passing = (0..<900).map { "✔ Test passes\($0)() passed after 0.001 seconds." }
+        let lines = passing + ["before two", "before one", "\u{1B}[31m✘\u{1B}[0m Test broken() recorded an issue at A.swift:3:5: Expectation failed", "token \(token)", "after two"]
+            + passing + ["Executed 3 tests, with 0 failures", "the end"]
+        try Data(lines.joined(separator: "\n").utf8).write(to: file)
+        #expect(!Runner.tail(file).contains("broken()"))
+        let log = Runner.failureLog(file)
+        #expect(log.utf8.count <= Runner.maximumFailureLogBytes && log.contains("before two\nbefore one\n✘ Test broken()") && log.contains("after two"))
+        #expect(!log.contains(token) && log.contains("--- Tail ---") && log.hasSuffix("the end") && !log.contains("passes500()"))
+        #expect(AutonomyStackFailure.parseFailure(code: "c", stage: .swiftTests, log: log).failedTests == ["broken()"])
+    }
+
+    @Test func manyIssuesOfOneTestDoNotHideAnotherTest() {
+        let issues = (0..<500).map { "✘ Test noisy() recorded an issue at A.swift:\($0):5: Expectation failed: " + String(repeating: "я", count: 1_500) }
+        let log = Runner.extractFailureLog(from: (issues + ["✘ Test quiet() failed after 1 seconds", "/x/Sources/App/B.swift:7:1: error: e"]).joined(separator: "\n"))
+        #expect(log.utf8.count <= Runner.maximumFailureLogBytes && !log.contains("\u{FFFD}"))
+        let failure = AutonomyStackFailure.parseFailure(code: "c", stage: .swiftTests, log: log)
+        #expect(failure.failedTests == ["noisy()", "quiet()"] && failure.compileLocations == ["Sources/App/B.swift:7"])
+    }
+
+    @Test(arguments: ["Test Case '-[A.B testOne]' failed (0.1 seconds).", "A.swift:9: error: -[A.B testOne] : XCTAssertTrue failed", "src/a.ts(1,2): error TS2322: x", "error during build:",
+                      " FAIL  src/a.test.ts > a", " × adds 5ms", "AssertionError: x", "FAILED tests/a.py::test_a - x", "ERROR: test_a (m.C.test_a)", "Traceback (most recent call last):",
+                      "A.swift:1: Fatal error: x", "Abort trap: 6", "nono: error: x", "sandbox-exec: sandbox_apply: Operation not permitted", "dyld[12]: Library not loaded"])
+    func everyKindOfFailureIsFound(_ line: String) {
+        let noise = String(repeating: "noise\n", count: 10_000)
+        #expect(Runner.extractFailureLog(from: noise + line + "\n" + noise).contains(line))
+    }
+
+    @Test func anOutputWithoutFailuresKeepsItsEnd() {
+        #expect(Runner.extractFailureLog(from: "\u{1B}[31mшорт\u{1B}[0m") == "шорт")
+        let raw = "Tests 0 failed\nExecuted 3 tests, with 0 failures\n" + String(repeating: "строка\n", count: 10_000) + "end"
+        for limit in [100, 101, Runner.maximumFailureLogBytes] {
+            let log = Runner.extractFailureLog(from: raw, limit: limit)
+            #expect(log.utf8.count <= limit && log.utf8.count >= limit - 1 && raw.hasSuffix(log))
+        }
+    }
+
     @Test func materializeScriptsIncludesHostLocksRuntimeWhenPresent() async throws {
         let fixture = try await RunnerFixture(), repair = fixture.repair
         let withoutRuntime = try await fixture.runner.materializeScripts(repair.base, repository: repair.repository.path)

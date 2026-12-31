@@ -776,6 +776,8 @@ import Testing
         #expect(parse("   × adds two 12ms").failedTests == ["adds two"])
         let compile = parse("/Users/x/slot-0/Sources/App/A.swift:12:5: error: cannot find 'x' in scope\nsrc/a.tsx(3,14): error TS2322: Type\nsrc/b.ts:7:1 - error TS1005: ';'")
         #expect(compile.compileLocations == ["Sources/App/A.swift:12", "src/a.tsx:3", "src/b.ts:7"] && compile.failedTests.isEmpty)
+        let python = parse("FAILED tests/test_a.py::TestA::test_one[a b] - assert 1 == 2\nFAIL: test_two (tests.test_b.TestB.test_two)\nERROR: test_three (tests.test_b.TestB)\nFAILED (failures=1, errors=1)")
+        #expect(python.failedTests == ["tests/test_a.py::TestA::test_one[a b]", "test_two (tests.test_b.TestB.test_two)", "test_three (tests.test_b.TestB)"])
         let many = parse((0..<20).map { "✘ Test t\($0)() failed after 1 seconds\nA.swift:\($0):1: error: e" }.joined(separator: "\n"))
         #expect(many.failedTests.count == 8 && many.compileLocations.count == 5)
     }
@@ -818,6 +820,10 @@ import Testing
         #expect(try await fixture.stored(broken).detail == "tests_failed")
         let file = folder.appendingPathComponent(broken.entryID.uuidString + ".log"), text = try String(contentsOf: file, encoding: .utf8)
         #expect(text.contains("Stage: swift_tests") && text.contains("Test broken() failed") && !text.contains("hunter2value"))
+        #expect(text.contains("\nFailing tests: broken()\n") && !text.contains("Compile errors:"))
+        let compile = try #require(fixture.pool.persistFailureLog(entryID: broken.entryID, failure: .init(code: "build_failed", stage: .swiftBuild, compileLocations: ["A.swift:1", "B.swift:2"], logTail: "x")))
+        let saved = try String(contentsOfFile: compile, encoding: .utf8)
+        #expect(saved.contains("\nCompile errors: A.swift:1, B.swift:2\n\nx") && !saved.contains("Failing tests:"))
         #expect(try manager.attributesOfItem(atPath: file.path)[.posixPermissions] as? Int == 0o600)
 
         let failure = AutonomyStackFailure(code: "tests_failed", stage: .swiftTests, logTail: "x")

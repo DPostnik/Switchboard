@@ -397,12 +397,15 @@ struct BatchPoolStatusSnapshot: Codable, Equatable, Sendable {
         await tell("batch-pool-entry:" + entry.entryID.uuidString, L10n.text("Ветка «\(entry.title)» не вошла в выпуск", "The branch \"\(entry.title)\" was not released"),
                    L10n.text("Код: \(code). Чат ветки недоступен.", "Code: \(code). The chat of the branch is not available."), needsAttention: true)
     }
-    /// Writes the end of the output beside the caches and returns its path; nil when there is no output or it could not be written.
+    /// Writes the names of the failures and the kept output beside the caches and returns its path; nil when there is no output or it could not be written.
     func persistFailureLog(entryID: UUID, failure: AutonomyStackFailure) -> String? {
         guard !failure.logTail.isEmpty else { return nil }
         let manager = FileManager.default, folder = failureLogsRoot
         let file = folder.appendingPathComponent(entryID.uuidString + ".log"), partial = folder.appendingPathComponent(".partial-" + UUID().uuidString)
-        let text = "Entry: \(entryID.uuidString)\nCode: \(failure.code)\nStage: \(failure.stage.rawValue)\n\n" + CodingWorkerRedaction.redact(failure.logTail)
+        var header = "Entry: \(entryID.uuidString)\nCode: \(failure.code)\nStage: \(failure.stage.rawValue)\n"
+        if !failure.failedTests.isEmpty { header += "Failing tests: \(failure.failedTests.joined(separator: ", "))\n" }
+        if !failure.compileLocations.isEmpty { header += "Compile errors: \(failure.compileLocations.joined(separator: ", "))\n" }
+        let text = CodingWorkerRedaction.redact(header + "\n" + failure.logTail)
         try? manager.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         // Agents may write to the cache folder; through a link in its place the app would write and delete somewhere else.
         guard AutonomyVerificationRunner.isKind(S_IFDIR, folder.path),

@@ -167,7 +167,10 @@ def run_tests(execute, command, filters, serial=False, skips=()):
     # Tests that build a default WorkspaceModel would otherwise create files in the user's real data folder.
     # Opt-in live tests that need the real Codex home can set SWITCHBOARD_DATA_ROOT themselves.
     if 'SWITCHBOARD_DATA_ROOT' not in os.environ:
-        os.environ['SWITCHBOARD_DATA_ROOT'] = tempfile.mkdtemp(prefix='switchboard-test-data-')
+        # The app keeps its sandbox and cache folders beside the data folder, so each run needs its own parent.
+        data_root = Path(tempfile.mkdtemp(prefix='switchboard-test-')) / 'Switchboard'
+        data_root.mkdir(mode=0o700)
+        os.environ['SWITCHBOARD_DATA_ROOT'] = str(data_root)
     try:
         execute(command + flags)
         return

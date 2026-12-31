@@ -193,7 +193,28 @@ public struct ExternalSandboxHelper: Hashable, Sendable {
 /// the data root itself to agents and nono refuses a grant that contains its state. Only a worker's `tmp` and socket
 /// are granted.
 public enum ExternalSandboxLocations {
-    public static var root: URL { Locations.root.deletingLastPathComponent().appendingPathComponent(AppIdentity.sandboxDirName, isDirectory: true) }
+    public static var root: URL { resolvedRoot() }
+    public static let isRunningUnderTests: Bool = {
+        let process = ProcessInfo.processInfo
+        return process.environment["XCTestConfigurationFilePath"] != nil || process.environment["XCTestBundlePath"] != nil
+            || process.processName == "swiftpm-testing-helper" || NSClassFromString("XCTestCase") != nil
+            || Bundle.allBundles.contains { $0.bundlePath.hasSuffix(".xctest") }
+    }()
+    /// One folder for the whole life of a test process; the token keeps a reused process ID apart.
+    private static let testFolderName = "switchboard-test-sandbox-\(getpid())-\(UUID().uuidString.prefix(8).lowercased())"
+    /// A test process without `SWITCHBOARD_DATA_ROOT` gets a temporary folder, so it never writes beside the user's data.
+    public static func resolvedRoot(environment: [String: String] = ProcessInfo.processInfo.environment,
+                                    isTestProcess: Bool = isRunningUnderTests,
+                                    temporaryDirectory: URL = FileManager.default.temporaryDirectory) -> URL {
+        let parent = if let path = environment["SWITCHBOARD_DATA_ROOT"], !path.isEmpty {
+            URL(fileURLWithPath: path, isDirectory: true).deletingLastPathComponent()
+        } else if isTestProcess {
+            temporaryDirectory.appendingPathComponent(testFolderName, isDirectory: true)
+        } else {
+            Locations.root.deletingLastPathComponent()
+        }
+        return parent.appendingPathComponent(AppIdentity.sandboxDirName, isDirectory: true)
+    }
     public static var state: URL { root.appendingPathComponent("state", isDirectory: true) }
     public static var config: URL { root.appendingPathComponent("config", isDirectory: true) }
     public static var workers: URL { root.appendingPathComponent("workers", isDirectory: true) }

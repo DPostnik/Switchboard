@@ -4,6 +4,12 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Isolate the data, sandbox, and cache folders of every local and release-pool test run, so tests never write beside the user's Switchboard data.
+
+- Keep the failing tests and the lines around them from the last 4 MiB of a failed verification, so a long passing end no longer hides them.
+
+- Name pytest and unittest failures, and list failing tests and compile errors at the top of each saved release-pool failure log.
+
 - Add backup settings on the Mac (Settings → Advanced → System & data): Google Drive or S3/R2, sign-in to Google Drive through `rclone`, a connection test, and retention days.
 
 - Export the recovery key of the encrypted backups on the Mac only, to a private file or the clipboard; the web client sees only whether it was exported.
