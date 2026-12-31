@@ -80,7 +80,7 @@ public actor CodexClient {
         if let boundary {
             // The boundary never starts without its host: an app-owned server the sandbox cannot reach would fail the thread.
             guard let diagnosticsResources else { throw ClientFailure(L10n.text("Компонент SandboxRuntime отсутствует в сборке.", "The SandboxRuntime component is missing from this build.")) }
-            try boundary.plan.materialize()
+            try SandboxSharedFiles.write { try boundary.plan.materialize() }
             let host = ExternalSandboxHost(plan: boundary.plan, resources: diagnosticsResources)
             do { try await host.start() } catch { boundary.plan.removeWorkerFolder(); throw error }
             boundaryHost = host
@@ -454,6 +454,7 @@ public actor CodexClient {
         _ = try await transport.request("turn/interrupt", params: .object([
             "threadId": .string(try nativeID(session)), "turnId": .string(turn)
         ]))
+        await transport.stopAbandonedCommands()
     }
     /// Stops only children observed under this parent on this exact connection. No uncertain retries.
     public func stopSubagents(_ task: String?, session: AgentSessionReference) async throws {
@@ -476,6 +477,7 @@ public actor CodexClient {
                 _ = try await transport.request("turn/interrupt", params: .object([
                     "threadId": .string(child), "turnId": .string(turn)
                 ]))
+                Task { [transport] in await transport.stopAbandonedCommands() }
             }
             if let event = subagentTracker.stopped(child, parent: parent) { eventSink.yield(event) }
         }

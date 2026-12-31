@@ -766,6 +766,7 @@ public actor ClaudeIntegration: AgentIntegration {
         for target in targets where wires[id] === wire && runningTask(target, session: id) {
             do {
                 _ = try await wire.control(.object(["subtype": .string("stop_task"), "task_id": .string(target)]))
+                endLeftovers(wire)
                 // The CLI confirmed the stop; its `background_tasks_changed` may come later or not at all while it is idle.
                 backgroundTasks[id]?.remove(target)
                 if subagents[id]?.stop(target) == true { publishSubagents(id) }
@@ -870,7 +871,12 @@ public actor ClaudeIntegration: AgentIntegration {
         let activeBefore = activeBackgroundTaskIDs(id)
         let subagentsChanged = subagents[id, default: .init()].observe(value)
         if subagentsChanged { publishSubagents(id) }
+        let runningTasks = tasks[id]?.runningIDs ?? []
         let tasksChanged = tasks[id, default: .init()].observe(value)
+        // The model can stop a task itself, and the live list may drop the task before its status arrives.
+        if tasksChanged, !Set(runningTasks).isSubset(of: tasks[id]?.runningIDs ?? []) {
+            endLeftovers(wire)
+        }
         if tasksChanged { publishTasks(id) }
         if (subagentsChanged || tasksChanged), value["subtype"].string != "background_tasks_changed",
            activeBackgroundTaskIDs(id) != activeBefore {
@@ -1001,7 +1007,10 @@ public actor ClaudeIntegration: AgentIntegration {
             }
             let usageLimit = limitStops[id]?.stop(outcome: outcome) != nil
             finish(id, outcome: outcome, stopReason: ClaudeToolCalls.stopReason(result: value, interrupted: interrupted.contains(id), usageLimit: usageLimit))
-            if keep { beginWaiting(id, wire: wire) } else if park { stopSubagents(id); await parkWarm(id, wire: wire) }
+            if keep {
+                if outcome == .cancelled { endLeftovers(wire) } // Its foreground command; the CLI lives on.
+                beginWaiting(id, wire: wire)
+            } else if park { stopSubagents(id); await parkWarm(id, wire: wire) }
             else { stopSubagents(id); await wire.close(); release(id) }
         case "tool_use_summary":
             guard let turn = sessions[id]?.active, let text = Self.progressSummary(value["summary"].string) else { return }
@@ -1070,11 +1079,13 @@ public actor ClaudeIntegration: AgentIntegration {
         case .failure(let reason): return .failure(.planner(reason))
         }
     }
+    /// Does not suspend: an `await` here would let other work in between a state change and the event that reports it.
+    private func endLeftovers(_ wire: ClaudeWire) { Task { await wire.stopAbandonedCommands() } }
     /// Starts the relay host, writes the worker's settings and server spec, then the CLI under nono with the token on stdin.
     private func startBoundary(_ wire: ClaudeWire, boundary: ClaudeBoundaryLaunch, token: ClaudeAccessToken, executable: URL,
                                arguments: [String], environment: [String: String], cwd: String, resources: URL) async throws {
         let plan = boundary.plan
-        try plan.materialize()
+        try SandboxSharedFiles.write { try plan.materialize() }
         let host = ExternalSandboxHost(plan: plan, resources: resources)
         do { try await host.start() } catch { plan.removeWorkerFolder(); throw error }
         do {
@@ -1083,7 +1094,7 @@ public actor ClaudeIntegration: AgentIntegration {
             let command = boundary.command(claude: boundaryRuntime?.binary(executable) ?? executable.resolvingSymlinksInPath(), arguments: rewritten)
             try await wire.start(executable: command.executable, arguments: command.arguments, environment: boundary.environment(base: environment, scopes: token.scopes),
                                  cwd: URL(fileURLWithPath: cwd), firstLine: Data(token.value.utf8), processGroup: true,
-                                 cleanup: { await host.stop(); plan.removeWorkerFolder() })
+                                 mediatedCommands: Set(plan.commands.map(\.name)), cleanup: { await host.stop(); plan.removeWorkerFolder() })
         } catch { await host.stop(); plan.removeWorkerFolder(); throw error }
     }
     /// Logs a native launch once per reason (`externalSandbox`) and shows the chat notice when the reason changes.

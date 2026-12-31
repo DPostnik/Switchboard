@@ -1725,10 +1725,10 @@ private func waitFor(_ condition: @escaping () async -> Bool) async throws {
 }
 
 /// Two workers that write the shared zsh startup files at once can fail with EPERM: rarely, so this checks the overlap itself.
-@Test func acpWorkersStartingTogetherWriteTheirSharedFilesOneAtATime() {
+@Test func agentsStartingTogetherWriteTheirSharedFilesOneAtATime() {
     let writers = OSAllocatedUnfairLock(initialState: (now: 0, most: 0, done: 0))
     DispatchQueue.concurrentPerform(iterations: 8) { _ in
-        try? ACPConnection.writeSharedFiles {
+        try? SandboxSharedFiles.write {
             writers.withLock { $0.now += 1; $0.most = max($0.most, $0.now) }
             usleep(5_000)
             writers.withLock { $0.now -= 1; $0.done += 1 }
@@ -1749,29 +1749,14 @@ private func waitFor(_ condition: @escaping () async -> Bool) async throws {
                                      home.appendingPathComponent("transcripts/\(session).jsonl")
                                  })
     defer { try? FileManager.default.removeItem(at: fixture.root) }
-    // The supervisor stays the agent's parent and holds a mediated command without a shim.
-    let leftovers = fixture.root.appendingPathComponent("leftovers")
-    let fakeNono = fixture.root.appendingPathComponent("fake-nono")
-    try """
-    #!\(fixturePython)
-    import subprocess, sys, threading
-    args = sys.argv[1:]
-    child = subprocess.Popen(['pgrep', '120'], executable='/bin/sleep', start_new_session=True,
-                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    with open('\(leftovers.path)', 'a') as out: out.write(f'{child.pid}\\n')
-    threading.Thread(target=child.wait, daemon=True).start() # Reaps it, so an ended command is no zombie.
-    sys.exit(subprocess.call(args[args.index('--') + 1:]))
-    """.write(to: fakeNono, atomically: true, encoding: .utf8)
-    try installFixtureExecutable(at: fakeNono)
+    let nono = try LeftoverNono(at: fixture.root.appendingPathComponent("fake-nono"))
+    defer { nono.killAll() }
     let resources = fixture.root.appendingPathComponent("Resources", isDirectory: true)
     let relayDir = resources.appendingPathComponent("SandboxRuntime", isDirectory: true)
     try FileManager.default.createDirectory(at: relayDir, withIntermediateDirectories: true)
     try Data("# relay\n".utf8).write(to: relayDir.appendingPathComponent("mcp_relay.py"))
     try Data("import time\nprint('ready', flush=True)\ntime.sleep(300)\n".utf8).write(to: relayDir.appendingPathComponent("mcp_host.py"))
-    func pids() -> [Int32] { ((try? String(contentsOf: leftovers, encoding: .utf8)) ?? "").split(separator: "\n").compactMap { Int32($0) } }
-    defer { for pid in pids() { kill(pid, SIGKILL) } }
-
-    let helper = ExternalSandboxHelper(executable: fakeNono, version: "0.83.0-test")
+    let helper = ExternalSandboxHelper(executable: nono.executable, version: "0.83.0-test")
     let (adapter, events, reader, descriptor) = try await fixture.start(resources: resources, boundaryHelper: { .success(helper) })
     defer { reader.cancel() }
     let developer = AgentRoleCatalog.preset(AgentRoleID.developer).profile(for: Project(path: fixture.project.path))
@@ -1784,7 +1769,7 @@ private func waitFor(_ condition: @escaping () async -> Bool) async throws {
     let running = #"{"step_index":1,"type":"GENERIC","content":"Tool is running as a background task with task id: s/task-1"}"# + "\n"
     try running.write(to: transcriptURL, atomically: false, encoding: .utf8)
     try await waitFor { await events.backgroundTasks().last?.first?.status == .running }
-    let leftover = try #require(pids().last)
+    let leftover = try #require(nono.pids.last)
     #expect(kill(leftover, 0) == 0)
 
     if taskOnly { // `manage_task` kill: the turn goes on.

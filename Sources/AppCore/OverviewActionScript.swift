@@ -93,7 +93,7 @@ public struct OverviewActionScript: Sendable {
         let child = Process()
         let errors = plan.worker.appendingPathComponent("stderr")
         do {
-            try plan.materialize()
+            try SandboxSharedFiles.write { try plan.materialize() }
             // Files instead of pipes: a script that does not read or a child that keeps running cannot block the app.
             let input = plan.worker.appendingPathComponent("request.json")
             try JSONEncoder().encode(request).write(to: input)

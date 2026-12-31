@@ -135,7 +135,7 @@ Concise index of Switchboard's user-facing screens, panels, and flows mapped to 
 | Claude Code adapter (адаптер Claude) | `Sources/ClaudeAdapter/ClaudeIntegration.swift`, `Sources/ClaudeAdapter/ClaudeWire.swift`, `Sources/ClaudeAdapter/ClaudePermissions.swift` |
 | Codex adapter (адаптер Codex) | `Sources/CodexAdapter/CodexIntegration.swift`, `Sources/CodexAdapter/CodexClient.swift`, `Sources/CodexAdapter/CodexEvents.swift` |
 | Antigravity / ACP adapter (адаптер Antigravity, ACP) | `Sources/ACPAdapter/ACPIntegration.swift`, `Sources/ACPAdapter/ACPConnection.swift`, `Sources/ACPAdapter/ACPTurn.swift` |
-| Stopped tasks under nono: leftover mediated commands (остановка фоновых задач под nono) | `Sources/AppCore/MediatedCommandReaper.swift`, `Sources/ACPAdapter/ACPConnection.swift` |
+| Stopped tasks under nono: leftover mediated commands (остановка фоновых задач под nono) | `Sources/AppCore/MediatedCommandReaper.swift` |
 | Unified app logs & diagnostics (логи приложения, диагностика) | `Sources/AppUI/AppLog.swift`, `ChatDirectoryRuntime/host_tools.py` |
 | Host health & syspolicyd crash loop alert (здоровье хоста, сбои syspolicyd) | `Sources/AppCore/HostHealthMonitor.swift`, `Sources/AppUI/HostHealthWatching.swift` |
 | Host resource limits, dynamic config & build slot pool (лимиты хоста, `host-resources.json`, слоты сборок) | `Sources/AppCore/HostResourceConfig.swift`, `Sources/AppUI/HostResourcesWatching.swift`, `ChatDirectoryRuntime/host_resources.py`, `ChatDirectoryRuntime/host_locks.py` |

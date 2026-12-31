@@ -25,6 +25,8 @@ struct CodexReplyTooLarge: LocalizedError, Sendable {
     private var process: Process?
     /// Process group of a worker under the external boundary; revocation signals the whole group.
     private var boundaryGroup: Int32?
+    private var mediatedCommands: Set<String> = []
+    private var reaper: Task<Void, Never>?
     /// Last diagnostics of a boundary launch; logged when the process ends, so a refused grant is visible in the app log.
     private let boundaryDiagnostics = OSAllocatedUnfairLock<Data>(initialState: Data())
     private var input: FileHandle?
@@ -133,7 +135,7 @@ struct CodexReplyTooLarge: LocalizedError, Sendable {
         if let boundary {
             environment.merge(Self.boundaryEnvironment(boundary)) { _, new in new }
         } else {
-            try? AgentZshEnvironment.materialize()
+            try? SandboxSharedFiles.write { try AgentZshEnvironment.materialize() }
             environment.merge(AgentZshEnvironment.environment(inherited: environment)) { _, new in new }
         }
         // Account login belongs to this app, even when started from a configured shell.
@@ -171,6 +173,7 @@ struct CodexReplyTooLarge: LocalizedError, Sendable {
         }
         activeHome = home.standardizedFileURL
         boundaryGroup = boundary == nil ? nil : child.processIdentifier
+        mediatedCommands = Set(boundary?.plan.commands.map(\.name) ?? [])
         process = child; input = stdin.fileHandleForWriting; outputPipe = stdout; errorPipe = stderr
         reader = Task { [weak self] in
             for await data in chunks.stream { await self?.ingest(data, token: token) }
@@ -316,6 +319,12 @@ struct CodexReplyTooLarge: LocalizedError, Sendable {
             emit(.object(["method": .string("client/disconnected"), "params": .object([:])]))
         }
     }
+    /// Codex stopped commands: the mediated ones among them still run outside its sandbox. Nothing to do without a boundary.
+    func stopAbandonedCommands() {
+        guard let supervisor = boundaryGroup else { return }
+        reaper?.cancel()
+        reaper = MediatedCommandReaper.sweep(supervisor: supervisor, names: mediatedCommands)
+    }
     private func terminated(token: UUID, status: Int32) {
         guard generation == token else { return }
         if boundaryGroup != nil {
@@ -353,6 +362,7 @@ struct CodexReplyTooLarge: LocalizedError, Sendable {
         for task in timeouts.values { task.cancel() }; timeouts.removeAll()
         let waiting = pending.values; pending.removeAll()
         for c in waiting { c.resume(throwing: ClientFailure(L10n.text("Соединение с Codex закрыто", "The connection to Codex is closed"))) }
+        reaper?.cancel(); reaper = nil
         activeHome = nil; lastThreadID = nil
         process = nil; outputPipe = nil; errorPipe = nil; boundaryGroup = nil
     }

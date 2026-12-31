@@ -35,7 +35,7 @@ struct CodexReadOnlyReview: Sendable {
         guard let resources else { throw ExternalSandboxPlanner.Ineligible.resourcesMissing }
         let plan = launch.plan, host = ExternalSandboxHost(plan: plan, resources: resources)
         do {
-            try plan.materialize()
+            try SandboxSharedFiles.write { try plan.materialize() }
             var server: JSONValue?
             if let backlog = SwitchboardMCPServers.chatDirectoryArguments(access.backlogServerArguments) {
                 let name = SwitchboardMCPServers.chats

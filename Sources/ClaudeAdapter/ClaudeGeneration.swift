@@ -52,7 +52,7 @@ struct ClaudeReadOnlyReview: Sendable {
         let boundary = ClaudeBoundaryLaunch(launch: ExternalSandboxLaunch(plan: plan, helper: verified))
         let host = ExternalSandboxHost(plan: plan, resources: resources)
         do {
-            try plan.materialize()
+            try SandboxSharedFiles.write { try plan.materialize() }
             try await host.start()
             let command = boundary.command(claude: runtime.binary(executable),
                                            arguments: try boundary.rewrite(arguments, appServers: [SwitchboardMCPServers.chats]))

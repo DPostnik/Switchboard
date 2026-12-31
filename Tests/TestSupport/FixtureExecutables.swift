@@ -58,3 +58,27 @@ package func installFixtureExecutable(at url: URL) throws {
     try FileManager.default.moveItem(at: url, to: script)
     try FileManager.default.createSymbolicLink(at: url, withDestinationURL: fixtureLauncher)
 }
+
+/// A nono stand-in for stopped commands: like nono 0.83.0 it stays the agent's parent and keeps a mediated command (`pgrep`)
+/// running that no shim waits for.
+package struct LeftoverNono {
+    package let executable: URL
+    private let list: URL
+    package init(at executable: URL) throws {
+        self.executable = executable; list = executable.appendingPathExtension("leftovers")
+        try """
+        #!\(fixturePython)
+        import subprocess, sys, threading
+        args = sys.argv[1:]
+        child = subprocess.Popen(['pgrep', '120'], executable='/bin/sleep', start_new_session=True,
+                                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        with open('\(list.path)', 'a') as out: out.write(f'{child.pid}\\n')
+        threading.Thread(target=child.wait, daemon=True).start() # Reaps it, so an ended command is no zombie.
+        sys.exit(subprocess.call(args[args.index('--') + 1:]))
+        """.write(to: executable, atomically: true, encoding: .utf8)
+        try installFixtureExecutable(at: executable)
+    }
+    /// The commands left running, one per launch.
+    package var pids: [Int32] { ((try? String(contentsOf: list, encoding: .utf8)) ?? "").split(separator: "\n").compactMap { Int32($0) } }
+    package func killAll() { for pid in pids { kill(pid, SIGKILL) } }
+}

@@ -30,10 +30,12 @@ actor ClaudeWire {
     /// teardown signals the whole group. `cleanup` stops the relay host and removes the worker folder once the stream ends.
     private var processGroup = false
     private var cleanup: (@Sendable () async -> Void)?
+    private var mediatedCommands: Set<String> = []
+    private var reaper: Task<Void, Never>?
     init() { let stream = AsyncStream<JSONValue>.makeStream(); frames = stream.stream; sink = stream.continuation }
     /// `firstLine` is written to stdin before any protocol frame (the boundary's token launcher reads it); it is not kept.
     func start(executable: URL, arguments: [String], environment: [String: String], cwd: URL, firstLine: Data? = nil,
-               processGroup: Bool = false, cleanup: (@Sendable () async -> Void)? = nil) throws {
+               processGroup: Bool = false, mediatedCommands: Set<String> = [], cleanup: (@Sendable () async -> Void)? = nil) throws {
         let child = Process(), input = Pipe(), output = Pipe(), errors = Pipe()
         child.executableURL = executable; child.arguments = arguments; child.environment = environment
         child.currentDirectoryURL = cwd; child.standardInput = input; child.standardOutput = output; child.standardError = errors
@@ -51,7 +53,7 @@ actor ClaudeWire {
         }
         chatLabel = label
         process = child; stdin = input; stdout = output; stderr = errors
-        self.processGroup = processGroup; self.cleanup = cleanup
+        self.processGroup = processGroup; self.cleanup = cleanup; self.mediatedCommands = mediatedCommands
         if let firstLine {
             let ready = AsyncThrowingStream<Void, any Error>.makeStream()
             boundaryStartup = ready.stream
@@ -135,6 +137,12 @@ actor ClaudeWire {
             } else { sink.yield(value) }
         }
     }
+    /// The CLI stopped commands: the mediated ones among them still run outside its sandbox. Without a boundary there are none.
+    func stopAbandonedCommands() {
+        guard isRunning, processGroup, let process, !mediatedCommands.isEmpty else { return }
+        reaper?.cancel()
+        reaper = MediatedCommandReaper.sweep(supervisor: process.processIdentifier, names: mediatedCommands)
+    }
     func close() {
         if let process, process.isRunning {
             // Ends the helper, the CLI and every tool and sub-agent it started, not only the launcher: SIGTERM, then SIGKILL.
@@ -156,6 +164,7 @@ actor ClaudeWire {
     }
     private func closed() {
         guard !ended else { return }; ended = true
+        reaper?.cancel(); reaper = nil
         startupBuffer = Data()
         lineBuffer = JSONLineBuffer(maximumLineBytes: 4 * 1024 * 1024)
         startupSignal?.finish(throwing: ClientFailure(L10n.text(
@@ -192,7 +201,7 @@ enum ClaudeProfile {
         for key in ["HOME", "USER", "LOGNAME", "TMPDIR", "LANG", "LC_ALL"] { result[key] = ProcessInfo.processInfo.environment[key] }
         result["PATH"] = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
         result["CLAUDE_CONFIG_DIR"] = home.path; result["DISABLE_AUTOUPDATER"] = "1"
-        try? AgentZshEnvironment.materialize()
+        try? SandboxSharedFiles.write { try AgentZshEnvironment.materialize() }
         result.merge(AgentZshEnvironment.environment()) { _, new in new }
         // Instance label for the orphan sweeper; chat launches add the chat label on top.
         result.merge(ProcessLabels.environment()) { _, new in new }

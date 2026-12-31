@@ -13,6 +13,16 @@ public enum MediatedCommandReaper {
         let argv: [String]
     }
 
+    /// Runs `stopAbandoned` after an agent stopped commands of its session. Later passes cover shims that take a moment to exit.
+    public static func sweep(supervisor: Int32, names: Set<String>, after delays: [Duration] = [.zero, .seconds(1), .seconds(4)]) -> Task<Void, Never> {
+        Task.detached(priority: .utility) {
+            for delay in delays {
+                guard (try? await Task.sleep(for: delay)) != nil else { return }
+                await stopAbandoned(supervisor: supervisor, names: names)
+            }
+        }
+    }
+
     /// Stops the commands of `supervisor` (the PID of a worker's `nono run`) that no live shim waits for; `names` are the
     /// plan's mediated commands. Two snapshots must agree, so a command that is just ending with its shim is left alone.
     @discardableResult

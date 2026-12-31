@@ -84,11 +84,6 @@ actor ACPConnection {
     var isRunning: Bool { process?.isRunning == true && !finished }
     var startupError: String? { lastErrorLine }
 
-    private static let sharedFiles = NSLock()
-    /// All workers write the same zsh startup files. Two atomic writes of one file at once can fail with EPERM, and the
-    /// worker then does not start.
-    static func writeSharedFiles(_ write: () throws -> Void) throws { try sharedFiles.withLock(write) }
-
     func start(executable: URL, arguments: [String], environment: [String: String], directory: URL,
                boundary: ExternalSandboxLaunch? = nil, resources: URL? = nil) async throws {
         guard process == nil, !finished else { return }
@@ -100,7 +95,7 @@ actor ACPConnection {
             guard let resources else {
                 throw ClientFailure(L10n.text("Компонент SandboxRuntime отсутствует в сборке.", "The SandboxRuntime component is missing from this build."))
             }
-            try Self.writeSharedFiles { try boundary.plan.materialize() }
+            try SandboxSharedFiles.write { try boundary.plan.materialize() }
             let host = ExternalSandboxHost(plan: boundary.plan, resources: resources)
             do { try await host.start() } catch { boundary.plan.removeWorkerFolder(); throw error }
             startedHost = host
@@ -114,7 +109,7 @@ actor ACPConnection {
         } else {
             child.executableURL = executable
             child.arguments = arguments
-            try? Self.writeSharedFiles { try AgentZshEnvironment.materialize() }
+            try? SandboxSharedFiles.write { try AgentZshEnvironment.materialize() }
             launchEnvironment.merge(AgentZshEnvironment.environment(inherited: launchEnvironment)) { _, new in new }
         }
         child.environment = launchEnvironment
@@ -272,18 +267,12 @@ actor ACPConnection {
         plan?.removeWorkerFolder()
     }
 
-    /// The agent stopped commands of its session: the mediated ones among them still run outside its sandbox. Later passes
-    /// cover shims that take a moment to exit. Nothing to do without a boundary.
-    func stopAbandonedCommands(after delays: [Duration] = [.zero, .seconds(1), .seconds(4)]) {
+    /// The agent stopped commands of its session: the mediated ones among them still run outside its sandbox. Nothing to do
+    /// without a boundary.
+    func stopAbandonedCommands() {
         guard let supervisor = boundaryGroup, let plan = boundaryPlan else { return }
-        let names = Set(plan.commands.map(\.name))
         reaper?.cancel()
-        reaper = Task.detached(priority: .utility) {
-            for delay in delays {
-                guard (try? await Task.sleep(for: delay)) != nil else { return }
-                await MediatedCommandReaper.stopAbandoned(supervisor: supervisor, names: names)
-            }
-        }
+        reaper = MediatedCommandReaper.sweep(supervisor: supervisor, names: Set(plan.commands.map(\.name)))
     }
 
     private func close(reason: String?) {

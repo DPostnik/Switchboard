@@ -79,7 +79,10 @@ extension CodexClient {
     }
 
     private func publishBackgroundTerminals(_ terminals: [CodexBackgroundTerminal], session: AgentSessionReference) {
-        guard terminals != (backgroundTerminals[session] ?? []) else { return }
+        let previous = backgroundTerminals[session] ?? []
+        guard terminals != previous else { return }
+        // A terminal can also leave the list because the model stopped it.
+        if !Set(previous.map(\.task.id)).isSubset(of: terminals.map(\.task.id)) { Task { [transport] in await transport.stopAbandonedCommands() } }
         backgroundTerminals[session] = terminals.isEmpty ? nil : terminals
         eventSink.yield(.init(session: session, payload: .backgroundTasks(terminals.map(\.task))))
     }
@@ -107,6 +110,7 @@ extension CodexClient {
             ]))
             guard response["terminated"].bool != nil else { throw ConversationIdentity.unavailable }
         }
+        if !targets.isEmpty { await transport.stopAbandonedCommands() }
         return task != nil
     }
 }

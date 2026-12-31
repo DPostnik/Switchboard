@@ -2556,6 +2556,7 @@ private func boundaryFixture(token: Result<ClaudeAccessToken, ClaudeTokenFailure
         v=json.loads(line)
         if v['type']=='control_request':
             out({'type':'control_response','response':{'subtype':'success','request_id':v['request_id'],'response':{}}})
+            if v['request']['subtype']=='interrupt': result()
         elif v['type']=='control_response':
             append('answers',json.dumps(v['response'])+'\n')
             if rest: ask()
@@ -2576,6 +2577,13 @@ private func boundaryFixture(token: Result<ClaudeAccessToken, ClaudeTokenFailure
                 # Several requests inside one turn, one per line.
                 rest=p[6:].split('\n')
                 ask()
+            elif p in ('bg','bg-hang'):
+                out({'type':'system','subtype':'task_started','session_id':sid,'task_id':'s1','description':'Watch','task_type':'local_bash','is_backgrounded':True})
+                if p=='bg': result()
+            elif p=='kill':
+                out({'type':'system','subtype':'background_tasks_changed','session_id':sid,'tasks':[]})
+                out({'type':'system','subtype':'task_updated','session_id':sid,'task_id':'s1','patch':{'status':'killed'}})
+                result()
             elif p=='refresh':
                 out({'type':'control_request','request_id':'t%d-%d'%(os.getpid(),n),'request':{'subtype':'oauth_token_refresh'}})
             else: result()
@@ -2616,6 +2624,34 @@ func claudeBoundaryStartupFailsBeforeInitialize(_ mode: String) async throws {
         #expect(error.localizedDescription == expected)
     }
     await wire.close()
+}
+
+/// nono leaves a mediated command running when its caller is stopped. Each way to stop it ends it, and the CLI stays.
+@Test(arguments: ["stop button", "model", "interrupt"]) func claudeStoppedCommandsEndTheirMediatedCommand(_ way: String) async throws {
+    let fixture = try boundaryFixture()
+    let nono = try LeftoverNono(at: fixture.root.appendingPathComponent("nono"))
+    defer { nono.killAll(); try? FileManager.default.removeItem(at: fixture.root) }
+    let adapter = ClaudeIntegration(boundary: fixture.runtime), events = ClaudeEvents()
+    let reader = Task { for await event in adapter.events { await events.append(event) } }
+    defer { reader.cancel() }
+    let descriptor = try await adapter.connect(.init(executable: fixture.binary, home: fixture.home, resources: fixture.resources)).value()
+    let role = boundaryDeveloper(fixture.root)
+    let session = try await adapter.prepare(interactiveRequest(context: descriptor.context, root: fixture.root, role: role)).value()
+    let handle = try await adapter.submit(interactiveRequest(context: descriptor.context, root: fixture.root, session: session,
+                                                             prompt: way == "interrupt" ? "bg-hang" : "bg", role: role)).value()
+    try await waitFor { await events.tasks().last?.first?.status == .running }
+    if way != "interrupt" { try await waitFor { await events.completionCount() == 1 } }
+    let leftover = try #require(nono.pids.last)
+    #expect(kill(leftover, 0) == 0)
+    switch way {
+    case "stop button": try await adapter.stopTasks("s1", session: session, context: descriptor.context).value()
+    case "interrupt": #expect(try await adapter.cancel(handle).value() == .requested)
+    default: _ = try await adapter.submit(interactiveRequest(context: descriptor.context, root: fixture.root, session: session, prompt: "kill", role: role)).value()
+    }
+    try await waitFor { kill(leftover, 0) != 0 }
+    if way == "interrupt" { #expect(await events.tasks().last?.first?.status == .running) }
+    #expect(nono.pids.count == 1 && fixture.launches().count == 1)
+    await adapter.disconnect()
 }
 
 @Test func claudeSubmitsOnceWhenBoundarySetupExceedsTheControlTimeout() async throws {

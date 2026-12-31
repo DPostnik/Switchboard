@@ -324,7 +324,7 @@ public actor ClaudeCodingWorkerRunner: CodingWorkerExecuting {
         do {
             if let bound = boundaryLaunch, let resources = input.resources {
                 let plan = bound.launch.plan
-                try plan.materialize()
+                try SandboxSharedFiles.write { try plan.materialize() }
                 let host = ExternalSandboxHost(plan: plan, resources: resources)
                 do {
                     if stopped() { throw CancellationError() }

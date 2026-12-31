@@ -2,7 +2,7 @@ import Foundation
 import Testing
 import TestSupport
 import AgentContract
-import AppCore
+@testable import AppCore
 @_spi(NativeProtocol) @testable import CodexAdapter
 
 private func commandFixture() throws -> (URL, URL) {
@@ -633,6 +633,44 @@ private func commandFixture() throws -> (URL, URL) {
         }
         let calls = try await wire.request("test/calls").array
         #expect(calls.filter { $0["method"].string == "thread/backgroundTerminals/terminate" }.count == 1)
+        await client.stop()
+    } catch { await client.stop(); throw error }
+}
+
+/// nono leaves a mediated command running when its caller is stopped. Each way to stop it ends it, and the worker stays.
+@Test(arguments: ["stop button", "model", "interrupt"]) func codexStoppedCommandsEndTheirMediatedCommand(_ way: String) async throws {
+    let (root, executable) = try commandFixture()
+    let nono = try LeftoverNono(at: root.appendingPathComponent("nono"))
+    defer { nono.killAll(); try? FileManager.default.removeItem(at: root) }
+    try Data("codex/0.160.0".utf8).write(to: root.appendingPathComponent("user-agent"))
+    let repository = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+    let resources = root.appendingPathComponent("resources")
+    try FileManager.default.createDirectory(at: resources, withIntermediateDirectories: true)
+    try FileManager.default.copyItem(at: repository.appendingPathComponent("SandboxRuntime"), to: resources.appendingPathComponent("SandboxRuntime"))
+    let input = CodexIntegration.boundaryInput(project: root.path, permissions: AgentRoleCatalog.preset(AgentRoleID.developer).profile(for: Project(path: root.path)),
+                                               home: root, executable: executable, resources: resources, workflowDirectories: [], inbox: nil)
+    let launch = try CodexIntegration.boundaryDecision(input) { .success(ExternalSandboxHelper(executable: nono.executable, version: "0.83.0")) }.get()
+    let client = CodexClient(transport: CodexConnection())
+    try await client.start(executable: executable, home: root, diagnosticsResources: resources, boundary: launch)
+    do {
+        let session = AgentSessionReference(connection: .originalCodex, nativeID: "native-session")
+        await client.observeEvents(sessions: [session])
+        _ = try await client.transport.request("test/complete-with-terminal")
+        func eventually(_ condition: () async -> Bool) async throws {
+            for _ in 0..<1000 { if await condition() { return }; try await Task.sleep(for: .milliseconds(10)) }
+            throw ClientFailure("Fixture timed out")
+        }
+        try await eventually { await client.backgroundTerminals[session]?.isEmpty == false }
+        let leftover = try #require(nono.pids.last)
+        #expect(kill(leftover, 0) == 0)
+        switch way {
+        case "stop button": _ = try await client.stopBackgroundTerminals(nil, session: session)
+        case "interrupt": try await client.interrupt(session, turn: "native-turn")
+        default: try FileManager.default.removeItem(at: root.appendingPathComponent("terminal-live")) // The list no longer names it.
+        }
+        try await eventually { kill(leftover, 0) != 0 }
+        #expect(await client.transport.isRunning)
+        #expect(nono.pids.count == 1)
         await client.stop()
     } catch { await client.stop(); throw error }
 }
