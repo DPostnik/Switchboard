@@ -344,6 +344,7 @@ extension WorkspaceModel {
     }
     /// The coordinator can open, and one connected agent answers; without an agent to connect at launch the app alone decides.
     func worksAfterStart() async -> Bool {
+        guard !storeLoadFailed else { return false }
         _ = await ensureHandoffReady()
         guard !isBootstrapping, state.visibleProjects.isEmpty || coordinator.home != nil else { return false }
         let connected = agentIDs.filter { agentState($0).connected }

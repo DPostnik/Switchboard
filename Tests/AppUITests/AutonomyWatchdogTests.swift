@@ -195,6 +195,31 @@ import Testing
         await fixture.finish()
     }
 
+    @Test func aStoreLoadFailurePreventsWatchdogHealthConfirmation() async throws {
+        let automation = try await CoordinatorAutomationFixture(), model = automation.model
+        let nonce = "0A1B2C3D-0000-4000-8000-000000000002"
+        // Corrupt the SQLite store before boot so `store.load()` throws.
+        try Data("not a sqlite database".utf8).write(to: automation.root.appendingPathComponent("meta.sqlite"))
+        model.state.projects = []
+        model.autonomyWatchdog.boot = .init(arguments: ["--watchdog-boot-nonce", nonce, "--watchdog-attempt", "1"])
+        model.autonomyWatchdog.stability = .milliseconds(10)
+        await model.boot()
+        #expect(model.storeLoadFailed && !model.isBootstrapping && model.error != nil)
+        #expect(await model.worksAfterStart() == false)
+        // Even with no connected/installed agents and empty projects, health must stay false.
+        model.agentStates[automation.connection]?.connected = false
+        model.agentStates[automation.connection]?.installed = false
+        #expect(await model.worksAfterStart() == false)
+        let health = model.autonomyWatchdog.watchdog.folder.appendingPathComponent("health-\(nonce)-attempt-1.json")
+        let confirming = Task { await model.confirmWatchdogStart() }
+        try await Task.sleep(for: .milliseconds(80))
+        confirming.cancel()
+        await confirming.value
+        #expect(!FileManager.default.fileExists(atPath: health.path) && model.autonomyWatchdog.boot != nil)
+        await model.shutdown()
+        await automation.remove()
+    }
+
     @Test func aFailedStartIsStoredOnceBeforeItsReportGoes() async throws {
         let fixture = try await WatchdogFixture(), model = fixture.model, crashes = fixture.automation.root
         let secret = "ghp_" + String(repeating: "a", count: 36)

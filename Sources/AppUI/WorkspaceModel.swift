@@ -748,6 +748,8 @@ struct ChatRunState: Equatable {
     @Published private(set) var isBootstrapping = true {
         didSet { syncMenu() }
     }
+    /// True when `store.load()` fails during `boot()`, preventing watchdog health confirmation.
+    private(set) var storeLoadFailed = false
     /// Run flags per chat; they change at turn and send boundaries. The live activity line is in `activity.statuses`.
     @Published var runs: [String: ChatRunState] = [:] {
         didSet { runsRevision &+= 1; syncHistoryState() }
@@ -1097,7 +1099,15 @@ struct ChatRunState: Equatable {
             AppLog.lifecycle.notice("Boot step: \(name, privacy: .public) took \(Int(elapsed / .milliseconds(1)), privacy: .public) ms")
         }
         defer { isBootstrapping = false; step("rest") }
-        do { state = try await store.load(); usage = try await store.loadUsage(); projectID = state.visibleProjects.first?.id } catch { self.error = error.localizedDescription; return }
+        do {
+            state = try await store.load()
+            usage = try await store.loadUsage()
+            projectID = state.visibleProjects.first?.id
+        } catch {
+            storeLoadFailed = true
+            self.error = error.localizedDescription
+            return
+        }
         coordinator.restoreDraft()
         if let backup = await store.consumeDowngradeBackup() {
             AppLog.lifecycle.notice("Saved state has values of a newer build; the original is kept in \(backup.path, privacy: .public)")

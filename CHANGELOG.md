@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Guarded watchdog startup health confirmation (`worksAfterStart()`) to return `false` whenever `store.load()` fails during `boot()`, ensuring corrupt or incompatible storage triggers watchdog rollback instead of marking the build healthy.
+
 - Exclude rebuildable chat-index.sqlite from new SQLite backups while keeping legacy archives restorable.
 
 - Release pool: resolve merge conflicts automatically via a narrowed `batchIntegrator` agent (without `github` or `apple-signing`) with post-integration diff/zone re-gating and mandatory manual live check.
