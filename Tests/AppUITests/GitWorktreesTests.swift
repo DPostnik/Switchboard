@@ -1,3 +1,4 @@
+import AgentContract
 @testable import ClaudeAdapter
 @testable import CodexAdapter
 import Foundation
@@ -7,7 +8,7 @@ import Testing
 import TestSupport
 
 /// A temporary repository plus a temporary worktree root; worktrees are never created in real repositories.
-private struct Sandbox {
+private struct Sandbox: Sendable {
     let folder: URL
     let repo: URL
     let root: URL
@@ -307,4 +308,259 @@ private struct Sandbox {
     #expect(FileManager.default.fileExists(atPath: worktree.path + "/app/tracked.txt"))
     #expect(try await sandbox.branches().contains(branch))
     #expect(try await sandbox.engine.list(projectPath: project.path).map(\.path) == [worktree.path])
+}
+
+// MARK: - Warm slots
+
+/// Confirms everything and records the folders that the app names.
+private actor WarmSlotAgent: AgentIntegration {
+    nonisolated let events: AsyncStream<AgentEvent>
+    private let sink: AsyncStream<AgentEvent>.Continuation
+    private let connection: AgentConnectionID, context: AgentContext
+    private var refusesRelocation = false
+    private(set) var prepared: [String] = [], submitted: [String] = [], relocated: [String] = [], idleReleases = 0
+
+    init(_ connection: AgentConnectionID) {
+        self.connection = connection
+        context = AgentContext(connection: connection, accountRevision: UUID())
+        (events, sink) = AsyncStream.makeStream()
+    }
+    func refuseRelocation(_ value: Bool) { refusesRelocation = value }
+
+    private var value: AgentDescriptor {
+        AgentDescriptor(context: context, identityMode: .appOwnedHome, capabilities: [.interactiveSessions],
+                        permissions: AgentPermissionSupport(roleProfiles: true), routes: [.direct])
+    }
+    func connect(_ configuration: AgentConnectionConfiguration) async -> AgentResult<AgentDescriptor> { .success(value) }
+    func descriptor() async -> AgentResult<AgentDescriptor> { .success(value) }
+    func disconnect() async {}
+    func observe(sessions: [AgentSessionReference]) async {}
+    func account() async -> AgentResult<AgentAccountInfo> { .success(.init(authenticated: true, plan: nil)) }
+    func authenticate(_ action: AgentAuthenticationAction) async -> AgentResult<AgentAuthenticationStep> { .unavailable }
+    func models() async -> AgentResult<[AgentModelInfo]> { .success([AgentModelInfo(id: "m", displayName: "M", defaultEffort: "low", efforts: ["low"])]) }
+    func limits() async -> AgentResult<AccountLimits> { .rejected(.unsupported(.accountLimits)) }
+    func configure(_ tools: AgentToolConfiguration, context: AgentContext) async -> AgentResult<Void> { .rejected(.unsupported(.toolRegistration)) }
+    func prepare(_ request: AgentExecutionRequest) async -> AgentResult<AgentSessionReference> {
+        prepared.append(request.projectPath)
+        return .success(request.session ?? .init(connection: connection, nativeID: "native-\(prepared.count)"))
+    }
+    func submit(_ request: AgentExecutionRequest) async -> AgentResult<AgentExecutionHandle> {
+        submitted.append(request.projectPath)
+        return .success(.init(context: context, requestID: request.id, session: request.session, turnID: "turn-\(submitted.count)"))
+    }
+    func cancel(_ execution: AgentExecutionHandle) async -> AgentResult<AgentCancellation> { .unavailable }
+    func answer(_ id: UUID, session: AgentSessionReference, context: AgentContext, response: AgentInteractionResponse) async -> AgentResult<Void> { .unavailable }
+    func rejectInteraction(_ id: UUID) async {}
+    func history(_ session: AgentSessionReference, context: AgentContext) async -> AgentResult<[AgentHistoryTurn]> { .success([]) }
+    func summarySource(_ session: AgentSessionReference, context: AgentContext) async -> AgentResult<AgentSummarySource> { .unavailable }
+    func rename(_ session: AgentSessionReference, title: String, context: AgentContext) async -> AgentResult<Void> { .unavailable }
+    func setArchived(_ archived: Bool, session: AgentSessionReference, context: AgentContext) async -> AgentResult<Void> { .success(()) }
+    func delete(_ session: AgentSessionReference, context: AgentContext) async -> AgentResult<Void> { .success(()) }
+    func relocate(_ session: AgentSessionReference, to directory: String, context: AgentContext) async -> AgentResult<Void> {
+        guard !refusesRelocation else { return .rejected(.invalidInput) }
+        relocated.append(directory)
+        return .success(())
+    }
+    func releaseIdleWorkers() async { idleReleases += 1 }
+    func generate(_ request: AgentGenerationRequest, environment: AgentGenerationEnvironment,
+                  willStart: @escaping @Sendable () async throws -> Void) async -> AgentResult<AgentGenerationOutput> { .unavailable }
+    func cancelGeneration(_ id: UUID) async {}
+}
+
+/// The app with a project that has a verification queue, two warm slots and one connected agent.
+@MainActor private struct WarmSlotFixture {
+    let sandbox: Sandbox, model: WorkspaceModel, agent: WarmSlotAgent, project: Project, connection: AgentConnectionID
+    var pool: WorktreeSlotPool { model.warmSlotPool }
+
+    static func with(_ body: (WarmSlotFixture) async throws -> Void) async throws {
+        let sandbox = try await Sandbox.make(name: "desk")
+        defer { sandbox.remove() }
+        try FileManager.default.createDirectory(at: sandbox.repo.appendingPathComponent("scripts"), withIntermediateDirectories: true)
+        try Data("#\n".utf8).write(to: sandbox.repo.appendingPathComponent("scripts/verify-project.py"))
+        try await sandbox.run("add", "-A")
+        try await sandbox.run("commit", "-q", "-m", "queue")
+        var profile = AgentIntegrationFactory.antigravityProfile
+        profile.installation = nil
+        let agent = WarmSlotAgent(profile.connection), data = sandbox.folder.appendingPathComponent("data"), home = data.appendingPathComponent("agent")
+        let model = WorkspaceModel(agents: [AgentRegistration(profile: profile, integration: agent, home: home, generationHome: home, generationExecutable: nil)],
+                                   store: AppStore(file: data.appendingPathComponent("state.sqlite")),
+                                   capabilityLedger: CapabilityLedger(file: data.appendingPathComponent("ledger.sqlite")),
+                                   summaryResources: nil, summaryHome: data.appendingPathComponent("claude"),
+                                   jobStore: JobStore(file: data.appendingPathComponent("jobs.json")), hostResourceProvider: StaticHostResourceProvider())
+        model.worktrees = sandbox.engine
+        model.warmSlotStateRoot = sandbox.folder.appendingPathComponent("slots")
+        model.warmSlotFreeDiskGB = { _ in 500 }
+        model.hostResources.maxWarmWorktreeSlots = 2
+        let project = Project(path: sandbox.repo.path)
+        model.state.projects = [project]
+        model.projectID = project.id
+        await model.connect(profile.connection)
+        try await body(WarmSlotFixture(sandbox: sandbox, model: model, agent: agent, project: project, connection: profile.connection))
+    }
+
+    func send(to id: String?, worktree: ChatWorktree? = nil) async -> DeliveryOutcome {
+        await model.deliver(text: "Hello", project: project, threadID: id, localID: "local-user:" + UUID().uuidString,
+                            selectedModel: "m", selectedEffort: "low", worktree: worktree)
+    }
+    /// The first message of a new chat, whose turn then ends.
+    func newChat() async throws -> String {
+        let known = Set(model.state.chats.map(\.id)), prepared = await model.worktreeForNewChat(project)
+        #expect(!prepared.failed, "\(model.error ?? "")")
+        #expect(await send(to: nil, worktree: prepared.worktree) == .accepted, "\(model.error ?? "")")
+        let id = try #require(model.state.chats.first { !known.contains($0.id) }?.id)
+        endTurn(id)
+        model.chatID = nil
+        return id
+    }
+    func endTurn(_ id: String) { model.runs[id] = ChatRunState() }
+    func worktree(_ id: String) throws -> ChatWorktree { try #require(model.chat(id)?.worktree) }
+    func owners() async throws -> [String] { try await pool.leases(projectPath: project.path).map { "\($0.slotIndex) \($0.ownerID)" } }
+    func commit(_ name: String, in path: String) async throws {
+        try Data(name.utf8).write(to: URL(fileURLWithPath: path).appendingPathComponent(name))
+        try await sandbox.run("add", "-A", in: path)
+        try await sandbox.run("commit", "-q", "-m", name, in: path)
+    }
+}
+
+@Test @MainActor func newChatsOfAProjectWithAQueueStartInAWarmSlot() async throws {
+    try await WarmSlotFixture.with { fixture in
+        let model = fixture.model, project = fixture.project
+        let plain = Project(path: fixture.sandbox.folder.path)
+        #expect(model.effectiveNewChatWorkspace(for: plain) == .projectFolder && model.effectiveNewChatWorkspace(for: project) == .newWorktree)
+        model.state.browserEnabled = true
+        #expect(!WorkspaceToolbarButtons.showsBrowser(model))
+
+        // A slot taken for a message that did not go out is used by the next attempt, also after a restart.
+        let pending = try #require(await model.worktreeForNewChat(project).worktree)
+        #expect(pending.poolSlotIndex == 0 && model.newChatWorkspaces[project.id] == .worktree(pending))
+        model.newChatWorkspaces[project.id] = nil
+        #expect(await model.worktreeForNewChat(project).worktree?.path == pending.path)
+
+        let id = try await fixture.newChat()
+        #expect(try fixture.worktree(id).path == pending.path && fixture.worktree(id).poolOwnerID == SlotOwnerID.chat(id))
+        #expect(try await fixture.owners() == ["0 chat:\(id)"])
+        #expect(await fixture.agent.submitted == [pending.path] && model.newChatWorkspaces[project.id] == nil)
+
+        // The project folder is the user's choice for one chat.
+        model.newChatWorkspaces[project.id] = .projectFolder
+        #expect(WorkspaceToolbarButtons.showsBrowser(model))
+        let inFolder = try await fixture.newChat()
+        #expect(model.chat(inFolder)?.worktree == nil && model.effectiveNewChatWorkspace(for: project) == .newWorktree)
+
+        // Slots are never offered as existing worktrees; other worktrees are.
+        let own = try await fixture.sandbox.engine.create(projectPath: project.path)
+        _ = await model.worktreeForNewChat(project)
+        #expect(await model.existingWorktrees(project).map(\.branch) == [own.branch])
+    }
+}
+
+@Test @MainActor func aFullDiskKeepsTheMessageOfANewChat() async throws {
+    try await WarmSlotFixture.with { fixture in
+        // The minimum of the hardware holds although an agent lowered the one in the file.
+        fixture.model.hostResources.minFreeDiskGB = 10
+        fixture.model.warmSlotFreeDiskGB = { _ in 15 }
+        let prepared = await fixture.model.worktreeForNewChat(fixture.project)
+        #expect(prepared.failed && prepared.worktree == nil && fixture.model.error?.contains("15") == true)
+    }
+}
+
+@Test @MainActor func archivingGivesTheSlotBackAndRestoringReturnsToIt() async throws {
+    try await WarmSlotFixture.with { fixture in
+        let model = fixture.model, id = try await fixture.newChat(), before = try fixture.worktree(id)
+        try await fixture.commit("work.txt", in: before.path)
+        try Data("draft".utf8).write(to: URL(fileURLWithPath: before.path + "/draft.txt"))
+        await model.archiveChats([id])
+        #expect(model.isArchived(id), "\(model.error ?? "")")
+        let archived = try fixture.worktree(id)
+        #expect(archived.poolDetached == true && archived.poolSlotIndex == 0 && archived.branch == before.branch)
+        #expect(try await fixture.owners().isEmpty)
+        #expect(!model.isWorktreeMissing(forChat: id) && model.workingDirectory(forChat: id) == nil)
+        #expect(await fixture.agent.idleReleases == 1 && !model.loadedThreads.contains(id))
+        let rescue = try await fixture.sandbox.run("for-each-ref", "--format=%(refname)", "refs/switchboard/rescue")
+        #expect(try await fixture.sandbox.run("show", rescue + ":draft.txt") == "draft")
+        // Even without the folder the chat is not one with a deleted worktree.
+        #expect(try await model.store.load().chats.first { $0.id == id }?.worktree?.poolDetached == true)
+
+        #expect(await model.setChatArchived(id, archived: false, openRestored: false))
+        #expect(try fixture.worktree(id).path == before.path && fixture.worktree(id).poolDetached == nil)
+        #expect(FileManager.default.fileExists(atPath: before.path + "/work.txt"))
+        // The same folder: the session stays where it was, and is attached again.
+        #expect(await fixture.agent.relocated.isEmpty)
+        #expect(await fixture.send(to: id) == .accepted)
+        #expect(await fixture.agent.submitted == [before.path, before.path])
+    }
+}
+
+@Test @MainActor func aChatWhoseSlotIsTakenMovesWithItsSession() async throws {
+    try await WarmSlotFixture.with { fixture in
+        let model = fixture.model, id = try await fixture.newChat(), before = try fixture.worktree(id)
+        try await fixture.commit("work.txt", in: before.path)
+        await model.releaseWarmSlot(forChat: id, onlyIfClean: true)
+        #expect(try fixture.worktree(id).poolDetached == true)
+        let other = try await fixture.newChat()
+        #expect(try fixture.worktree(other).path == before.path)
+
+        // The agent refuses the move: nothing is sent, the text stays, and the second slot is free again.
+        await fixture.agent.refuseRelocation(true)
+        #expect(await fixture.send(to: id) == .rejected)
+        #expect(try fixture.worktree(id).poolDetached == true && model.draft(chatID: id) == "Hello" && !model.isChatBusy(id))
+        #expect(try await fixture.owners() == ["0 chat:\(other)"])
+
+        await fixture.agent.refuseRelocation(false)
+        #expect(await fixture.send(to: id) == .accepted, "\(model.error ?? "")")
+        let moved = try fixture.worktree(id)
+        #expect(moved.poolSlotIndex == 1 && moved.poolDetached == nil && moved.branch == before.branch && FileManager.default.fileExists(atPath: moved.path + "/work.txt"))
+        #expect(await fixture.agent.relocated == [moved.path])
+        // Resumed and sent in the new folder.
+        #expect(await fixture.agent.prepared.last == moved.path)
+        #expect(await fixture.agent.submitted.last == moved.path)
+        #expect(try await fixture.owners() == ["0 chat:\(other)", "1 chat:\(id)"])
+    }
+}
+
+@Test @MainActor func onlyIdleFinishedOrAbandonedSlotsAreGivenBack() async throws {
+    try await WarmSlotFixture.with { fixture in
+        let model = fixture.model, path = fixture.project.path, id = try await fixture.newChat()
+        let shipped = Date(), later = shipped.addingTimeInterval(3600), slot = try fixture.worktree(id)
+        await model.releaseIdleShippedWarmSlots(now: later)
+        #expect(try await fixture.owners() == ["0 chat:\(id)"])
+        try await fixture.pool.markShipped(projectPath: path, ownerID: SlotOwnerID.chat(id), at: shipped)
+        await model.releaseIdleShippedWarmSlots(now: shipped.addingTimeInterval(600))
+        #expect(try fixture.worktree(id).poolDetached == nil)
+        // A running turn and uncommitted changes keep the slot.
+        model.runs[id, default: ChatRunState()].running = true
+        await model.releaseIdleShippedWarmSlots(now: later)
+        #expect(try fixture.worktree(id).poolDetached == nil)
+        fixture.endTurn(id)
+        let draft = URL(fileURLWithPath: slot.path + "/draft.txt")
+        try Data("draft".utf8).write(to: draft)
+        await model.releaseIdleShippedWarmSlots(now: later)
+        #expect(try fixture.worktree(id).poolDetached == nil && FileManager.default.fileExists(atPath: draft.path))
+        try FileManager.default.removeItem(at: draft)
+        await model.releaseIdleShippedWarmSlots(now: later)
+        #expect(try fixture.worktree(id).poolDetached == true)
+        #expect(try await fixture.owners().isEmpty)
+
+        // The slot of a chat that no longer exists comes back; a plan's slot stays, also when its chat is archived.
+        _ = try await fixture.pool.acquire(projectPath: path, ownerID: SlotOwnerID.chat("gone"), maxSlots: 2, minFreeDiskGB: 1)
+        let planSlot = try await fixture.pool.acquire(projectPath: path, ownerID: SlotOwnerID.plan("p"), maxSlots: 2, minFreeDiskGB: 1)
+        var step = Chat(session: .init(connection: fixture.connection, nativeID: "step"), projectID: fixture.project.id, title: "Step", model: "m")
+        step.worktree = planSlot
+        model.state.chats.append(step)
+        #expect(await model.setChatArchived(step.id, archived: true, revealArchive: false), "\(model.error ?? "")")
+        await model.releaseIdleShippedWarmSlots(now: later)
+        #expect(try await fixture.owners() == ["1 plan:p"] && fixture.worktree(step.id).poolDetached == nil)
+    }
+}
+
+@Test func warmSlotFieldsAreOptionalInSavedChats() throws {
+    let old = try JSONDecoder().decode(ChatWorktree.self, from: Data(#"{"path":"/r/p/slot-0","branch":"b"}"#.utf8))
+    #expect(old == ChatWorktree(path: "/r/p/slot-0", branch: "b") && old.poolSlotIndex == nil && old.poolDetached == nil && old.shippedAt == nil)
+    // The format before warm slots.
+    struct EarlierWorktree: Decodable { var path: String, branch: String?, subfolder: String?, existing: Bool?, branchSettled: Bool? }
+    var slot = old
+    slot.poolSlotIndex = 0; slot.poolOwnerID = "chat:a"; slot.poolDetached = true; slot.shippedAt = Date()
+    let data = try JSONEncoder().encode(slot)
+    #expect(try JSONDecoder().decode(ChatWorktree.self, from: data) == slot)
+    #expect(try JSONDecoder().decode(EarlierWorktree.self, from: data).path == "/r/p/slot-0")
 }

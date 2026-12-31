@@ -143,11 +143,15 @@ struct ChatRunState: Equatable {
     @Published var newChatModelChoices: [UUID: [String: ModelChoice]] = [:]
     /// Project ID -> role add-ons picked for the project's next new chat; absent follows the project's add-ons.
     @Published var newChatAddOns: [UUID: Set<RoleAddOn>] = [:]
-    /// Project ID -> where the project's next new chat works; absent is the project folder (`ChatWorktrees.swift`).
+    /// Project ID -> where the project's next new chat works; absent is `effectiveNewChatWorkspace(for:)` (`ChatWorktrees.swift`).
     @Published var newChatWorkspaces: [UUID: NewChatWorkspace] = [:]
     /// A new chat's worktree is being created; sending waits for it.
     @Published var creatingWorktree = false
     var worktrees = GitWorktrees()
+    var warmSlotStateRoot = WorktreeSlotPool.defaultStateRoot
+    var warmSlotFreeDiskGB: @Sendable (URL) -> Int? = { HostResourceConfig.freeDiskGB(at: $0) }
+    /// Chat ID -> the operation on its warm slot that runs now.
+    var warmSlotWork: [String: Task<Void, Never>] = [:]
     /// Chat ID -> PID of its running Chrome for Testing; refreshed by `startBrowserActivityMonitor`.
     @Published var runningBrowserChats: [String: Int32] = [:] {
         didSet { sidebarInputsRevision &+= 1; syncBrowsersMenu() }
@@ -1914,6 +1918,7 @@ struct ChatRunState: Equatable {
         applyArchived(confirmed, archived: true, revealArchive: false, autoArchivedAt: autoArchivedAt, markReadAt: markReadAt, source: source)
         await saveArchived(confirmed)
         if selectedChatIsArchived { leaveRemovedChat() }
+        for id in confirmed { await releaseWarmSlot(forChat: id) }
         if !failures.isEmpty {
             let first = failures.compactMap { $0 }.first
             error = L10n.text("Не удалось заархивировать чатов: \(failures.count) из \(ids.count).", "Could not archive \(failures.count) of \(ids.count) chats.") + (first.map { " " + $0 } ?? "")
@@ -1948,6 +1953,7 @@ struct ChatRunState: Equatable {
         applyArchived([id], archived: true, revealArchive: false, source: source)
         await saveArchived([id])
         if chatID == id { leaveRemovedChat() }
+        await releaseWarmSlot(forChat: id)
         return true
     }
     /// Sends `message` to a new chat in the project folder. The chat without a worktree keeps its folder and access.
@@ -1979,6 +1985,7 @@ struct ChatRunState: Equatable {
         guard hasChat(id) else { return false }
         applyArchived([id], archived: archived, revealArchive: revealArchive, source: source, openRestored: openRestored)
         await saveArchived([id])
+        if archived { await releaseWarmSlot(forChat: id) } else { await reacquireWarmSlotIfNeeded(forChat: id) }
         return true
     }
     /// There is one coordinator for all projects, and restoring a chat must not bring a hidden project back for it.
@@ -2093,6 +2100,7 @@ struct ChatRunState: Equatable {
                 (wasPaused ? "" : L10n.text(" Очередь этого чата приостановлена.", " This chat’s queue is paused."))
             return false
         }
+        await releaseWarmSlot(forChat: id)
         forgetTurnCheckpoints(chatID: id)
         mobileRemote.withdrawPushChat(id)
         let removed = chat(id)
@@ -2373,6 +2381,7 @@ struct ChatRunState: Equatable {
         do {
             let client = try clientForChat(thread)
             let session = try sessionForChat(thread)
+            guard await reacquireWarmSlotIfNeeded(forChat: thread) else { return false }
             if !loadedThreads.contains(thread) {
                 let workingDirectory = workingDirectory(forChat: thread) ?? project.path
                 let baseAccess = self.chat(thread)?.permissions(in: accessProject(project, for: self.chat(thread)), catalog: roleCatalog, sharedRoots: sharedRoots)
@@ -2425,6 +2434,19 @@ struct ChatRunState: Equatable {
             if let thread = cleanupFence {
                 runs[thread, default: ChatRunState()].sending = false
                 scheduleQueue(threadID: thread)
+            }
+        }
+        // The chat's own folder comes back before anything below reads its path.
+        if let threadID, chat(threadID)?.worktree?.poolDetached == true || warmSlotWork[threadID] != nil {
+            cleanupFence = threadID
+            runs[threadID, default: ChatRunState()].sending = true
+            guard await reacquireWarmSlotIfNeeded(forChat: threadID) else {
+                pauseQueue(threadID, owner: .appError)
+                // The web and a project card keep the text of a refused message themselves.
+                if origin == .user, !localID.hasPrefix("local-user:remote:"), !localID.hasPrefix("local-user:overview:"), !localID.hasPrefix(LimitResume.messageIDPrefix) {
+                    updateDraft(chatID: threadID) { $0.isEmpty ? text : $0 + "\n\n" + text }
+                }
+                return outcome
             }
         }
         if let threadID, let cleanup = scheduledQuota.cleanupTasks[threadID] {
@@ -2635,8 +2657,9 @@ struct ChatRunState: Equatable {
                 chat.effort = effectiveEffort
                 chat.useSubagents = useSubagents
                 chat.skipVerifyBuild = skipVerifyBuild
-                chat.worktree = newWorktree
+                chat.worktree = try newWorktree.map { try claimWarmSlot($0, forChat: reservedChatID) }
                 if let newWorktree { consumeNewChatWorktree(newWorktree, project: project.id) }
+                else if scheduledRun == nil, newChatWorkspaces[project.id] == .projectFolder { newChatWorkspaces[project.id] = nil }
                 let explicitRole = scheduledRun == nil ? explicitNewChatRole : role
                 chat.accessMode = explicitRole?.legacyAccessMode
                 chat.roleID = explicitRole?.id

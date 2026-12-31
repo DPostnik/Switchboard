@@ -22,7 +22,7 @@ struct WorkspaceToolbarButtons: View {
     @MainActor static func showsBrowser(_ model: WorkspaceModel) -> Bool {
         guard !model.showingPage, model.state.browserEnabled == true else { return false }
         if let chat = model.selectedChat { return chat.nativeSession.map { model.isRegistered($0.connection) } ?? false }
-        return model.isRegistered(model.currentAgent) && model.selectedProject.map { model.newChatWorkspaces[$0.id] == nil } ?? false
+        return model.isRegistered(model.currentAgent) && model.selectedProject.map { model.effectiveNewChatWorkspace(for: $0) == .projectFolder } ?? false
     }
 
     private struct NewChatScope: Equatable { let project: String, connection: AgentConnectionID }

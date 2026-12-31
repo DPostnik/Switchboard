@@ -25,18 +25,19 @@ import TestSupport
         func numbers(_ hardware: HostHardwareProfile, _ profile: String? = nil) -> [Int] {
             let config = HostResourceConfig.defaults(for: hardware, profile: profile)
             return [config.maxConcurrentAutonomousWorkers, config.backlogGroomingConcurrency, config.maxHeavyJobs, config.buildJobsPerTask, config.fullAppBuildSlotWeight, config.maxBatchSize,
-                    config.trainDebounceSeconds, config.maxPendingBranchReady, config.minFreeDiskGB, config.slotWaitTimeoutSeconds, config.buildTimeoutSeconds, config.maxVerifySlots, config.maxConcurrentReviews]
+                    config.trainDebounceSeconds, config.maxPendingBranchReady, config.minFreeDiskGB, config.slotWaitTimeoutSeconds, config.buildTimeoutSeconds, config.maxVerifySlots, config.maxConcurrentReviews, config.maxWarmWorktreeSlots]
         }
-        #expect(numbers(Self.low) == [2, 2, 1, 0, 1, 2, 15, 2, 20, 600, 1200, 1, 1])
-        #expect(numbers(Self.medium) == [4, 2, 2, 0, 2, 3, 15, 4, 25, 600, 1200, 1, 2])
-        #expect(numbers(Self.high) == [6, 3, 3, 0, 2, 4, 15, 6, 30, 600, 1200, 2, 3])
-        #expect(numbers(Self.high, "mac-studio-local-llm") == [5, 2, 2, 6, 2, 4, 15, 6, 30, 600, 1200, 2, 3])
+        #expect(numbers(Self.low) == [2, 2, 1, 0, 1, 2, 15, 2, 20, 600, 1200, 1, 1, 1])
+        #expect(numbers(Self.medium) == [4, 2, 2, 0, 2, 3, 15, 4, 25, 600, 1200, 1, 2, 2])
+        #expect(numbers(Self.high) == [6, 3, 3, 0, 2, 4, 15, 6, 30, 600, 1200, 2, 3, 4])
+        #expect(numbers(Self.high, "mac-studio-local-llm") == [5, 2, 2, 6, 2, 4, 15, 6, 30, 600, 1200, 2, 3, 4])
         // The ceilings of a smaller Mac hold for the profile too: 8 threads in 2 slots.
-        #expect(numbers(Self.low, "mac-studio-local-llm") == [4, 2, 2, 4, 2, 4, 15, 2, 20, 600, 1200, 1, 1])
+        #expect(numbers(Self.low, "mac-studio-local-llm") == [4, 2, 2, 4, 2, 4, 15, 2, 20, 600, 1200, 1, 1, 1])
         #expect(HostResourceConfig.defaults(for: Self.high).liveCpuBusyFactor == 0.75)
 
         let tiers = [HostHardwareTier.low, .medium, .high]
-        #expect(tiers.map(\.maxWorkers) == [4, 8, 12] && tiers.map(\.maxGrooming) == [3, 4, 6] && tiers.map(\.maxVerifySlots) == [1, 2, 4] && tiers.map(\.maxConcurrentReviews) == [2, 4, 6])
+        #expect(tiers.map(\.maxWorkers) == [4, 8, 12] && tiers.map(\.maxGrooming) == [3, 4, 6] && tiers.map(\.maxVerifySlots) == [1, 2, 4] && tiers.map(\.maxConcurrentReviews) == [2, 4, 6]
+                && tiers.map(\.maxWarmWorktreeSlots) == [2, 4, 6])
         #expect(tiers.map { $0.maxHeavy(cores: 16) } == [2, 4, 6] && HostHardwareTier.high.maxHeavy(cores: 8) == 4)
         #expect(tiers.map { $0.maxTotalThreads(cores: 16) } == [16, 18, 18])
     }
@@ -46,17 +47,17 @@ import TestSupport
         func set(_ value: Int, _ factor: Double) {
             config.maxConcurrentAutonomousWorkers = value; config.backlogGroomingConcurrency = value; config.maxHeavyJobs = value; config.buildJobsPerTask = value
             config.fullAppBuildSlotWeight = value; config.maxBatchSize = value; config.trainDebounceSeconds = value; config.maxPendingBranchReady = value; config.minFreeDiskGB = value
-            config.slotWaitTimeoutSeconds = value; config.buildTimeoutSeconds = value; config.maxVerifySlots = value; config.maxConcurrentReviews = value; config.liveCpuBusyFactor = factor
+            config.slotWaitTimeoutSeconds = value; config.buildTimeoutSeconds = value; config.maxVerifySlots = value; config.maxConcurrentReviews = value; config.maxWarmWorktreeSlots = value; config.liveCpuBusyFactor = factor
             config = config.clamped(for: Self.high)
         }
         func numbers() -> [Int] {
             [config.maxConcurrentAutonomousWorkers, config.backlogGroomingConcurrency, config.maxHeavyJobs, config.buildJobsPerTask, config.fullAppBuildSlotWeight, config.maxBatchSize,
-             config.trainDebounceSeconds, config.maxPendingBranchReady, config.minFreeDiskGB, config.slotWaitTimeoutSeconds, config.buildTimeoutSeconds, config.maxVerifySlots, config.maxConcurrentReviews]
+             config.trainDebounceSeconds, config.maxPendingBranchReady, config.minFreeDiskGB, config.slotWaitTimeoutSeconds, config.buildTimeoutSeconds, config.maxVerifySlots, config.maxConcurrentReviews, config.maxWarmWorktreeSlots]
         }
         set(100_000, 7)
-        #expect(numbers() == [12, 6, 6, 3, 6, 6, 120, 12, 100, 1800, 3600, 4, 6] && config.liveCpuBusyFactor == 0.95)
+        #expect(numbers() == [12, 6, 6, 3, 6, 6, 120, 12, 100, 1800, 3600, 4, 6, 6] && config.liveCpuBusyFactor == 0.95)
         set(-5, 0)
-        #expect(numbers() == [1, 1, 1, 0, 1, 1, 0, 1, 10, 60, 120, 1, 1] && config.liveCpuBusyFactor == 0.50)
+        #expect(numbers() == [1, 1, 1, 0, 1, 1, 0, 1, 10, 60, 120, 1, 1, 1] && config.liveCpuBusyFactor == 0.50)
         for factor in [Double.nan, .infinity] { set(1, factor); #expect(config.liveCpuBusyFactor == 0.75) }
     }
 
@@ -89,7 +90,7 @@ import TestSupport
 
             let json = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: provider.configURL)) as? [String: Any])
             #expect(Set(json.keys) == ["schemaVersion", "profile", "maxConcurrentAutonomousWorkers", "backlogGroomingConcurrency", "maxHeavyJobs", "buildJobsPerTask", "fullAppBuildSlotWeight",
-                                       "liveCpuBusyFactor", "maxBatchSize", "trainDebounceSeconds", "maxPendingBranchReady", "minFreeDiskGB", "slotWaitTimeoutSeconds", "buildTimeoutSeconds", "maxVerifySlots", "maxConcurrentReviews",
+                                       "liveCpuBusyFactor", "maxBatchSize", "trainDebounceSeconds", "maxPendingBranchReady", "minFreeDiskGB", "slotWaitTimeoutSeconds", "buildTimeoutSeconds", "maxVerifySlots", "maxConcurrentReviews", "maxWarmWorktreeSlots",
                                        "updatedAt", "updatedBy"])
 
             // Agents may write to this folder, so the pauses around a restart are not here.
@@ -99,6 +100,36 @@ import TestSupport
             guard case .loaded(let partial) = provider.loadConfig() else { Issue.record("not loaded"); return }
             #expect(partial.maxHeavyJobs == 1 && partial.fullAppBuildSlotWeight == 1 && partial.maxConcurrentAutonomousWorkers == 5 && partial.maxConcurrentReviews == 3)
         }
+    }
+
+    /// Neither build may refuse the file of the other one: an older app after a rollback, and this app after a newer one.
+    @Test func unknownFieldsOfAnotherBuildDoNotBreakTheFile() async throws {
+        /// How a build without warm slots reads the file: its own fields, each of them optional.
+        struct EarlierConfig: Decodable {
+            let schemaVersion: Int?, profile: String?, maxHeavyJobs: Int?, minFreeDiskGB: Int?, maxConcurrentReviews: Int?
+        }
+        try await withCaches { provider in
+            var config = HostResourceConfig.defaults(for: Self.high)
+            config.maxWarmWorktreeSlots = 5
+            try provider.saveConfig(config, updatedBy: "test")
+            let earlier = try JSONDecoder().decode(EarlierConfig.self, from: Data(contentsOf: provider.configURL))
+            #expect(earlier.schemaVersion == 1 && earlier.profile == "auto" && earlier.maxHeavyJobs == 3 && earlier.minFreeDiskGB == 30 && earlier.maxConcurrentReviews == 3)
+
+            try Data(#"{"schemaVersion":1,"profile":"auto","maxWarmWorktreeSlots":9,"fieldOfANewerBuild":{"a":[1]},"anotherLimit":7}"#.utf8).write(to: provider.configURL)
+            guard case .loaded(let loaded) = provider.loadConfig() else { Issue.record("not loaded"); return }
+            #expect(loaded.maxWarmWorktreeSlots == 6 && loaded.maxHeavyJobs == 3)
+            // A file of an older build gets the default of this Mac.
+            try Data(#"{"schemaVersion":1,"profile":"mac-studio-local-llm"}"#.utf8).write(to: provider.configURL)
+            guard case .loaded(let old) = provider.loadConfig() else { Issue.record("not loaded"); return }
+            #expect(old.maxWarmWorktreeSlots == 4)
+        }
+    }
+
+    @Test func freeSpaceOfAFolderThatDoesNotExistYetIsThatOfItsVolume() throws {
+        let folder = FileManager.default.temporaryDirectory
+        let free = try #require(HostResourceConfig.freeDiskGB(at: folder))
+        let missing = try #require(HostResourceConfig.freeDiskGB(at: folder.appendingPathComponent("missing-\(UUID().uuidString)/a/b")))
+        #expect(free >= 0 && abs(free - missing) <= 5)
     }
 
     @Test func aWriterWaitsForTheLock() async throws {

@@ -14,12 +14,14 @@ public enum HostHardwareTier: String, Codable, Sendable, Equatable {
     public var defaultPendingBranchReady: Int { switch self { case .low: 2; case .medium: 4; case .high: 6 } }
     public var defaultVerifySlots: Int { self == .high ? 2 : 1 }
     public var defaultConcurrentReviews: Int { switch self { case .low: 1; case .medium: 2; case .high: 3 } }
+    public var defaultWarmWorktreeSlots: Int { switch self { case .low: 1; case .medium: 2; case .high: 4 } }
     var defaultAppBuildSlotWeight: Int { self == .low ? 1 : 2 }
 
     public var maxWorkers: Int { switch self { case .low: 4; case .medium: 8; case .high: 12 } }
     public var maxGrooming: Int { switch self { case .low: 3; case .medium: 4; case .high: 6 } }
     public var maxVerifySlots: Int { switch self { case .low: 1; case .medium: 2; case .high: 4 } }
     public var maxConcurrentReviews: Int { switch self { case .low: 2; case .medium: 4; case .high: 6 } }
+    public var maxWarmWorktreeSlots: Int { switch self { case .low: 2; case .medium: 4; case .high: 6 } }
     public func maxHeavy(cores: Int) -> Int { switch self { case .low: 2; case .medium: 4; case .high: min(6, max(1, cores / 2)) } }
     public func maxTotalThreads(cores: Int) -> Int { self == .low ? cores : cores + 2 }
 }
@@ -78,6 +80,8 @@ public struct HostResourceConfig: Codable, Sendable, Equatable {
     public var maxVerifySlots: Int
     /// Independent reviews of finished backlog changes at once; half of the worker slots is the other limit.
     public var maxConcurrentReviews: Int
+    /// Warm git worktrees per project that interactive chats and plans take in turn; each keeps about 2.4 GB of build output.
+    public var maxWarmWorktreeSlots: Int
     /// ISO 8601.
     public var updatedAt: String?
     public var updatedBy: String?
@@ -89,6 +93,7 @@ public struct HostResourceConfig: Codable, Sendable, Equatable {
         liveCpuBusyFactor = 0.75; maxBatchSize = tier.defaultBatchSize; trainDebounceSeconds = 15; maxPendingBranchReady = tier.defaultPendingBranchReady
         minFreeDiskGB = tier.defaultMinFreeDiskGB; slotWaitTimeoutSeconds = 600; buildTimeoutSeconds = 1200
         maxVerifySlots = tier.defaultVerifySlots; maxConcurrentReviews = tier.defaultConcurrentReviews
+        maxWarmWorktreeSlots = tier.defaultWarmWorktreeSlots
         if profile == .macStudioLocalLLM {
             maxConcurrentAutonomousWorkers = 5; backlogGroomingConcurrency = 2; maxHeavyJobs = 2; buildJobsPerTask = 6; fullAppBuildSlotWeight = 2; maxBatchSize = 4
         }
@@ -114,6 +119,7 @@ public struct HostResourceConfig: Codable, Sendable, Equatable {
         try read(.maxPendingBranchReady, &maxPendingBranchReady); try read(.minFreeDiskGB, &minFreeDiskGB)
         try read(.slotWaitTimeoutSeconds, &slotWaitTimeoutSeconds); try read(.buildTimeoutSeconds, &buildTimeoutSeconds)
         try read(.maxVerifySlots, &maxVerifySlots); try read(.maxConcurrentReviews, &maxConcurrentReviews)
+        try read(.maxWarmWorktreeSlots, &maxWarmWorktreeSlots)
         updatedAt = try values.decodeIfPresent(String.self, forKey: .updatedAt); updatedBy = try values.decodeIfPresent(String.self, forKey: .updatedBy)
     }
 
@@ -141,6 +147,7 @@ public struct HostResourceConfig: Codable, Sendable, Equatable {
         result.buildTimeoutSeconds = clamp(buildTimeoutSeconds, 120...3600)
         result.maxVerifySlots = clamp(maxVerifySlots, 1...tier.maxVerifySlots)
         result.maxConcurrentReviews = clamp(maxConcurrentReviews, 1...tier.maxConcurrentReviews)
+        result.maxWarmWorktreeSlots = clamp(maxWarmWorktreeSlots, 1...tier.maxWarmWorktreeSlots)
         return result
     }
 
@@ -242,6 +249,17 @@ public struct HostResourceConfig: Codable, Sendable, Equatable {
     }
 
     // MARK: Live state
+
+    /// Free space of the volume that holds `url`, or will hold it: a folder that does not exist yet counts as its nearest
+    /// existing ancestor. Nil when the volume cannot be read.
+    public static func freeDiskGB(at url: URL) -> Int? {
+        var folder = url.standardizedFileURL, info = statvfs()
+        while statvfs(folder.path, &info) != 0 {
+            guard errno == ENOENT || errno == ENOTDIR, folder.path != "/" else { return nil }
+            folder.deleteLastPathComponent()
+        }
+        return Int(UInt64(info.f_bavail) * UInt64(info.f_frsize) / 1_073_741_824)
+    }
 
     public static func currentMemoryPressure() -> HostMemoryPressure {
         var level: Int32 = 0, size = MemoryLayout<Int32>.size

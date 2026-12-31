@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Add warm linked worktree slot pool (`WorktreeSlotPool`, `maxWarmWorktreeSlots`) as the default workspace for new Switchboard chats, with rescue refs on dirty archive, slot reacquisition with session relocation, and universal `changelog.d/` fragments.
+
 - Stop asking about `rm` of a command's own temporary folders (`T=$(mktemp -d)`, `W=/tmp/x`, `"$TMPDIR"/*.log`) and about text in quoted heredocs, show the exact matched command on role approval cards, and check commands inside shell loops and conditions against the role's lists.
 
 - Harden the verification queue and restart lifecycle: keep `awaiting_restart` slots and install leases paused across app exits up to a 45-minute hard cap with automatic `stale_restart_wait` and `.pending` cleanup, isolate agent session IDs via `SWITCHBOARD_AGENT_KIND` and sanitized relaunch environments, re-check queue state before emitting wakeups, fix `discardTrain` script extraction, and add `--note`, `--latest`, and top-level `batch_id` to `verify-project.py`.

@@ -14,6 +14,14 @@ public struct ChatWorktree: Codable, Hashable, Sendable {
     public var existing: Bool?
     /// The one rename of the branch to the chat title's slug was attempted (done or skipped).
     public var branchSettled: Bool?
+    /// The warm slot (`WorktreeSlotPool`) this checkout is, or was before `poolDetached`; nil for a worktree of its own.
+    public var poolSlotIndex: Int?
+    /// Who holds the slot (`SlotOwnerID`).
+    public var poolOwnerID: String?
+    /// The slot was given back: `path` may belong to another chat now, and the work is on `branch`.
+    public var poolDetached: Bool?
+    /// When the work of this checkout was published.
+    public var shippedAt: Date?
 
     public init(path: String, branch: String?, subfolder: String? = nil, existing: Bool? = nil) {
         self.path = path; self.branch = branch; self.subfolder = subfolder; self.existing = existing
@@ -74,6 +82,18 @@ public struct GitWorktrees: Sendable {
         self.processorCount = processorCount
     }
 
+    // MARK: Pool slots
+
+    /// The index in `…/slot-<index>`, the folder name of a warm slot (`WorktreeSlotPool`); nil for any other path.
+    public static func poolSlotIndex(for path: String) -> Int? {
+        let name = URL(fileURLWithPath: path).lastPathComponent
+        guard name.hasPrefix("slot-") else { return nil }
+        let digits = name.dropFirst("slot-".count)
+        return digits.utf8.allSatisfy { (UInt8(ascii: "0")...UInt8(ascii: "9")).contains($0) } ? Int(digits) : nil
+    }
+    /// Slots are shared one after another, so they are neither offered as existing worktrees nor removed with a chat.
+    public static func isPoolSlot(_ path: String) -> Bool { poolSlotIndex(for: path) != nil }
+
     // MARK: Names
 
     /// Lowercase ASCII slug: Cyrillic transliterated, other letters stripped of accents, anything else a hyphen;
@@ -132,7 +152,7 @@ public struct GitWorktrees: Sendable {
 
     // MARK: Git
 
-    private func run(_ arguments: [String], in directory: String) async throws(Failure) -> GitRunner.Result {
+    func run(_ arguments: [String], in directory: String) async throws(Failure) -> GitRunner.Result {
         do { return try await git.run(arguments, in: directory) } catch {
             switch error {
             case .timedOut: throw Failure(L10n.text("git не ответил вовремя: git \(arguments.first ?? "")", "git timed out: git \(arguments.first ?? "")"))
@@ -142,23 +162,23 @@ public struct GitWorktrees: Sendable {
         }
     }
 
-    private static func message(_ result: GitRunner.Result, _ command: String) -> String {
+    static func message(_ result: GitRunner.Result, _ command: String) -> String {
         result.errors.isEmpty ? L10n.text("\(command) завершился с кодом \(result.status)", "\(command) exited with status \(result.status)") : result.errors
     }
 
-    private func line(_ result: GitRunner.Result) -> String? {
+    func line(_ result: GitRunner.Result) -> String? {
         let text = result.text.trimmingCharacters(in: .whitespacesAndNewlines)
         return result.succeeded && !text.isEmpty ? text : nil
     }
 
-    private func branches(in directory: String) async throws(Failure) -> Set<String> {
+    func branches(in directory: String) async throws(Failure) -> Set<String> {
         let result = try await run(["for-each-ref", "--format=%(refname:short)", "refs/heads/"], in: directory)
         guard result.succeeded else { throw Failure(Self.message(result, "git for-each-ref")) }
         return Set(result.text.split(separator: "\n").map(String.init))
     }
 
     /// The repository's top level and the project's path inside it.
-    private func location(of projectPath: String) async throws(Failure) -> (top: String, subfolder: String?) {
+    func location(of projectPath: String) async throws(Failure) -> (top: String, subfolder: String?) {
         guard FileManager.default.fileExists(atPath: projectPath) else {
             throw Failure(L10n.text("Папка проекта не найдена: \(projectPath)", "The project folder was not found: \(projectPath)"))
         }
@@ -178,55 +198,81 @@ public struct GitWorktrees: Sendable {
     /// Throws git's error; nothing is retried.
     public func create(projectPath: String, baseRef: String? = nil) async throws(Failure) -> ChatWorktree {
         let (top, subfolder) = try await location(of: projectPath)
-        let base: String
-        if let requested = baseRef?.trimmingCharacters(in: .whitespacesAndNewlines), !requested.isEmpty {
-            guard !requested.hasPrefix("-"),
-                  line(try await run(["rev-parse", "--verify", "--quiet", "\(requested)^{commit}"], in: top)) != nil else {
-                throw Failure(L10n.text("Базовая ветка или коммит для worktree не найдены: \(requested)",
-                                        "Base branch or commit for the worktree was not found: \(requested)"))
-            }
-            base = requested
-        } else {
-            let head = try await run(["symbolic-ref", "--quiet", "--short", "HEAD"], in: top)
-            if let branch = line(head) { base = branch }
-            else if let commit = line(try await run(["rev-parse", "--verify", "--quiet", "HEAD^{commit}"], in: top)) { base = commit }
-            else { throw Failure(L10n.text("В репозитории ещё нет коммитов: worktree не из чего создать", "The repository has no commits yet, so there is nothing to create a worktree from")) }
-        }
-        let existing = try await branches(in: top)
-        let folderName = Self.slug(URL(fileURLWithPath: top).lastPathComponent)
-        let folder = root.appendingPathComponent(folderName.isEmpty ? "project" : folderName, isDirectory: true)
-        // A random name that is already taken (a branch or a folder) is replaced before git runs, not retried after.
-        var slug = Self.temporarySlug()
-        for _ in 0..<16 where existing.contains(Self.branchPrefix + slug) || FileManager.default.fileExists(atPath: folder.appendingPathComponent(slug).path) {
-            slug = Self.temporarySlug()
-        }
-        let branch = Self.branchPrefix + slug, path = folder.appendingPathComponent(slug).path
-        guard !existing.contains(branch), !FileManager.default.fileExists(atPath: path) else {
-            throw Failure(L10n.text("Не удалось подобрать свободное имя для worktree", "Could not find a free name for the worktree"))
-        }
-        do { try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true) }
-        catch { throw Failure(error.localizedDescription) }
+        let base = try await base(baseRef, in: top)
+        let (path, slug) = try freePath(top: top, existing: try await branches(in: top))
+        let branch = Self.branchPrefix + slug
         let arguments = await worktreeAddArguments(branch: branch, path: path, base: base, in: top)
         let result = try await run(arguments, in: top)
         guard result.succeeded else { throw Failure(Self.message(result, "git worktree add")) }
         return ChatWorktree(path: path, branch: branch, subfolder: subfolder)
     }
 
+    /// A new worktree on the existing `branch`, with its commits.
+    func attach(projectPath: String, branch: String) async throws(Failure) -> ChatWorktree {
+        let (top, subfolder) = try await location(of: projectPath)
+        let (path, _) = try freePath(top: top, existing: try await branches(in: top))
+        let result = try await run(await checkoutWorkers(in: top) + ["worktree", "add", path, branch], in: top)
+        guard result.succeeded else { throw Failure(Self.message(result, "git worktree add")) }
+        return ChatWorktree(path: path, branch: branch, subfolder: subfolder)
+    }
+
+    /// `baseRef` once it is verified as an existing commit, else the current branch or commit of `top`.
+    func base(_ baseRef: String?, in top: String) async throws(Failure) -> String {
+        if let requested = baseRef?.trimmingCharacters(in: .whitespacesAndNewlines), !requested.isEmpty {
+            guard !requested.hasPrefix("-"),
+                  line(try await run(["rev-parse", "--verify", "--quiet", "\(requested)^{commit}"], in: top)) != nil else {
+                throw Failure(L10n.text("Базовая ветка или коммит для worktree не найдены: \(requested)",
+                                        "Base branch or commit for the worktree was not found: \(requested)"))
+            }
+            return requested
+        } else {
+            let head = try await run(["symbolic-ref", "--quiet", "--short", "HEAD"], in: top)
+            if let branch = line(head) { return branch }
+            if let commit = line(try await run(["rev-parse", "--verify", "--quiet", "HEAD^{commit}"], in: top)) { return commit }
+            throw Failure(L10n.text("В репозитории ещё нет коммитов: worktree не из чего создать", "The repository has no commits yet, so there is nothing to create a worktree from"))
+        }
+    }
+
+    /// `root/<project>`, the folder of all worktrees of the repository at `top`.
+    func projectFolder(top: String) -> URL {
+        let name = Self.slug(URL(fileURLWithPath: top).lastPathComponent)
+        return root.appendingPathComponent(name.isEmpty ? "project" : name, isDirectory: true)
+    }
+
+    /// A free random name in the project's folder, which exists afterwards.
+    private func freePath(top: String, existing: Set<String>) throws(Failure) -> (path: String, slug: String) {
+        let folder = projectFolder(top: top)
+        // A random name that is already taken (a branch or a folder) is replaced before git runs, not retried after.
+        var slug = Self.temporarySlug()
+        for _ in 0..<16 where existing.contains(Self.branchPrefix + slug) || FileManager.default.fileExists(atPath: folder.appendingPathComponent(slug).path) {
+            slug = Self.temporarySlug()
+        }
+        let path = folder.appendingPathComponent(slug).path
+        guard !existing.contains(Self.branchPrefix + slug), !FileManager.default.fileExists(atPath: path) else {
+            throw Failure(L10n.text("Не удалось подобрать свободное имя для worktree", "Could not find a free name for the worktree"))
+        }
+        do { try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true) }
+        catch { throw Failure(error.localizedDescription) }
+        return (path, slug)
+    }
+
     /// Builds `git worktree add` arguments. On macOS, enables bounded parallel checkout (`checkout.workers=min(cores, 6)`,
     /// validated -27.6% in Wave 0A-2) only when `checkout.workers` is not configured in the repository/user config;
     /// config errors or timeouts fall back cleanly without `-c`.
     func worktreeAddArguments(branch: String, path: String, base: String, in top: String) async -> [String] {
-        let baseArguments = ["worktree", "add", "-b", branch, path, base]
+        await checkoutWorkers(in: top) + ["worktree", "add", "-b", branch, path, base]
+    }
+
+    /// The `-c` option before a git command that writes a whole checkout; empty when it does not apply.
+    func checkoutWorkers(in top: String) async -> [String] {
         #if os(macOS)
         let workers = min(processorCount(), 6)
-        guard workers > 1 else { return baseArguments }
+        guard workers > 1 else { return [] }
         guard let config = try? await run(["config", "--get", "checkout.workers"], in: top),
-              config.status == 1 else {
-            return baseArguments
-        }
-        return ["-c", "checkout.workers=\(workers)"] + baseArguments
+              config.status == 1 else { return [] }
+        return ["-c", "checkout.workers=\(workers)"]
         #else
-        return baseArguments
+        return []
         #endif
     }
 
@@ -322,6 +368,10 @@ public struct GitWorktrees: Sendable {
     /// `git worktree remove <path>` once, without `--force`: a worktree with changes stays. Paths outside `root` are
     /// refused before git runs. The branch is kept.
     public func remove(_ worktree: ChatWorktree, projectPath: String) async -> Removal {
+        guard !Self.isPoolSlot(worktree.path) else {
+            return .refused(L10n.text("Тёплый слот \(worktree.path) общий для чатов и не удаляется",
+                                      "The warm slot \(worktree.path) is shared between chats and is not removed"))
+        }
         guard contains(worktree.path) else {
             return .refused(L10n.text("Удаляются только worktree приложения в \(root.path); \(worktree.path) оставлен",
                                       "Only the app's own worktrees in \(root.path) are removed; \(worktree.path) was kept"))

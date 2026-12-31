@@ -374,7 +374,8 @@ struct QueueWaitState {
         mobileRemote.postPush(thread: threadID, id: id, subject: .queueWaiting(reason: reason))
     }
     func isWorktreeMissing(forChat id: String) -> Bool {
-        guard let chat = chat(id) else { return false }
+        // A chat that gave its warm slot back gets a folder with its next message.
+        guard let chat = chat(id), chat.worktree?.poolDetached != true else { return false }
         return chat.isWorktreeMissing || chat.worktree.map { !FileManager.default.fileExists(atPath: $0.workingDirectory) } == true
     }
     func markMissingWorktreesOnLaunch() {

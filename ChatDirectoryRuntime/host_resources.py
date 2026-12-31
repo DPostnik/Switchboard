@@ -31,7 +31,8 @@ BUILD_TOKEN_KEY = 'SWITCHBOARD_BUILD_TOKEN'
 BUILD_JOBS_KEY = 'SWITCHBOARD_BUILD_JOBS'
 INTEGER_FIELDS = ('maxConcurrentAutonomousWorkers', 'backlogGroomingConcurrency', 'maxHeavyJobs', 'buildJobsPerTask',
                   'fullAppBuildSlotWeight', 'maxBatchSize', 'trainDebounceSeconds', 'maxPendingBranchReady', 'minFreeDiskGB',
-                  'slotWaitTimeoutSeconds', 'buildTimeoutSeconds', 'maxVerifySlots', 'maxConcurrentReviews')
+                  'slotWaitTimeoutSeconds', 'buildTimeoutSeconds', 'maxVerifySlots', 'maxConcurrentReviews',
+                  'maxWarmWorktreeSlots')
 FIELDS = INTEGER_FIELDS + ('liveCpuBusyFactor',)
 
 
@@ -50,6 +51,8 @@ class Tier(NamedTuple):
     max_verify_slots: int
     default_concurrent_reviews: int
     max_concurrent_reviews: int
+    default_warm_worktree_slots: int
+    max_warm_worktree_slots: int
 
     def max_heavy(self, cores):
         return {'low': 2, 'medium': 4}.get(self.name) or min(6, max(1, cores // 2))
@@ -58,9 +61,9 @@ class Tier(NamedTuple):
         return cores if self.name == 'low' else cores + 2
 
 
-LOW = Tier('low', 2, 2, 1, 1, 2, 20, 2, 4, 3, 1, 1, 1, 2)
-MEDIUM = Tier('medium', 4, 2, 2, 2, 3, 25, 4, 8, 4, 1, 2, 2, 4)
-HIGH = Tier('high', 6, 3, 3, 2, 4, 30, 6, 12, 6, 2, 4, 3, 6)
+LOW = Tier('low', 2, 2, 1, 1, 2, 20, 2, 4, 3, 1, 1, 1, 2, 1, 2)
+MEDIUM = Tier('medium', 4, 2, 2, 2, 3, 25, 4, 8, 4, 1, 2, 2, 4, 2, 4)
+HIGH = Tier('high', 6, 3, 3, 2, 4, 30, 6, 12, 6, 2, 4, 3, 6, 4, 6)
 
 
 class HardwareProfile:
@@ -99,7 +102,8 @@ def _unclamped_defaults(tier, profile):
               'trainDebounceSeconds': 15, 'maxPendingBranchReady': tier.default_pending_branch_ready,
               'minFreeDiskGB': tier.default_min_free_disk_gb,
               'slotWaitTimeoutSeconds': 600, 'buildTimeoutSeconds': 1200, 'maxVerifySlots': tier.default_verify_slots,
-              'maxConcurrentReviews': tier.default_concurrent_reviews}
+              'maxConcurrentReviews': tier.default_concurrent_reviews,
+              'maxWarmWorktreeSlots': tier.default_warm_worktree_slots}
     if profile == LOCAL_LLM:
         config.update(maxConcurrentAutonomousWorkers=5, backlogGroomingConcurrency=2, maxHeavyJobs=2, buildJobsPerTask=6,
                       fullAppBuildSlotWeight=2, maxBatchSize=4)
@@ -120,7 +124,8 @@ def clamp_config(config, hardware):
               'maxHeavyJobs': (1, tier.max_heavy(hardware.cpu_cores)), 'maxBatchSize': (1, 6), 'trainDebounceSeconds': (0, 120),
               'maxPendingBranchReady': (1, 12), 'minFreeDiskGB': (10, 100), 'slotWaitTimeoutSeconds': (60, 1800),
               'buildTimeoutSeconds': (120, 3600), 'maxVerifySlots': (1, tier.max_verify_slots),
-              'maxConcurrentReviews': (1, tier.max_concurrent_reviews)}
+              'maxConcurrentReviews': (1, tier.max_concurrent_reviews),
+              'maxWarmWorktreeSlots': (1, tier.max_warm_worktree_slots)}
     for name, (low, high) in ranges.items():
         result[name] = _clamp(config[name], low, high)
     jobs, factor = config['buildJobsPerTask'], config['liveCpuBusyFactor']

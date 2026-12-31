@@ -326,6 +326,7 @@ extension WorkspaceModel {
             while !Task.isCancelled {
                 if !self.shuttingDown {
                     _ = await self.runAutoArchivePass()
+                    await self.releaseIdleShippedWarmSlots()
                 }
                 do { try await Task.sleep(for: self.autoArchiveInterval) } catch { return }
             }

@@ -70,7 +70,7 @@ Concise index of Switchboard's user-facing screens, panels, and flows mapped to 
 | --- | --- |
 | Project list, header, visibility & terminal button (проекты, шапка проекта) | `Sources/AppUI/ProjectHeader.swift`, `Sources/AppUI/WorkspaceModel+Projects.swift`, `Sources/AppUI/OpenTerminalButton.swift` |
 | Git status & branch switcher (ветки, статус git) | `Sources/AppUI/GitBranchViews.swift`, `Sources/AppUI/GitStatusStore.swift`, `Sources/AppCore/GitStatus.swift` |
-| Chat git worktrees (ворктри, отдельные ветки чата) | `Sources/AppUI/ChatWorktrees.swift`, `Sources/AppCore/GitWorktrees.swift` |
+| Chat git worktrees & warm slot pool (ворктри, отдельные ветки чата, тёплые слоты) | `Sources/AppUI/ChatWorktrees.swift`, `Sources/AppCore/GitWorktrees.swift`, `Sources/AppCore/WorktreeSlotPool.swift` |
 | Pull requests panel & watcher (пул-реквесты, PR) | `Sources/AppUI/PullRequestViews.swift`, `Sources/AppUI/PullRequestStore.swift`, `Sources/AppCore/PullRequestWatch.swift` |
 | Verification queue UI & running build monitor (очередь проверки, билд) | `Sources/AppUI/ProjectVerificationView.swift`, `Sources/AppUI/VerificationQueueObserver.swift`, `Sources/AppUI/RunningBuildMonitor.swift` |
 

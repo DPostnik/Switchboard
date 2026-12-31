@@ -5,9 +5,10 @@ import AppCore
 
 private let worktreeLog = Logger(subsystem: AppLog.subsystem, category: "worktrees")
 
-/// Where a project's next new chat works, besides the default project folder (no entry).
+/// Where a project's next new chat works. Without a choice of the user it is `effectiveNewChatWorkspace(for:)`.
 enum NewChatWorkspace: Hashable {
-    /// A worktree is created when the first message is sent.
+    case projectFolder
+    /// A worktree is created, or a warm slot taken, when the first message is sent.
     case newWorktree
     /// A worktree picked from the repository, or one already created for a send that did not go out.
     case worktree(ChatWorktree)
@@ -16,9 +17,9 @@ enum NewChatWorkspace: Hashable {
 enum WorktreeText {
     static let symbol = "square.on.square"
 
-    static func choice(_ workspace: NewChatWorkspace?, language: AppLanguage = L10n.language) -> String {
+    static func choice(_ workspace: NewChatWorkspace, language: AppLanguage = L10n.language) -> String {
         switch workspace {
-        case nil: return L10n.text("В папке проекта", "In project folder", language: language)
+        case .projectFolder: return L10n.text("В папке проекта", "In project folder", language: language)
         case .newWorktree: return L10n.text("В новой копии (worktree)", "In a new worktree", language: language)
         case .worktree(let worktree): return name(worktree)
         }
@@ -36,9 +37,9 @@ enum WorktreeText {
 
 @MainActor extension WorkspaceModel {
     /// The chat's working folder by ID: `Chat.workingDirectory(in:)` for that chat; nil when the chat or its
-    /// project is gone.
+    /// project is gone, or when its warm slot was given back: the folder may belong to another chat now.
     func workingDirectory(forChat id: String) -> String? {
-        guard let chat = chat(id), let project = project(chat.projectID) else { return nil }
+        guard let chat = chat(id), chat.worktree?.poolDetached != true, let project = project(chat.projectID) else { return nil }
         return chat.workingDirectory(in: project)
     }
 
@@ -52,34 +53,45 @@ enum WorktreeText {
         let projects = state.visibleProjects
         let ids = Set(projects.map(\.id))
         let worktrees = state.chats.compactMap { chat in
-            !chat.isArchived && ids.contains(chat.projectID) ? chat.worktree?.workingDirectory : nil
+            !chat.isArchived && ids.contains(chat.projectID) && chat.worktree?.poolDetached != true ? chat.worktree?.workingDirectory : nil
         }
         return projects.map(\.path) + worktrees
+    }
+
+    /// The user's choice, else a warm slot in a project with a verification queue (Switchboard) and the project folder elsewhere.
+    func effectiveNewChatWorkspace(for project: Project) -> NewChatWorkspace {
+        newChatWorkspaces[project.id] ?? (ChatDirectory.supportsVerifyBuild(projectPath: project.path) ? .newWorktree : .projectFolder)
     }
 
     /// The worktree for a new chat's first message: created now when "new worktree" is chosen (once; a send that
     /// fails afterwards reuses it), the picked one, or nil for the project folder. A git failure is shown and
     /// returns `.failed`, so the message is not sent.
     func worktreeForNewChat(_ project: Project) async -> (worktree: ChatWorktree?, failed: Bool) {
-        switch newChatWorkspaces[project.id] {
-        case nil: return (nil, false)
+        switch effectiveNewChatWorkspace(for: project) {
+        case .projectFolder: return (nil, false)
         case .worktree(let worktree): return (worktree, false)
         case .newWorktree:
             creatingWorktree = true
             defer { creatingWorktree = false }
             let engine = worktrees, path = project.path
-            let outcome = await Task.detached { () async -> Result<ChatWorktree, GitWorktrees.Failure> in
-                do { return .success(try await engine.create(projectPath: path)) } catch {
-                    return .failure(error as? GitWorktrees.Failure ?? GitWorktrees.Failure(error.localizedDescription))
+            let outcome: Result<ChatWorktree, any Error>
+            if ChatDirectory.supportsVerifyBuild(projectPath: path) {
+                outcome = await warmSlotOperation(Self.pendingWarmSlotID(project.id)) { [self] in
+                    let pool = warmSlotPool, limits = warmSlotLimits, owner = SlotOwnerID.chat(Self.pendingWarmSlotID(project.id))
+                    return await Task.detached {
+                        try await pool.acquire(projectPath: path, ownerID: owner, maxSlots: limits.slots, minFreeDiskGB: limits.freeDiskGB)
+                    }.result
                 }
-            }.value
+            } else {
+                outcome = await Task.detached { try await engine.create(projectPath: path) }.result
+            }
             switch outcome {
             case .success(let created):
                 worktreeLog.info("Created worktree \(created.path, privacy: .public) on \(created.branch ?? "-", privacy: .public)")
                 newChatWorkspaces[project.id] = .worktree(created)
                 return (created, false)
             case .failure(let failure):
-                self.error = L10n.text("Не удалось создать worktree: ", "Could not create the worktree: ") + failure.message
+                self.error = L10n.text("Не удалось создать worktree: ", "Could not create the worktree: ") + failure.localizedDescription
                 return (nil, true)
             }
         }
@@ -95,14 +107,14 @@ enum WorktreeText {
         let engine = worktrees, path = project.path
         let listed = await Task.detached { () async -> [ChatWorktree] in (try? await engine.list(projectPath: path)) ?? [] }.value
         let used = Set(state.chats.compactMap { $0.worktree?.path })
-        return listed.filter { !used.contains($0.path) }
+        return listed.filter { !used.contains($0.path) && !GitWorktrees.isPoolSlot($0.path) }
     }
 
     /// Renames an app-created worktree branch to the chat title's slug, once, after the title exists and while the
     /// chat is idle; a running turn defers it to the turn's end.
     func settleWorktreeBranch(_ id: String) {
         guard let index = chatIndex(id), let worktree = state.chats[index].worktree,
-              worktree.existing != true, worktree.branchSettled != true, !isBusy(threadID: id), !isSending(threadID: id) else { return }
+              worktree.existing != true, worktree.branchSettled != true, worktree.poolDetached != true, !isBusy(threadID: id), !isSending(threadID: id) else { return }
         let title = state.chats[index].title
         guard !AppLanguage.allCases.contains(where: { ChatTitle.placeholder(language: $0) == title }) else { return }
         state.chats[index].worktree?.branchSettled = true
@@ -117,6 +129,172 @@ enum WorktreeText {
             persist()
             gitStatus.refresh(worktree.workingDirectory)
         }
+    }
+
+    // MARK: Warm slots
+
+    var warmSlotPool: WorktreeSlotPool { WorktreeSlotPool(worktrees: worktrees, stateRoot: warmSlotStateRoot, freeDiskGB: warmSlotFreeDiskGB) }
+
+    /// Agents may write to `host-resources.json`, so the disk minimum never goes below the one of this Mac.
+    private var warmSlotLimits: (slots: Int, freeDiskGB: Int) {
+        (hostResources.maxWarmWorktreeSlots, max(hostResources.minFreeDiskGB, hostResourceProvider.hardwareProfile().tier.defaultMinFreeDiskGB))
+    }
+
+    /// Stands for the project's next new chat until that exists. The same after a restart, so a slot taken for a message that
+    /// was never sent is used again.
+    static func pendingWarmSlotID(_ project: UUID) -> String { "pending-" + project.uuidString }
+
+    /// One slot operation at a time for each chat: a message that arrives while its slot is given back waits and takes one again.
+    private func warmSlotOperation<Value: Sendable>(_ id: String, _ body: @escaping @MainActor () async -> Value) async -> Value {
+        while let running = warmSlotWork[id] { await running.value }
+        let work = Task { await body() }
+        // The entry goes before anyone who waits for it continues.
+        warmSlotWork[id] = Task { _ = await work.value; warmSlotWork[id] = nil }
+        return await work.value
+    }
+
+    /// The slot taken for a new chat belongs to it from here on; any other worktree stays as it is.
+    func claimWarmSlot(_ worktree: ChatWorktree, forChat id: String) throws -> ChatWorktree {
+        guard let owner = worktree.poolOwnerID else { return worktree }
+        var claimed = worktree
+        claimed.poolOwnerID = SlotOwnerID.chat(id)
+        try warmSlotPool.transfer(slotPath: worktree.path, from: owner, to: SlotOwnerID.chat(id))
+        return claimed
+    }
+
+    private func holdsWarmSlot(_ chat: Chat) -> Bool {
+        chat.worktree.map { $0.poolOwnerID == SlotOwnerID.chat(chat.id) && $0.poolDetached != true } == true
+    }
+
+    /// No turn, delivery, approval, background task, coding worker, cross-review or release slot of the chat needs its folder.
+    private func canDetachWarmSlot(_ id: String) -> Bool {
+        !isChatBusy(id) && !pending.contains { $0.threadID == id } && archiveBlockReason(id) == nil
+    }
+
+    /// Gives back the slot of a chat without running work; the chat keeps its branch. A plan's slot stays with the plan.
+    /// Uncommitted changes go to a rescue ref, or keep the slot with `onlyIfClean`.
+    func releaseWarmSlot(forChat id: String, onlyIfClean: Bool = false) async {
+        guard let chat = chat(id), holdsWarmSlot(chat) else { return }
+        await warmSlotOperation(id) { [self] in await detachWarmSlot(id, onlyIfClean: onlyIfClean) }
+    }
+
+    private func detachWarmSlot(_ id: String, onlyIfClean: Bool) async {
+        guard canDetachWarmSlot(id), let chat = chat(id), holdsWarmSlot(chat), let project = project(chat.projectID) else { return }
+        // An idle agent process still runs in the folder.
+        if !hasNoEngineSession(id), let client = try? clientForChat(id) { await client.releaseIdleWorkers() }
+        guard canDetachWarmSlot(id), let index = chatIndex(id) else { return }
+        loadedThreads.remove(id)
+        // Saved before the slot is free: after a crash in between the chat takes its own slot again and never shares one.
+        state.chats[index].worktree?.poolDetached = true
+        func keepSlot(_ error: any Error) {
+            if let index = chatIndex(id) { state.chats[index].worktree?.poolDetached = nil }
+            persist()
+            worktreeLog.error("Warm slot of chat \(id, privacy: .public) kept: \(error.localizedDescription, privacy: .public)")
+        }
+        do { try await store.save(state) } catch { return keepSlot(error) }
+        let pool = warmSlotPool, path = project.path
+        do {
+            let release = try await Task.detached { try await pool.release(projectPath: path, ownerID: SlotOwnerID.chat(id), onlyIfClean: onlyIfClean) }.value
+            guard let index = chatIndex(id) else { return }
+            if let release {
+                if let branch = release.branch { state.chats[index].worktree?.branch = branch }
+                let kept = release.rescueRef.map { "; uncommitted changes are in \($0)" } ?? ""
+                ChatEventLog.append(chat: id, kind: "worktree", text: "Released warm slot \(release.slotIndex)\(kept)")
+                worktreeLog.notice("Chat \(id, privacy: .public) released warm slot \(release.slotIndex, privacy: .public)\(kept, privacy: .public)")
+            } else if onlyIfClean { state.chats[index].worktree?.poolDetached = nil }
+            persist()
+        } catch { keepSlot(error) }
+    }
+
+    /// Gives a chat whose slot was given back a checkout of its branch again, before anything runs in it. False, with `error`
+    /// set, when that failed; the chat then stays detached.
+    @discardableResult func reacquireWarmSlotIfNeeded(forChat id: String) async -> Bool {
+        while let running = warmSlotWork[id] { await running.value }
+        guard chat(id)?.worktree?.poolDetached == true else { return true }
+        let failure = await warmSlotOperation(id) { [self] () -> String? in
+            do { try await attachWarmSlot(id); return nil } catch { return error.localizedDescription }
+        }
+        guard let failure else { return true }
+        worktreeLog.error("No worktree for chat \(id, privacy: .public): \(failure, privacy: .public)")
+        error = L10n.text("Не удалось вернуть рабочую копию чата: ", "Could not bring back the chat's working copy: ") + failure
+        return false
+    }
+
+    private func attachWarmSlot(_ id: String) async throws {
+        guard let chat = chat(id), let old = chat.worktree, old.poolDetached == true, let project = project(chat.projectID) else { return }
+        guard let branch = old.branch else {
+            throw GitWorktrees.Failure(L10n.text("ветка чата неизвестна", "the chat's branch is unknown"))
+        }
+        let pool = warmSlotPool, limits = warmSlotLimits, path = project.path, owner = SlotOwnerID.chat(id)
+        var next = try await Task.detached {
+            try await pool.reacquire(projectPath: path, ownerID: owner, branch: branch, preferredSlotIndex: old.poolSlotIndex,
+                                     maxSlots: limits.slots, minFreeDiskGB: limits.freeDiskGB).worktree
+        }.value
+        next.branchSettled = old.branchSettled
+        do {
+            // The agent's session names its folder, so it starts again in the new one.
+            if next.workingDirectory != old.workingDirectory, !hasNoEngineSession(id) {
+                try await clientForChat(id).relocate(sessionForChat(id), to: next.workingDirectory)
+            }
+            guard let index = chatIndex(id) else { throw CancellationError() }
+            loadedThreads.remove(id)
+            state.chats[index].worktree = next
+            state.chats[index].worktreeMissing = nil
+        } catch {
+            if next.poolSlotIndex == nil { _ = await worktrees.remove(next, projectPath: path) }
+            else { _ = try? await pool.release(projectPath: path, ownerID: owner) }
+            throw error
+        }
+        persist()
+        gitStatus.refresh(next.workingDirectory)
+        worktreeLog.notice("Chat \(id, privacy: .public) works in \(next.path, privacy: .public) again")
+    }
+
+    /// The periodic pass: gives back the slots of chats whose work was published and that were idle since, and slots left
+    /// without a chat by a crash or a failed release.
+    func releaseIdleShippedWarmSlots(now: Date = Date()) async {
+        // Without the saved chats every slot would look abandoned.
+        guard !shuttingDown, !state.chats.isEmpty else { return }
+        let pool = warmSlotPool
+        for project in state.projects where ChatDirectory.supportsVerifyBuild(projectPath: project.path) {
+            let path = project.path
+            for chat in state.chats where chat.projectID == project.id && holdsWarmSlot(chat) {
+                if chat.isArchived { await releaseWarmSlot(forChat: chat.id); continue }
+                guard let shipped = publicationDate(of: chat, projectPath: path) else { continue }
+                do { try await Task.detached { try await pool.markShipped(projectPath: path, ownerID: SlotOwnerID.chat(chat.id), at: shipped) }.value }
+                catch { worktreeLog.error("Publication of chat \(chat.id, privacy: .public) not noted: \(error.localizedDescription, privacy: .public)") }
+            }
+            guard let leases = try? await Task.detached(operation: { try await pool.leases(projectPath: path) }).value,
+                  let eligible = try? await Task.detached(operation: { try await pool.eligibleIdleShippedReleases(projectPath: path, now: now) }).value else { continue }
+            for lease in eligible {
+                guard let id = SlotOwnerID.chatID(of: lease.ownerID), let index = chatIndex(id), holdsWarmSlot(state.chats[index]) else { continue }
+                state.chats[index].worktree?.shippedAt = lease.shippedAt
+                guard now.timeIntervalSince(state.chats[index].autoArchiveClockStart) >= WorktreeSlotPool.shippedIdleInterval, queue(for: id).isEmpty else { continue }
+                await releaseWarmSlot(forChat: id, onlyIfClean: true)
+            }
+            for lease in leases where isAbandoned(lease) {
+                guard let id = SlotOwnerID.chatID(of: lease.ownerID), warmSlotWork[id] == nil else { continue }
+                await warmSlotOperation(id) { [self] in
+                    guard isAbandoned(lease) else { return }
+                    do { _ = try await Task.detached { try await pool.release(projectPath: path, ownerID: lease.ownerID) }.value }
+                    catch { worktreeLog.error("Abandoned slot \(lease.path, privacy: .public) kept: \(error.localizedDescription, privacy: .public)") }
+                }
+            }
+        }
+    }
+
+    /// The chat of the slot is gone or gave it back already, or no next new chat waits for it.
+    private func isAbandoned(_ lease: WorktreeSlotPool.Lease) -> Bool {
+        guard let id = SlotOwnerID.chatID(of: lease.ownerID) else { return false }
+        if let chat = chat(id) { return chat.worktree?.poolDetached == true }
+        return !newChatWorkspaces.values.contains { if case .worktree(let next) = $0 { next.poolOwnerID == lease.ownerID } else { false } }
+    }
+
+    /// When the verification queue last published work of this chat.
+    private func publicationDate(of chat: Chat, projectPath: String) -> Date? {
+        guard let status = verificationObserver.snapshots[projectPath]?.status else { return nil }
+        let batches = Set(status.tasks.filter { $0.status == "published" && VerificationQueueObserver.requester($0.requester, matches: chat) }.compactMap(\.batch_id))
+        return (status.batches ?? []).filter { batches.contains($0.id) }.compactMap(\.finished_at).max().map(Date.init(timeIntervalSince1970:))
     }
 
     func revealWorktree(_ worktree: ChatWorktree) {
@@ -135,9 +313,9 @@ struct NewChatWorkspaceChip: View {
     @State private var existing: [ChatWorktree] = []
 
     var body: some View {
-        let selection = model.newChatWorkspaces[project.id]
-        QuietFooterMenu(title: WorktreeText.choice(selection), systemImage: selection == nil ? "folder" : WorktreeText.symbol) {
-            option(nil)
+        let selection = model.effectiveNewChatWorkspace(for: project)
+        QuietFooterMenu(title: WorktreeText.choice(selection), systemImage: selection == .projectFolder ? "folder" : WorktreeText.symbol) {
+            option(.projectFolder)
             option(.newWorktree)
             if case .worktree(let pending) = selection, !existing.contains(pending) { option(.worktree(pending)) }
             if !existing.isEmpty {
@@ -152,9 +330,9 @@ struct NewChatWorkspaceChip: View {
         .task(id: project.path) { existing = await model.existingWorktrees(project) }
     }
 
-    private func option(_ workspace: NewChatWorkspace?) -> some View {
+    private func option(_ workspace: NewChatWorkspace) -> some View {
         Toggle(WorktreeText.choice(workspace), isOn: Binding(
-            get: { model.newChatWorkspaces[project.id] == workspace },
+            get: { model.effectiveNewChatWorkspace(for: project) == workspace },
             set: { if $0 { model.newChatWorkspaces[project.id] = workspace } }))
     }
 }

@@ -460,6 +460,21 @@ Transport and formatting flags (excluded from functional gate checks): `--chat`,
   to the chat that moved `main` (never grants tools/rights/approvals, never after stopped/failed
   turns, never builds/installs/restarts; accepted limits: `status.json` is agent-writable, manual
   commits while one chat works credit that chat and tell it to do nothing).
+- **Warm worktree slot pool (`WorktreeSlotPool`, 2026-12-31):** interactive Switchboard chats and
+  handoff plans reuse host-managed linked worktree slots under
+  `~/.switchboard/worktrees/<projectSlug>/slot-<0..N-1>` (`maxWarmWorktreeSlots` hardware limit
+  in `host-resources.json`: defaults `1/2/4`, ceilings `2/4/6`; no flush/soak timings there).
+  The lease registry (`worktree-slots/slot-owners.json` and `slot-owners.lock`, `0600` in `0700`,
+  `O_NOFOLLOW`, `flock` + atomic replace) lives in app-data (`Locations.root`) outside every agent
+  sandbox and grants no permissions. `.build/out` is strictly isolated to interactive Developer
+  chats and handoff plans and is never shared with untrusted autonomous backlog clones (`backlog-*`)
+  or `autonomy-verify-slots`. The host enforces `max(hostResources.minFreeDiskGB, tier.defaultMinFreeDiskGB)`
+  directly via `statvfs`, so an agent writing `host-resources.json` cannot lower the disk floor below
+  this Mac's tier default. `GitWorktrees.isPoolSlot(_:)` excludes `slot-*` from `existingWorktrees`
+  and refuses removal in `GitWorktrees.remove`; releasing a dirty slot saves uncommitted work to
+  `refs/switchboard/rescue/<sanitizedOwnerID>-<ts>` before cleaning and detaching `HEAD`, and
+  reacquiring a chat on a different slot index calls `client.relocate` to relaunch the provider
+  session on the new `projectPath`.
 - **Autonomy incident intake (E1.1, 2026-12-26):** host-side observation only (`AutonomyIncidentIntake`); it adds no MCP
   tool, CLI flag, role or grant, calls no model, and stops, retries or approves nothing.
   `Project.autonomyMode` defaults to `off`: a signal of such a project, or of an unknown chat, is refused
