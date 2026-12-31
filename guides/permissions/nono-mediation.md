@@ -169,6 +169,20 @@ Retained until 7-day Wave 7 soak completes (Wave 4A-4):
   `source`, optional `chatID` and `reason` (metadata only, invariant 1), shown in Project Settings
   and audited by `access-review`. `ProcessGroupTerminator` snapshots and terminates both the worker
   process group and separate-group descendants (verifying start times before `SIGKILL`).
+- **Leftover mediated commands & shared sandbox files (`MediatedCommandReaper`, `SandboxSharedFiles`, 2026-12-31):**
+  under `nono 0.83.0`, a mediated command (`gh`, `git`, `codesign`, `security`, `pgrep`) runs
+  outside the session sandbox as a direct child of the `nono run` supervisor in its own process
+  group while the session holds only a shim under `/private/tmp/nono-tool-sandbox-<supervisor PID>-*/shims/`.
+  When a background task or turn stops in Antigravity, Claude, or Codex, the shim exits while `nono`
+  leaves the mediated command running, and Seatbelt refuses signals from the session. Instead of
+  widening Seatbelt signal rules, the host app runs `MediatedCommandReaper.sweep` (`stopAbandoned`,
+  passes at `0 s`, `1 s`, and `4 s`): it snapshots the supervisor's direct children in the plan's
+  mediated command set whose process group equals their PID, confirms across two snapshots (`250 ms`
+  apart) that no live session shim matches the command (basename, start time `<=` command start
+  time, trailing arguments), and terminates confirmed groups via `ProcessGroupTerminator.terminate(group:)`.
+  `SandboxSharedFiles.write` serializes concurrent `ExternalSandboxPlan.materialize()` and
+  `AgentZshEnvironment.materialize()` calls across workers (including `AutonomyVerificationRunner`)
+  so parallel starts do not fail with `EPERM` on shared zsh startup files.
 - **Git worktree & 3-stage autonomous verification (`AutonomyVerificationRunner`, `AutonomyProtectedPaths`, 2026-12-26):**
   - Host `git` calls pass `-c core.hooksPath=/dev/null -c core.fsmonitor=false -c core.sshCommand=false -c core.pager=cat -c credential.helper= -c filter.*.clean= -c filter.*.smudge= -c diff.*.textconv=` with `GIT_CONFIG_NOSYSTEM=1`, `GIT_CONFIG_GLOBAL=/dev/null`, and `GIT_OPTIONAL_LOCKS=0`.
   - Host `AutonomyGit.remoteMain` (user decision 2026-12-28; Switchboard host process only, never inside an agent sandbox) invokes `git ls-remote --refs origin refs/heads/main` with the hardened flags plus `-c credential.helper= -c credential.https://github.com.helper=<Apple-signed git-credential-osxkeychain | osxkeychain>`, `GIT_TERMINAL_PROMPT=0`, `GIT_ALLOW_PROTOCOL=https`, user `HOME`, and a hard 15s timeout.

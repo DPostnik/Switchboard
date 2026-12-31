@@ -583,7 +583,7 @@ enum AutonomyGit {
         let pipe = Pipe()
         let writer: FileHandle
         do {
-            try plan.materialize()
+            try SandboxSharedFiles.write { try plan.materialize() }
             try Data().write(to: log)
             writer = try FileHandle(forWritingTo: log)
         } catch { throw .files(error.localizedDescription) }
