@@ -195,7 +195,7 @@ public enum ProcessTable {
         guard let info = info(record.pid), !info.zombie else { return false }
         return abs(info.started.timeIntervalSince(record.started)) < 0.001
     }
-    struct Arguments { let path: String; let command: String; let environment: [String: String] }
+    struct Arguments { let path: String; let argv: [String]; let command: String; let environment: [String: String] }
     /// KERN_PROCARGS2 layout: argc, executable path, padding, argv strings, then `KEY=VALUE` strings.
     static func arguments(_ pid: pid_t, buffer: inout [UInt8]) -> Arguments? {
         var size = buffer.count
@@ -232,7 +232,7 @@ public enum ProcessTable {
             environment[String(entry[..<equals])] = String(entry[entry.index(after: equals)...])
         }
         let command = String(argv.joined(separator: " ").prefix(240)).replacingOccurrences(of: "\n", with: " ")
-        return Arguments(path: path, command: command, environment: environment)
+        return Arguments(path: path, argv: argv, command: command, environment: environment)
     }
     static func executablePath(_ pid: pid_t) -> String? {
         var buffer = [CChar](repeating: 0, count: 4 * Int(MAXPATHLEN))

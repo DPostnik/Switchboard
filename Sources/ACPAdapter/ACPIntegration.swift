@@ -537,7 +537,11 @@ public actor ACPIntegration: AgentIntegration {
     private func pollTranscript(session: String, turnID: String, at now: Date, force: Bool) {
         guard var entry = transcriptReaders[session] else { return }
         if !force, now.timeIntervalSince(entry.lastPoll) < transcriptPollInterval { return }
+        let running = Set(entry.reader.backgroundTasks.filter { $0.status == .running }.map(\.id))
         let polled = entry.reader.poll(turnID: turnID, at: now)
+        if entry.reader.backgroundTasks.contains(where: { $0.status == .stopped && running.contains($0.id) }) {
+            stopAbandonedCommands(session: session)
+        }
         entry.lastPoll = now
         transcriptReaders[session] = entry
         if !polled.historyItems.isEmpty, var turn = turns[session], turn.id == turnID {
@@ -555,6 +559,11 @@ public actor ACPIntegration: AgentIntegration {
             }
         }
         for payload in polled.payloads { sink.yield(.init(session: reference(session), payload: payload)) }
+    }
+
+    private func stopAbandonedCommands(session: String) {
+        guard let connection = workers[session]?.connection else { return }
+        Task { await connection.stopAbandonedCommands() }
     }
 
     /// Marks still-running transcript subagents/tasks as stopped when a worker stops/disconnects or turn outcome is uncertain.
@@ -1730,6 +1739,7 @@ public actor ACPIntegration: AgentIntegration {
             }
         }
         if outcome == .uncertain { stopTranscriptTasks(session: id) }
+        if outcome == .cancelled { stopAbandonedCommands(session: id) }
         guard var turn = turns.removeValue(forKey: id) else { return }
         if !hasRunningTranscriptActivity(id) { stopTranscriptWatcher(session: id) }
         handles[id] = nil; sessionProfiles[id] = nil; finishedTurns.insert(turn.id)

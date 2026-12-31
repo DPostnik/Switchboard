@@ -1721,6 +1721,68 @@ private func waitFor(_ condition: @escaping () async -> Bool) async throws {
     await adapter.disconnect()
 }
 
+/// nono 0.83.0 leaves a mediated command running after its shim is gone; the session itself may not signal it.
+@Test(arguments: [true, false]) func acpStoppedBackgroundTaskEndsItsMediatedCommand(taskOnly: Bool) async throws {
+    let fixture = try ACPFixture(["capabilities": ["loadSession": true, "sessionCapabilities": ["resume": [:]]]],
+                                 connection: AntigravityProfile.connection,
+                                 roleRequirements: AntigravityProfile.roleRequirements,
+                                 enforcedRules: [.commandInspection],
+                                 supportsExternalBoundary: true,
+                                 nativeTranscript: { home, session in
+                                     home.appendingPathComponent("transcripts/\(session).jsonl")
+                                 })
+    defer { try? FileManager.default.removeItem(at: fixture.root) }
+    // The supervisor stays the agent's parent and holds a mediated command without a shim.
+    let leftovers = fixture.root.appendingPathComponent("leftovers")
+    let fakeNono = fixture.root.appendingPathComponent("fake-nono")
+    try """
+    #!\(fixturePython)
+    import subprocess, sys, threading
+    args = sys.argv[1:]
+    child = subprocess.Popen(['pgrep', '120'], executable='/bin/sleep', start_new_session=True,
+                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    with open('\(leftovers.path)', 'a') as out: out.write(f'{child.pid}\\n')
+    threading.Thread(target=child.wait, daemon=True).start() # Reaps it, so an ended command is no zombie.
+    sys.exit(subprocess.call(args[args.index('--') + 1:]))
+    """.write(to: fakeNono, atomically: true, encoding: .utf8)
+    try installFixtureExecutable(at: fakeNono)
+    let resources = fixture.root.appendingPathComponent("Resources", isDirectory: true)
+    let relayDir = resources.appendingPathComponent("SandboxRuntime", isDirectory: true)
+    try FileManager.default.createDirectory(at: relayDir, withIntermediateDirectories: true)
+    try Data("# relay\n".utf8).write(to: relayDir.appendingPathComponent("mcp_relay.py"))
+    try Data("import time\nprint('ready', flush=True)\ntime.sleep(300)\n".utf8).write(to: relayDir.appendingPathComponent("mcp_host.py"))
+    func pids() -> [Int32] { ((try? String(contentsOf: leftovers, encoding: .utf8)) ?? "").split(separator: "\n").compactMap { Int32($0) } }
+    defer { for pid in pids() { kill(pid, SIGKILL) } }
+
+    let helper = ExternalSandboxHelper(executable: fakeNono, version: "0.83.0-test")
+    let (adapter, events, reader, descriptor) = try await fixture.start(resources: resources, boundaryHelper: { .success(helper) })
+    defer { reader.cancel() }
+    let developer = AgentRoleCatalog.preset(AgentRoleID.developer).profile(for: Project(path: fixture.project.path))
+    let permissions = AgentPermissionIntent.profile(developer, root: fixture.project.path)
+    let session = try await adapter.prepare(fixture.request(descriptor, prompt: "init", permissions: permissions)).value()
+    let transcriptURL = fixture.home.appendingPathComponent("transcripts/\(session.nativeID).jsonl")
+    try FileManager.default.createDirectory(at: transcriptURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+    try Data().write(to: transcriptURL)
+    let handle = try await adapter.submit(fixture.request(descriptor, prompt: "hang", session: session, permissions: permissions)).value()
+    let running = #"{"step_index":1,"type":"GENERIC","content":"Tool is running as a background task with task id: s/task-1"}"# + "\n"
+    try running.write(to: transcriptURL, atomically: false, encoding: .utf8)
+    try await waitFor { await events.backgroundTasks().last?.first?.status == .running }
+    let leftover = try #require(pids().last)
+    #expect(kill(leftover, 0) == 0)
+
+    if taskOnly { // `manage_task` kill: the turn goes on.
+        let canceled = #"{"step_index":2,"type":"SYSTEM_MESSAGE","content":"[Message] sender=s/task-1 content=Task id \"s/task-1\" was canceled with result: Tool execution was canceled"}"# + "\n"
+        let file = try FileHandle(forWritingTo: transcriptURL)
+        try file.seekToEnd(); try file.write(contentsOf: Data(canceled.utf8)); try file.close()
+        try await waitFor { await events.backgroundTasks().last?.first?.status == .stopped }
+    } else {
+        #expect(try await adapter.cancel(handle).value() == .requested)
+    }
+    try await waitFor { kill(leftover, 0) != 0 }
+    #expect(await events.completions().isEmpty == taskOnly) // The agent's own process stays: the turn is not lost.
+    await adapter.disconnect()
+}
+
 @Test func acpElicitationFormLinkAndValidation() throws {
     let formParams: JSONValue = .object([
         "sessionId": .string("s1"), "mode": .string("form"), "message": .string("Choose options"),

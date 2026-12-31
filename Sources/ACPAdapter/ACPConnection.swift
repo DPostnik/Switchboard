@@ -71,6 +71,7 @@ actor ACPConnection {
     private var orderedIDs = Set<JSONValue>()
     private var timeouts: [JSONValue: Task<Void, Never>] = [:]
     private var reader: Task<Void, Never>?
+    private var reaper: Task<Void, Never>?
     /// Last stderr line before the process exited during startup, for the failure diagnostic only; never logged or stored.
     private var lastErrorLine: String?
     private var finished = false
@@ -266,6 +267,20 @@ actor ACPConnection {
         plan?.removeWorkerFolder()
     }
 
+    /// The agent stopped commands of its session: the mediated ones among them still run outside its sandbox. Later passes
+    /// cover shims that take a moment to exit. Nothing to do without a boundary.
+    func stopAbandonedCommands(after delays: [Duration] = [.zero, .seconds(1), .seconds(4)]) {
+        guard let supervisor = boundaryGroup, let plan = boundaryPlan else { return }
+        let names = Set(plan.commands.map(\.name))
+        reaper?.cancel()
+        reaper = Task.detached(priority: .utility) {
+            for delay in delays {
+                guard (try? await Task.sleep(for: delay)) != nil else { return }
+                await MediatedCommandReaper.stopAbandoned(supervisor: supervisor, names: names)
+            }
+        }
+    }
+
     private func close(reason: String?) {
         guard !finished else { return }
         let child = process, group = boundaryGroup
@@ -285,6 +300,7 @@ actor ACPConnection {
         errorPipe?.fileHandleForReading.readabilityHandler = nil
         try? input?.close(); input = nil
         reader?.cancel(); reader = nil
+        reaper?.cancel(); reaper = nil
         buffer = JSONLineBuffer(maximumLineBytes: maximumLineBytes)
         for task in timeouts.values { task.cancel() }
         timeouts.removeAll()
