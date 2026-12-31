@@ -718,7 +718,7 @@ struct HandoffPlanPopover: View {
                                     .foregroundStyle(AppPalette.muted)
                                     .lineLimit(1)
                                 if status != .pending || withdrawn {
-                                    ForEach(RoleAddOn.allCases.filter { resolvedConfig.effectiveRoleAddOns.contains($0) }) { addOn in
+                                    ForEach(RoleAddOn.projectDefaultCases.filter { resolvedConfig.effectiveRoleAddOns.contains($0) }) { addOn in
                                         Label(addOn.title, systemImage: addOn.symbol)
                                             .font(.ui(.caption2))
                                             .foregroundStyle(AppPalette.accentDeep)
@@ -1015,13 +1015,13 @@ private struct HandoffPlanStepInlineControls: View {
                 HandoffSelectionWarning(model: model, issue: issue, agent: resolved.agent)
             }
             WrapLayout(spacing: .ui(8)) {
-                ForEach(RoleAddOn.allCases) { addOn in
+                ForEach(RoleAddOn.projectDefaultCases) { addOn in
                     Toggle(isOn: Binding(
                         get: { resolved.effectiveRoleAddOns.contains(addOn) },
                         set: { enabled in
                             var next = resolved.effectiveRoleAddOns
                             if enabled { next.insert(addOn) } else { next.remove(addOn) }
-                            let canonical = RoleAddOn.allCases.filter(next.contains).map(\.rawValue)
+                            let canonical = RoleAddOn.projectDefaultCases.filter(next.contains).map(\.rawValue)
                             model.updatePendingHandoffPlanStepConfig(
                                 planID: planID,
                                 stepID: step.id,
@@ -1339,7 +1339,7 @@ private struct HandoffPlanAutoAdvanceReviewSheet: View {
                     Spacer(minLength: 0)
                 }
                 HStack(spacing: .ui(12)) {
-                    ForEach(RoleAddOn.allCases) { addOn in
+                    ForEach(RoleAddOn.projectDefaultCases) { addOn in
                         let allEnabled = !remaining.isEmpty && remaining.allSatisfy { step in
                             stepDrafts[step.id.lowercased()]?.roleAddOns.contains(addOn) == true
                         }
@@ -1548,7 +1548,7 @@ private struct HandoffPlanAutoAdvanceReviewSheet: View {
                             }
 
                             HStack(spacing: .ui(10)) {
-                                ForEach(RoleAddOn.allCases) { addOn in
+                                ForEach(RoleAddOn.projectDefaultCases) { addOn in
                                     Toggle(isOn: Binding(
                                         get: { draft.roleAddOns.contains(addOn) },
                                         set: { enabled in
@@ -1625,7 +1625,7 @@ private struct HandoffPlanAutoAdvanceReviewSheet: View {
                         let key = step.id.lowercased()
                         if let draft = stepDrafts[key] {
                             let canonicalAddOns: [String]? = draft.hasExplicitAddOns
-                                ? RoleAddOn.allCases.filter(draft.roleAddOns.contains).map(\.rawValue)
+                                ? RoleAddOn.projectDefaultCases.filter(draft.roleAddOns.contains).map(\.rawValue)
                                 : nil
                             perStep[key] = HandoffPlanStepSelectionInput(
                                 agent: draft.agent,
@@ -1836,7 +1836,7 @@ private struct HandoffPlanStepEditSheet: View {
             }
 
             HStack(spacing: .ui(12)) {
-                ForEach(RoleAddOn.allCases) { addOn in
+                ForEach(RoleAddOn.projectDefaultCases) { addOn in
                     Toggle(isOn: Binding(
                         get: { selectedAddOns.contains(addOn) },
                         set: { enabled in
@@ -1901,7 +1901,7 @@ private struct HandoffPlanStepEditSheet: View {
                     )
                     if saved {
                         if didChangeConfig {
-                            let canonicalAddOns = RoleAddOn.allCases.filter(selectedAddOns.contains).map(\.rawValue)
+                            let canonicalAddOns = RoleAddOn.projectDefaultCases.filter(selectedAddOns.contains).map(\.rawValue)
                             _ = model.updatePendingHandoffPlanStepConfig(
                                 planID: plan.id,
                                 stepID: step.id,

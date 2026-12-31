@@ -397,11 +397,13 @@ public actor CodexClient {
         let browserAttached = browserResources != nil && permissions.effective.browser != .off
         let chatCaps = chatDirectory.map { ChatDirectory.Capabilities.from(serverArguments: $0) }.flatMap { $0.isEmpty ? nil : $0 }
         return Self.developerGuidance(boundary: boundary != nil, shellEnabled: shellEnabled, scheduled: scheduled,
-                                      browserAttached: browserAttached, userChromeAttached: userChromeAttached, chatDirectory: chatCaps)
+                                      browserAttached: browserAttached, userChromeAttached: userChromeAttached, chatDirectory: chatCaps,
+                                      sshTargets: boundary?.plan.activeSSHTargets ?? [])
     }
 
     static func developerGuidance(boundary: Bool, shellEnabled: Bool, scheduled: Bool, browserAttached: Bool,
-                                  userChromeAttached: Bool, chatDirectory chatCaps: ChatDirectory.Capabilities?) -> String {
+                                  userChromeAttached: Bool, chatDirectory chatCaps: ChatDirectory.Capabilities?,
+                                  sshTargets: [AgentPermissionProfile.SSHTarget] = []) -> String {
         let autonomyContext = AgentAutonomy.Context(
             shellEnabled: shellEnabled,
             externalBoundary: boundary,
@@ -418,6 +420,7 @@ public actor CodexClient {
         return AgentAutonomy.instructions(autonomyContext)
             + (userChromeAttached ? "\n" + BrowserGuidance.userChrome(style: .standard) : "")
             + (settingsProposalInstructions(boundary: boundary, shellEnabled: shellEnabled).map { "\n" + $0 } ?? "")
+            + (boundary ? SSHTargetRule.agentInstructions(targets: sshTargets).map { "\n" + $0 } ?? "" : "")
     }
 
     /// 0.167 keeps the old developer bundle on resume. Application context is a developer fragment,

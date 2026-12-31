@@ -1,6 +1,6 @@
 # External boundary (`nono`), access sets & mediation
 
-Companion guide to [`PERMISSIONS.md`](../../PERMISSIONS.md) (§1, §3, §4, §5). State described: 2026-12-26.
+Companion guide to [`PERMISSIONS.md`](../../PERMISSIONS.md) (§1, §3, §4, §5). State described: 2026-12-31.
 
 ## Access sets (`AccessPresetCatalog.all`)
 
@@ -31,6 +31,7 @@ Channel 2 commands run by the `nono` broker with their own grants. Shells and in
 | `git` | `github` access set (or mediated git policy) | Resolved via `resolveGit` (Homebrew git, else `xcrun --find git`). Local sandbox: no Keychain/network (`GIT_ALLOW_PROTOCOL=file`, `GIT_PAGER=cat`, `PAGER=cat`, `GIT_EDITOR=true\|false\|:`). Keychain + HTTPS only for `push`, `fetch`, `ls-remote` (bare or `-C <granted-root>`), pinned to `credential.https://github.com.helper=<Apple-signed git-credential-osxkeychain>` (2026-12-28: Command Line Tools, else Xcode, else `osxkeychain` by name; Homebrew's ad-hoc helper has a `cdhash:` Keychain partition, so macOS prompts and "Always Allow" cannot be saved in the read-only sandbox), stripping caller `GIT_*` and disabling hooks/fsmonitor/askPass. `pull`, `credential`, `hash-object [--stdin \| -w --stdin \| --stdin-paths \| -w --stdin-paths]`, and `--pathspec-from-file=-` (`--pathspec-from-file -`) refused with route text. `clone` gets HTTPS without Keychain. Global `~/.gitconfig` stays effective for commit identity. |
 | `gh` | `github` access set | Argument allow-list (default deny), strips `GH_*`/`GIT_*`, reads `~/.config/gh` read-only only when `hosts.yml` has no plain-text `oauth_token`, chains `gh -> git` (`from.gh`), may exec `/usr/bin/security` in its own sandbox for go-keyring. `gh auth token`, `gh extension`, `gh alias`, and leading `-R` before subcommand stay refused. |
 | `pgrep` | External boundary | Mediated read-only process lookup inside `nono` |
+| `ssh` | Chat-only `RoleAddOn.ssh` (Mac) + `Project.sshTargets` + shell & network on | Per-target `intercept` routes for `/usr/bin/ssh` (no `allow_direct_exec_bypass`), `invocation_policy` default deny (`prefix [user@host]` only; leading flags and bare `user@host` refused), pinned `-o` options + `-i <key>` + `--` in `argv_prepend`, single-key `fs_read_file` and per-target worker `known_hosts` |
 
 ## Emergency rollback switches
 
@@ -99,6 +100,13 @@ Retained until 7-day Wave 7 soak completes (Wave 4A-4):
   - Deletes go to the Drive trash (`--drive-use-trash=true`). Rotation touches only `<root>/backups/`, never `<root>/sessions/`.
   - A missing encryption key is not replaced when the user has exported one, a chat has a cold session, or
     Drive already holds encrypted archives (`keyRecreationRefused`).
+- **Mediated SSH (`SSHTargetRule`, `RoleAddOn.ssh`, 2026-12-31):**
+  - Project settings declare explicit targets (`user`, `host`, `keyName` inside `~/.ssh/`, optional `port`; max 16 per project, unique by `(user, host)`). Reserved filenames (`config`, `known_hosts*`, `authorized_keys*`, `environment`, `rc`, `*.pub`, case-insensitive for APFS) and symlinks escaping `~/.ssh` are rejected.
+  - Activated **only** by the chat-only `RoleAddOn.ssh` toggled manually on Mac in an interactive chat with shell + network under `nono` (never project defaults, handoff proposals, handoff plans, scheduled runs, autonomous workers, or Web; Web can only disable an already-active `.ssh`). Automatically cleared from chat/draft state when prerequisites disappear.
+  - Each valid target compiles to an `intercept` route on `/usr/bin/ssh` (no `allow_direct_exec_bypass`, stripped `SSH_AUTH_SOCK`/`SSH_ASKPASS*`/`LD_*`/`DYLD_*`): `network: {"allow_all": true}`, `fs_read_file: [keyPath, workerKnownHostsPath]` (no route-only Seatbelt allow rules on `~/.ssh` — verified in `nono v0.83.0` spike; `~/.ssh`, other keys, and project `.env*` stay closed), and `argv_prepend` pinning all forwarding/proxy/control/TTY options (`BatchMode=yes`, `ConnectTimeout=15`, `ServerAliveInterval=15`, `ServerAliveCountMax=3`, `StrictHostKeyChecking=yes`, `UserKnownHostsFile="<workerKnownHostsPath>"`, `IdentitiesOnly=yes`, `IdentityAgent=none`, `RequestTTY=no`, `EscapeChar=none`, `User`, `HostName`, `Port`, `-i <keyPath>`, ending with `--` so post-host flags are never parsed locally).
+  - Host keys are extracted per target from `~/.ssh/known_hosts` into `worker/ssh-known-hosts/<hash>` (cached by `~/.ssh/known_hosts` `mtime`). Encrypted private keys (detected from public header without decrypting), missing keys, or missing `known_hosts` entries skip the target and emit a deduplicated `sshNotice` banner.
+  - Supported clients in v1: `ssh <user>@<host> <command>` and macOS `/usr/bin/rsync` (`openrsync`). `scp`, `sftp`, GNU `rsync -l`, and passphrase-protected keys are out of scope. Agent instructions advise staging piped data via `$TMPDIR` instead of piping two mediated commands directly.
+  - Compatible with `Project.allowedDomains` (route raw TCP runs alongside the session proxy); an SSH target is explicitly documented as a remote execution and data-egress channel outside `commandInspection` and `allowedDomains`. Mid-flight revocation stops the process group and leaves no stray mediated `ssh` process.
 - **Direct Remote surface (2026-12-30; reserved now, the server ships later):** the Direct Tailscale
   server, its supervised `tailscale serve` child and `direct-admin.sock` belong to the Switchboard
   host process, outside `nono`, like the existing mobile remote. Agents get no new grant.

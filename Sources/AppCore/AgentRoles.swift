@@ -54,6 +54,8 @@ public struct AgentRole: Codable, Hashable, Identifiable, Sendable {
         if id == AgentRoleID.autonomyNoSecrets { return noSecretsProfile(for: project, catalog: catalog) }
         if id == AgentRoleID.autonomyBacklogWorker { return backlogWorkerProfile(for: project, catalog: catalog) }
         var result = profile
+        // Only the SSH add-on of one chat fills the targets (`profile(for:addOns:)`); a stored profile cannot.
+        result.commandSandbox?.sshTargets = nil
         if case .project = result.filesystem {
             let roots = acceptsExtraRoots ? SharedRoots.merged(project: project, shared: sharedRoots) : []
             result.filesystem = .project(extraRoots: roots)
@@ -78,7 +80,7 @@ public struct AgentRole: Codable, Hashable, Identifiable, Sendable {
                         coordinator: Bool = false, catalog: AgentRoleCatalog = AgentRoleCatalog()) -> AgentPermissionProfile {
         if coordinator {
             var own = project
-            own.extraRoots = nil; own.keychainItems = nil; own.proxyCredentials = nil
+            own.extraRoots = nil; own.keychainItems = nil; own.proxyCredentials = nil; own.sshTargets = nil
             var result = AgentRoleCatalog.preset(AgentRoleID.reader).profile(for: own)
             result.scratch = nil; result.connectors = .off
             return result
@@ -86,6 +88,9 @@ public struct AgentRole: Codable, Hashable, Identifiable, Sendable {
         var result = profile(for: project, sharedRoots: sharedRoots, catalog: catalog)
         if [AgentRoleID.autonomyFixWorker, AgentRoleID.autonomyNoSecrets, AgentRoleID.autonomyBacklogWorker, AgentRoleID.autonomyBatchIntegrator].contains(id) { return result }
         for addOn in addOns { addOn.apply(to: &result) }
+        if addOns.contains(.ssh), !id.hasPrefix(AgentRoleID.internalPrefix), result.shell == .on, result.network, result.commandSandbox != nil {
+            result.commandSandbox?.sshTargets = SSHTargetRule.usable(project.sshTargets ?? [])
+        }
         return result
     }
     /// Access sets that reach a sign-in or the Keychain; the autonomous workers never get them or their commands.
@@ -101,7 +106,7 @@ public struct AgentRole: Codable, Hashable, Identifiable, Sendable {
         var own = project
         own.commandSandbox = true
         own.accessPresets = project.accessPresets?.filter { !Self.fixWorkerExcludedPresets.contains($0) }
-        own.keychainItems = nil; own.proxyCredentials = nil
+        own.keychainItems = nil; own.proxyCredentials = nil; own.sshTargets = nil
         var result = profile
         result.filesystem = .project(extraRoots: [])
         result.network = false; result.webSearch = false; result.allowedDomains = nil
@@ -138,7 +143,7 @@ public struct AgentRole: Codable, Hashable, Identifiable, Sendable {
         var own = project
         own.commandSandbox = true
         own.accessPresets = project.accessPresets?.filter { !Self.noSecretsExcludedPresets.contains($0) }
-        own.extraRoots = nil; own.keychainItems = nil; own.proxyCredentials = nil
+        own.extraRoots = nil; own.keychainItems = nil; own.proxyCredentials = nil; own.sshTargets = nil
         var result = base.profile(for: own)
         let readOnly = result.filesystem == .readOnly
         result.filesystem = readOnly ? .readOnly : .project(extraRoots: [])
@@ -161,6 +166,7 @@ public struct AgentRole: Codable, Hashable, Identifiable, Sendable {
               let base = Self.noSecretsBase(for: project, catalog: catalog), base.profile.filesystem != .readOnly, base.profile.shell != .off else { return Self.unreadableProfile }
         var own = project
         own.accessPresets = project.accessPresets?.filter { !Self.fixWorkerExcludedPresets.contains($0) }
+        own.sshTargets = nil
         let hasSecrets = project.keychainItems?.isEmpty == false || project.proxyCredentials?.isEmpty == false
         var result = hasSecrets ? noSecretsProfile(for: own, catalog: catalog) : base.profile(for: own)
         guard result != Self.unreadableProfile else { return result }
@@ -195,7 +201,7 @@ public struct AgentRole: Codable, Hashable, Identifiable, Sendable {
         if access.browser != .off { parts.append(L10n.text("браузер", "the browser", language: language)) }
         if access.connectors != .off { parts.append(L10n.text("коннекторы", "connectors", language: language)) }
         parts += project.resolvedAccessPresets.filter { noSecretsExcludedPresets.contains($0.id) }.map { $0.title(language: language) }
-        parts += RoleAddOn.allCases.filter { project.chatRoleAddOns?.contains($0.rawValue) == true }.map { $0.title(language: language) }
+        parts += RoleAddOn.projectDefaultCases.filter { project.chatRoleAddOns?.contains($0.rawValue) == true }.map { $0.title(language: language) }
         guard !parts.isEmpty else { return nil }
         return L10n.text("Недоступно в этом запуске: ", "Not available in this run: ", language: language) + parts.joined(separator: ", ") + "."
     }
@@ -220,12 +226,17 @@ public enum RoleAddOn: String, Codable, CaseIterable, Identifiable, Sendable {
     case mail
     /// The user's own Chrome next to the app's browser.
     case userChrome
+    /// Mediated `ssh` to the project's targets (`SSHTargetRule`). Chat-only: never a project default, never in a handoff.
+    case ssh
 
+    /// The add-ons a project, a handoff card or a plan step may set.
+    public static let projectDefaultCases: [RoleAddOn] = [.mail, .userChrome]
     public var id: String { rawValue }
     public func title(language: AppLanguage = L10n.language) -> String {
         switch self {
         case .mail: L10n.text("Почта и коннекторы", "Mail and connectors", language: language)
         case .userChrome: L10n.text("Мой Chrome", "My Chrome", language: language)
+        case .ssh: L10n.text("SSH-доступ", "SSH access", language: language)
         }
     }
     public var title: String { title() }
@@ -234,6 +245,7 @@ public enum RoleAddOn: String, Codable, CaseIterable, Identifiable, Sendable {
         switch self {
         case .mail: "envelope"
         case .userChrome: "globe"
+        case .ssh: "terminal"
         }
     }
     public func summary(language: AppLanguage = L10n.language) -> String {
@@ -242,6 +254,8 @@ public enum RoleAddOn: String, Codable, CaseIterable, Identifiable, Sendable {
                               "Gmail, Calendar and other connectors: reads without prompts, sends and changes ask first.", language: language)
         case .userChrome: L10n.text("Агент может работать в вашем Chrome, где вы уже вошли на сайты.",
                                     "The agent can work in your Chrome, where you are already signed in to sites.", language: language)
+        case .ssh: L10n.text("Агент может выполнять команды на SSH-серверах из настроек проекта. Ключи ему не видны. Действует только в этом чате.",
+                             "The agent can run commands on the SSH servers from the project settings. It cannot see the keys. Applies to this chat only.", language: language)
         }
     }
     public var summary: String { summary() }
@@ -250,6 +264,7 @@ public enum RoleAddOn: String, Codable, CaseIterable, Identifiable, Sendable {
         switch self {
         case .mail: if profile.connectors == .off || profile.connectors == .read { profile.connectors = .askWrites }
         case .userChrome: profile.browser = .appAndUserChrome
+        case .ssh: break  // The targets come from the project: `AgentRole.profile(for:addOns:)`.
         }
     }
 }
@@ -390,11 +405,29 @@ extension Chat {
     /// The rights of this chat in its project: its role, its add-ons and the limits of a strict Reader.
     public func permissions(in project: Project, catalog: AgentRoleCatalog, sharedRoots: [AgentPermissionProfile.Root]) -> AgentPermissionProfile {
         resolvedRole(in: project, catalog: catalog)
-            .profile(for: project, addOns: resolvedAddOns(in: project), sharedRoots: sharedRoots, coordinator: isStrictReader, catalog: catalog)
+            .profile(for: project, addOns: resolvedAddOns(in: project, catalog: catalog), sharedRoots: sharedRoots, coordinator: isStrictReader, catalog: catalog)
     }
     public var inheritsProjectRole: Bool { !isStrictReader && roleID == nil && inheritsProjectAccess == true }
     /// A strict Reader has no add-ons (`AgentRole.profile(for:addOns:sharedRoots:coordinator:)`).
-    public func resolvedAddOns(in project: Project) -> Set<RoleAddOn> { isStrictReader ? [] : Set((roleAddOns ?? project.chatRoleAddOns ?? []).compactMap(RoleAddOn.init(rawValue:))) }
+    /// SSH also needs the user's own choice in this chat and its prerequisites (`allowsSSH`).
+    public func resolvedAddOns(in project: Project, catalog: AgentRoleCatalog? = nil) -> Set<RoleAddOn> {
+        guard !isStrictReader else { return [] }
+        var result = Set((roleAddOns ?? project.chatRoleAddOns ?? []).compactMap(RoleAddOn.init(rawValue:)))
+        if !allowsSSH(in: project, catalog: catalog) { result.remove(.ssh) }
+        return result
+    }
+    /// Never inherited from the project, a handoff or a plan step. Without a catalog a custom role cannot be judged here;
+    /// `AgentRole.profile(for:addOns:)` still requires its shell and network.
+    private func allowsSSH(in project: Project, catalog: AgentRoleCatalog?) -> Bool {
+        guard roleAddOns?.contains(RoleAddOn.ssh.rawValue) == true, handoffParentChatID == nil, handoffPlanRef == nil, !isScheduledRecord else { return false }
+        let targets = project.sshTargets ?? []
+        let chosen = roleID ?? (inheritsProjectAccess == true ? project.chatRoleID : nil)
+        if catalog == nil, chosen != nil, AgentRoleCatalog().role(chosen) == nil {
+            return project.usesCommandSandbox && !SSHTargetRule.usable(targets).isEmpty
+        }
+        return SSHTargetRule.isAddOnEligible(role: resolvedRole(in: project, catalog: catalog ?? AgentRoleCatalog()),
+                                             usesExternalBoundary: project.usesCommandSandbox, targets: targets)
+    }
 }
 
 /// One-time mapping of stored access modes to explicit roles; reversible while the access fields stay populated.

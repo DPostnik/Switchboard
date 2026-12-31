@@ -26,6 +26,8 @@ public struct Project: Identifiable, Codable, Hashable, Sendable {
     public var keychainItems: [AgentPermissionProfile.KeychainItem]?
     /// Network-layer proxy credentials injected by `nono` outside the sandbox (`ProxyCredentialRule`); set only by the user.
     public var proxyCredentials: [AgentPermissionProfile.ProxyCredential]?
+    /// SSH destinations a chat with `RoleAddOn.ssh` may reach under the external boundary (`SSHTargetRule`); set only by the user.
+    public var sshTargets: [AgentPermissionProfile.SSHTarget]?
     /// Provenance of project grants (when, by which source/chat, why). Metadata only; never grants rights.
     public var grantOrigins: [String: GrantOrigin]?
     /// Whether the Developer role reads this project's development env files under the external boundary; nil means on.
@@ -94,7 +96,7 @@ public extension Project {
         chatModels = models.isEmpty ? nil : models
     }
 
-    /// Updates `grantOrigins` after changing presets, folders, commands or Keychain items: stamps newly added or widened
+    /// Updates `grantOrigins` after changing presets, folders, commands, Keychain items or SSH targets: stamps newly added or widened
     /// grants with `source`/`chatID`/`reason` and drops entries for removed grants.
     mutating func reconcileGrantOrigins(previous: Project, source: String, chatID: String? = nil, reason: String? = nil, now: Date = Date()) {
         let old = previous.grantOrigins ?? [:]
@@ -103,6 +105,7 @@ public extension Project {
         let oldCommands = Set(previous.sandboxCommands ?? [])
         let oldKeychain = Set(KeychainItemRule.usable(previous.keychainItems ?? []))
         let oldProxy = Set(ProxyCredentialRule.usable(previous.proxyCredentials ?? []))
+        let oldSSH = Set(SSHTargetRule.usable(previous.sshTargets ?? []))
         let trimmedReason = reason?.trimmingCharacters(in: .whitespacesAndNewlines)
         let origin = GrantOrigin(addedAt: now, source: source, chatID: chatID?.isEmpty == false ? chatID : nil,
                                  reason: trimmedReason?.isEmpty == false ? trimmedReason : nil)
@@ -131,6 +134,11 @@ public extension Project {
         for cred in ProxyCredentialRule.usable(proxyCredentials ?? []) {
             let key = GrantOrigin.proxyKey(cred.name)
             if oldProxy.contains(cred) { if let existing = old[key] { next[key] = existing } }
+            else { next[key] = origin }
+        }
+        for target in SSHTargetRule.usable(sshTargets ?? []) {
+            let key = GrantOrigin.sshTargetKey(target)
+            if oldSSH.contains(target) { if let existing = old[key] { next[key] = existing } }
             else { next[key] = origin }
         }
         grantOrigins = next.isEmpty ? nil : next
@@ -187,6 +195,7 @@ public struct GrantOrigin: Codable, Hashable, Sendable {
         "keychain:\(KeychainItemRule.label(item))"
     }
     public static func proxyKey(_ name: String) -> String { "proxy:\(name)" }
+    public static func sshTargetKey(_ target: AgentPermissionProfile.SSHTarget) -> String { "ssh:\(SSHTargetRule.destination(target))" }
     public func summary(language: AppLanguage = L10n.language) -> String {
         let day = addedAt.formatted(date: .abbreviated, time: .omitted)
         let originLabel = source == "proposal"

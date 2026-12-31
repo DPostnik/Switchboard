@@ -341,15 +341,18 @@ public struct ExternalSandboxCommand: Hashable, Sendable, Encodable {
         /// Folders only this sandbox may read on top of the session's (gh's login record `~/.config/gh`); the session
         /// never gets them.
         public var reads: [String]
+        /// Single files only this sandbox may read on top of the session's (one SSH key); the session never gets them.
+        public var readFiles: [String]
         public init(keychain: Bool, network: Bool, allowDomains: [String]? = nil, executableTrees: [String] = [], executableFiles: [String] = [], environment: [String]? = nil,
-                    setEnvironment: [String: String] = [:], prependArguments: [String] = [], reads: [String] = []) {
+                    setEnvironment: [String: String] = [:], prependArguments: [String] = [], reads: [String] = [], readFiles: [String] = []) {
             self.keychain = keychain; self.network = network; self.allowDomains = allowDomains; self.executableTrees = executableTrees; self.executableFiles = executableFiles
-            self.environment = environment; self.setEnvironment = setEnvironment; self.prependArguments = prependArguments; self.reads = reads
+            self.environment = environment; self.setEnvironment = setEnvironment; self.prependArguments = prependArguments; self.reads = reads; self.readFiles = readFiles
         }
         var label: String {
             let net = allowDomains.map { "domains=\($0.joined(separator: ","))" } ?? "network=\(network)"
             var text = "keychain=\(keychain) \(net) trees=\(executableTrees.joined(separator: ","))"
             if !reads.isEmpty { text += " reads=" + reads.joined(separator: ",") }
+            if !readFiles.isEmpty { text += " readFiles=" + readFiles.joined(separator: ",") }
             if !executableFiles.isEmpty { text += " files=" + executableFiles.joined(separator: ",") }
             if let environment { text += " env=" + environment.joined(separator: ",") }
             if !setEnvironment.isEmpty { text += " set=" + setEnvironment.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }.joined(separator: ",") }
@@ -451,6 +454,11 @@ public struct ExternalSandboxPlan: Hashable, Sendable {
     public var allowedDomains: [String]? = nil
     /// Network-layer proxy credentials injected by `nono` outside the sandbox (`custom_credentials`).
     public var proxyCredentials: [AgentPermissionProfile.ProxyCredential] = []
+    /// The SSH targets of the chat's add-on that mediated `ssh` reaches in this plan.
+    public var sshAccess: [ResolvedSSHTarget] = []
+    public var activeSSHTargets: [AgentPermissionProfile.SSHTarget] { sshAccess.map(\.target) }
+    /// The other targets, each with the first reason it cannot work.
+    public var skippedSSHTargets: [SkippedSSHTarget] = []
     var secretFileWritableRoots: [String] { secretFileRoots.filter { grants.contains(.init(.allow, $0)) } }
     public let commands: [ExternalSandboxCommand]
     public let executableDirectories: [String]
@@ -484,6 +492,20 @@ public struct ExternalSandboxPlan: Hashable, Sendable {
                 + (docker ? " For the Docker daemon use the “Docker” access set (`addPresets: [\"docker\"]`): it opens only the socket." : ""),
             language: language)
     }
+    /// The chat diagnostic for SSH targets the plan skipped, one line per reason. No key file name: chat text reaches the web client.
+    public func sshNotice(language: AppLanguage = L10n.language) -> String? {
+        let lines = SSHTargetSkipReason.allCases.compactMap { reason -> String? in
+            var names: [String] = []
+            for item in skippedSSHTargets where item.reason == reason && !names.contains(SSHTargetRule.label(item.target)) {
+                names.append(SSHTargetRule.label(item.target))
+            }
+            return names.isEmpty ? nil : names.joined(separator: ", ") + ": " + reason.message(language: language)
+        }
+        guard !lines.isEmpty else { return nil }
+        let name = URL(fileURLWithPath: project).lastPathComponent
+        return L10n.text("Проект «\(name)». Часть SSH-целей недоступна в этом чате.\n", "Project “\(name)”. Some SSH targets are not available in this chat.\n", language: language)
+            + lines.joined(separator: "\n")
+    }
     public var policyFile: URL { worker.appendingPathComponent("policy.json") }
     /// Provider settings the app writes before launch (Claude `--settings`); granted read-only when the plan asks for it.
     public var settingsFile: URL { worker.appendingPathComponent("settings.json") }
@@ -502,7 +524,8 @@ public struct ExternalSandboxPlan: Hashable, Sendable {
             let routes = command.routes.map { " route[\($0.sandbox.label)] when " + $0.rules.map(\.label).joined(separator: "; ") }.joined()
             let chain = (command.canUse.isEmpty ? "" : " uses=" + command.canUse.joined(separator: ","))
                 + (command.callers.isEmpty ? "" : " callers=" + command.callers.joined(separator: ","))
-            return "command \(command.name) \(command.executable) \(command.sandbox.label)" + rules + refused + routes + chain
+            return ("command \(command.name) \(command.executable) \(command.sandbox.label)" + rules + refused + routes + chain)
+                .replacingOccurrences(of: own + "/", with: "<worker>/")
         }
         let secrets = secretFileRoots.isEmpty ? [] : ["secret files " + ProjectSecretFiles.deniedGlobs.joined(separator: ",")
             + " except " + ProjectSecretFiles.templates.joined(separator: ",") + " in " + secretFileRoots.joined(separator: ",")]
@@ -515,6 +538,8 @@ public struct ExternalSandboxPlan: Hashable, Sendable {
         }
         return ["project " + project] + paths + mediated + executableDirectories.map { "exec " + $0 } + secrets + development
             + deniedSecretFiles.map { "closed file " + $0 } + browserMach + shellDeny + network + proxyCreds
+            // No right, but the notice goes out when a process starts: turning SSH on with only broken targets must start one.
+            + skippedSSHTargets.map { "ssh skipped \(SSHTargetRule.label($0.target)) \($0.reason.rawValue)" }
     }
 
     /// Environment the wrapped process receives on top of the provider's: a private temp folder inside the grants,
@@ -554,7 +579,7 @@ public struct ExternalSandboxPlan: Hashable, Sendable {
             } else {
                 ["allow_all": variant.network]
             }
-            var sandbox: [String: Any] = ["fs_read": reads + variant.reads, "fs_read_file": readFiles, "fs_write": writes, "fs_write_file": writeFiles,
+            var sandbox: [String: Any] = ["fs_read": reads + variant.reads, "fs_read_file": readFiles + variant.readFiles, "fs_write": writes, "fs_write_file": writeFiles,
                                           "network": networkConfig, "environment": environment]
             if variant.keychain { sandbox["keychain_access"] = "read" }
             if !variant.prependArguments.isEmpty { sandbox["argv_prepend"] = variant.prependArguments }
@@ -652,6 +677,12 @@ public struct ExternalSandboxPlan: Hashable, Sendable {
             try manager.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         }
         try AgentZshEnvironment.materialize(fileManager: manager)
+        for access in sshAccess {
+            let file = access.knownHostsFile(worker: worker)
+            try manager.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+            try Data(access.knownHosts.utf8).write(to: file, options: .atomic)
+            try manager.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
+        }
         let data = try JSONSerialization.data(withJSONObject: policyDocument(), options: [.sortedKeys, .prettyPrinted])
         try data.write(to: policyFile, options: .atomic)
         if !manager.fileExists(atPath: serversFile.path) { try writeServers([:]) }
@@ -898,6 +929,7 @@ public enum ExternalSandboxPlanner {
             resolvedAllowedDomains = nil
         }
         var commands: [ExternalSandboxCommand] = []
+        var sshAccess: [ResolvedSSHTarget] = [], skippedSSHTargets: [SkippedSSHTarget] = []
         if effective.shell == .on, let sandbox = effective.commandSandbox {
             let trusted = sandbox.unsandboxed
             let signing = trusted.contains("codesign")
@@ -934,6 +966,15 @@ public enum ExternalSandboxPlanner {
             }
             if input.narrowGit { Self.chainGitHub(&commands) }
             if input.mediateProcessList { commands.append(.init(name: "pgrep", executable: "/usr/bin/pgrep", keychain: false, network: false)) }
+            if effective.network {
+                for target in SSHTargetRule.usable(sandbox.sshTargets ?? []) {
+                    switch SSHTargetRule.resolve(target, home: input.home, manager: manager) {
+                    case .success(let access): sshAccess.append(access)
+                    case .failure(let reason): skippedSSHTargets.append(.init(target: target, reason: reason))
+                    }
+                }
+                if !sshAccess.isEmpty { commands.append(Self.sshCommand(targets: sshAccess, home: canonical(input.home.path), worker: worker)) }
+            }
             assert(commands.allSatisfy { mediatedCommandNames.contains($0.name) }, "A mediated command is missing from mediatedCommandNames")
             if input.commandInventory,
                let command = unrunnableTrustedCommand(trusted, mediated: Set(commands.map(\.name)), grants: grants, home: input.home) {
@@ -943,6 +984,7 @@ public enum ExternalSandboxPlanner {
         var result = ExternalSandboxPlan(workerID: input.workerID, project: project, grants: grants, missingFolders: missingFolders, commands: commands,
                                          executableDirectories: executableDirectories, worker: worker, socket: socket,
                                          relay: resources.appendingPathComponent("SandboxRuntime/mcp_relay.py"), temporary: temporary)
+        result.sshAccess = sshAccess; result.skippedSSHTargets = skippedSSHTargets
         let denied = protectedPaths(home: input.home)
         result.dockerConfig = grants.contains { $0.mode == .bypassProtection }
         result.deniedSecretFiles = huggingFaceTokenPaths.map { canonical(input.home.appendingPathComponent($0).path) }.filter { path in
@@ -978,7 +1020,7 @@ public enum ExternalSandboxPlanner {
     /// first two, so the plan denies them itself (`ExternalSandboxPlan.deniedSecretFiles`). `HF_HOME` and `HF_TOKEN` are not covered.
     static let huggingFaceTokenPaths = [".cache/huggingface/token", ".cache/huggingface/stored_tokens", ".huggingface/token"]
     /// Every command the planner may run outside the session's sandbox (channel 2, PERMISSIONS.md section 5).
-    public static let mediatedCommandNames = ["codesign", "security", "git", "gh", "pgrep"]
+    public static let mediatedCommandNames = ["codesign", "security", "git", "gh", "pgrep", "ssh"]
     static func protectedPaths(home: URL) -> [String] {
         protectedHomePaths.map { canonical(home.appendingPathComponent($0).path) } + ["/Library/Keychains"]
     }
@@ -1128,6 +1170,44 @@ public enum ExternalSandboxPlanner {
             return !value.isEmpty && value != "\"\"" && value != "''"
         }
     }
+    public static let sshOptionRefusal = "ssh options before the target are not available under the external boundary: the app sets the key, port and host key. Run `ssh <user>@<host> <command>`."
+    public static let sshSessionRefusal = "ssh without a command is refused under the external boundary: there is no interactive session. Run `ssh <user>@<host> <command>`."
+    /// Single-letter options refused by name for a readable reason; every other form (`-oKey=value`) meets the default deny.
+    static let sshRefusedOptions = ["-o", "-F", "-i", "-I", "-J", "-L", "-R", "-D", "-W", "-A", "-S", "-M", "-p", "-v", "-t", "-T", "-n", "-l"]
+    /// Mediated ssh for the chat's targets. The command's own sandbox has neither network nor a key; each target has a route that
+    /// reads only its key file and its own host keys, so one target never opens another. The caller's arguments start with
+    /// `<user>@<host>` and follow the final `--`: OpenSSH reads nothing after it as an option. `SSH_AUTH_SOCK` never passes.
+    public static func sshCommand(targets: [ResolvedSSHTarget], home: String, worker: URL) -> ExternalSandboxCommand {
+        let base = ExternalSandboxCommand.Sandbox(keychain: false, network: false, environment: plainEnvironment, setEnvironment: ["HOME": home])
+        let routes = targets.map { access -> ExternalSandboxCommand.Route in
+            let knownHosts = access.knownHostsFile(worker: worker).path
+            var sandbox = base
+            sandbox.network = true
+            sandbox.readFiles = [access.keyFile, knownHosts]
+            sandbox.prependArguments = sshPrepend(access, knownHosts: knownHosts)
+            return .init(rules: [.prefix([SSHTargetRule.destination(access.target)])], sandbox: sandbox)
+        }
+        let destinations = targets.map { SSHTargetRule.destination($0.target) }
+        return .init(name: "ssh", executable: "/usr/bin/ssh", sandbox: base, arguments: destinations.map { .prefix([$0]) },
+                     refusals: sshRefusedOptions.map { .init(.prefix([$0]), reason: sshOptionRefusal) }
+                        + destinations.map { .init(.exact([$0]), reason: sshSessionRefusal) },
+                     routes: routes)
+    }
+    static func sshPrepend(_ access: ResolvedSSHTarget, knownHosts: String) -> [String] {
+        let options = [
+            "BatchMode=yes", "ConnectTimeout=15", "ConnectionAttempts=1", "ServerAliveInterval=15", "ServerAliveCountMax=3",
+            "ProxyCommand=none", "ProxyJump=none", "LocalCommand=none", "PermitLocalCommand=no", "ForwardAgent=no", "ForwardX11=no",
+            "ClearAllForwardings=yes", "Tunnel=no", "ControlMaster=no", "ControlPath=none", "ControlPersist=no",
+            "ForkAfterAuthentication=no", "UpdateHostKeys=no", "StrictHostKeyChecking=yes", "VerifyHostKeyDNS=no",
+            // Quoted: ssh splits this list at spaces, and the worker folder lies in `Application Support`.
+            "GlobalKnownHostsFile=/dev/null", "UserKnownHostsFile=\"\(knownHosts)\"", "KnownHostsCommand=none",
+            "IdentitiesOnly=yes", "IdentityAgent=none", "PKCS11Provider=none", "SecurityKeyProvider=internal",
+            "PreferredAuthentications=publickey", "RequestTTY=no", "EscapeChar=none",
+            "User=\(access.target.user)", "HostName=\(access.target.host)", "Port=\(access.target.port ?? 22)",
+        ]
+        return ["-F", "/dev/null"] + options.flatMap { ["-o", $0] } + ["-i", access.keyFile, "--"]
+    }
+
     /// gh starts git through its shim (`gh pr checks` reads the branch and remote). The git it starts gets exactly the edge
     /// the agent's own git call gets: the local sandbox, the same refusals, push/fetch/ls-remote through the same routes.
     /// (gh's keyring lookup by absolute path is a Seatbelt rule in `ghCommand`, not a chain.)

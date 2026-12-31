@@ -483,7 +483,7 @@ enum AutonomyGit {
         case .tests, .publish: needed = "github"; others = ["apple-signing"]
         }
         var own = project
-        own.keychainItems = nil; own.proxyCredentials = nil
+        own.keychainItems = nil; own.proxyCredentials = nil; own.sshTargets = nil
         guard stage != .tests else {
             guard let role = AgentRoleCatalog.internalRole(AgentRoleID.autonomyFixWorker) else { throw .notAllowed("role") }
             var result = role.profile(for: own)

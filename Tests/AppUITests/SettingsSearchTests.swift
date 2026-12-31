@@ -66,6 +66,9 @@ final class SettingsSearchTests: XCTestCase {
         let proxy = SettingsSearch.match(entries, query: "фантомный")
         XCTAssertEqual(proxy.local.first?.target, ProjectSettingsTarget(pane: .sandbox, anchor: "sandbox.proxy", expandExpertSandbox: true))
 
+        let ssh = SettingsSearch.match(entries, query: "ssh")
+        XCTAssertEqual(ssh.local.first?.target, ProjectSettingsTarget(pane: .sandbox, anchor: "sandbox.ssh", expandExpertSandbox: true))
+
         let domains = SettingsSearch.match(entries, query: "домены")
         XCTAssertTrue(domains.local.contains { $0.target == ProjectSettingsTarget(pane: .sandbox, anchor: "sandbox.domains", expandExpertSandbox: true) })
 
@@ -85,9 +88,10 @@ final class SettingsSearchTests: XCTestCase {
             commandsText: "zsh scripts/build-app.sh\n\n   \nswift test\n",
             keychainCount: 2,
             proxyCount: 1,
+            sshCount: 1,
             domainsText: "github.com\n  \n*.npmjs.org"
         )
-        XCTAssertEqual(count, 7)
+        XCTAssertEqual(count, 8)
 
         XCTAssertEqual(ProjectSandboxMetrics.expertRulesBadge(0, language: .russian), "Нет правил")
         XCTAssertEqual(ProjectSandboxMetrics.expertRulesBadge(1, language: .russian), "1 правило")

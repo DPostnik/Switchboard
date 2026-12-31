@@ -1271,6 +1271,7 @@ public actor ACPIntegration: AgentIntegration {
             preparedBoundaries[session] = prepared
             noteFallback(nil, session: session)
             if let text = launch.plan.foldersNotice() { sink.yield(.init(session: reference(session), payload: .warning(text))) }
+            if let text = launch.plan.sshNotice() { sink.yield(.init(session: reference(session), payload: .warning(text))) }
             return started.connection
         }
         preparedBoundaries.removeValue(forKey: session)
@@ -1351,7 +1352,8 @@ public actor ACPIntegration: AgentIntegration {
                                                    readOnly: roleProfile?.effective.filesystem == .readOnly,
                                                    scratchFolder: Self.validatedScratchFolder(roleProfile?.effective.scratch),
                                                    scheduled: request.kind == .scheduled,
-                                                   servers: servers, mailGrant: request.mailGrant)
+                                                   servers: servers, mailGrant: request.mailGrant,
+                                                   sshTargets: decision.launch?.plan.activeSSHTargets ?? [])
             let (systemPrompt, meta) = sessionSystemPromptMeta(promptContext)
             let raw = try await target.request("session/new", params: ACPCodec.encode(ACPSessionRequest(cwd: request.projectPath, mcpServers: mcp, meta: meta)),
                                                timeout: profile.sessionTimeout)
@@ -1383,6 +1385,7 @@ public actor ACPIntegration: AgentIntegration {
                 if launch.settingsInbox != nil { SettingsProposalInbox.recordAuthor(folder: folder, session: record.id) }
                 noteFallback(nil, session: record.id)
                 if let text = launch.plan.foldersNotice() { sink.yield(.init(session: reference(record.id), payload: .warning(text))) }
+                if let text = launch.plan.sshNotice() { sink.yield(.init(session: reference(record.id), payload: .warning(text))) }
             } else {
                 noteFallback(decision.fallback, session: record.id)
             }
@@ -1451,7 +1454,8 @@ public actor ACPIntegration: AgentIntegration {
                                                    readOnly: roleProfile?.effective.filesystem == .readOnly,
                                                    scratchFolder: Self.validatedScratchFolder(roleProfile?.effective.scratch),
                                                    scheduled: request.kind == .scheduled,
-                                                   servers: servers, mailGrant: request.mailGrant)
+                                                   servers: servers, mailGrant: request.mailGrant,
+                                                   sshTargets: workers[id]?.plan.activeSSHTargets ?? [])
             let (systemPrompt, meta) = sessionSystemPromptMeta(promptContext)
             if live.contains(id), sessionMCP[id] != servers || sessionProjectMCP[id] != projectServers || sessionSystemPrompt[id] != systemPrompt { live.remove(id) }
             try await attach(id, cwd: record.cwd, transport: active, servers: servers, projectServers: projectServers,
@@ -1529,12 +1533,14 @@ public actor ACPIntegration: AgentIntegration {
         let userChromeAttached: Bool
         let chatDirectory: ChatDirectory.Capabilities?
         let mail: AntigravityToolGuidance.MailCapability?
+        let sshTargets: [AgentPermissionProfile.SSHTarget]
 
         init(boundary: Bool, shellEnabled: Bool = true, readOnly: Bool = false, scratchFolder: String? = nil,
              scheduled: Bool = false,
              browserAttached: Bool, userChromeAttached: Bool,
              chatDirectory: ChatDirectory.Capabilities? = nil,
-             mail: AntigravityToolGuidance.MailCapability? = nil) {
+             mail: AntigravityToolGuidance.MailCapability? = nil,
+             sshTargets: [AgentPermissionProfile.SSHTarget] = []) {
             self.boundary = boundary
             self.shellEnabled = shellEnabled
             self.readOnly = readOnly
@@ -1544,13 +1550,15 @@ public actor ACPIntegration: AgentIntegration {
             self.userChromeAttached = userChromeAttached
             self.chatDirectory = chatDirectory
             self.mail = mail
+            self.sshTargets = sshTargets
         }
     }
 
     static func promptContext(boundary: Bool, shellEnabled: Bool = true, readOnly: Bool = false, scratchFolder: String? = nil,
                               scheduled: Bool = false,
                               servers: [String: ExternalSandboxServer],
-                              mailGrant: AgentMailGrant?) -> SystemPromptContext {
+                              mailGrant: AgentMailGrant?,
+                              sshTargets: [AgentPermissionProfile.SSHTarget] = []) -> SystemPromptContext {
         let chatCaps = servers[ChatDirectory.serverName]
             .map { ChatDirectory.Capabilities.from(serverArguments: $0.arguments) }
             .flatMap { $0.isEmpty ? nil : $0 }
@@ -1565,7 +1573,8 @@ public actor ACPIntegration: AgentIntegration {
                                    browserAttached: servers[Self.browserServerName] != nil,
                                    userChromeAttached: servers[Self.userChromeServerName] != nil,
                                    chatDirectory: chatCaps,
-                                   mail: mailCap)
+                                   mail: mailCap,
+                                   sshTargets: sshTargets)
     }
 
     /// App-owned instructions appended via `_meta.antigravity.systemPrompt.append` when the server advertises support.
@@ -1590,6 +1599,7 @@ public actor ACPIntegration: AgentIntegration {
             parts.append(limits)
         }
         if context.boundary { parts.append(SettingsProposalInbox.instructions(shellEnabled: context.shellEnabled)) }
+        if context.boundary, let ssh = SSHTargetRule.agentInstructions(targets: context.sshTargets) { parts.append(ssh) }
         if context.boundary, context.shellEnabled { parts.append(AntigravityToolGuidance.antigravityResearchSubagent()) }
         if context.userChromeAttached { parts.append(BrowserGuidance.userChrome(style: .antigravity)) }
         if context.browserAttached { parts.append(BrowserGuidance.antigravityBrowser()) }

@@ -76,12 +76,26 @@ public struct AgentPermissionProfile: Codable, Hashable, Sendable {
         /// Allows Chromium-based browser engines (Google Chrome, Chromium, Playwright, Puppeteer, Electron) to register
         /// their per-PID `*.MachPortRendezvousServer.<pid>` Mach port under the macOS external boundary (`browsers` set).
         public var browserMachRendezvous: Bool?
+        /// SSH destinations mediated `ssh` may reach under the external boundary, only in a chat with the SSH add-on; nil: none.
+        /// Never an empty list: the approved digests of handoff plan steps cover the encoded profile.
+        public var sshTargets: [SSHTarget]? = nil { didSet { if sshTargets?.isEmpty == true { sshTargets = nil } } }
         public init(read: [String], write: [String], unsandboxed: [String] = [], keychainItems: [KeychainItem]? = nil,
                     unixSockets: [String]? = nil, proxyCredentials: [ProxyCredential]? = nil,
-                    browserMachRendezvous: Bool? = nil) {
+                    browserMachRendezvous: Bool? = nil, sshTargets: [SSHTarget]? = nil) {
             self.read = read; self.write = write; self.unsandboxed = unsandboxed; self.keychainItems = keychainItems
             self.unixSockets = unixSockets; self.proxyCredentials = proxyCredentials
             self.browserMachRendezvous = browserMachRendezvous
+            self.sshTargets = sshTargets?.isEmpty == true ? nil : sshTargets
+        }
+    }
+    /// One SSH destination with the private key file in `~/.ssh` that opens it. A nil port means 22.
+    public struct SSHTarget: Codable, Hashable, Sendable {
+        public var host: String
+        public var user: String
+        public var keyName: String
+        public var port: Int?
+        public init(host: String, user: String, keyName: String, port: Int? = nil) {
+            self.host = host; self.user = user; self.keyName = keyName; self.port = port
         }
     }
     /// One generic-password Keychain item by service and, optionally, account. Never the whole Keychain.

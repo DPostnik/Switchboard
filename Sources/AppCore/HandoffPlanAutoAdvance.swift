@@ -451,12 +451,13 @@ public enum HandoffPlanAutoAdvance {
         return trimmed.isEmpty ? nil : trimmed
     }
 
-    /// Normalizes an optional add-on list into canonical `RoleAddOn.allCases` order (deduped), dropping unknown IDs.
+    /// Normalizes an optional add-on list into canonical `RoleAddOn.projectDefaultCases` order (deduped), dropping unknown IDs
+    /// and chat-only add-ons (SSH), so no proposal, stored plan or auto-advance can carry them.
     /// `nil` stays `nil` (inherit project default); an empty array stays `[]` (explicitly no add-ons).
     public static func normalizedRoleAddOns(_ raw: [String]?) -> [String]? {
         guard let raw else { return nil }
         let valid = Set(raw.compactMap(RoleAddOn.init(rawValue:)))
-        return RoleAddOn.allCases.filter(valid.contains).map(\.rawValue)
+        return RoleAddOn.projectDefaultCases.filter(valid.contains).map(\.rawValue)
     }
 
     /// SHA-256 over immutable plan metadata (`title`, `documentPath`, `documentProjectID`, `sharedContext`, ordered `[step.id]`),

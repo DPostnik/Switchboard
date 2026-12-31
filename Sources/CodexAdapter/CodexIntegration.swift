@@ -536,6 +536,7 @@ public actor CodexIntegration: AgentIntegration {
         timing.log("worker.start agent=codex session=\(session.nativeID)")
         noteFallback(decision.fallback, session: session)
         if let text = decision.launch?.plan.foldersNotice() { sink.yield(.init(session: session, payload: .warning(text))) }
+        if let text = decision.launch?.plan.sshNotice() { sink.yield(.init(session: session, payload: .warning(text))) }
         preparedBoundaries[session] = PreparedBoundary(
             project: request.projectPath, permissions: currentAccess, route: request.route,
             scheduled: request.kind == .scheduled, userChromeGrant: request.userChromeGrant,
@@ -571,6 +572,7 @@ public actor CodexIntegration: AgentIntegration {
                 await self.bindChromeWorker(worker, session: session, scope: try self.chromeScope(request, boundary: decision.launch, inboxFolder: folder))
                 self.noteFallback(decision.fallback, session: session)
                 if let text = decision.launch?.plan.foldersNotice() { self.sink.yield(.init(session: session, payload: .warning(text))) }
+                if let text = decision.launch?.plan.sshNotice() { self.sink.yield(.init(session: session, payload: .warning(text))) }
                 self.sessionRoutes[session] = (request.route, request.model.context)
                 self.preparedBoundaries[session] = PreparedBoundary(
                     project: request.projectPath, permissions: access, route: request.route,

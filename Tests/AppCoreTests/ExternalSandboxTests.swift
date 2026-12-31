@@ -1792,7 +1792,7 @@ private func seatbeltAllows(_ operation: String, _ path: String, rules: [String]
             #expect(!plan.grants.contains { path == $0.path || path.hasPrefix($0.path + "/") }, "\(engine) \(path)")
         }
     }
-    #expect(ExternalSandboxPlanner.mediatedCommandNames == ["codesign", "security", "git", "gh", "pgrep"])
+    #expect(ExternalSandboxPlanner.mediatedCommandNames == ["codesign", "security", "git", "gh", "pgrep", "ssh"])
 }
 
 /// Shell executables are denied only when the adapter asks for it and the role has no shell.
@@ -1889,4 +1889,191 @@ private func seatbeltAllows(_ operation: String, _ path: String, rules: [String]
     for name in ["foo", "home", "claude", "ssh", "state"] {
         #expect(!plan.grants.contains { $0.path == path(links[name]!) }, "\(name)")
     }
+}
+
+// MARK: - Mediated ssh
+
+private let sshKeyBody = Data(Array("openssh-key-v1\0".utf8) + [0, 0, 0, 4] + Array("none".utf8) + [UInt8](repeating: 0, count: 32)).base64EncodedString()
+private func sshProject(_ root: URL, targets: [AgentPermissionProfile.SSHTarget], keys: [String], knownHosts: String?) throws -> Project {
+    let ssh = root.appendingPathComponent("home/.ssh")
+    try FileManager.default.createDirectory(at: ssh, withIntermediateDirectories: true)
+    for key in keys {
+        try Data("-----BEGIN OPENSSH PRIVATE KEY-----\n\(sshKeyBody)\n-----END OPENSSH PRIVATE KEY-----\n".utf8).write(to: ssh.appendingPathComponent(key))
+    }
+    if let knownHosts { try Data(knownHosts.utf8).write(to: ssh.appendingPathComponent("known_hosts")) }
+    var project = Project(path: root.appendingPathComponent("project").path)
+    project.sshTargets = targets
+    return project
+}
+private func sshPlan(_ root: URL, _ project: Project, workerID: String = "ssh1", addOns: Set<RoleAddOn> = [.ssh]) throws -> ExternalSandboxPlan {
+    var input = claudeInput(root, project: project, workerID: workerID)
+    input.profile = AgentRoleCatalog.preset(AgentRoleID.developer).profile(for: project, addOns: addOns)
+    return try ExternalSandboxPlanner.plan(input, helper: .success(helperFromFixture())).get()
+}
+private let sshTargetA = AgentPermissionProfile.SSHTarget(host: "a.example.com", user: "deploy", keyName: "key_a")
+private let sshTargetB = AgentPermissionProfile.SSHTarget(host: "b.example.com", user: "root", keyName: "key_b", port: 2222)
+private let sshKnownHosts = "a.example.com ssh-ed25519 AAAA\n[b.example.com]:2222 ssh-ed25519 BBBB\nother.example.com ssh-ed25519 CCCC\n"
+
+@Test(.tags(.critical)) func mediatedSSHOpensOneKeyPerTargetAndNothingToTheSession() throws {
+    let root = try fixtureProject()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let project = try sshProject(root, targets: [sshTargetA, sshTargetB], keys: ["key_a", "key_b"], knownHosts: sshKnownHosts)
+    let plan = try sshPlan(root, project)
+    #expect(plan.activeSSHTargets == [sshTargetA, sshTargetB] && plan.skippedSSHTargets.isEmpty && plan.sshNotice() == nil)
+    let ssh = ExternalSandboxPlanner.canonical(root.appendingPathComponent("home/.ssh").path)
+    #expect(!plan.grants.contains { $0.path == ssh || $0.path.hasPrefix(ssh + "/") || $0.path.contains("ssh-known-hosts") })
+
+    let commands = try #require((plan.policyDocument()["command_policies"] as? [String: Any])?["commands"] as? [String: Any])
+    let policy = try #require(commands["ssh"] as? [String: Any])
+    #expect(policy["executable"] as? String == "/usr/bin/ssh" && policy["allow_direct_exec_bypass"] == nil && policy["can_use"] == nil)
+    let session = try #require((policy["from"] as? [String: Any])?["session"] as? [String: Any])
+    let base = try #require(session["sandbox"] as? [String: Any])
+    #expect((base["network"] as? [String: Bool]) == ["allow_all": false] && base["keychain_access"] == nil && base["argv_prepend"] == nil)
+    #expect((base["fs_read_file"] as? [String])?.contains { $0.hasPrefix(ssh) } == false)
+
+    let intercept = try #require(policy["intercept"] as? [[String: Any]])
+    #expect(intercept.count == 2)
+    for (index, target) in [sshTargetA, sshTargetB].enumerated() {
+        #expect(((intercept[index]["match"] as? [String: Any])?["argv"] as? [String: [String]]) == ["prefix": [SSHTargetRule.destination(target)]])
+        let route = try #require(intercept[index]["sandbox"] as? [String: Any])
+        let access = plan.sshAccess[index], knownHosts = access.knownHostsFile(worker: plan.worker).path
+        let files = try #require(route["fs_read_file"] as? [String]), folders = try #require(route["fs_read"] as? [String])
+        // Its own key and host keys only: neither the folder nor the other target's key.
+        #expect(files.filter { $0.hasPrefix(ssh) } == [ssh + "/" + target.keyName] && files.contains(knownHosts))
+        #expect(files.filter { $0.contains("/ssh-known-hosts/") }.count == 1 && folders == base["fs_read"] as? [String] && !folders.contains { $0.hasPrefix(ssh) })
+        #expect((route["network"] as? [String: Bool]) == ["allow_all": true] && route["keychain_access"] == nil)
+        let rules = route["unsafe_macos_seatbelt_rules"] as? [String] ?? []
+        #expect(!rules.contains { $0.contains(".ssh") })
+        for rule in ProjectSecretFiles.commandRules(roots: plan.secretFileRoots, writable: plan.secretFileWritableRoots) { #expect(rules.contains(rule)) }
+        let environment = try #require(route["environment"] as? [String: Any]), allowed = try #require(environment["allow_vars"] as? [String])
+        #expect(!allowed.contains { $0.hasPrefix("SSH_") || $0.hasPrefix("LD_") || $0.hasPrefix("DYLD_") || $0.contains("GIT_") })
+        #expect((environment["set_vars"] as? [String: String]) == ["HOME": ExternalSandboxPlanner.canonical(root.appendingPathComponent("home").path)])
+        let prepend = try #require(route["argv_prepend"] as? [String])
+        #expect(prepend.prefix(2) == ["-F", "/dev/null"] && prepend.suffix(3) == ["-i", access.keyFile, "--"])
+        for option in ["BatchMode=yes", "ProxyCommand=none", "ProxyJump=none", "PermitLocalCommand=no", "ForwardAgent=no", "ClearAllForwardings=yes",
+                       "ControlPath=none", "StrictHostKeyChecking=yes", "UpdateHostKeys=no", "GlobalKnownHostsFile=/dev/null", "UserKnownHostsFile=\"\(knownHosts)\"",
+                       "KnownHostsCommand=none", "IdentitiesOnly=yes", "IdentityAgent=none", "PKCS11Provider=none", "SecurityKeyProvider=internal",
+                       "RequestTTY=no", "EscapeChar=none", "User=\(target.user)", "HostName=\(target.host)", "Port=\(target.port ?? 22)"] {
+            #expect(zip(prepend, prepend.dropFirst()).contains { $0 == "-o" && $1 == option }, "\(option)")
+        }
+    }
+    #expect(plan.sshAccess.map(\.knownHosts) == ["a.example.com ssh-ed25519 AAAA\n", "[b.example.com]:2222 ssh-ed25519 BBBB\n"])
+}
+
+/// nono evaluates deny, allow, then the default; the same order here shows which argument lists start ssh.
+@Test(.tags(.critical)) func mediatedSSHRefusesOptionsBareSessionsAndOtherHosts() throws {
+    let root = try fixtureProject()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let project = try sshProject(root, targets: [sshTargetA], keys: ["key_a"], knownHosts: sshKnownHosts)
+    let plan = try sshPlan(root, project)
+    let command = try #require(plan.commands.first { $0.name == "ssh" })
+    func matches(_ rule: ExternalSandboxCommand.ArgumentRule, _ argv: [String]) -> Bool {
+        switch rule {
+        case .exact(let value): argv == value
+        case .prefix(let value): argv.starts(with: value)
+        case .contains(let value): argv.indices.contains { argv[$0...].starts(with: value) }
+        }
+    }
+    func starts(_ argv: [String]) -> Bool {
+        !command.refusals.contains { matches($0.rule, argv) } && command.arguments?.contains { matches($0, argv) } == true
+    }
+    let target = "deploy@a.example.com"
+    let allowed = [[target, "id"], [target, "rsync", "--server", "."], [target, "-F", "/tmp/cfg", "id"]]
+    let refused = [[target], [], ["-oProxyCommand=x", target, "id"], ["-F/path", target, "id"], ["-I/lib", target, "id"], ["-v", target, "id"], ["-tt", target, "id"],
+                   ["--", target, "id"], ["-l", "root", "a.example.com", "id"], ["a.example.com", "id"], ["root@a.example.com", "id"],
+                   ["deploy@a.example.com.evil.example", "id"], ["ssh://" + target, "id"], ["other@example.com", "id"]]
+        + ExternalSandboxPlanner.sshRefusedOptions.map { [$0, "x", target, "id"] }
+    for argv in allowed { #expect(starts(argv), "\(argv)") }
+    for argv in refused { #expect(!starts(argv), "\(argv)") }
+    // An option after the host stays a remote argument: the prepended list ends with `--`.
+    #expect(command.routes.allSatisfy { $0.sandbox.prependArguments.last == "--" })
+
+    let package = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+    let nono = package.appendingPathComponent(".build/nono/nono").path
+    if FileManager.default.isExecutableFile(atPath: nono) {
+        let (code, stdout, stderr) = try runPinnedNono(nono, ["profile", "validate", "/dev/stdin"], document: plan.policyDocument(), fixture: root)
+        #expect(code == 0 && (stdout + stderr).contains("Result: valid"), "\(stdout + stderr)")
+        for argv in allowed + refused {
+            let status = try pinnedNonoWhyStatus(runPinnedNono(nono, ["why", "--json", "--profile", "/dev/stdin", "--command", "ssh", "--"] + argv,
+                                                               document: plan.policyDocument(), fixture: root))
+            #expect(status == (allowed.contains(argv) ? "allowed" : "denied"), "\(argv)")
+        }
+    }
+}
+
+@Test(.tags(.critical)) func mediatedSSHNeedsTheAddOnAShellAndNetwork() throws {
+    let root = try fixtureProject()
+    defer { try? FileManager.default.removeItem(at: root) }
+    var project = try sshProject(root, targets: [sshTargetA], keys: ["key_a"], knownHosts: sshKnownHosts)
+    let without = try sshPlan(root, project, addOns: [])
+    #expect(!without.commands.contains { $0.name == "ssh" } && without.sshAccess.isEmpty && without.sshNotice() == nil)
+    // Targets in the profile alone do not open a role without network or a shell.
+    let profile = AgentRoleCatalog.preset(AgentRoleID.developer).profile(for: project, addOns: [.ssh])
+    #expect(profile.commandSandbox?.sshTargets == [sshTargetA])
+    for change in [{ $0.network = false }, { $0.shell = .off }] as [(inout AgentPermissionProfile) -> Void] {
+        var input = claudeInput(root, project: project, workerID: "ssh2")
+        input.profile = profile; change(&input.profile); input.modelDomains = ["api.anthropic.com"]
+        let plan = try ExternalSandboxPlanner.plan(input, helper: .success(helperFromFixture())).get()
+        #expect(!plan.commands.contains { $0.name == "ssh" } && plan.sshAccess.isEmpty && plan.skippedSSHTargets.isEmpty)
+    }
+    // The domain list of the session does not close ssh (verified against nono 0.83.0).
+    project.allowedDomains = ["api.github.com"]
+    var input = claudeInput(root, project: project, workerID: "ssh3")
+    input.profile = AgentRoleCatalog.preset(AgentRoleID.developer).profile(for: project, addOns: [.ssh]); input.modelDomains = ["api.anthropic.com"]
+    let filtered = try ExternalSandboxPlanner.plan(input, helper: .success(helperFromFixture())).get()
+    let route = try #require(filtered.commands.first { $0.name == "ssh" }?.routes.first)
+    #expect(filtered.allowedDomains?.contains("api.github.com") == true && route.sandbox.network && route.sandbox.allowDomains == nil)
+}
+
+@Test(.tags(.critical)) func sshAuthorityFollowsTheTargetsAndHostKeysNotTheWorker() throws {
+    let root = try fixtureProject()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let project = try sshProject(root, targets: [sshTargetA, sshTargetB], keys: ["key_a", "key_b"], knownHosts: sshKnownHosts)
+    let first = try sshPlan(root, project, workerID: "w1"), second = try sshPlan(root, project, workerID: "w2")
+    #expect(first.authority == second.authority && first.authority.contains { $0.hasPrefix("command ssh ") && $0.contains("/key_a") })
+    var rekeyed = project; rekeyed.sshTargets?[0].keyName = "key_b"
+    #expect(try sshPlan(root, rekeyed).authority != first.authority)
+    let knownHosts = root.appendingPathComponent("home/.ssh/known_hosts")
+    try Data((sshKnownHosts + "a.example.com ssh-rsa DDDD\n").utf8).write(to: knownHosts)
+    #expect(try sshPlan(root, project).authority != first.authority)
+
+    let worker = try sshPlan(root, project, workerID: "ssh-" + UUID().uuidString.lowercased())
+    defer { worker.removeWorkerFolder() }
+    try worker.materialize()
+    let file = worker.sshAccess[0].knownHostsFile(worker: worker.worker)
+    #expect(try String(contentsOf: file, encoding: .utf8) == "a.example.com ssh-ed25519 AAAA\na.example.com ssh-rsa DDDD\n")
+    #expect(try FileManager.default.attributesOfItem(atPath: file.path)[.posixPermissions] as? Int == 0o600)
+    // The session may not replace the trusted host keys.
+    #expect(!worker.grants.contains { $0.mode == .allow && file.path.hasPrefix($0.path + "/") })
+}
+
+@Test func sshNoticeNamesEverySkippedTargetOnceAndClearsAfterTheFix() throws {
+    let root = try fixtureProject()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let project = try sshProject(root, targets: [sshTargetA, sshTargetB], keys: ["key_a"], knownHosts: sshKnownHosts)
+    let ssh = root.appendingPathComponent("home/.ssh"), encrypted = "-----BEGIN ENCRYPTED PRIVATE KEY-----\nAAAA\n"
+    var plan = try sshPlan(root, project)
+    #expect(plan.activeSSHTargets == [sshTargetA] && plan.skippedSSHTargets == [.init(target: sshTargetB, reason: .keyMissing)])
+    try Data(encrypted.utf8).write(to: ssh.appendingPathComponent("key_b"))
+    plan = try sshPlan(root, project)
+    #expect(plan.skippedSSHTargets.map(\.reason) == [.keyEncrypted])
+    let noTargets = try sshPlan(root, project, addOns: [])
+    try Data(encrypted.utf8).write(to: ssh.appendingPathComponent("key_a"))
+    let broken = try sshPlan(root, project)
+    // Nothing opens, but the process is replaced, so the user sees why.
+    #expect(!broken.commands.contains { $0.name == "ssh" } && broken.authority != noTargets.authority)
+
+    for reason in SSHTargetSkipReason.allCases {
+        var shown = plan
+        shown.skippedSSHTargets = [sshTargetA, sshTargetA, sshTargetB].map { .init(target: $0, reason: reason) }
+        let texts = try [AppLanguage.russian, .english].map { try #require(shown.sshNotice(language: $0)) }
+        #expect(texts[0] != texts[1])
+        for text in texts {
+            #expect(text.contains("project") && text.components(separatedBy: "deploy@a.example.com").count == 2 && text.contains("root@b.example.com:2222"))
+            #expect(!text.contains("key_a") && !text.contains("key_b"))
+        }
+    }
+    _ = try sshProject(root, targets: [], keys: ["key_a", "key_b"], knownHosts: nil)
+    let fixed = try sshPlan(root, project)
+    #expect(fixed.activeSSHTargets.count == 2 && fixed.sshNotice() == nil)
 }

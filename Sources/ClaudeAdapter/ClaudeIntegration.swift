@@ -405,7 +405,8 @@ public actor ClaudeIntegration: AgentIntegration {
             let launch = identity(try Self.arguments(id: id, resumed: true, permissions: profile, model: request.model.model, effort: request.model.effort,
                                             advisor: request.model.advisor, chatDirectory: request.chatDirectory, scheduled: scheduled, projectInstructions: ProjectInstructions.prompt(projectPath: record.cwd),
                                             projectAgents: ProjectAgents.argument(projectPath: record.cwd), projectServers: projectServers,
-                                            home: home, userChrome: userChrome, userChromeServer: chromeServer, mailServer: mailServer, memoryServer: memoryServer, skills: skills, projectSkills: projectSkills, cwd: record.cwd, boundary: boundary != nil), boundary)
+                                            home: home, userChrome: userChrome, userChromeServer: chromeServer, mailServer: mailServer, memoryServer: memoryServer, skills: skills, projectSkills: projectSkills, cwd: record.cwd, boundary: boundary != nil,
+                                            sshTargets: boundary?.plan.activeSSHTargets ?? []), boundary)
             // A worker's token cannot be refreshed inside the boundary: before it expires, the next turn starts a new process.
             if let current = wires[id], let state = boundaries[id], state.expiresAt.timeIntervalSinceNow <= ClaudeBoundaryToken.minimumLifetime {
                 wires.removeValue(forKey: id); abandonWait(id); await current.closeAndWait()
@@ -421,7 +422,8 @@ public actor ClaudeIntegration: AgentIntegration {
                     identity(try Self.arguments(id: id, resumed: true, permissions: profile, model: model ?? request.model.model, effort: effort ?? request.model.effort,
                                        advisor: advisor ?? request.model.advisor, chatDirectory: request.chatDirectory, scheduled: scheduled, projectInstructions: ProjectInstructions.prompt(projectPath: record.cwd),
                                        projectAgents: ProjectAgents.argument(projectPath: record.cwd), projectServers: projectServers,
-                                       home: home, userChrome: userChrome, userChromeServer: chromeServer, mailServer: mailServer, memoryServer: memoryServer, skills: skills, projectSkills: projectSkills, cwd: record.cwd, boundary: boundary != nil), boundary)
+                                       home: home, userChrome: userChrome, userChromeServer: chromeServer, mailServer: mailServer, memoryServer: memoryServer, skills: skills, projectSkills: projectSkills, cwd: record.cwd, boundary: boundary != nil,
+                                       sshTargets: boundary?.plan.activeSSHTargets ?? []), boundary)
                 }
                 let live = try variant(scheduled: false, userChrome: false)
                 if scheduledWires.contains(id), wireArguments[id] == (try variant(scheduled: true, userChrome: userChrome)) {
@@ -492,7 +494,8 @@ public actor ClaudeIntegration: AgentIntegration {
                                                    projectInstructions: ProjectInstructions.prompt(projectPath: record.cwd),
                                                    projectAgents: ProjectAgents.argument(projectPath: record.cwd), browserServer: server,
                                                    projectServers: projectServers, home: home, userChrome: userChrome, userChromeServer: chromeServer, mailServer: mailServer,
-                                                   skills: skills, projectSkills: projectSkills, cwd: record.cwd, boundary: boundary != nil)
+                                                   skills: skills, projectSkills: projectSkills, cwd: record.cwd, boundary: boundary != nil,
+                                                   sshTargets: boundary?.plan.activeSSHTargets ?? [])
                 var environment = ClaudeProfile.environment(home: home).merging(Self.sessionEnvironment) { _, new in new }
                 // Every descendant of this CLI (also after `setsid`) carries the chat label for the orphan sweeper.
                 environment.merge(ProcessLabels.environment(chat: id)) { _, new in new }
@@ -517,6 +520,9 @@ public actor ClaudeIntegration: AgentIntegration {
                 }
                 noteFallback(fallback, session: id, project: record.cwd)
                 if case nil = fallback, let text = boundary?.plan.foldersNotice() {
+                    sink.yield(.init(session: reference(id), payload: .warning(text)))
+                }
+                if case nil = fallback, let text = boundary?.plan.sshNotice() {
                     sink.yield(.init(session: reference(id), payload: .warning(text)))
                 }
                 sessionEpochs[id] = UUID()
@@ -628,7 +634,8 @@ public actor ClaudeIntegration: AgentIntegration {
     static func arguments(id: String, resumed: Bool, permissions requested: AgentPermissionProfile, model: String, effort: String?, advisor: String? = nil, chatDirectory: [String]? = nil, scheduled: Bool = false,
                           projectInstructions: String? = nil, projectAgents: String? = nil, browserServer: [String]? = nil,
                           projectServers: [String: JSONValue] = [:], home: URL? = nil, userChrome: Bool = false, userChromeServer: [String]? = nil,
-                          mailServer: [String]? = nil, memoryServer: [String]? = nil, skills: String? = nil, projectSkills: Bool = false, cwd: String? = nil, boundary: Bool = false) throws -> [String] {
+                          mailServer: [String]? = nil, memoryServer: [String]? = nil, skills: String? = nil, projectSkills: Bool = false, cwd: String? = nil, boundary: Bool = false,
+                          sshTargets: [AgentPermissionProfile.SSHTarget] = []) throws -> [String] {
         let policy = ClaudeLaunchPolicy(requested, scheduled: scheduled, userChromeEnabled: userChrome, boundary: boundary)
         // Only roles with connectors load the account's claude.ai connectors such as Gmail.
         let connectors = policy.connectors
@@ -708,6 +715,7 @@ public actor ClaudeIntegration: AgentIntegration {
             claudeBoundary: policy.boundary
         ))
         args += ["--append-system-prompt", ([autonomy, delegation, appChrome != nil ? BrowserGuidance.userChrome(style: .standard) : nil, sandboxRules, proposals,
+                                             boundary ? SSHTargetRule.agentInstructions(targets: sshTargets) : nil,
                                              home.flatMap { ClaudeProfile.instructions(home: $0) },
                                              projectSkills && skills != nil ? ClaudeSkills.projectInstructions() : nil,
                                              projectInstructions].compactMap { $0 }).joined(separator: "\n\n")]

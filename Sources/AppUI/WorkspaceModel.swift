@@ -143,6 +143,7 @@ struct ChatRunState: Equatable {
     @Published var newChatModelChoices: [UUID: [String: ModelChoice]] = [:]
     /// Project ID -> role add-ons picked for the project's next new chat; absent follows the project's add-ons.
     @Published var newChatAddOns: [UUID: Set<RoleAddOn>] = [:]
+    private var sshBoundaryAnswer: (key: SSHBoundaryKey, holds: Bool, at: ContinuousClock.Instant)?
     /// Project ID -> where the project's next new chat works; absent is `effectiveNewChatWorkspace(for:)` (`ChatWorktrees.swift`).
     @Published var newChatWorkspaces: [UUID: NewChatWorkspace] = [:]
     /// A new chat's worktree is being created; sending waits for it.
@@ -2253,14 +2254,83 @@ struct ChatRunState: Equatable {
     /// Add-ons of the selected chat, or the ones picked for the new chat; both fall back to the project's.
     var currentAddOns: Set<RoleAddOn> {
         guard let project = state.projects.first(where: { $0.id == projectID }) else { return [] }
-        if let chat = selectedChat { return chat.resolvedAddOns(in: project) }
-        return newChatAddOns[project.id] ?? Set((project.chatRoleAddOns ?? []).compactMap(RoleAddOn.init(rawValue:)))
+        if let chat = selectedChat { return chat.resolvedAddOns(in: project, catalog: roleCatalog) }
+        return resolvedNewChatAddOns(for: project)
+    }
+    /// The add-ons picked for the project's next new chat, or the project's own; SSH only with its prerequisites.
+    private func resolvedNewChatAddOns(for project: Project) -> Set<RoleAddOn> {
+        var addOns = newChatAddOns[project.id] ?? Self.projectAddOns(project)
+        if addOns.contains(.ssh), !SSHTargetRule.isAddOnEligible(role: newChatRole(for: project) ?? project.chatRole(roleCatalog),
+                                                                 usesExternalBoundary: project.usesCommandSandbox, targets: project.sshTargets ?? []) {
+            addOns.remove(.ssh)
+        }
+        return addOns
+    }
+    /// The user's stored choice, also when SSH no longer applies: turning it off is always possible.
+    var isSSHAddOnOn: Bool {
+        if let chat = selectedChat { return chat.roleAddOns?.contains(RoleAddOn.ssh.rawValue) == true }
+        return projectID.flatMap { newChatAddOns[$0] }?.contains(.ssh) == true
+    }
+    var canEnableSSHAddOn: Bool { sshAddOnUnavailableReason == nil }
+    /// Why the user cannot turn on SSH in the selected or new chat, short enough for a menu line; nil when it is possible.
+    var sshAddOnUnavailableReason: String? {
+        let targets = selectedProject?.sshTargets ?? []
+        if let chat = selectedChat, chat.isStrictReader || chat.isScheduledRecord || chat.handoffParentChatID != nil || chat.handoffPlanRef != nil {
+            return L10n.text("Недоступно в чатах, созданных передачей или расписанием", "Not available in chats made by a handoff or a schedule")
+        }
+        guard let project = selectedProject, !SSHTargetRule.usable(targets).isEmpty else {
+            return L10n.text("Сначала добавь SSH-цель в настройках проекта", "First add an SSH target in the project settings")
+        }
+        let role = currentRole
+        if role.profile.filesystem == .unrestricted {
+            return L10n.text("Роль «\(role.title)» работает без песочницы", "The \(role.title) role runs without the sandbox")
+        }
+        if role.profile.shell != .on || !role.profile.network {
+            return L10n.text("У роли «\(role.title)» нет команд или сети", "The \(role.title) role has no commands or no network")
+        }
+        guard project.usesCommandSandbox else {
+            return L10n.text("Песочница команд выключена в настройках проекта", "The command sandbox is off in the project settings")
+        }
+        guard SSHTargetRule.isAddOnEligible(role: role, usesExternalBoundary: holdsExternalBoundary(project, role: role), targets: targets) else {
+            return L10n.text("Внешняя граница песочницы не работает для этого агента", "The external sandbox boundary is not active for this agent")
+        }
+        return nil
+    }
+    /// `runsUnderExternalBoundary` for the selected or new chat. The menu asks on each redraw and planning reads files, so an
+    /// answer stays for a few seconds.
+    private func holdsExternalBoundary(_ project: Project, role: AgentRole) -> Bool {
+        var probe: Chat
+        if let chat = selectedChat { probe = chat } else {
+            probe = Chat(session: AgentSessionReference(connection: currentAgent, nativeID: "ssh-add-on-check"), projectID: project.id, title: "", model: "")
+            probe.roleID = newChatRole(for: project)?.id
+            probe.inheritsProjectAccess = probe.roleID == nil
+        }
+        let key = SSHBoundaryKey(project: project, role: role, chatID: selectedChat?.id, connection: probe.nativeSession?.connection), now = ContinuousClock.now
+        if let known = sshBoundaryAnswer, known.key == key, now - known.at < .seconds(10) { return known.holds }
+        let holds = runsUnderExternalBoundary(probe)
+        sshBoundaryAnswer = (key, holds, now)
+        return holds
+    }
+    private struct SSHBoundaryKey: Equatable { let project: Project, role: AgentRole, chatID: String?, connection: AgentConnectionID? }
+    /// Takes SSH off a chat whose role, sandbox or targets no longer allow it, so a later change cannot bring it back unasked.
+    func resetSSHAddOn(chatAt index: Int, in project: Project) {
+        guard state.chats[index].roleAddOns?.contains(RoleAddOn.ssh.rawValue) == true,
+              !state.chats[index].resolvedAddOns(in: project, catalog: roleCatalog).contains(.ssh) else { return }
+        state.chats[index].roleAddOns?.removeAll { $0 == RoleAddOn.ssh.rawValue }
+    }
+    /// The same for every chat of the project and its new-chat draft.
+    func resetSSHAddOns(in id: UUID) {
+        guard let project = state.projects.first(where: { $0.id == id }) else { return }
+        for index in state.chats.indices where state.chats[index].projectID == id { resetSSHAddOn(chatAt: index, in: project) }
+        if newChatAddOns[id]?.contains(.ssh) == true, !resolvedNewChatAddOns(for: project).contains(.ssh) { newChatAddOns[id]?.remove(.ssh) }
     }
     /// Turns one add-on on or off for the selected chat (from the next message) or for the new chat.
     func toggleAddOn(_ addOn: RoleAddOn) {
         guard !busy, !sending, !isChangingChat(currentRunKey), !selectedChatIsStrictReader else { return }
         var addOns = currentAddOns
-        if addOns.contains(addOn) { addOns.remove(addOn) } else { addOns.insert(addOn) }
+        if addOn == .ssh ? isSSHAddOnOn : addOns.contains(addOn) { addOns.remove(addOn) }
+        else if addOn != .ssh || canEnableSSHAddOn { addOns.insert(addOn) }
+        else { return }
         if let index = chatID.flatMap(chatIndex) {
             state.chats[index].roleAddOns = RoleAddOn.allCases.filter(addOns.contains).map(\.rawValue)
             revokeUserChromeIfNeeded(state.chats[index])
@@ -2301,11 +2371,13 @@ struct ChatRunState: Equatable {
             state.chats[index].roleID = id
             state.chats[index].inheritsProjectAccess = id == nil
             state.chats[index].accessMode = roleCatalog.role(id)?.legacyAccessMode
+            if let project = project(state.chats[index].projectID) { resetSSHAddOn(chatAt: index, in: project) }
             revokeUserChromeIfNeeded(state.chats[index])
             stopCodingWorker(chatID: state.chats[index].id, reason: .permissionRevoked)
             persist()
         } else if chatID == nil, let projectID, state.projects.contains(where: { $0.id == projectID }) {
             newChatRoles[projectID] = id
+            resetSSHAddOns(in: projectID)
         }
     }
     func revokeUserChromeIfNeeded(_ chat: Chat) {
@@ -2539,8 +2611,9 @@ struct ChatRunState: Equatable {
         // A role picked for this new chat belongs to it; nil keeps the chat following the project default.
         let explicitNewChatRole = scheduledRun == nil && threadID == nil ? newChatRole(for: project) : nil
         // Add-ons belong to interactive chats; a scheduled run keeps its job role plus the job's own connector opt-in.
-        let addOns: Set<RoleAddOn> = scheduledRun != nil ? [] : threadID.flatMap { id in chat(id)?.resolvedAddOns(in: project) }
-            ?? newChatAddOns[project.id] ?? Set((project.chatRoleAddOns ?? []).compactMap(RoleAddOn.init(rawValue:)))
+        // Only the user's own first message takes SSH from the new-chat draft.
+        let addOns: Set<RoleAddOn> = scheduledRun != nil ? [] : threadID.flatMap { id in chat(id)?.resolvedAddOns(in: project, catalog: roleCatalog) }
+            ?? resolvedNewChatAddOns(for: project).subtracting(threadID == nil && origin == .user ? [] : [.ssh])
         let explicitNewChatAddOns = scheduledRun == nil && threadID == nil ? newChatAddOns[project.id] : nil
         let roleAccess = role.profile(for: accessProject(project, for: threadID.flatMap { chat($0) }), addOns: addOns, sharedRoots: sharedRoots,
                                       coordinator: scheduledRun == nil && threadID.flatMap { chat($0) }?.isStrictReader == true, catalog: roleCatalog)
@@ -2733,7 +2806,7 @@ struct ChatRunState: Equatable {
                     newChatSkipVerifyBuildChoices.removeValue(forKey: project.id)
                 }
                 if let explicitNewChatAddOns {
-                    chat.roleAddOns = RoleAddOn.allCases.filter(explicitNewChatAddOns.contains).map(\.rawValue)
+                    chat.roleAddOns = RoleAddOn.allCases.filter(addOns.contains).map(\.rawValue)
                     if newChatAddOns[project.id] == explicitNewChatAddOns { newChatAddOns.removeValue(forKey: project.id) }
                 }
                 let created = chat.id

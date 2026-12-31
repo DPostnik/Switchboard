@@ -981,3 +981,101 @@ private func fallbackPolicy(_ profile: AgentPermissionProfile) -> ClaudeLaunchPo
     let reader = AgentRoleCatalog.preset(AgentRoleID.reader).profile(for: project, addOns: [])
     #expect(reader.scratch == "research" && reader.connectors == .read)
 }
+
+// MARK: - SSH add-on
+
+private let sshTarget = AgentPermissionProfile.SSHTarget(host: "a.example.com", user: "deploy", keyName: "key_a")
+private func sshProject() -> Project { var own = project(); own.sshTargets = [sshTarget]; return own }
+
+@Test func onlyTheSSHAddOnOfAnEligibleRoleGetsTargets() {
+    let own = sshProject()
+    #expect(preset(AgentRoleID.developer).profile(for: own, addOns: [.ssh]).commandSandbox?.sshTargets == [sshTarget])
+    var rest = preset(AgentRoleID.developer).profile(for: own, addOns: [.ssh]); rest.commandSandbox?.sshTargets = nil
+    #expect(rest == preset(AgentRoleID.developer).profile(for: own))
+    let every = Set(RoleAddOn.allCases)
+    for role in AgentRoleCatalog.presets + AgentRoleCatalog.internalRoles + [catalog.role("autonomy-future")!] {
+        #expect(role.profile(for: own).commandSandbox?.sshTargets == nil, "\(role.id)")
+        #expect(role.profile(for: own, addOns: every, coordinator: true).commandSandbox?.sshTargets == nil, "\(role.id)")
+        if ![AgentRoleID.developer, AgentRoleID.routineOperator].contains(role.id) {
+            #expect(role.profile(for: own, addOns: every).commandSandbox?.sshTargets == nil, "\(role.id)")
+        }
+    }
+    // A stored profile cannot bring its own targets, also when the role never compiles a sandbox from the project.
+    var stored = AgentRole(id: "mine", titleRU: "", titleEN: "", summaryRU: "", summaryEN: "", profile: preset(AgentRoleID.developer).profile, builtin: false)
+    stored.profile.filesystem = .readOnly
+    stored.profile.commandSandbox = .init(read: [], write: [], sshTargets: [sshTarget])
+    #expect(stored.profile(for: own).commandSandbox != nil && stored.profile(for: own).commandSandbox?.sshTargets == nil)
+    var offline = AgentRole(id: "offline", titleRU: "", titleEN: "", summaryRU: "", summaryEN: "", profile: preset(AgentRoleID.developer).profile, builtin: false)
+    offline.profile.network = false
+    #expect(offline.profile(for: own, addOns: [.ssh]).commandSandbox?.sshTargets == nil)
+    // Scheduled runs use the role alone.
+    var job = ManagedJob(); job.roleID = AgentRoleID.developer
+    #expect(job.executionProfile(project: own, catalog: catalog, sharedRoots: []).commandSandbox?.sshTargets == nil)
+}
+
+@Test func sshAddOnBelongsToOneInteractiveChatAndLeavesWithItsPrerequisites() {
+    var own = sshProject(); own.chatRoleID = AgentRoleID.developer
+    var chat = Chat(id: "c", projectID: own.id, title: "t", model: "m")
+    chat.roleID = AgentRoleID.developer; chat.roleAddOns = ["mail", "ssh"]
+    #expect(chat.resolvedAddOns(in: own) == [.mail, .ssh] && chat.resolvedAddOns(in: own, catalog: catalog) == [.mail, .ssh])
+    #expect(chat.permissions(in: own, catalog: catalog, sharedRoots: []).commandSandbox?.sshTargets == [sshTarget])
+
+    let blocked: [(String, (inout Chat, inout Project) -> Void)] = [
+        ("handoff", { chat, _ in chat.handoffParentChatID = "parent" }), ("plan step", { chat, _ in chat.handoffPlanRef = .init(planID: "p", stepID: "s") }),
+        ("scheduled record", { chat, _ in chat.scheduledRecord = UUID() }),
+        ("coordinator", { chat, _ in chat.coordinator = true }), ("audit", { chat, _ in chat.autonomyRoleKind = .unknown }),
+        ("reader", { chat, _ in chat.roleID = AgentRoleID.reader }), ("editor", { chat, _ in chat.roleID = AgentRoleID.editor }),
+        ("operator", { chat, _ in chat.roleID = AgentRoleID.fullOperator }),
+        ("worker", { chat, _ in chat.roleID = AgentRoleID.autonomyBacklogWorker }), ("unknown worker", { chat, _ in chat.roleID = "autonomy-future" }),
+        ("project default", { chat, project in chat.roleAddOns = nil; project.chatRoleAddOns = ["mail", "ssh"] }),
+        ("no targets", { _, project in project.sshTargets = nil }), ("bad target", { _, project in project.sshTargets?[0].keyName = "config" }),
+        ("sandbox off", { _, project in project.commandSandbox = false }),
+    ]
+    for (name, change) in blocked {
+        var other = chat, project = own
+        change(&other, &project)
+        #expect(!other.resolvedAddOns(in: project).contains(.ssh) && !other.resolvedAddOns(in: project, catalog: catalog).contains(.ssh), "\(name)")
+        #expect(other.permissions(in: project, catalog: catalog, sharedRoots: []).commandSandbox?.sshTargets == nil, "\(name)")
+    }
+    // A custom role is judged by the catalog; callers without one leave the check to the profile.
+    var custom = AgentRole(id: "mine", titleRU: "", titleEN: "", summaryRU: "", summaryEN: "", profile: preset(AgentRoleID.developer).profile, builtin: false)
+    chat.roleID = "mine"
+    #expect(chat.resolvedAddOns(in: own).contains(.ssh) && chat.resolvedAddOns(in: own, catalog: .init(custom: [custom])).contains(.ssh))
+    custom.profile.network = false
+    #expect(!chat.resolvedAddOns(in: own, catalog: .init(custom: [custom])).contains(.ssh) && custom.profile(for: own, addOns: [.ssh]).commandSandbox?.sshTargets == nil)
+}
+
+@Test func handoffsAndStoredPlansDropTheSSHAddOn() throws {
+    #expect(RoleAddOn.projectDefaultCases == [.mail, .userChrome])
+    #expect(HandoffPlanAutoAdvance.normalizedRoleAddOns(["ssh"]) == [])
+    #expect(HandoffPlanAutoAdvance.normalizedRoleAddOns(["ssh", "userChrome", "mail"]) == ["mail", "userChrome"])
+    #expect(HandoffPlanAutoAdvance.normalizedRoleAddOns(nil) == nil)
+    for language in [AppLanguage.russian, .english] { #expect(!RoleAddOn.ssh.title(language: language).isEmpty) }
+    #expect(RoleAddOn.ssh.summary(language: .russian) != RoleAddOn.ssh.summary(language: .english))
+}
+
+@Test func anEmptyTargetListIsNeverEncodedSoPlanDigestsStay() throws {
+    let encoder = JSONEncoder(); encoder.outputFormatting = .sortedKeys
+    var sandbox = AgentPermissionProfile.CommandSandbox(read: ["/a"], write: [], sshTargets: [])
+    let plain = try encoder.encode(AgentPermissionProfile.CommandSandbox(read: ["/a"], write: []))
+    #expect(sandbox.sshTargets == nil)
+    sandbox.sshTargets = [sshTarget]
+    #expect(try JSONDecoder().decode(AgentPermissionProfile.CommandSandbox.self, from: encoder.encode(sandbox)) == sandbox)
+    sandbox.sshTargets = []
+    #expect(try encoder.encode(sandbox) == plain && !String(decoding: plain, as: UTF8.self).contains("sshTargets"))
+}
+
+@Test func theAgentLearnsAboutSSHOnlyWithActiveTargetsUnderTheBoundary() throws {
+    let profile = preset(AgentRoleID.developer).profile(for: sshProject(), addOns: [.ssh])
+    func prompt(boundary: Bool, targets: [AgentPermissionProfile.SSHTarget]) throws -> String {
+        let args = try ClaudeIntegration.arguments(id: UUID().uuidString, resumed: false, permissions: profile, model: "", effort: nil, boundary: boundary, sshTargets: targets)
+        return value(after: "--append-system-prompt", in: args) ?? ""
+    }
+    #expect(try prompt(boundary: true, targets: [sshTarget]).contains("SSH access in this chat") && prompt(boundary: true, targets: [sshTarget]).contains("`deploy@a.example.com`"))
+    #expect(try !prompt(boundary: true, targets: []).contains("SSH access") && !prompt(boundary: false, targets: [sshTarget]).contains("SSH access"))
+    func codex(boundary: Bool, targets: [AgentPermissionProfile.SSHTarget]) -> String {
+        CodexClient.developerGuidance(boundary: boundary, shellEnabled: true, scheduled: false, browserAttached: false, userChromeAttached: false, chatDirectory: nil, sshTargets: targets)
+    }
+    #expect(codex(boundary: true, targets: [sshTarget]).contains("SSH access in this chat"))
+    #expect(!codex(boundary: true, targets: []).contains("SSH access") && !codex(boundary: false, targets: [sshTarget]).contains("SSH access"))
+}

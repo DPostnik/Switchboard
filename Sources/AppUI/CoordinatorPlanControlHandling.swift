@@ -144,6 +144,8 @@ import Foundation
             PlanRefusal(L10n.text("Координатор не запускает задачи в проекте «\(target.name)»: \(russian). Запустить может только пользователь.",
                                   "The coordinator does not launch tasks in \"\(target.name)\": \(english). Only the user can launch it."))
         }
+        // SSH is chat-only: it neither reaches the launch nor counts as a secret that narrows it.
+        let roleAddOns = HandoffPlanAutoAdvance.normalizedRoleAddOns(roleAddOns)
         let own = handoffStepRole(nil, in: target, roleAddOns: roleAddOns)
         guard !own.isUnrestricted, !own.profile.effective.isUnrestricted else { throw only("роль без ограничений", "its role has no limits") }
         var access = LaunchAccess(roleAddOns: roleAddOns)

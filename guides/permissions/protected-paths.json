@@ -17,6 +17,8 @@
     "**/CapabilityLedger*.swift",
     "**/CoordinatorApprovalClassifier*.swift",
     "**/SettingsProposals*.swift",
+    "**/RemoteSettingsProposals*.swift",
+    "**/SSHTarget*.swift",
     "**/CodingWorkerRedaction*.swift",
     "**/ProcessGroupTerminator*.swift",
     "NonoRuntime/**",

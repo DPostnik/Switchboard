@@ -91,7 +91,10 @@ import AgentContract
         // Decided before the change, for the requesting chat's kind only: app-side facts, never the proposal's text.
         let outcome = SettingsProposalOutcome.afterApply(review, notes: chat == nil ? [] : proposalBoundaryNotes(review))
         if state.apply(review) {
-            for project in review.projects where project.changesAccess { stopCodingWorkers(forProject: project.projectID, reason: .permissionRevoked) }
+            for project in review.projects where project.changesAccess {
+                resetSSHAddOns(in: project.projectID)
+                stopCodingWorkers(forProject: project.projectID, reason: .permissionRevoked)
+            }
             persist()
             if review.semanticMemory != nil || review.projects.contains(where: { $0.memoryScope != nil }) { semanticMemorySettingsChanged() }
             AppLog.lifecycle.notice("Applied settings proposal \(id, privacy: .public) for \(review.projects.count, privacy: .public) projects")
@@ -192,7 +195,8 @@ import AgentContract
                             mcpServers: [String: String]? = nil, chatAddOns: Set<RoleAddOn>? = nil,
                             sandbox: (enabled: Bool, presets: [String], commands: [String])? = nil,
                             keychainItems: [AgentPermissionProfile.KeychainItem]? = nil, developmentEnvFiles: Bool? = nil,
-                            allowedDomains: [String]? = nil, proxyCredentials: [AgentPermissionProfile.ProxyCredential]? = nil) {
+                            allowedDomains: [String]? = nil, proxyCredentials: [AgentPermissionProfile.ProxyCredential]? = nil,
+                            sshTargets: [AgentPermissionProfile.SSHTarget]? = nil) {
         guard let index = state.projects.firstIndex(where: { $0.id == id }) else { return }
         let previous = state.projects[index]
         if let developmentEnvFiles { state.projects[index].developmentEnvFiles = developmentEnvFiles ? nil : false }
@@ -204,6 +208,10 @@ import AgentContract
             let creds = ProxyCredentialRule.usable(proxyCredentials)
             state.projects[index].proxyCredentials = creds.isEmpty ? nil : creds
         }
+        if let sshTargets {
+            let targets = SSHTargetRule.usable(sshTargets)
+            state.projects[index].sshTargets = targets.isEmpty ? nil : targets
+        }
         if let keychainItems {
             let items = KeychainItemRule.usable(keychainItems)
             state.projects[index].keychainItems = items.isEmpty ? nil : items
@@ -214,7 +222,10 @@ import AgentContract
             let commands = sandbox.commands.map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
             state.projects[index].sandboxCommands = commands.isEmpty ? nil : commands
         }
-        if let chatAddOns { state.projects[index].chatRoleAddOns = chatAddOns.isEmpty ? nil : RoleAddOn.allCases.filter(chatAddOns.contains).map(\.rawValue) }
+        if let chatAddOns {
+            let defaults = RoleAddOn.projectDefaultCases.filter(chatAddOns.contains).map(\.rawValue)
+            state.projects[index].chatRoleAddOns = defaults.isEmpty ? nil : defaults
+        }
         if let chatRole, let role = roleCatalog.role(chatRole) {
             state.projects[index].chatRoleID = chatRole; state.projects[index].defaultChatAccessMode = role.legacyAccessMode
         }
@@ -225,6 +236,7 @@ import AgentContract
         if let cookieSites { state.projects[index].cookieSites = cookieSites.map { $0.trimmingCharacters(in: .whitespaces).lowercased() }.filter { !$0.isEmpty } }
         if let mcpServers { state.projects[index].mcpServers = mcpServers.isEmpty ? nil : mcpServers }
         state.projects[index].reconcileGrantOrigins(previous: previous, source: "settings")
+        resetSSHAddOns(in: id)
         for chat in state.chats where chat.projectID == id { revokeUserChromeIfNeeded(chat) }
         // A worker keeps the permissions it started with, so any change here ends it.
         stopCodingWorkers(forProject: id, reason: .permissionRevoked)

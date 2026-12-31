@@ -66,6 +66,13 @@ struct ProjectSettingsView: View {
     @State private var newProxyAccount = ""
     @State private var newProxyEnvVar = ""
     @State private var proxyIssue: String?
+    @State private var sshTargets: [AgentPermissionProfile.SSHTarget]
+    @State private var sshStatuses: [AgentPermissionProfile.SSHTarget: SSHTargetHostStatus] = [:]
+    @State private var newSSHUser = ""
+    @State private var newSSHHost = ""
+    @State private var newSSHPort = ""
+    @State private var newSSHKey = ""
+    @State private var sshIssue: String?
     @State private var newKeychainService = ""
     @State private var newKeychainAccount = ""
     @State private var keychainIssue: String?
@@ -109,7 +116,7 @@ struct ProjectSettingsView: View {
         let catalog = model.roleCatalog
         _chatRole = State(initialValue: project.chatRole(catalog).id)
         _jobRole = State(initialValue: project.jobRole(catalog).id)
-        _chatAddOns = State(initialValue: Set((project.chatRoleAddOns ?? []).compactMap(RoleAddOn.init(rawValue:))))
+        _chatAddOns = State(initialValue: WorkspaceModel.projectAddOns(project))
         _extraRoots = State(initialValue: project.extraRoots ?? [])
         _sandboxEnabled = State(initialValue: project.usesCommandSandbox)
         _accessPresets = State(initialValue: Set(project.accessPresets ?? []))
@@ -118,6 +125,7 @@ struct ProjectSettingsView: View {
         _developmentEnvFiles = State(initialValue: project.developmentEnvFiles != false)
         _allowedDomains = State(initialValue: (project.allowedDomains ?? []).joined(separator: "\n"))
         _proxyCredentials = State(initialValue: ProxyCredentialRule.usable(project.proxyCredentials ?? []))
+        _sshTargets = State(initialValue: SSHTargetRule.usable(project.sshTargets ?? []))
         suggestedPresets = Set(AccessPresetCatalog.detect(projectPath: project.path))
         _cookieSites = State(initialValue: (project.cookieSites ?? []).joined(separator: "\n"))
         _mcpServers = State(initialValue: project.mcpServers ?? [:])
@@ -159,6 +167,7 @@ struct ProjectSettingsView: View {
             commandsText: sandboxCommands,
             keychainCount: keychainItems.count,
             proxyCount: proxyCredentials.count,
+            sshCount: sshTargets.count,
             domainsText: allowedDomains
         )
     }
@@ -295,7 +304,7 @@ struct ProjectSettingsView: View {
             .settingsAnchor("roles.chat", highlighted: highlightedAnchor, cornerRadius: 10)
 
             VStack(alignment: .leading, spacing: .ui(6)) {
-                ForEach(RoleAddOn.allCases) { addOn in
+                ForEach(RoleAddOn.projectDefaultCases) { addOn in
                     Toggle(isOn: Binding(get: { chatAddOns.contains(addOn) },
                                          set: { if $0 { chatAddOns.insert(addOn) } else { chatAddOns.remove(addOn) } })) {
                         VStack(alignment: .leading, spacing: .ui(1)) {
@@ -720,6 +729,11 @@ struct ProjectSettingsView: View {
                             .settingsAnchor("sandbox.proxy", highlighted: highlightedAnchor, cornerRadius: 10)
 
                         Divider()
+                        sshTargetsSection
+                            .disabled(!sandboxEnabled)
+                            .settingsAnchor("sandbox.ssh", highlighted: highlightedAnchor, cornerRadius: 10)
+
+                        Divider()
                         VStack(alignment: .leading, spacing: .ui(6)) {
                             Text(L10n.text("Разрешённые домены сети (необязательно)", "Allowed network domains (optional)")).font(.ui(.callout).weight(.semibold))
                             TextEditor(text: $allowedDomains)
@@ -748,8 +762,8 @@ struct ProjectSettingsView: View {
                                     .background(expertRuleCount > 0 ? AppPalette.accentWash : AppPalette.subtle, in: Capsule())
                             }
                             if !expertSandboxExpanded {
-                                Text(L10n.text("Команды вне песочницы, Связка ключей (Keychain), прокси-секреты и домены сети",
-                                               "Unsandboxed commands, Keychain items, proxy secrets, and network domains"))
+                                Text(L10n.text("Команды вне песочницы, Связка ключей (Keychain), прокси-секреты, SSH-цели и домены сети",
+                                               "Unsandboxed commands, Keychain items, proxy secrets, SSH targets, and network domains"))
                                     .font(.ui(.caption))
                                     .foregroundStyle(AppPalette.muted)
                                     .lineLimit(2)
@@ -856,6 +870,84 @@ struct ProjectSettingsView: View {
             else if proxyCredentials.count >= ProxyCredentialRule.maximumPerProject { proxyIssue = KeychainItemRule.limitMessage(); return }
             else { proxyCredentials.append(valid); proxyIssue = nil }
             newProxyName = ""; newProxyUpstream = ""; newProxyService = ""; newProxyAccount = ""; newProxyEnvVar = ""
+        }
+    }
+
+    private var sshTargetsSection: some View {
+        VStack(alignment: .leading, spacing: .ui(6)) {
+            Text(L10n.text("SSH-цели", "SSH targets")).font(.ui(.callout).weight(.semibold))
+            ForEach(sshTargets, id: \.self) { target in
+                HStack(spacing: .ui(8)) {
+                    Image(systemName: RoleAddOn.ssh.symbol).foregroundStyle(AppPalette.accentDeep).accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: .ui(2)) {
+                        Text(SSHTargetRule.label(target)).font(.ui(.callout).monospaced()).textSelection(.enabled)
+                        Text(L10n.text("Ключ: ", "Key: ") + target.keyName
+                             + (project.grantOrigins?[GrantOrigin.sshTargetKey(target)].map { " · " + $0.summary() } ?? ""))
+                            .font(.ui(.caption)).foregroundStyle(.secondary)
+                        if let status = sshStatuses[target] {
+                            HStack(spacing: .ui(5)) {
+                                sshBadge(status.keyIssue, ready: L10n.text("Ключ найден", "Key found"))
+                                sshBadge(status.hostIssue, ready: L10n.text("Хост известен", "Host known"))
+                            }
+                        }
+                    }
+                    Spacer()
+                    Button(L10n.text("Убрать", "Remove")) { sshTargets.removeAll { $0 == target } }
+                        .buttonStyle(.borderless).pointingHandCursor()
+                        .accessibilityLabel(L10n.text("Убрать цель \(SSHTargetRule.label(target))", "Remove target \(SSHTargetRule.label(target))"))
+                }
+            }
+            HStack(spacing: .ui(6)) {
+                TextField(L10n.text("Пользователь", "User"), text: $newSSHUser).textFieldStyle(.roundedBorder)
+                TextField(L10n.text("Хост", "Host"), text: $newSSHHost).textFieldStyle(.roundedBorder)
+                TextField(L10n.text("Порт (22)", "Port (22)"), text: $newSSHPort).textFieldStyle(.roundedBorder).frame(width: .ui(76))
+            }
+            HStack(spacing: .ui(6)) {
+                TextField(L10n.text("Файл ключа в ~/.ssh (id_ed25519)", "Key file in ~/.ssh (id_ed25519)"), text: $newSSHKey).textFieldStyle(.roundedBorder)
+                Button(L10n.text("Добавить", "Add")) { addSSHTarget() }
+                    .buttonStyle(AppButtonStyle(compact: true))
+                    .disabled([newSSHUser, newSSHHost, newSSHKey].contains { $0.trimmingCharacters(in: .whitespaces).isEmpty })
+            }
+            if let sshIssue { Text(sshIssue).font(.ui(.caption)).foregroundStyle(AppPalette.problem) }
+            hint(L10n.text("Агент выполняет команды на этих серверах, только если ты включишь «SSH-доступ» в меню роли чата. Сам ключ агенту не виден. Проверка команд и список разрешённых доменов на SSH не действуют.",
+                           "The agent runs commands on these servers only in a chat where you turn on SSH access in the role menu. It cannot see the key. Command checks and the allowed domains list do not apply to SSH."))
+        }
+        .task(id: sshTargets) { await refreshSSHStatuses() }
+        // The user confirms a host key in Terminal and comes back.
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in Task { await refreshSSHStatuses() } }
+    }
+
+    private func sshBadge(_ issue: SSHTargetSkipReason?, ready: String) -> some View {
+        let title = switch issue {
+        case nil: ready
+        case .keyMissing: L10n.text("Ключ не найден", "Key missing")
+        case .keyNotRegular: L10n.text("Не закрытый ключ", "Not a private key")
+        case .keyOutsideSSH: L10n.text("Ключ вне ~/.ssh", "Key outside ~/.ssh")
+        case .keyEncrypted: L10n.text("Ключ с паролем", "Key has a passphrase")
+        case .knownHostsFileMissing: L10n.text("Нет файла known_hosts", "No known_hosts file")
+        case .knownHostsHostMissing: L10n.text("Хоста нет в known_hosts", "Host not in known_hosts")
+        }
+        return OverviewTag(title: title, tone: issue == nil ? .neutral : .attention)
+            .help(issue?.message() ?? "")
+            .accessibilityHint(issue?.message() ?? "")
+    }
+
+    /// Reads key headers and `known_hosts`, so not in the view's body.
+    private func refreshSSHStatuses() async {
+        let targets = sshTargets
+        let statuses = await Task.detached { Dictionary(uniqueKeysWithValues: targets.map { ($0, SSHTargetHostStatus($0)) }) }.value
+        if targets == sshTargets { sshStatuses = statuses }
+    }
+
+    private func addSSHTarget() {
+        let port = newSSHPort.trimmingCharacters(in: .whitespaces)
+        // Port 0 is refused by the rule, as any other text that is not a port.
+        let candidate = AgentPermissionProfile.SSHTarget(host: newSSHHost, user: newSSHUser, keyName: newSSHKey, port: port.isEmpty ? nil : Int(port) ?? 0)
+        switch SSHTargetRule.adding(candidate, to: sshTargets) {
+        case .failure(let rejection): sshIssue = rejection.message()
+        case .success(let targets):
+            sshTargets = targets; sshIssue = nil
+            newSSHUser = ""; newSSHHost = ""; newSSHPort = ""; newSSHKey = ""
         }
     }
 
@@ -1006,7 +1098,7 @@ struct ProjectSettingsView: View {
                                  sandbox: (sandboxEnabled, Array(accessPresets), sandboxCommands.split(whereSeparator: \.isNewline).map(String.init)),
                                  keychainItems: keychainItems, developmentEnvFiles: developmentEnvFiles,
                                  allowedDomains: allowedDomains.split(whereSeparator: \.isNewline).map(String.init),
-                                 proxyCredentials: proxyCredentials)
+                                 proxyCredentials: proxyCredentials, sshTargets: sshTargets)
         model.updateProjectChatModels(project.id, chatModels)
         model.updateProjectCodingWorker(project.id, codingWorkerOverride.isEmpty ? nil : codingWorkerOverride)
         model.updateProjectOverview(project.id, overview)

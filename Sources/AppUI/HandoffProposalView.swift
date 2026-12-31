@@ -122,7 +122,7 @@ struct HandoffProposalCard: View {
             model: selectedModel.isEmpty ? nil : selectedModel,
             effort: selectedEffort.isEmpty ? nil : selectedEffort,
             roleAddOns: hasExplicitAddOns
-                ? RoleAddOn.allCases.filter(selectedAddOns.contains).map(\.rawValue)
+                ? RoleAddOn.projectDefaultCases.filter(selectedAddOns.contains).map(\.rawValue)
                 : nil,
             skipVerifyBuild: model.projectSupportsVerifyBuild(projectID) ? skipVerifyBuild : false,
             title: title,
@@ -511,7 +511,7 @@ struct HandoffProposalCard: View {
                     .toggleStyle(.checkbox).pointingHandCursor()
                     .font(.ui(.callout))
                     .foregroundStyle(AppPalette.ink)
-                ForEach(RoleAddOn.allCases) { addOn in
+                ForEach(RoleAddOn.projectDefaultCases) { addOn in
                     Toggle(isOn: Binding(
                         get: { selectedAddOns.contains(addOn) },
                         set: { enabled in

@@ -200,7 +200,7 @@ private func interaction(_ kind: AgentInteraction.Kind) -> AgentInteraction {
     #expect(snapshot.chats[0].queue == chat.queue)
 }
 
-@MainActor private func withWorkingChat(_ body: (WorkspaceModel, CodexConnection, AppStore, Project) async throws -> Void) async throws {
+@MainActor func withWorkingChat(_ body: (WorkspaceModel, CodexConnection, AppStore, Project) async throws -> Void) async throws {
     let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
     defer { try? FileManager.default.removeItem(at: folder) }
@@ -527,6 +527,8 @@ private func interaction(_ kind: AgentInteraction.Kind) -> AgentInteraction {
         #expect(settings.addOns?.first?.name == RoleAddOn.mail.title)
         #expect(settings.options.addOns == [] && settings.projectAddOns == [])
         #expect(await model.remoteSnapshot(projects: [project.id.uuidString]).projects.first?.settings?.addOns?.map(\.id) == [RoleAddOn.mail.rawValue, RoleAddOn.userChrome.rawValue])
+        // SSH is turned on only on the Mac.
+        #expect(model.remoteAllowedAddOns(project: project) == [.mail, .userChrome])
         // Unknown add-on IDs still fail closed.
         var change = settings.options; change.addOns = [RoleAddOn.userChrome.rawValue, "future-add-on"]
         await #expect(throws: RemoteFailure.self) { try await model.executeRemote(.configure(owner: owner, device: device, project: project.id.uuidString, chat: "t", options: change, expected: settings)) }

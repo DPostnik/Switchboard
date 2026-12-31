@@ -5,7 +5,7 @@ and approvals. Read this file and the relevant topic guide from section 5 before
 these areas, including a one-line fix. If a change makes a statement false, update the doc in the
 same commit.
 
-State described: 2026-12-30. Sections 1–4 are the model; section 5 routes to topic guides
+State described: 2026-12-31. Sections 1–4 are the model; section 5 routes to topic guides
 (`guides/permissions/*.md`). Historical rollout logs live in
 [`guides/archive/permissions-history.md`](guides/archive/permissions-history.md); local design
 notes live in `docs/improvements.md`. Where any older document disagrees with this file, this file
@@ -75,7 +75,7 @@ Decided 2026-11-12: a refusal must cost one step, not workarounds.
 | Mediated command | Command the `nono` broker runs with its own grants | `ExternalSandboxCommand` |
 | Relay | Socket connecting sandboxed provider to external app-owned MCP | `SandboxRuntime/mcp_host.py`, `mcp_relay.py` |
 | CLI sandbox | Claude Code's own Seatbelt Bash sandbox (fallback when ineligible) | `ClaudeLaunchPolicy.sandboxSettings` |
-| Add-on | Extra chat right: Mail and connectors, My Chrome | `RoleAddOn` |
+| Add-on | Extra chat right: Mail and connectors, My Chrome, SSH access (chat-only) | `RoleAddOn` |
 | Ledger | Audit record of every asked, allowed and denied decision + `reason` | `CapabilityLedger.swift`, `AgentCapabilityRecord` |
 
 `scripts/check-agent-boundary.py` checks `AgentContract` module boundaries (unrelated to `nono`).
@@ -137,7 +137,10 @@ Secrets
     token stays in the Keychain). The session and every other command never get it. Second exception
     (user decision 2026-11-20): the `docker` access set opens the Docker daemon socket file inside
     `~/.docker` (`--allow-unix-socket` plus `--bypass-protection` on that one file); the folder and
-    `config.json` stay denied.
+    `config.json` stay denied. Third exception (user decision 2026-12-31): mediated `ssh`'s
+    per-target intercept route reads (read-only) only the single user-granted key file inside
+    `~/.ssh` (via `fs_read_file`; `known_hosts` is extracted per target into the worker folder),
+    while `~/.ssh`, other keys and the main session stay closed.
 
 Process
 13. Never retry a turn, an answer or an action after an uncertain transport result.
@@ -182,27 +185,21 @@ Do not reopen these without the user. Full specifications live in the topic guid
   requests). A mutating call needs the per-launch token and a turn the user started; app-started turns
   are refused, and a send at the user's request needs no second confirmation for any active chat.
   With autonomy on (default off), the app writes quiet digests (no tools), once stops and continues a
-  silent turn, triages failed coordinator/plan chats (`CoordinatorWakeupTriage`, `failureWakeup` 6/h 30/d), and after 5-min Mac/UI/Web idle answers reversible text questions via tool-less `CoordinatorTakeoverTriage` (`idleTakeover` 4/h 20/d, offered option/template only, `CoordinatorDeliveryGuard` CAS, `takeover_triages`, `.takeoverAudit` strict-`Reader`, 30-day retention): never on `PendingAction`/`SettingsProposal`/`BrowserAssist`, fresh drafts (<30 min), opted-out chats, `Operator` or outside `nono`.
-  Yellow approvals (invariant 5) follow the access mode: `off`, `trial` (default, only recommends) or
-  `live` (`allowOnce` alone; any doubt, failure or 25 s goes to the user).
-  `decide_access_request` passes on the user's decision only in a user turn, in `live`, never on red.
-  Launching cards and plan steps (2026-12-26) needs a user turn and the launch mandate (on by default since
-  2026-12-30, only with autonomy, which stays off by default). On the web, more autonomy and the Watchdog are Direct-only with a confirmation; less is not. The target keeps its role; `Operator`, the user's Chrome, mail/connectors, no sandbox or
-  no `nono` refuse. A project with secrets runs as `autonomy-no-secrets`; a refused secret stops the plan.
-  `AutonomyLaunchGate` limits every launch without the user's click (1-3 agents, quota, budgets, attempts,
-  breaker), auto-advance (on by default in a user turn) and `queue_plan` too. A user-turn launch brings back closed step cards.
-  It answers no other approval and never gets `run_coding_worker`, diagnostics or restart. Accepted risk:
-  Codex only approximates the missing shell. Details: [`channel3-tools.md`](guides/permissions/channel3-tools.md).
-- **Autonomous self-healing (2026-12-26):** opt-in (`off`/`shadow`/`live`, needs autonomy). `shadow` diagnoses
-  without tools; `live` (Switchboard only) dispatches repairs from `AutonomySelfHealingEngine` onto `AutonomyBacklogExecutor` as `autonomy-fix-worker` (since 2026-12-29, P0/P1 before backlog work and with its Green/Yellow/Red zones), 3 `nono` stages, independent evaluation, idle
-  restart and 10-min soak before publish (backlog builds: 3-min soak, 8-min cooldown, app-owned in `SavedState`); protected paths or `PendingAction` quarantine (`channel3-tools.md`).
+  silent turn, triages failed coordinator/plan chats (`CoordinatorWakeupTriage`), and after 5-min idle
+  answers reversible text questions via tool-less `CoordinatorTakeoverTriage` (strict-`Reader` audit;
+  never on pending actions/proposals/browser assist, fresh drafts, opted-out chats, `Operator` or outside `nono`).
+  Yellow approvals (invariant 5) follow access mode (`off`/`trial`/`live`: `allowOnce` alone);
+  `decide_access_request` applies user decisions only in a user turn in `live`, never on red.
+  Launching cards and plan steps (2026-12-26) needs a user turn and the launch mandate (on by default since 2026-12-30, only with autonomy, off by default). On the web, more autonomy and the Watchdog are Direct-only with confirmation; less is not. The target keeps its role; `Operator`, the user's Chrome, mail/connectors, no sandbox or no `nono` refuse. A project with secrets runs as `autonomy-no-secrets`; a refused secret stops the plan. `AutonomyLaunchGate` limits every launch without the user's click, auto-advance and `queue_plan`. It answers no other approval and never gets `run_coding_worker`, diagnostics or restart. Accepted risk: Codex only approximates the missing shell. Details: [`channel3-tools.md`](guides/permissions/channel3-tools.md).
+- **Autonomous self-healing (2026-12-26):** opt-in (`off`/`shadow`/`live`, needs autonomy). `shadow` diagnoses without tools; `live` (Switchboard only) dispatches repairs from `AutonomySelfHealingEngine` onto `AutonomyBacklogExecutor` as `autonomy-fix-worker` (since 2026-12-29, P0/P1 before backlog work and with its Green/Yellow/Red zones), 3 `nono` stages, independent evaluation, idle restart and 10-min soak before publish (backlog builds: 3-min soak, 8-min cooldown, app-owned in `SavedState`); protected paths or `PendingAction` quarantine (`channel3-tools.md`).
 - **Backlog grooming (2026-12-26):** `autonomyBacklogGroomV1` has no tools and writes no file (10/hour, 40/day; `off` projects are never read); only the user makes an item `ready`, except rollout-safe `.groomerReadyLight` (kill switch + `autoReadyLightEnabledAt`, deterministic `light` 1–5 verified non-protected files, 0 questions/secrets, 5/project/day cap, 1-click Cancel in Overview).
 - **Backlog execution (2026-12-27, project mode `branchOnly` or higher):** `AutonomyBacklogExecutor` runs user-confirmed `ready` and eligible `.groomerReadyLight` items (re-checking real `git diff` for unsafe files and <=5 files before merge/deploy; `protected-paths.json` v1 blocks predicted protected paths and v2 adds Red/Yellow/Green zones via `AutonomyPathZonePolicy`: Red never auto-publishes, Yellow waits in `branchReady`), as `autonomy-backlog-worker`
   (chat role without `github`/`apple-signing`/connectors/add-ons/secrets; closed for Operator, Reader or no sandbox), in a standalone clone (no extra folder that is or holds the clone or the repository); the user merges. `AutonomyLaunchGate`, conflict locks,
   `ChatDirectory` guard (no restart, control or backlog writes); `CoordinatorAccessHandling` never answers its cards, a `PendingAction` quarantines (`channel3-tools.md`).
-  `fullCycle` in Switchboard (current watchdog): the app builds, restarts when idle, watches 3 min (8-min cooldown, app-owned in `SavedState`; >1 deploy in 30 min pauses and escalates) and publishes; new autonomous work waits at most 45 min for it. Web-only, texts, and media are published without a restart (deferring while a staged build holds the branch). Interactive Developer/Operator chats park verified worktree branches via `park_branch` (`--batch-pool`, host-pinned SHA, app-owned `batch_pool` in `autonomy-ledger.sqlite`; linked-worktree pool chats get `--pool-no-restart` keeping `run_autonomy_self_check`); mixed batches run V1 tests (`nono --block-net`) before V2 signed build (`allow_tests: false`). Conflicts use narrowed `autonomy-batch-integrator` (`Chat.batchIntegratorBatchID`, outside `isStrictReader`, without `github`/`apple-signing`, `--no-restart` + `--batch-pool`, post-integration re-gate forcing `needs_manual_live`). Web `flushVerificationPool` is approved with restart confirmation and `poolDigest` CAS (`channel3-tools.md`).
+  `fullCycle` in Switchboard (current watchdog) builds, restarts when idle, soaks 3 min (8-min cooldown; >1 deploy in 30 min pauses) and publishes; Web/text/media publish without restart. Interactive Developer/Operator chats park verified worktree branches via `park_branch` (`--batch-pool`, `--pool-no-restart`); mixed batches run V1 tests (`nono --block-net`) before V2 signed build, conflicts use narrowed `autonomy-batch-integrator` (forcing `needs_manual_live`), and Web `flushVerificationPool` uses restart confirmation + `poolDigest` CAS (`channel3-tools.md`).
   `fullCycle` in another project (2026-12-29): a branch that passed `autonomyVerifyCommand` is merged on this Mac and, with the `github` set, pushed.
   `run_autonomy_self_check` (2026-12-29; interactive Developer/Operator in Switchboard only): the app runs fixed scenarios in a temporary data folder; no path or command arguments (`channel3-tools.md`).
+- **Mediated SSH (2026-12-31):** project `SSHTargetRule` targets (`user`, `host`, `keyName`, optional `port`) activate only via chat-only `RoleAddOn.ssh` toggled manually on Mac (never project defaults, handoffs, plans, Web, scheduled or autonomous runs; auto-cleared when prerequisites vanish; audited in `access-review`). Per-target `nono` intercept routes mediate `/usr/bin/ssh` with `argv_prepend` + `--`, per-target worker `known_hosts`, and single-key `fs_read_file`. Accepted risk: an SSH target is a remote execution and data-egress channel outside `commandInspection` and `allowedDomains` (`nono-mediation.md`).
 - **Other standing decisions:** sub-agents inherit parent rights; newer stored rights fail closed on
   downgrade; a plan reviewer reads the project only inside `nono` (no shell or writes, `list_backlog` as the only MCP
   tool, 15 turns or calls), else runs without tools; dangerous Web actions work only over Direct Tailscale with a separate one-time confirmation, never over Supabase (2026-12-30); other surfaces (dictation, Web, plans, backlog, cards): section 5 guides.
@@ -211,7 +208,7 @@ Do not reopen these without the user. Full specifications live in the topic guid
 
 | Topic | Guide |
 | --- | --- |
-| `nono` boundary, access sets, mediated commands (`codesign`/`security`/`git`/`gh`/`pgrep`), env/HF/Docker/XDG/network/proxy rules, rollback switches, downgrade safety | [`guides/permissions/nono-mediation.md`](guides/permissions/nono-mediation.md) |
+| `nono` boundary, access sets, mediated commands (`codesign`/`security`/`git`/`gh`/`pgrep`/`ssh`), env/HF/Docker/XDG/network/proxy rules, rollback switches, downgrade safety | [`guides/permissions/nono-mediation.md`](guides/permissions/nono-mediation.md) |
 | Provider matrix (Codex / Claude / Antigravity), `decideBash` matrix, `roleAsk` soak cutoff, ACP details, remote/dictation/retired decisions, **Known gaps**, **Full Code map** | [`guides/permissions/providers-and-gaps.md`](guides/permissions/providers-and-gaps.md) |
 | Channel 3 MCP servers, `ChatDirectory.Flag` gates, scheduled runs, handoffs/plans, cross-review, coding worker, backlog, app-state/schedule-control, coordinator/archive, Overview/cards, mail, user Chrome, parked tabs, running-build check, `AgentAutonomy` | [`guides/permissions/channel3-tools.md`](guides/permissions/channel3-tools.md) |
 | Historical rollout diaries & retired-surface logs (2026-11 – 2026-12) | [`guides/archive/permissions-history.md`](guides/archive/permissions-history.md) |

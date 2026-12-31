@@ -4,6 +4,12 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Added mediated SSH access (Channel 2, v1) via per-target `nono` `/usr/bin/ssh` intercept routes with single-key `fs_read_file`, per-target worker `known_hosts`, and pinned `argv_prepend` options.
+
+- Added chat-only `RoleAddOn.ssh` on Mac (excluded from project defaults, handoffs, plans, Web enabling, scheduled and autonomous runs) with inline prerequisite status in the composer role menu and auto-reset when prerequisites vanish.
+
+- Added the SSH targets section in Mac Project Settings with validation and key/passphrase/`known_hosts` status badges.
+
 - Fixed: stopping a background task or turn of Claude, Codex or Antigravity inside the external boundary now also ends its `gh`, `git` and other mediated commands; before, they kept running after the task was reported as stopped.
 
 - Fixed: a chat could fail to start when several chats started at the same moment.

@@ -579,6 +579,7 @@ import Testing
         }
         _ = try await run(.enableProjectAddOn, .init(project: id, value: "mail"))
         #expect(project().chatRoleAddOns == ["mail"])
+        #expect(try await refusalCode(rig, .enableProjectAddOn, .init(project: id, value: "ssh")) == "400 invalid_target")
         _ = try await run(.enableProjectAccessPreset, .init(project: id, value: "github"))
         #expect(project().accessPresets == ["github"] && project().sandboxCommands == ["make"] && project().grantOrigins?[GrantOrigin.presetKey("github")]?.source == "settings")
 

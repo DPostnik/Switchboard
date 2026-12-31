@@ -162,11 +162,13 @@ enum ProjectSandboxMetrics {
         commandsText: String,
         keychainCount: Int,
         proxyCount: Int,
+        sshCount: Int,
         domainsText: String
     ) -> Int {
         nonEmptyLines(commandsText).count
             + max(0, keychainCount)
             + max(0, proxyCount)
+            + max(0, sshCount)
             + nonEmptyLines(domainsText).count
     }
 
@@ -459,11 +461,11 @@ enum AppSettingsCatalog {
             .init(
                 id: "project.sandbox",
                 target: nil,
-                title: L10n.text("Песочница команд, наборы доступа, Keychain, прокси и домены", "Command sandbox, access sets, Keychain, proxy & domains"),
+                title: L10n.text("Песочница команд, наборы доступа, Keychain, SSH, прокси и домены", "Command sandbox, access sets, Keychain, SSH, proxy & domains"),
                 subtitle: L10n.text("Раздел «Песочница команд» в настройках нужного проекта", "Command sandbox section in the project’s settings"),
                 location: L10n.text("Настройки проекта → Песочница команд", "Project Settings → Command sandbox"),
                 icon: "lock.square",
-                keywords: ["песочница", "sandbox", "keychain", "связка ключей", "прокси", "proxy", "секреты", "secrets", "фантомный", "phantom", "домены", "domains", "наборы", "presets", "nono", ".env", "команды вне песочницы", "commands", "пароли"],
+                keywords: ["песочница", "sandbox", "ssh", "keychain", "связка ключей", "прокси", "proxy", "секреты", "secrets", "фантомный", "phantom", "домены", "domains", "наборы", "presets", "nono", ".env", "команды вне песочницы", "commands", "пароли"],
                 otherWindowHint: projectHint
             ),
             .init(
@@ -622,6 +624,15 @@ enum ProjectSettingsCatalog {
                 location: "\(sandbox) → \(expert)",
                 icon: "shield.lefthalf.filled",
                 keywords: ["прокси", "proxy", "секреты", "secrets", "фантомный", "phantom", "токен", "token", "nono", "api", "env", "экспертные", "expert"]
+            ),
+            .init(
+                id: "sandbox.ssh",
+                target: .init(pane: .sandbox, anchor: "sandbox.ssh", expandExpertSandbox: true),
+                title: L10n.text("SSH-цели", "SSH targets"),
+                subtitle: L10n.text("Серверы, на которых чат с SSH-доступом может выполнять команды", "Servers where a chat with SSH access can run commands"),
+                location: "\(sandbox) → \(expert)",
+                icon: "terminal",
+                keywords: ["ssh", "rsync", "сервер", "server", "host", "хост", "known_hosts", "id_ed25519", "remote", "удалённый", "экспертные", "expert"]
             ),
             .init(
                 id: "sandbox.domains",

@@ -1181,7 +1181,7 @@ extension RemoteCommand {
                 defaultEffortForModel = selectedModel.defaultEffort
             }
             let role = try remoteRole(change.options)
-            let currentAddOns = chat.resolvedAddOns(in: project)
+            let currentAddOns = chat.resolvedAddOns(in: project, catalog: roleCatalog)
             let addOns = try remoteAddOns(change.options, allowed: remoteAllowedAddOns(project: project).union(currentAddOns))
             // Only the model of a strict Reader may change.
             if chat.isStrictReader {
@@ -1204,6 +1204,7 @@ extension RemoteCommand {
             }
             // Unchanged add-ons keep following the project; a change stores them for this chat, as the desktop chip does.
             if let addOns, addOns != currentAddOns { state.chats[index].roleAddOns = Self.remoteAddOnIDs(addOns) }
+            resetSSHAddOn(chatAt: index, in: project)
             do { try await store.save(state) }
             catch {
                 state.coordinatorModel = coordinatorModel
@@ -1218,7 +1219,7 @@ extension RemoteCommand {
                 revokeUserChromeIfNeeded(updated)
                 // A model or effort change alone revokes nothing.
                 if updated.resolvedRole(in: project, catalog: roleCatalog).id != chat.resolvedRole(in: project, catalog: roleCatalog).id
-                    || updated.resolvedAddOns(in: project) != currentAddOns {
+                    || updated.resolvedAddOns(in: project, catalog: roleCatalog) != currentAddOns {
                     stopCodingWorker(chatID: chat.id, reason: .permissionRevoked)
                 }
             }
@@ -1776,7 +1777,7 @@ extension RemoteCommand {
                     project, { self.changeProjectAccess(project, chatRole: role.id) })
         case .enableProjectAddOn:
             let addOns = Self.projectAddOns(project)
-            guard let addOn = request.value.flatMap(RoleAddOn.init(rawValue:)) else { throw Self.invalidProjectTarget }
+            guard let addOn = request.value.flatMap(RoleAddOn.init(rawValue:)), SSHTargetRule.canEnableFromRemote(addOn) else { throw Self.invalidProjectTarget }
             guard !addOns.contains(addOn) else { throw Self.alreadyOn(addOn.title) }
             return ((DirectProjectActionTarget(project: id, value: addOn.rawValue).target,
                      L10n.text("Включить «\(addOn.title)» в проекте?", "Turn on “\(addOn.title)” in the project?"), addOn.summary,

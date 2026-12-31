@@ -55,9 +55,13 @@ struct ChatRoleMenuContent: View {
         }.pickerStyle(.inline).labelsHidden()
         Section(L10n.text("Добавить к роли", "Add to the role")) {
             ForEach(RoleAddOn.allCases) { addOn in
-                Toggle(isOn: Binding(get: { model.currentAddOns.contains(addOn) }, set: { _ in model.toggleAddOn(addOn) })) {
+                let isOn = addOn == .ssh ? model.isSSHAddOnOn : model.currentAddOns.contains(addOn)
+                // A native menu shows no tooltips, so the reason is a line of its own.
+                let unavailable = addOn == .ssh && !isOn ? model.sshAddOnUnavailableReason : nil
+                Toggle(isOn: Binding(get: { isOn }, set: { _ in model.toggleAddOn(addOn) })) {
                     Label(addOn.title, systemImage: addOn.symbol)
-                }.help(addOn.summary)
+                }.help(addOn.summary).disabled(unavailable != nil)
+                if let unavailable { Text(unavailable).font(.ui(.caption)).foregroundStyle(.secondary) }
             }
         }
     }
