@@ -592,7 +592,7 @@ public actor AppStore {
             app = try transaction(conn, failure: ClientFailure(L10n.text("Не удалось сохранить историю чата", "Could not save the chat history"))) {
                 let saved = try putApp(conn, row)
                 guard let moved else { return saved }
-                try putRaw(conn, key: "transcript:" + id, bytes: JSONEncoder().encode(moved))
+                try putRaw(conn, key: "transcript:" + id, bytes: TranscriptBlobCodec.encode(JSONEncoder().encode(moved)))
                 try putRaw(conn, key: "transcript-revision:" + id, bytes: JSONEncoder().encode(TranscriptStamp(moved)))
                 return saved
             }
@@ -1056,7 +1056,7 @@ public actor AppStore {
         return try LocalHistory.snapshot(conversation: snapshot.conversation, source: snapshot.source, items: items,
                                          completeness: snapshot.completeness, capturedAt: snapshot.capturedAt)
     }
-    /// The stored transcript as JSON, also when a newer build compressed it.
+    /// The stored transcript as JSON, whichever form it has in the file.
     private func transcriptJSON(_ conn: Connection, _ id: String) throws -> Data? {
         try bytes(conn: conn, key: "transcript:" + id).map { try TranscriptBlobCodec.decode($0) }
     }
@@ -1106,7 +1106,7 @@ public actor AppStore {
         transcripts[id]?.dirty = false; transcripts[id]?.items = nil; transcripts[id]?.itemsJSON = nil
         lastFlush[id] = .now
     }
-    /// Blob and stamp commit together. Returns the blob size, or nil when the stored content already matches.
+    /// Blob and stamp commit together. Returns the stored blob size, or nil when the stored content already matches.
     @discardableResult
     private func writeTranscript(_ conn: Connection, _ snapshot: AgentTranscriptSnapshot, itemsJSON: Data? = nil) throws -> Int? {
         let id = snapshot.conversation.value
@@ -1126,14 +1126,15 @@ public actor AppStore {
         } else {
             bytes = try JSONEncoder().encode(snapshot)
         }
+        let stored = TranscriptBlobCodec.encode(bytes)
         let stampBytes = try JSONEncoder().encode(stamp)
         try transaction(conn, failure: ClientFailure(L10n.text("Не удалось сохранить историю чата", "Could not save the chat history"))) {
-            try putRaw(conn, key: "transcript:" + id, bytes: bytes)
+            try putRaw(conn, key: "transcript:" + id, bytes: stored)
             try putRaw(conn, key: "transcript-revision:" + id, bytes: stampBytes)
         }
         stamps[id] = stamp
         transcriptWriteCount += 1
-        return bytes.count
+        return stored.count
     }
     private func isArchived(_ conn: Connection, _ id: String) throws -> Bool {
         try cachedApp(conn).chatMeta[id]?.archived == true
@@ -1155,10 +1156,50 @@ public actor AppStore {
             let before = try transcriptJSON(conn, id)?.count ?? 0
             let reduced = try ActivityRetention.reduce(snapshot)
             // Same revision: no bodies to drop; the stamp alone was refreshed.
-            guard let after = try writeTranscript(conn, reduced) else { return nil }
+            guard try writeTranscript(conn, reduced) != nil else { return nil }
+            let after = try transcriptJSON(conn, id)?.count ?? 0
             try insertEntry(conn, id, TranscriptEntry(snapshot: reduced, capturedAt: reduced.capturedAt))
             transcriptRevisions[id, default: 0] += 1
             return (before, after)
+        }
+    }
+
+    /// Rewrites a transcript stored as plain JSON in the compressed form; its content, stamp and revision stay the same.
+    /// Returns the stored sizes, or nil when nothing was rewritten: no transcript, already compressed (only the first byte
+    /// is fetched), or too small or incompressible. A blob of an unknown format fails and stays as it is.
+    public func compressTranscriptIfUncompressed(conversationID id: String) throws -> (before: Int, after: Int)? {
+        try withDatabase { conn in
+            if transcripts[id]?.dirty == true { try flushEntry(conn, id); cancelFlush(id) }
+            guard try isTranscriptUncompressed(conn, id) else { return nil }
+            // Read inside the write transaction: another connection cannot replace the blob in between.
+            let sizes: (before: Int, after: Int)? = try transaction(conn, failure: ClientFailure(L10n.text("Не удалось сохранить историю чата", "Could not save the chat history"))) {
+                let key = "transcript:" + id
+                guard let plain = try bytes(conn: conn, key: key), plain.first != TranscriptBlobCodec.deflateMarker else { return nil }
+                let packed = TranscriptBlobCodec.encode(try TranscriptBlobCodec.decode(plain))
+                guard packed.count < plain.count else { return nil }
+                try putRaw(conn, key: key, bytes: packed)
+                return (plain.count, packed.count)
+            }
+            if sizes != nil { transcriptWriteCount += 1 }
+            return sizes
+        }
+    }
+    /// False when no transcript is stored.
+    private func isTranscriptUncompressed(_ conn: Connection, _ id: String) throws -> Bool {
+        let stmt = try conn.statement("SELECT substr(value, 1, 1) FROM state WHERE key = ?", failure: ConversationIdentity.invalidStorage)
+        defer { sqlite3_reset(stmt); sqlite3_clear_bindings(stmt) }
+        _ = ("transcript:" + id).withCString { sqlite3_bind_text(stmt, 1, $0, -1, Self.sqliteTransient) }
+        let result = sqlite3_step(stmt)
+        if result == SQLITE_DONE { return false }
+        guard result == SQLITE_ROW else { throw ConversationIdentity.invalidStorage }
+        return sqlite3_column_blob(stmt, 0)?.load(as: UInt8.self) != TranscriptBlobCodec.deflateMarker
+    }
+
+    /// Size of the database on disk: the main file plus its write-ahead log.
+    public func databaseFileBytes() -> Int64 {
+        ["", "-wal"].reduce(0) { total, suffix in
+            let attributes = try? FileManager.default.attributesOfItem(atPath: file.path + suffix)
+            return total + ((attributes?[.size] as? NSNumber)?.int64Value ?? 0)
         }
     }
 

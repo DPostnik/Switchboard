@@ -19,6 +19,41 @@ private func storedIsReduced(_ store: AppStore, _ id: String) async throws -> Bo
     ActivityRetention.isReduced(try #require(try await store.loadTranscript(conversationID: id)))
 }
 
+/// Deterministic text that deflate cannot shrink much, so stored transcripts keep their size on disk.
+private func incompressibleText(_ count: Int) -> String {
+    let alphabet = Array("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_".utf8)
+    var state: UInt64 = 1
+    let bytes = (0..<count).map { _ in
+        state = state &* 6_364_136_223_846_793_005 &+ 1_442_695_040_888_963_407
+        return alphabet[Int(state >> 58)]
+    }
+    return String(decoding: bytes, as: UTF8.self)
+}
+
+private func withStateRow<T>(_ file: URL, _ sql: String, key: String, value: Data? = nil, _ body: (OpaquePointer) throws -> T) throws -> T {
+    var handle: OpaquePointer?
+    #expect(sqlite3_open(file.path, &handle) == SQLITE_OK)
+    let db = try #require(handle)
+    defer { sqlite3_close(db) }
+    var prepared: OpaquePointer?; defer { sqlite3_finalize(prepared) }
+    #expect(sqlite3_prepare_v2(db, sql, -1, &prepared, nil) == SQLITE_OK)
+    let statement = try #require(prepared), transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+    sqlite3_bind_text(statement, 1, key, -1, transient)
+    if let value { _ = value.withUnsafeBytes { sqlite3_bind_blob(statement, 2, $0.baseAddress, Int32($0.count), transient) } }
+    return try body(statement)
+}
+private func storedBlob(_ file: URL, _ id: String) throws -> Data {
+    try withStateRow(file, "SELECT value FROM state WHERE key=?1", key: "transcript:" + id) { statement in
+        #expect(sqlite3_step(statement) == SQLITE_ROW)
+        return Data(bytes: try #require(sqlite3_column_blob(statement, 0)), count: Int(sqlite3_column_bytes(statement, 0)))
+    }
+}
+/// Stores the transcript as plain JSON, as builds before the compression did.
+private func makeTranscriptPlain(_ file: URL, _ id: String) throws {
+    let json = try TranscriptBlobCodec.decode(try storedBlob(file, id))
+    try withStateRow(file, "UPDATE state SET value=?2 WHERE key=?1", key: "transcript:" + id, value: json) { #expect(sqlite3_step($0) == SQLITE_DONE) }
+}
+
 /// Pages of the database as another connection sees them (the main file plus checkpointed WAL content).
 private func pageCount(_ file: URL) throws -> Int {
     var handle: OpaquePointer?
@@ -172,16 +207,17 @@ private let sampleItems = [
     #expect(try await store.freeSpaceFraction() < 0.25)
     #expect(try await store.vacuumIfFragmented() == false)
     // A large transcript and then its deletion leave most of the file free (an assistant body is never capped).
-    let big = TranscriptItem(id: "a", kind: "assistant", text: String(repeating: "q", count: 6_000_000))
+    let big = TranscriptItem(id: "a", kind: "assistant", text: incompressibleText(6_000_000))
     try await store.saveTranscript(LocalHistory.snapshot(conversation: chat.conversationID, source: try #require(chat.nativeSession), items: [big]))
     state.chats = []
     try await store.saveDeletingChat(state, threadID: chat.id)
     #expect(try await store.freeSpaceFraction() > 0.25)
-    let before = try fileSize(file), pagesBefore = try pageCount(file)
+    let before = try fileSize(file), pagesBefore = try pageCount(file), bytesBefore = await store.databaseFileBytes()
     #expect(try await store.vacuumIfFragmented())
     #expect(try await store.freeSpaceFraction() < 0.25)
     let after = try fileSize(file), pagesAfter = try pageCount(file)
     #expect(after <= before && pagesAfter < pagesBefore / 4)
+    #expect(await store.databaseFileBytes() < bytesBefore)
     #expect(try await store.vacuumIfFragmented() == false)
     // The store keeps working on the rebuilt file.
     #expect(try await store.load().chats.isEmpty)
@@ -203,7 +239,7 @@ private let sampleItems = [
     model.state.projects = [project]; model.state.chats = [archived, busy, active, claude]
     model.state.chats[3].archived = true
     try await store.save(model.state)
-    let body = String(repeating: "b", count: 20_000)
+    let body = incompressibleText(20_000)
     for chat in model.state.chats {
         try await store.saveTranscript(LocalHistory.snapshot(conversation: ConversationID(chat.id), source: try #require(chat.nativeSession), items: [
             TranscriptItem(id: "u", kind: "user", text: "Hi"), TranscriptItem(id: "t", kind: "activity", text: "Read\n{\"file_path\" : \"/x\"}"),
@@ -256,6 +292,45 @@ private let sampleItems = [
     idle.state = model.state
     await idle.vacuumStoreIfIdle()
     #expect(try await store.freeSpaceFraction() < 0.25)
+    await model.shutdown()
+}
+
+@Test @MainActor func launchCleanupCompressesPlainTranscriptsOfActiveAndArchivedChatsButNotOfWorkingOnes() async throws {
+    let root = temporaryRoot()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let file = root.appendingPathComponent("metadata.sqlite"), store = AppStore(file: file)
+    let model = WorkspaceModel(store: store, summaryResources: nil)
+    model.activityCleanupBusyPause = .zero; model.activityCleanupLaunchDelay = .zero
+    let project = Project(path: "/fixture")
+    // More chats than one batch holds.
+    let chats = (0..<(WorkspaceModel.activityCleanupBatch + 2)).map { index in
+        var chat = Chat(id: "chat-\(index)", projectID: project.id, title: "Title", model: "model"); chat.archived = index.isMultiple(of: 2); return chat
+    }
+    let busy = chats[1], changing = chats[3]
+    model.state.projects = [project]; model.state.chats = chats
+    try await store.save(model.state)
+    for chat in chats {
+        // No tool bodies: the reduction leaves these transcripts alone.
+        try await store.saveTranscript(LocalHistory.snapshot(conversation: chat.conversationID, source: try #require(chat.nativeSession), items: [
+            TranscriptItem(id: "a", kind: "assistant", text: String(repeating: "Answer ", count: 1000))]))
+        try makeTranscriptPlain(file, chat.id)
+    }
+    func isPlain(_ id: String) throws -> Bool { try storedBlob(file, id).first == UInt8(ascii: "{") }
+    await model.receive(.init(session: try #require(busy.nativeSession), payload: .started(turn: "turn")))
+    #expect(model.isBusy(threadID: busy.id))
+    model.configuringRemoteChats.insert(changing.id)
+    model.startActivityCleanup()
+    await model.activityCleanupTask?.value
+    for chat in chats { #expect(try isPlain(chat.id) == [busy.id, changing.id].contains(chat.id), "\(chat.id)") }
+    // The next pass takes only the chat that is free now.
+    model.configuringRemoteChats.remove(changing.id)
+    let second = await model.backfillTranscriptCompression()
+    #expect(second.chats == 1 && second.bytesAfter < second.bytesBefore / 4)
+    #expect(try !isPlain(changing.id) && isPlain(busy.id))
+    let writes = await store.transcriptWriteCount
+    #expect(await model.backfillTranscriptCompression() == WorkspaceModel.ActivityReduction())
+    #expect(await store.transcriptWriteCount == writes)
+    #expect(try await AppStore(file: file).loadTranscript(conversationID: changing.id)?.items.map(\.id) == ["a"])
     await model.shutdown()
 }
 

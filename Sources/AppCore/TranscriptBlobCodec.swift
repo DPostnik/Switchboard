@@ -3,14 +3,42 @@ import Compression
 import Foundation
 
 /// Stored form of a `transcript:<id>` value: plain JSON, or `0x01` followed by raw deflate of the same JSON.
-/// This build only reads the compressed form. Any other content fails, so it never passes for an empty transcript.
+/// Any other content fails, so it never passes for an empty transcript.
 enum TranscriptBlobCodec {
     static let deflateMarker: UInt8 = 0x01
     static let maxDecodedBytes = 128 * 1024 * 1024
+    static let minCompressBytes = 512
 
     static var unreadable: ClientFailure {
         ClientFailure(L10n.text("Сохранённая история чата повреждена или записана более новой версией Switchboard.",
                                 "The saved chat history is damaged or was written by a newer version of Switchboard."))
+    }
+
+    /// The stored form of `json`: compressed when that is smaller. Small and incompressible content stays plain, and so does
+    /// JSON above `limit`, which `decode` would refuse to inflate.
+    static func encode(_ json: Data, limit: Int = maxDecodedBytes) -> Data {
+        guard json.count >= minCompressBytes, json.count <= limit else { return json }
+        // One byte shorter than the JSON: a stream that does not fit saves nothing.
+        var output = Data(count: json.count - 1)
+        output[0] = deflateMarker
+        let size: Int? = output.withUnsafeMutableBytes { target in
+            json.withUnsafeBytes { raw in
+                guard let source = raw.bindMemory(to: UInt8.self).baseAddress,
+                      let destination = target.bindMemory(to: UInt8.self).baseAddress else { return nil }
+                var stream = compression_stream(dst_ptr: destination, dst_size: 0, src_ptr: source, src_size: 0, state: nil)
+                guard compression_stream_init(&stream, COMPRESSION_STREAM_ENCODE, COMPRESSION_ZLIB) == COMPRESSION_STATUS_OK else { return nil }
+                defer { compression_stream_destroy(&stream) }
+                stream.src_ptr = source; stream.src_size = raw.count
+                stream.dst_ptr = destination + 1; stream.dst_size = target.count - 1
+                var status = COMPRESSION_STATUS_OK
+                while status == COMPRESSION_STATUS_OK, stream.dst_size > 0 {
+                    status = compression_stream_process(&stream, Int32(COMPRESSION_STREAM_FINALIZE.rawValue))
+                }
+                return status == COMPRESSION_STATUS_END ? target.count - stream.dst_size : nil
+            }
+        }
+        guard let size else { return json }
+        return Data(output.prefix(size))
     }
 
     static func decode(_ stored: Data) throws -> Data { try decode(stored, limit: maxDecodedBytes) }

@@ -4,6 +4,10 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Store chat transcripts compressed, and compress the transcripts of all existing chats in the background after launch.
+
+- Compact the database before the nightly backup when no chat is busy, and log its size before and after.
+
 - Align `plan_branch` release-checkpoint step instructions with `park_branch` so warm-slot chats do not run `verify-project.py submit-commits` without `request_app_restart`.
 
 - Refuse `verify-project.py` `submit-files`, `submit-commits`, and `install` from `slot-*` linked worktrees without `--solo`, steering agents to `park_branch` for automatic batch build and restart.

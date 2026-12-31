@@ -2,7 +2,8 @@ import Foundation
 import AppCore
 
 /// Tool bodies of archived chats are reduced to headline and metadata (`ActivityRetention`): at archive time, when an
-/// archive summary becomes ready, and once per launch for everything archived earlier.
+/// archive summary becomes ready, and once per launch for everything archived earlier. The launch pass also compresses the
+/// transcripts of all chats that older builds stored as plain JSON.
 extension WorkspaceModel {
     struct ActivityReduction: Equatable {
         var chats = 0
@@ -65,8 +66,8 @@ extension WorkspaceModel {
     }
 
     /// One-time launch pass, detached at utility priority: after `activityCleanupLaunchDelay` (launch work and the first
-    /// turns come first), every archived chat in batches, one summary log line, then a single VACUUM when more than a
-    /// quarter of the store is free.
+    /// turns come first), every archived chat in batches, then the compression of every chat's transcript, one summary
+    /// log line each, then a single VACUUM when more than a quarter of the store is free.
     func startActivityCleanup() {
         guard activityCleanupTask == nil else { return }
         activityCleanupTask = Task.detached(priority: .utility) { [weak self] in
@@ -76,30 +77,52 @@ extension WorkspaceModel {
             let total = await self.cleanUpArchivedActivity()
             guard !Task.isCancelled else { return }
             AppLog.lifecycle.notice("Tool bodies reduced in \(total.chats, privacy: .public) archived chat(s): \(total.bytesBefore, privacy: .public) -> \(total.bytesAfter, privacy: .public) bytes")
+            let packed = await self.backfillTranscriptCompression()
+            AppLog.lifecycle.notice("Transcripts compressed in \(packed.chats, privacy: .public) chat(s): \(packed.bytesBefore, privacy: .public) -> \(packed.bytesAfter, privacy: .public) bytes")
             guard !Task.isCancelled else { return }
             await self.vacuumStoreIfIdle()
         }
     }
 
-    /// Every archived chat whose stored transcript still carries full bodies, `activityCleanupBatch` chats per batch with
-    /// a pause between batches. Idempotent: a reduced blob is recognized by its stamp without decoding it, a reduced
-    /// Claude history by the chat's `historyReduced` mark, and busy or active chats are skipped. The decode and encode
+    /// Every archived chat whose stored transcript still carries full bodies. Idempotent: a reduced blob is recognized by
+    /// its stamp without decoding it, a reduced Claude history by the chat's `historyReduced` mark, and busy or active
+    /// chats are skipped.
+    func cleanUpArchivedActivity() async -> ActivityReduction {
+        let total = await inCleanupBatches(state.chats.filter(\.isArchived).map(\.id)) { await self.reduceArchivedActivity($0, persisting: false) }
+        if total.historiesMarked > 0 { persist() }
+        return total
+    }
+
+    /// Every chat, active or archived, whose transcript is still stored as plain JSON. Idempotent: a compressed blob is
+    /// recognized by its first byte. A chat that works now is skipped: its next transcript write compresses it.
+    func backfillTranscriptCompression() async -> ActivityReduction {
+        await inCleanupBatches(state.chats.map(\.id)) { id in
+            var result = ActivityReduction()
+            guard self.chat(id) != nil, !self.isBusy(threadID: id), !self.isSending(threadID: id), !self.isChangingChat(id) else { return result }
+            do {
+                if let sizes = try await self.store.compressTranscriptIfUncompressed(conversationID: id) {
+                    result.chats = 1; result.bytesBefore = sizes.before; result.bytesAfter = sizes.after
+                }
+            } catch { AppLog.lifecycle.error("Transcript of chat \(id, privacy: .public) not compressed: \(error.localizedDescription, privacy: .public)") }
+            return result
+        }
+    }
+
+    /// Runs `job` for each chat, `activityCleanupBatch` chats per batch with a pause between batches. The decode and encode
     /// work runs on the store and adapter actors, which live turns need too: while any chat runs or sends, the pass
     /// pauses `activityCleanupBusyPause` before each chat (one job per second instead of back to back; it never waits
     /// for a full stop, since some chat is nearly always working).
-    func cleanUpArchivedActivity() async -> ActivityReduction {
-        let ids = state.chats.filter(\.isArchived).map(\.id)
+    private func inCleanupBatches(_ ids: [String], _ job: (String) async -> ActivityReduction) async -> ActivityReduction {
         var total = ActivityReduction()
         for start in stride(from: 0, to: ids.count, by: Self.activityCleanupBatch) {
             guard !Task.isCancelled else { break }
             for id in ids[start..<min(start + Self.activityCleanupBatch, ids.count)] {
                 if anyChatRunsOrSends { try? await Task.sleep(for: activityCleanupBusyPause) }
                 guard !Task.isCancelled else { break }
-                total.add(await reduceArchivedActivity(id, persisting: false))
+                total.add(await job(id))
             }
             if start + Self.activityCleanupBatch < ids.count { try? await Task.sleep(for: .milliseconds(50)) }
         }
-        if total.historiesMarked > 0 { persist() }
         return total
     }
 
@@ -107,7 +130,10 @@ extension WorkspaceModel {
     func vacuumStoreIfIdle() async {
         guard !anyBusy else { AppLog.lifecycle.notice("Store not compacted: chats are busy"); return }
         do {
-            if try await store.vacuumIfFragmented() { AppLog.lifecycle.notice("Store compacted after the archive cleanup") }
+            let before = await store.databaseFileBytes()
+            guard try await store.vacuumIfFragmented() else { return }
+            let after = await store.databaseFileBytes()
+            AppLog.lifecycle.notice("Store compacted: \(before, privacy: .public) -> \(after, privacy: .public) bytes")
         } catch { AppLog.lifecycle.error("Store not compacted: \(error.localizedDescription, privacy: .public)") }
     }
 }

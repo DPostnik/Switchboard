@@ -88,6 +88,15 @@ def put(db, key, value):
     db.execute("INSERT INTO state(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (key, value))
 
 
+def stored_form(raw):
+    """TranscriptBlobCodec.encode: 0x01 + raw deflate (COMPRESSION_ZLIB is level 5) when that is smaller."""
+    if len(raw) < 512:
+        return raw
+    deflate = zlib.compressobj(5, zlib.DEFLATED, -15)
+    packed = b"\x01" + deflate.compress(raw) + deflate.flush()
+    return packed if len(packed) < len(raw) else raw
+
+
 def run(variant, args, workdir):
     rng = random.Random(42)
     path = os.path.join(workdir, f"{variant['name'].replace(' ', '_').replace('/', '_')}.sqlite")
@@ -99,8 +108,7 @@ def run(variant, args, workdir):
     items = []
     while len(json.dumps(snapshot(items))) < args.base_kb * 1024:
         items.append(make_item(rng, len(items), rng.choice([300, 800, 2000, 4000])))
-    compress = variant.get("compress")
-    encode = (lambda b: zlib.compress(b, 1)) if compress else (lambda b: b)
+    encode = stored_form if variant.get("compress") else (lambda b: b)
     put(db, "transcript:bench", encode(json.dumps(snapshot(items)).encode()))
     db.execute("PRAGMA wal_checkpoint(TRUNCATE)") if variant.get("journal", "wal") == "wal" else None
     d0, l0 = io()
@@ -166,6 +174,7 @@ def run(variant, args, workdir):
 VARIANTS = [
     {"name": "WAL sync=FULL ckpt=1000 fullfsync=0", "sync": "FULL", "ckpt": 1000, "ckpt_fullfsync": 0},
     {"name": "WAL sync=NORMAL ckpt=1000 fullfsync=0", "sync": "NORMAL", "ckpt": 1000, "ckpt_fullfsync": 0},
+    {"name": "WAL sync=NORMAL ckpt=1000 compressed (0x01)", "sync": "NORMAL", "ckpt": 1000, "compress": True},
     {"name": "WAL sync=NORMAL ckpt=1000 fullfsync=1", "sync": "NORMAL", "ckpt": 1000, "ckpt_fullfsync": 1},
     {"name": "WAL sync=NORMAL ckpt=4000 fullfsync=0", "sync": "NORMAL", "ckpt": 4000, "ckpt_fullfsync": 0},
     {"name": "WAL sync=NORMAL ckpt=4000 fullfsync=1", "sync": "NORMAL", "ckpt": 4000, "ckpt_fullfsync": 1},
@@ -195,14 +204,14 @@ def main():
         for base in bases:
             args.base_kb = base
             print(f"\nstored transcript {base} KB, turn {args.turn_s} s adding {args.new_kb} KB")
-            print(f"  {'variant':42} {'p50':>7} {'p95':>7} {'p99':>7} {'max':>7} {'ckpt':>7} {'logical':>10} {'disk':>10}")
+            print(f"  {'variant':44} {'p50':>7} {'p95':>7} {'p99':>7} {'max':>7} {'ckpt':>7} {'logical':>10} {'disk':>10}")
             for v in VARIANTS:
                 if args.only and args.only not in v["name"]:
                     continue
                 r = run(v, args, workdir)
                 r["base_kb"] = base
                 all_results.append(r)
-                print(f"  {r['name']:42} {r['p50_ms']:6.2f}m {r['p95_ms']:6.2f}m {r['p99_ms']:6.2f}m {r['max_ms']:6.2f}m {r['checkpoint_ms']:6.2f}m {fmt(r['logical'])} {fmt(r['disk'])}")
+                print(f"  {r['name']:44} {r['p50_ms']:6.2f}m {r['p95_ms']:6.2f}m {r['p99_ms']:6.2f}m {r['max_ms']:6.2f}m {r['checkpoint_ms']:6.2f}m {fmt(r['logical'])} {fmt(r['disk'])}")
         if args.json:
             with open(args.json, "w") as out:
                 json.dump({"results": all_results}, out, indent=2)

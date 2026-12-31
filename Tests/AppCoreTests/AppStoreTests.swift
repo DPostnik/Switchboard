@@ -534,7 +534,7 @@ private func savedChat(_ store: AppStore, id: String = "chat") async throws -> (
     #expect(fromSecond.items == baseline.items)
 }
 
-// MARK: Compressed transcripts (read only)
+// MARK: Compressed transcripts
 
 private func deflated(_ data: Data) throws -> Data {
     var output = Data([TranscriptBlobCodec.deflateMarker])
@@ -585,9 +585,9 @@ private func putState(_ db: OpaquePointer, _ key: String, _ value: Data) throws 
     let snapshot = try LocalHistory.snapshot(conversation: chat.conversationID, source: source,
         items: [TranscriptItem(id: "u", kind: "user", text: "Вопрос"), tool, TranscriptItem(id: "a", kind: "assistant", text: "Answer")])
     try await store.saveTranscript(snapshot)
-    let json = try #require(try withRawDatabase(file) { try rawBlob($0, "transcript:" + chat.id) })
-    // This build still writes plain JSON.
-    #expect(json.first == UInt8(ascii: "{"))
+    let stored = try #require(try withRawDatabase(file) { try rawBlob($0, "transcript:" + chat.id) })
+    #expect(stored.first == TranscriptBlobCodec.deflateMarker)
+    let json = try TranscriptBlobCodec.decode(stored)
     let packed = try deflated(json)
     try withRawDatabase(file) { try putState($0, "transcript:" + chat.id, packed) }
 
@@ -607,6 +607,78 @@ private func putState(_ db: OpaquePointer, _ key: String, _ value: Data) throws 
         await #expect(throws: ClientFailure.self) { try await reader.recentMessages(conversationID: chat.id, limit: 5) }
         await #expect(throws: ClientFailure.self) { try await reader.transcriptBlobs(conversationIDs: [chat.id]) }
     }
+}
+
+@Test(.tags(.critical)) func transcriptBlobsAreCompressedOnlyWhenThatSavesSpace() throws {
+    func json(_ bytes: Int) -> Data { Data(("{\"a\":\"" + String(repeating: "x", count: bytes - 8) + "\"}").utf8) }
+    let small = json(TranscriptBlobCodec.minCompressBytes - 1), threshold = json(TranscriptBlobCodec.minCompressBytes)
+    #expect(TranscriptBlobCodec.encode(small) == small)
+    let packed = TranscriptBlobCodec.encode(threshold)
+    #expect(packed.first == TranscriptBlobCodec.deflateMarker && packed.count < threshold.count)
+    #expect(try TranscriptBlobCodec.decode(packed) == threshold)
+    // Several stream buffers long, and a slice that keeps the indices of its parent.
+    let large = Data((#"{"items":["# + (0..<80_000).map { "\"Привет \($0)\"" }.joined(separator: ",") + "]}").utf8)
+    #expect(try TranscriptBlobCodec.decode(TranscriptBlobCodec.encode(large)) == large)
+    #expect(try TranscriptBlobCodec.decode(TranscriptBlobCodec.encode((Data([9, 9]) + large).dropFirst(2))) == large)
+    // Incompressible bytes, and JSON above the decode limit, stay as they are.
+    var state: UInt64 = 1
+    let noise = Data((0..<4096).map { _ in state = state &* 6_364_136_223_846_793_005 &+ 1_442_695_040_888_963_407; return UInt8(truncatingIfNeeded: state >> 56) })
+    #expect(TranscriptBlobCodec.encode(noise) == noise)
+    #expect(TranscriptBlobCodec.encode(threshold, limit: threshold.count - 1) == threshold)
+}
+
+@Test(.tags(.critical)) func plainTranscriptsAreCompressedInPlaceOnce() async throws {
+    let file = temporaryStoreFile()
+    defer { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
+    let store = AppStore(file: file, flushDelay: .seconds(30), flushInterval: .seconds(30))
+    let (chat, source) = try await savedChat(store)
+    let key = "transcript:" + chat.id
+    func stored() throws -> Data? { try withRawDatabase(file) { try rawBlob($0, key) } }
+    #expect(try await store.compressTranscriptIfUncompressed(conversationID: chat.id) == nil)
+    let snapshot = try LocalHistory.snapshot(conversation: chat.conversationID, source: source,
+        items: [TranscriptItem(id: "a", kind: "assistant", text: String(repeating: "Answer ", count: 500))], capturedAt: Date(timeIntervalSince1970: 100))
+    try await store.saveTranscript(snapshot)
+    let packed = try #require(try stored()), json = try TranscriptBlobCodec.decode(packed)
+    #expect(packed.first == TranscriptBlobCodec.deflateMarker)
+    #expect(await store.transcriptWriteCount == 1)
+    #expect(try await store.compressTranscriptIfUncompressed(conversationID: chat.id) == nil)
+    #expect(await store.transcriptWriteCount == 1)
+
+    // A blob of an older build: rewritten once, with the same content and revision.
+    try withRawDatabase(file) { try putState($0, key, json) }
+    let revision = await store.transcriptRevision(conversationID: chat.id)
+    let sizes = try #require(try await store.compressTranscriptIfUncompressed(conversationID: chat.id))
+    #expect(sizes.before == json.count && sizes.after == packed.count)
+    #expect(try stored() == packed)
+    #expect(await store.transcriptWriteCount == 2)
+    #expect(await store.transcriptRevision(conversationID: chat.id) == revision)
+    #expect(try await store.compressTranscriptIfUncompressed(conversationID: chat.id) == nil)
+    #expect(await store.transcriptWriteCount == 2)
+    #expect(try await AppStore(file: file).loadTranscript(conversationID: chat.id) == snapshot)
+
+    // Pending items are written first, already compressed.
+    try withRawDatabase(file) { try putState($0, key, json) }
+    try await store.recordTranscriptItem(TranscriptItem(id: "b", kind: "assistant", text: "Pending"), conversationID: chat.id, source: source)
+    #expect(try await store.compressTranscriptIfUncompressed(conversationID: chat.id) == nil)
+    #expect(try stored()?.first == TranscriptBlobCodec.deflateMarker)
+    #expect(try await AppStore(file: file).loadTranscript(conversationID: chat.id)?.items.map(\.id) == ["a", "b"])
+
+    // A small blob stays plain; an unknown or empty one fails and is not touched.
+    let writes = await store.transcriptWriteCount
+    let small = Data("{}".utf8)
+    try withRawDatabase(file) { try putState($0, key, small) }
+    #expect(try await store.compressTranscriptIfUncompressed(conversationID: chat.id) == nil)
+    #expect(try stored() == small)
+    let unknown = Data([0x02]) + json
+    try withRawDatabase(file) { try putState($0, key, unknown) }
+    await #expect(throws: ClientFailure.self) { try await store.compressTranscriptIfUncompressed(conversationID: chat.id) }
+    #expect(try stored() == unknown)
+    #expect(try await store.hasOpenTransaction() == false)
+    try withRawDatabase(file) { db in
+        #expect(sqlite3_exec(db, "UPDATE state SET value=zeroblob(0) WHERE key='\(key)'", nil, nil, nil) == SQLITE_OK)
+    }
+    await #expect(throws: ClientFailure.self) { try await store.compressTranscriptIfUncompressed(conversationID: chat.id) }
+    #expect(await store.transcriptWriteCount == writes)
 }
 
 // MARK: Chat table (version 3)
@@ -693,11 +765,13 @@ private func threeChats() -> SavedState {
     try await store.saveArchivingChat(state, summary: summary)
     state.chats[1].title = "Digest"
     try await store.saveCoordinatorDigestDelivery(state: state, coordinatorChatID: "b", digests: [])
+    let kept = String(repeating: "Kept ", count: 200)
     let source = try #require(state.chats[2].nativeSession)
     try await store.saveTranscript(LocalHistory.snapshot(conversation: state.chats[2].conversationID, source: source,
-                                                         items: [TranscriptItem(id: "u", kind: "user", text: "Kept")]))
+                                                         items: [TranscriptItem(id: "u", kind: "user", text: kept)]))
     state.chats[2].title = "Moved"
     try await store.save(state, movingTranscriptOf: "c", to: source)
+    #expect(try withRawDatabase(file) { try rawBlob($0, "transcript:c") }?.first == TranscriptBlobCodec.deflateMarker)
 
     let reader = AppStore(file: file), reopened = try await reader.load()
     #expect(try chatRows(file) == ["a:1", "b:2", "c:3"])
@@ -706,7 +780,7 @@ private func threeChats() -> SavedState {
     #expect(reopened.chats.map(\.isArchived) == [true, false, false])
     #expect(reopened.chats.map(\.title) == ["Title a", "Digest", "Moved"])
     #expect(try await reader.loadArchiveSummaries()["a"]?.status == .ready)
-    #expect(try await reader.loadTranscript(conversationID: "c")?.items.map(\.text) == ["Kept"])
+    #expect(try await reader.loadTranscript(conversationID: "c")?.items.map(\.text) == [kept])
     // Two connections: the second one sees the commit of the first before it numbers a new chat.
     var second = reopened
     second.chats.append(Chat(id: "d", projectID: UUID(), title: "D", model: "model"))

@@ -36,6 +36,9 @@ extension WorkspaceModel {
                       lastAttempt.map({ now.timeIntervalSince($0) >= Self.backupRetryDelay }) ?? true,
                       SQLiteBackupSchedule.isDue(last: status.lastBackupAt, now: now, hour: config.nightlyHour) else { continue }
                 lastAttempt = now
+                await vacuumStoreIfIdle()
+                // Stopped during the compaction: `stopSQLiteBackups` had no backup to cancel yet.
+                guard !Task.isCancelled else { return }
                 await backUpDatabases()
             }
         }
