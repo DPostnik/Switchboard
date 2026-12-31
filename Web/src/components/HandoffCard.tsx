@@ -1038,6 +1038,12 @@ function PlanCard({ engine, device, chat, plan, compact = false, onOpen }: Props
     uiActions.record({ element: UIElementID.planClose, action: 'close', category: 'plan', project: chat.project, chat: chat.id, target: plan.id })
     runAction(() => commands.handoffPlanClose(base, chat.id, plan.id))
   }
+  const onPlanBranch = plan.deliveryPolicy === 'plan_branch'
+  const setPlanBranch = (enabled: boolean) => {
+    const deliveryPolicy = enabled ? 'plan_branch' : 'per_step'
+    uiActions.record({ element: UIElementID.planDeliveryPolicyToggle, action: 'toggle', category: 'plan', project: chat.project, chat: chat.id, target: plan.id, outcome: deliveryPolicy })
+    runAction(() => commands.handoffPlanDeliveryPolicy(base, chat.id, { planID: plan.id, deliveryPolicy }))
+  }
   const stageNext = (stepID: string) => {
     const step = plan.steps.find((item) => item.id === stepID)
     const isRetry = Boolean(plan.pausedReason || step?.status === 'failed')
@@ -1125,6 +1131,9 @@ function PlanCard({ engine, device, chat, plan, compact = false, onOpen }: Props
             </span>
           )}
           {finished && !withdrawn && <span className="handoff-plan-pill good">{s('handoffPlanStatusDone')}</span>}
+          {onPlanBranch && !withdrawn && (
+            <span className="handoff-plan-pill" title={plan.planBranch ?? s('handoffPlanBranchHint')}>{s('handoffPlanBranch')}</span>
+          )}
           {queued ? <span className="handoff-plan-pill">{s('handoffPlanQueuedBadge')}</span> : (autoActive || narrowBlocked) && (
             <span className={'handoff-plan-pill ' + (plan.pausedReason ? 'warn' : 'good')}>
               {plan.pausedReason ? s('handoffPlanPausedBadge') : s('handoffPlanAutoBadge')}
@@ -1500,6 +1509,16 @@ function PlanCard({ engine, device, chat, plan, compact = false, onOpen }: Props
                   </div>
                 </div>
               )}
+            </div>
+          )}
+
+          {plan.canToggleDeliveryPolicy === true && !withdrawn && !finished && (
+            <div className="handoff-plan-auto-box">
+              <label className="handoff-checkbox">
+                <input type="checkbox" checked={onPlanBranch} disabled={blocked} onChange={(event) => setPlanBranch(event.target.checked)} />
+                <span>{s('handoffPlanBranch')}</span>
+              </label>
+              <p className="handoff-plan-note muted">{s('handoffPlanBranchHint')}</p>
             </div>
           )}
 

@@ -4,6 +4,7 @@ and the language and size of the full tool list."""
 import json
 import os
 import re
+import sqlite3
 import subprocess
 import tempfile
 import threading
@@ -14,9 +15,9 @@ from pathlib import Path
 SERVER = Path(__file__).resolve().parent.parent / "ChatDirectoryRuntime/server.py"
 CROSS_CHAT = ["list_chats", "read_chat", "search_chats", "chat_outline", "read_messages", "inspect_chat"]
 
-# Every tool with all flags on, and the compact UTF-8 JSON size of their `tools/list` (measured 2026-12-30).
+# Every tool with all flags on, and the compact UTF-8 JSON size of their `tools/list` (measured 2026-12-31).
 TOOL_COUNT = 48
-TOOL_LIST_BYTES = 36_800
+TOOL_LIST_BYTES = 37_200
 # The coordinator alone also gets the card and plan tools.
 COORDINATOR_PLAN_TOOLS = {"launch_handoff", "launch_plan", "pause_plan", "resume_plan", "set_plan_auto_advance", "append_plan_step",
                           "update_plan_step", "advance_plan_step", "queue_plan", "dequeue_plan"}
@@ -160,6 +161,72 @@ class ScheduledToolGateTests(unittest.TestCase):
             self.assertIsNone(re.search("[\u0400-\u04ff]", text), language)
             self.assertLessEqual(len(json.dumps(others, ensure_ascii=False, separators=(",", ":")).encode()), TOOL_LIST_BYTES, language)
             self.assertLessEqual(len(text.encode()), TOOL_LIST_BYTES + COORDINATOR_PLAN_TOOL_BYTES, language)
+
+
+
+class PlanDeliveryTests(unittest.TestCase):
+    """`delivery_policy` and `release_checkpoint` of `create_handoff_plan`."""
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name).resolve()
+        projects = []
+        for number, name in enumerate(("App", "Other"), 1):
+            (self.root / name).mkdir()
+            projects.append({"id": f"{number}1111111-2222-4333-8444-555555555555", "name": name, "path": str(self.root / name)})
+        self.plans, inbox = self.root / "plans", self.root / "inbox"
+        for folder in (self.plans, inbox):
+            folder.mkdir(mode=0o700)
+        database = sqlite3.connect(self.root / "metadata.sqlite")
+        with database:
+            database.execute("CREATE TABLE state (key TEXT PRIMARY KEY, value BLOB)")
+            database.execute("INSERT INTO state VALUES ('app', ?)", (json.dumps(
+                {"projects": projects, "chats": [{"id": "own", "projectID": projects[0]["id"]}]}).encode(),))
+        database.close()
+        self.arguments = ["--root", str(self.root), "--chat", "own", "--handoff-inbox", str(inbox), "--handoff-plans", str(self.plans)]
+
+    def create(self, projects, extra=({}, {}, {}), as_json=False, **arguments):
+        steps = [{"project": project, "title": "S", "prompt": "Do", **fields} for project, fields in zip(projects, extra)]
+        steps = {"steps_json": json.dumps(steps)} if as_json else {"steps": steps}
+        _, (reply,) = run_mcp(self.arguments, [("create_handoff_plan", {"title": "P", **steps, **arguments})])
+        text = reply["content"][0]["text"]
+        if reply.get("isError"):
+            return text, None
+        result = json.loads(text)
+        return result, json.loads((self.plans / f"{result['plan_id']}.json").read_text(encoding="utf-8"))
+
+    def test_the_default_follows_the_steps(self):
+        same, cross = ["App", "App"], ["App", "Other"]
+        for projects, given, resolved, stored in ((same, None, "plan_branch", "plan_branch"), (same, "per_step", "per_step", "per_step"),
+                                                  (same, "plan_branch", "plan_branch", "plan_branch"), (["App"], None, "per_step", None),
+                                                  (["App"], "plan_branch", "per_step", "per_step"), (cross, None, "per_step", None),
+                                                  (cross, "plan_branch", "per_step", "per_step")):
+            with self.subTest(projects=projects, given=given):
+                result, plan = self.create(projects, **({} if given is None else {"delivery_policy": given}))
+                self.assertEqual((result["delivery_policy"], plan.get("deliveryPolicy")), (resolved, stored))
+                self.assertFalse(any("isReleaseCheckpoint" in step for step in plan["steps"]))
+
+    def test_checkpoints_are_stored_only_when_given(self):
+        for as_json in (False, True):
+            _, plan = self.create(["App"] * 3, ({"release_checkpoint": True}, {"release_checkpoint": False}, {}), as_json)
+            self.assertEqual([step.get("isReleaseCheckpoint") for step in plan["steps"]], [True, False, None])
+
+    def test_other_values_and_fields_are_refused(self):
+        for value in ("planBranch", "", 1, None, ["plan_branch"]):
+            if value is not None:
+                self.assertIn("delivery_policy", self.create(["App", "App"], delivery_policy=value)[0])
+            error, plan = self.create(["App", "App"], ({"release_checkpoint": value}, {}))
+            self.assertIn("release_checkpoint", error)
+            self.assertIsNone(plan)
+        self.assertIn("Unexpected", self.create(["App", "App"], plan_branch="main")[0])
+        self.assertIn("Unexpected", self.create(["App", "App"], ({"delivery_policy": "per_step"}, {}))[0])
+        self.assertEqual(list(self.plans.glob("*.json")), [])
+        schema = next(tool for tool in list_tools(self.arguments) if tool["name"] == "create_handoff_plan")["inputSchema"]
+        step = schema["properties"]["steps"]["items"]
+        self.assertEqual(schema["properties"]["delivery_policy"]["enum"], ["plan_branch", "per_step"])
+        self.assertEqual(step["properties"]["release_checkpoint"]["type"], "boolean")
+        self.assertFalse(schema["additionalProperties"] or step["additionalProperties"])
 
 
 if __name__ == "__main__":

@@ -2756,6 +2756,35 @@ private func isUncertain(_ error: any Error) -> Bool { if case RemoteFailure.unc
     #expect(model.handoffPlanControl(for: secret.id).skippedStepIDs.isEmpty)
 }
 
+@Test @MainActor func theWebSwitchesThePlanBranchAndPausesAnApprovedPlan() async throws {
+    let bench = try RemotePlanBench(), model = bench.model
+    defer { bench.remove() }
+    let plan = try bench.add("Plan", [bench.step("One"), bench.step("Two")]), single = try bench.add("Single", [bench.step("Only")])
+    func published(_ plan: HandoffPlan) throws -> RemoteHandoffPlan {
+        try #require(model.remoteActivePlans(projects: bench.shared, fallback: nil).values.joined().first { $0.id == plan.id.lowercased() })
+    }
+    func set(_ policy: String, _ plan: HandoffPlan) async throws -> String {
+        try await model.executeRemote(.handoffPlanDeliveryPolicy(owner: "o", device: "d", project: bench.main.id.uuidString, chat: bench.creator.id,
+                                                                 payload: .init(planID: plan.id, deliveryPolicy: policy)))
+    }
+    // Without a verification queue the project cannot deliver a plan's branch.
+    #expect(try published(plan).canToggleDeliveryPolicy == nil)
+    await #expect(throws: RemoteFailure.self) { try await set("plan_branch", plan) }
+
+    let scripts = URL(fileURLWithPath: bench.main.path).appendingPathComponent("scripts")
+    try FileManager.default.createDirectory(at: scripts, withIntermediateDirectories: true)
+    try Data().write(to: scripts.appendingPathComponent("verify-project.py"))
+    #expect(try published(plan).canToggleDeliveryPolicy == true && published(plan).deliveryPolicy == "per_step")
+    #expect(try published(single).canToggleDeliveryPolicy == nil)
+    await #expect(throws: RemoteFailure.self) { try await set("plan_branch", single) }
+
+    model.mutateHandoffPlanControl(for: plan.id) { $0.autoAdvanceEnabled = true }
+    #expect(try await set("plan_branch", plan) == "submitted")
+    #expect(try published(plan).deliveryPolicy == "plan_branch" && model.handoffPlanControl(for: plan.id).pausedReason == .planModified)
+    #expect(try await set("per_step", plan) == "submitted")
+    #expect(try published(plan).deliveryPolicy == "per_step")
+}
+
 @Test @MainActor func theWebTakesAPlanOutOfTheQueueAndClosesIt() async throws {
     let bench = try RemotePlanBench(), model = bench.model
     defer { bench.remove() }

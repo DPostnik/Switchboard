@@ -174,7 +174,7 @@ public enum HandoffPlanPauseReason: String, Codable, Equatable, CaseIterable, Se
     /// `HandoffPlanControl.pausedDetail` may explain the pause.
     public var keepsDetail: Bool {
         switch self {
-        case .targetUnavailable, .coordinatorGuardrailBlocked, .queuedPredecessorFailed, .queuedExpired, .queuedQuotaWait, .queuedCapacityWait,
+        case .targetUnavailable, .stepNotDone, .coordinatorGuardrailBlocked, .queuedPredecessorFailed, .queuedExpired, .queuedQuotaWait, .queuedCapacityWait,
              .yieldedToUser, .ambiguousPromotedPlans: true
         default: false
         }
@@ -362,6 +362,13 @@ public enum HandoffPlanAutoAdvance {
         public var targetAgentAvailable: Bool
         public var targetRoleSupported: Bool
         public var hasUnmergedWorktreeCommits: Bool
+        /// The project can deliver a plan's branch; without that a `planBranch` plan follows the rules of `perStep`.
+        public var supportsPlanBranch: Bool
+        /// False also when git could not tell.
+        public var isPlanWorktreeClean: Bool
+        /// HEAD of the plan's checkout now and when the current step started; nil when the step did not run on the plan's branch.
+        public var planHeadSHA: String?
+        public var prevStepBaseSHA: String?
         /// The check of the step's last turn found that it waits for the user.
         public var currentTurnWaitsForUser: Bool
         /// Why the coordinator may not launch the next step now; read only while it manages the plan.
@@ -391,6 +398,10 @@ public enum HandoffPlanAutoAdvance {
             targetAgentAvailable: Bool = true,
             targetRoleSupported: Bool = true,
             hasUnmergedWorktreeCommits: Bool = false,
+            supportsPlanBranch: Bool = true,
+            isPlanWorktreeClean: Bool = true,
+            planHeadSHA: String? = nil,
+            prevStepBaseSHA: String? = nil,
             currentTurnWaitsForUser: Bool = false,
             coordinatorAutoAdvanceBlockedReason: HandoffPlanPauseReason? = nil
         ) {
@@ -417,6 +428,10 @@ public enum HandoffPlanAutoAdvance {
             self.targetAgentAvailable = targetAgentAvailable
             self.targetRoleSupported = targetRoleSupported
             self.hasUnmergedWorktreeCommits = hasUnmergedWorktreeCommits
+            self.supportsPlanBranch = supportsPlanBranch
+            self.isPlanWorktreeClean = isPlanWorktreeClean
+            self.planHeadSHA = planHeadSHA
+            self.prevStepBaseSHA = prevStepBaseSHA
             self.currentTurnWaitsForUser = currentTurnWaitsForUser
             self.coordinatorAutoAdvanceBlockedReason = coordinatorAutoAdvanceBlockedReason
         }
@@ -440,7 +455,7 @@ public enum HandoffPlanAutoAdvance {
     }
 
     /// SHA-256 over immutable plan metadata (`title`, `documentPath`, `documentProjectID`, `sharedContext`, ordered `[step.id]`),
-    /// plus what the steps need (`required…`) once any step names it, so plans without needs keep their digest.
+    /// plus what the steps need (`required…`) once any step names it, and `deliveryPolicy` once it is `planBranch`, so plans without them keep their digest.
     public static func planImmutableDigest(for plan: HandoffPlan) -> String {
         var fields: [String] = [
             "v1",
@@ -461,6 +476,9 @@ public enum HandoffPlanAutoAdvance {
                 fields.append(step.requiredDevEnvFiles.map { $0 ? "1" : "0" } ?? "")
             }
         }
+        if plan.deliveryPolicy == .planBranch {
+            fields += ["deliveryPolicy", HandoffPlanDeliveryPolicy.planBranch.rawValue]
+        }
         return sha256Hex(fields)
     }
 
@@ -470,7 +488,7 @@ public enum HandoffPlanAutoAdvance {
     /// Preserves `v1` when `model`, `effort`, `roleAddOns`, and `skipVerifyBuild` are unset, `v2` when only
     /// `model`/`effort` are set, `v3` when `roleAddOns` are set, and `v4` when `skipVerifyBuild == true`
     /// so already-approved plans remain valid across upgrades. `v5` covers all fields and the routing ones; a build without
-    /// it computes another digest and pauses the plan.
+    /// it computes another digest and pauses the plan. An explicit `isReleaseCheckpoint` adds a section to any version.
     public static func stepDigest(
         for step: HandoffPlanStep,
         agent: AgentConnectionID,
@@ -533,6 +551,9 @@ public enum HandoffPlanAutoAdvance {
             for route in allowedRoutes ?? [] {
                 fields += [route.agent.agent.rawValue, route.agent.id.uuidString.lowercased(), route.model ?? "", route.effort ?? "", route.roleProfileDigest]
             }
+        }
+        if let isReleaseCheckpoint = step.isReleaseCheckpoint {
+            fields += ["releaseCheckpoint", isReleaseCheckpoint ? "1" : "0"]
         }
         return sha256Hex(fields)
     }
@@ -765,8 +786,12 @@ public enum HandoffPlanAutoAdvance {
             return .pause(.boundaryCrossing)
         }
 
-        // Unmerged worktree commits when transitioning from worktree: true to worktree: false.
-        if !nextStep.useWorktree && input.hasUnmergedWorktreeCommits {
+        if plan.effectiveDeliveryPolicy == .planBranch, input.supportsPlanBranch {
+            // The next step continues on the same branch, so the work must be committed there, not merged.
+            let hasNoCommit = input.prevStepBaseSHA != nil && input.planHeadSHA == input.prevStepBaseSHA
+            if !input.isPlanWorktreeClean || hasNoCommit { return .pause(.stepNotDone) }
+        } else if !nextStep.useWorktree && input.hasUnmergedWorktreeCommits {
+            // From worktree: true to worktree: false.
             return .pause(.unmergedWorktreeCommits)
         }
 

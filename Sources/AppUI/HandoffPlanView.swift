@@ -73,6 +73,18 @@ private struct HandoffPlanRow: View {
                         .padding(.vertical, .ui(1))
                         .background(withdrawn ? AppPalette.subtle : AppPalette.accentWash, in: Capsule())
                         .fixedSize()
+                    if !withdrawn && model.usesPlanBranch(plan) {
+                        Text(HandoffPlanPopover.planBranchTitle)
+                            .lineLimit(1)
+                            .font(.ui(.caption2).weight(.medium))
+                            .foregroundStyle(AppPalette.accentDeep)
+                            .padding(.horizontal, .ui(5))
+                            .padding(.vertical, .ui(1))
+                            .background(AppPalette.accentWash, in: Capsule())
+                            // Cut only when a countdown leaves no room for it in a narrow window.
+                            .layoutPriority(1)
+                            .help(plan.planBranch.map { HandoffPlanPopover.planBranchTitle + ": " + $0 } ?? HandoffPlanPopover.planBranchHint)
+                    }
                     if !withdrawn && !finished && (control.autoAdvanceEnabled || control.pausedReason == .narrowAccessBlocked) {
                         if let paused = control.pausedReason, paused == .queuedWaiting {
                             Text(QueuedPlanCard.badge)
@@ -557,6 +569,23 @@ struct HandoffPlanPopover: View {
                 .background(AppPalette.subtle, in: RoundedRectangle(cornerRadius: 8))
             }
 
+            if model.canChoosePlanBranch(plan) {
+                Toggle(isOn: Binding(
+                    get: { model.usesPlanBranch(plan) },
+                    set: { isOn in model.setHandoffPlanDeliveryPolicy(planID: plan.id, policy: isOn ? .planBranch : .perStep) }
+                )) {
+                    Label(Self.planBranchTitle, systemImage: "arrow.triangle.branch")
+                        .font(.ui(.callout).weight(.medium))
+                        .foregroundStyle(AppPalette.ink)
+                }
+                .toggleStyle(.switch).pointingHandCursor()
+                .controlSize(.small)
+                .help([plan.planBranch, Self.planBranchHint].compactMap { $0 }.joined(separator: "\n"))
+                .padding(.ui(8))
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(AppPalette.subtle, in: RoundedRectangle(cornerRadius: 8))
+            }
+
             if let planFinalSummary, !planFinalSummary.isEmpty {
                 VStack(alignment: .leading, spacing: .ui(6)) {
                     sectionTitle(L10n.text("Итог плана", "Plan summary"))
@@ -823,6 +852,12 @@ struct HandoffPlanPopover: View {
         .sheet(item: $editingStepTarget) { step in
             HandoffPlanStepEditSheet(model: model, plan: plan, step: step)
         }
+    }
+
+    static var planBranchTitle: String { L10n.text("Ветка плана", "Plan branch") }
+    static var planBranchHint: String {
+        L10n.text("Все шаги работают в одной ветке. Если автозапуск уже подтверждён, смена режима поставит его на паузу до нового подтверждения.",
+                  "All steps work in one branch. If auto-advance is already approved, a change pauses it until you approve the plan again.")
     }
 
     private func sectionTitle(_ text: String) -> some View {

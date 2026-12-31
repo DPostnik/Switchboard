@@ -2306,6 +2306,12 @@ public struct RemoteHandoffPlan: Codable, Identifiable, Sendable, Equatable {
     public var queuedAfterPlanTitle: String?
     /// The Mac accepts `RemoteCommand.handoffPlanClose` now.
     public var canClose: Bool?
+    /// How the steps deliver their work now (`plan_branch | per_step`); nil on older hosts.
+    public var deliveryPolicy: String?
+    /// The branch the steps share; nil before the first step starts and without `plan_branch`.
+    public var planBranch: String?
+    /// The Mac accepts `RemoteCommand.handoffPlanDeliveryPolicy` now.
+    public var canToggleDeliveryPolicy: Bool?
     public init(
         id: String,
         title: String,
@@ -2333,7 +2339,10 @@ public struct RemoteHandoffPlan: Codable, Identifiable, Sendable, Equatable {
         queueState: String? = nil,
         queuedAfterPlanID: String? = nil,
         queuedAfterPlanTitle: String? = nil,
-        canClose: Bool? = nil
+        canClose: Bool? = nil,
+        deliveryPolicy: String? = nil,
+        planBranch: String? = nil,
+        canToggleDeliveryPolicy: Bool? = nil
     ) {
         self.id = id
         self.title = title
@@ -2362,6 +2371,9 @@ public struct RemoteHandoffPlan: Codable, Identifiable, Sendable, Equatable {
         self.queuedAfterPlanID = queuedAfterPlanID
         self.queuedAfterPlanTitle = queuedAfterPlanTitle
         self.canClose = canClose
+        self.deliveryPolicy = deliveryPolicy
+        self.planBranch = planBranch
+        self.canToggleDeliveryPolicy = canToggleDeliveryPolicy
     }
 }
 /// Per-step selection inside `RemoteHandoffPlanAuto` (`enable` / `reapprove`).
@@ -2624,6 +2636,21 @@ public struct RemoteHandoffPlanStepAction: Codable, Sendable, Equatable {
     public func validate() throws {
         guard UUID(uuidString: planID) != nil, UUID(uuidString: stepID) != nil,
               [Self.resetUncertain, Self.restoreDismissed, Self.skip, Self.unskip].contains(action) else { throw RemoteFailure.invalidCommand }
+    }
+}
+/// Payload of a `handoff-plan-delivery-policy:` queue command.
+public struct RemoteHandoffPlanDeliveryPolicy: Codable, Sendable, Equatable {
+    /// All steps work in one branch and checkout.
+    public static let planBranch = "plan_branch"
+    /// Each step delivers its own work.
+    public static let perStep = "per_step"
+    public var planID: String
+    public var deliveryPolicy: String
+    public init(planID: String, deliveryPolicy: String) {
+        self.planID = planID.lowercased(); self.deliveryPolicy = deliveryPolicy
+    }
+    public func validate() throws {
+        guard UUID(uuidString: planID) != nil, [Self.planBranch, Self.perStep].contains(deliveryPolicy) else { throw RemoteFailure.invalidCommand }
     }
 }
 /// One message waiting in a chat's desktop queue.
@@ -3201,6 +3228,8 @@ public struct RemoteCommand: Codable, Identifiable, Sendable {
     public static let handoffPlanClosePrefix = "handoff-plan-close:"
     /// Prefix of a `queue` command's `text` that starts a queued plan now, without the plan or chat before it (`handoff-plan-launch-queued:<planID>`).
     public static let handoffPlanLaunchQueuedPrefix = "handoff-plan-launch-queued:"
+    /// Prefix of a `queue` command's `text` that sets how a plan delivers its work (`handoff-plan-delivery-policy:<json>`).
+    public static let handoffPlanDeliveryPolicyPrefix = "handoff-plan-delivery-policy:"
     /// True when `text` acts on messages that already wait in the chat's desktop queue.
     public static func isQueuedMessageActionText(_ text: String) -> Bool {
         [queuePromotePrefix, queueEditPrefix, queueEditFullPrefix, queueRemovePrefix, queueSendNowPrefix].contains { text.hasPrefix($0) }
@@ -3217,7 +3246,7 @@ public struct RemoteCommand: Codable, Identifiable, Sendable {
             || text.hasPrefix(handoffPlanCancelPrefix) || text.hasPrefix(handoffPlanStageNextPrefix)
             || text.hasPrefix(handoffPlanStepConfigPrefix) || text.hasPrefix(handoffPlanStepActionPrefix)
             || text.hasPrefix(handoffPlanDequeuePrefix) || text.hasPrefix(handoffPlanClosePrefix)
-            || text.hasPrefix(handoffPlanLaunchQueuedPrefix)
+            || text.hasPrefix(handoffPlanLaunchQueuedPrefix) || text.hasPrefix(handoffPlanDeliveryPolicyPrefix)
     }
     /// An app action whose name and parameters are in `text` (`RemoteControl`). New app actions belong here, not in a new
     /// `queue` prefix: a Mac that does not know the action rejects it instead of queueing its text as a message.
@@ -3419,6 +3448,20 @@ public struct RemoteCommand: Codable, Identifiable, Sendable {
     /// Starts the first step of a queued plan in the project's own role.
     public static func handoffPlanLaunchQueued(owner: String, device: String, project: String, chat: String, planID: String) -> Self {
         Self(owner: owner, device: device, project: project, chat: chat, kind: "queue", text: handoffPlanLaunchQueuedPrefix + planID.lowercased())
+    }
+    /// A change of an approved plan pauses its auto-advance until the user approves the plan again.
+    public static func handoffPlanDeliveryPolicy(owner: String, device: String, project: String, chat: String, payload: RemoteHandoffPlanDeliveryPolicy) throws -> Self {
+        try payload.validate()
+        let encoded = String(decoding: try JSONEncoder().encode(payload), as: UTF8.self)
+        return Self(owner: owner, device: device, project: project, chat: chat, kind: "queue", text: handoffPlanDeliveryPolicyPrefix + encoded)
+    }
+    public func handoffPlanDeliveryPolicyPayload() throws -> RemoteHandoffPlanDeliveryPolicy {
+        guard kind == "queue", text.hasPrefix(Self.handoffPlanDeliveryPolicyPrefix),
+              let payload = try? JSONDecoder().decode(RemoteHandoffPlanDeliveryPolicy.self, from: Data(text.dropFirst(Self.handoffPlanDeliveryPolicyPrefix.count).utf8)) else {
+            throw RemoteFailure.invalidCommand
+        }
+        try payload.validate()
+        return payload
     }
     public func handoffPlanStepActionPayload() throws -> RemoteHandoffPlanStepAction {
         guard kind == "queue", text.hasPrefix(Self.handoffPlanStepActionPrefix),
@@ -3784,8 +3827,10 @@ public struct RemoteCommand: Codable, Identifiable, Sendable {
                 throw RemoteFailure.invalidCommand
             }
         }
-        if kind == "queue", [Self.handoffPlanStepActionPrefix, Self.handoffPlanDequeuePrefix, Self.handoffPlanClosePrefix, Self.handoffPlanLaunchQueuedPrefix].contains(where: text.hasPrefix) {
+        if kind == "queue", [Self.handoffPlanStepActionPrefix, Self.handoffPlanDequeuePrefix, Self.handoffPlanClosePrefix, Self.handoffPlanLaunchQueuedPrefix,
+                              Self.handoffPlanDeliveryPolicyPrefix].contains(where: text.hasPrefix) {
             if text.hasPrefix(Self.handoffPlanStepActionPrefix) { _ = try handoffPlanStepActionPayload() }
+            else if text.hasPrefix(Self.handoffPlanDeliveryPolicyPrefix) { _ = try handoffPlanDeliveryPolicyPayload() }
             else if text.hasPrefix(Self.handoffPlanDequeuePrefix) { _ = try handoffPlanDequeueID() }
             else if text.hasPrefix(Self.handoffPlanLaunchQueuedPrefix) { _ = try handoffPlanLaunchQueuedID() }
             else { _ = try handoffPlanCloseID() }

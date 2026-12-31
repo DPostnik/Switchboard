@@ -675,6 +675,21 @@ describe('plan steps, plan queue, events and loaded cards', () => {
     expect(isHandoffControlText('handoff-plan-dequeue:x') && isHandoffControlText('handoff-plan-close:x')).toBe(true)
   })
 
+  it('sets the delivery policy of a plan and refuses an unknown one', () => {
+    for (const deliveryPolicy of ['plan_branch', 'per_step'] as const) {
+      const command = commands.handoffPlanDeliveryPolicy(base, 'chat', { planID, deliveryPolicy })
+      expect(command.kind).toBe('queue')
+      expect(JSON.parse(command.text.slice('handoff-plan-delivery-policy:'.length))).toEqual({ planID: planID.toLowerCase(), deliveryPolicy })
+      expect(isHandoffControlText(command.text)).toBe(true)
+      expect(() => validateCommand(command)).not.toThrow()
+      invalid({ ...command, turn: 'turn' })
+    }
+    const command = commands.handoffPlanDeliveryPolicy(base, 'chat', { planID, deliveryPolicy: 'plan_branch' })
+    for (const value of ['{', 'null', JSON.stringify({ planID: 'plan', deliveryPolicy: 'per_step' }), JSON.stringify({ planID, deliveryPolicy: 'other' }), JSON.stringify({ planID })]) {
+      invalid({ ...command, text: 'handoff-plan-delivery-policy:' + value })
+    }
+  })
+
   it('refuses a malformed plan action', () => {
     const command = commands.handoffPlanClose(base, 'chat', planID)
     const action = (value: unknown) => ({ ...command, text: 'handoff-plan-step-action:' + JSON.stringify(value) })

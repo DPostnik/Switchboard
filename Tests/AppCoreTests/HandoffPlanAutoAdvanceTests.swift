@@ -553,3 +553,157 @@ import AgentContract
     project.sandboxCommands = ["make"]
     #expect(digest() != approved)
 }
+
+/// A plan with fixed IDs, so its digest can be compared with a stored value.
+private func planBranchFixture(_ policy: HandoffPlanDeliveryPolicy?, steps count: Int = 3) -> HandoffPlan {
+    let project = UUID(uuidString: "11111111-2222-4333-8444-555555555555")!
+    return HandoffPlan(id: "99999999-bbbb-4ccc-8ddd-eeeeeeeeeeee", sourceChatID: "chat", title: "Plan", steps: (1...count).map {
+        HandoffPlanStep(id: "aaaaaaa\($0)-bbbb-4ccc-8ddd-eeeeeeeeeeee", title: "Step \($0)", targetProjectID: project, targetProjectName: "App", prompt: "Do \($0)")
+    }, deliveryPolicy: policy)
+}
+
+@Test func deliveryPolicyLeavesTheDigestsOfEarlierPlansAlone() throws {
+    let legacy = planBranchFixture(nil), digest = HandoffPlanAutoAdvance.planImmutableDigest(for: legacy)
+    // Computed outside the app from the format of the builds before delivery policies.
+    #expect(digest == "ac4260d2e76ed19317c2afa58cd963e8203e96f5214b1afcc83c1b71c9248124")
+    #expect(HandoffPlanAutoAdvance.planImmutableDigest(for: planBranchFixture(.perStep)) == digest)
+    #expect(HandoffPlanAutoAdvance.planImmutableDigest(for: planBranchFixture(.planBranch)) != digest)
+    // The app's runtime state is not part of what the user approved.
+    var running = planBranchFixture(.planBranch)
+    running.planBranch = "switchboard/plan-x"; running.planWorktreePath = "/slot-0"
+    #expect(HandoffPlanAutoAdvance.planImmutableDigest(for: running) == HandoffPlanAutoAdvance.planImmutableDigest(for: planBranchFixture(.planBranch)))
+
+    // Every version of the step digest changes only with an explicit checkpoint. The fixed values are in
+    // `routingFieldsUseTheirOwnDigestVersionAndLeaveEarlierOnesAlone`.
+    let versions: [(String?, [String]?, Bool?, HandoffStepRoutingMode?)] = [(nil, nil, nil, nil), ("m", nil, nil, nil), ("m", ["mail"], nil, nil), ("m", ["mail"], true, nil), (nil, nil, nil, .autoQuota)]
+    for (model, addOns, skip, mode) in versions {
+        let digests = [nil, true, false].map { checkpoint -> String in
+            var step = legacy.steps[0]
+            step.isReleaseCheckpoint = checkpoint
+            return HandoffPlanAutoAdvance.stepDigest(for: step, agent: .appClaude, roleID: nil, effectiveRoleID: AgentRoleID.developer, model: model, effort: nil,
+                                                     roleAddOns: addOns, skipVerifyBuild: skip, routingMode: mode)
+        }
+        #expect(Set(digests).count == 3)
+    }
+
+    // A plan file without the fields decodes as before; a policy of a newer build reads as `perStep`.
+    let encoder = JSONEncoder(), decoder = JSONDecoder()
+    let data = try encoder.encode(legacy)
+    let text = String(decoding: data, as: UTF8.self)
+    for key in ["deliveryPolicy", "planBranch", "planWorktreePath", "isReleaseCheckpoint"] { #expect(!text.contains(key)) }
+    #expect(try decoder.decode(HandoffPlan.self, from: data) == legacy)
+    var json = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+    json["deliveryPolicy"] = "plan_branch"
+    #expect(try decoder.decode(HandoffPlan.self, from: JSONSerialization.data(withJSONObject: json)).effectiveDeliveryPolicy == .planBranch)
+    json["deliveryPolicy"] = "from_newer_build"
+    #expect(try decoder.decode(HandoffPlan.self, from: JSONSerialization.data(withJSONObject: json)).deliveryPolicy == .perStep)
+}
+
+@Test func onlySeveralStepsInOneProjectShareABranch() {
+    var plan = planBranchFixture(.planBranch)
+    #expect(plan.effectiveDeliveryPolicy == .planBranch)
+    #expect(plan.steps.enumerated().map { $1.isEffectiveReleaseCheckpoint(at: $0, in: plan) } == [false, false, true])
+    plan.steps[0].isReleaseCheckpoint = true; plan.steps[2].isReleaseCheckpoint = false
+    #expect(plan.steps.enumerated().map { $1.isEffectiveReleaseCheckpoint(at: $0, in: plan) } == [true, false, false])
+    plan.steps[1].targetProjectID = UUID()
+    #expect(plan.effectiveDeliveryPolicy == .perStep)
+    #expect(planBranchFixture(.planBranch, steps: 1).effectiveDeliveryPolicy == .perStep)
+    #expect(planBranchFixture(nil).effectiveDeliveryPolicy == .perStep)
+}
+
+@Test func planBranchStepsAdvanceOnCommittedWorkWithoutAMerge() {
+    var plan = planBranchFixture(.planBranch)
+    var control = HandoffPlanControl(autoAdvanceEnabled: true, planImmutableDigest: HandoffPlanAutoAdvance.planImmutableDigest(for: plan))
+    for step in plan.steps {
+        control.approvedSteps[step.id] = HandoffPlanAutoAdvance.approvedStep(for: step, agent: .appClaude, roleID: nil, effectiveRoleID: AgentRoleID.developer, model: nil, effort: nil)
+    }
+    for index in 0..<2 {
+        plan.steps[index].status = .completed
+        plan.steps[index + 1].status = .staged
+        let next = plan.steps[index + 1]
+        let card = HandoffProposal(id: HandoffPlan.deterministicProposalID(planID: plan.id, stepID: next.id), sourceChatID: "chat", targetProjectID: next.targetProjectID,
+                                   targetProjectName: "App", title: next.title, prompt: next.prompt, useWorktree: false, planID: plan.id, stepID: next.id)
+        func decision(supported: Bool = true, clean: Bool = true, head: String? = "new", base: String? = "old") -> HandoffPlanAutoAdvance.Decision {
+            HandoffPlanAutoAdvance.evaluate(input: .init(plan: plan, currentStepID: plan.steps[index].id, control: control, matchingProposal: card, hasUnmergedWorktreeCommits: true,
+                                                         supportsPlanBranch: supported, isPlanWorktreeClean: clean, planHeadSHA: head, prevStepBaseSHA: base))
+        }
+        for started in [decision(), decision(head: nil, base: nil)] {
+            guard case .startCountdown(_, let step, _) = started, step.id == next.id else { Issue.record("Step \(index + 2) not started: \(started)"); return }
+        }
+        #expect(decision(clean: false) == .pause(.stepNotDone))
+        #expect(decision(head: "old") == .pause(.stepNotDone))
+        // A project that cannot deliver the branch keeps the rule of separate steps.
+        #expect(decision(supported: false) == .pause(.unmergedWorktreeCommits))
+        control.stepLaunchStates[next.id] = .launched
+    }
+}
+
+@Test func changingTheDeliveryPolicyOfAnApprovedPlanNeedsANewApproval() throws {
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent("plan-policy-" + UUID().uuidString)
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    var plan = planBranchFixture(.planBranch, steps: 2)
+    plan.steps[0].status = .completed; plan.steps[1].status = .staged
+    let encoder = JSONEncoder()
+    encoder.dateEncodingStrategy = .iso8601
+    try encoder.encode(plan).write(to: HandoffPlanStore.planURL(id: plan.id, directory: folder))
+    let next = plan.steps[1]
+    let control = HandoffPlanControl(autoAdvanceEnabled: true, planImmutableDigest: HandoffPlanAutoAdvance.planImmutableDigest(for: plan), approvedSteps: [
+        next.id: HandoffPlanAutoAdvance.approvedStep(for: next, agent: .appClaude, roleID: nil, effectiveRoleID: AgentRoleID.developer, model: nil, effort: nil)])
+    let card = HandoffProposal(id: HandoffPlan.deterministicProposalID(planID: plan.id, stepID: next.id), sourceChatID: "chat", targetProjectID: next.targetProjectID,
+                               targetProjectName: "App", title: next.title, prompt: next.prompt, useWorktree: false, planID: plan.id, stepID: next.id)
+    func decision(_ plan: HandoffPlan) -> HandoffPlanAutoAdvance.Decision {
+        HandoffPlanAutoAdvance.evaluate(input: .init(plan: plan, currentStepID: plan.steps[0].id, control: control, matchingProposal: card))
+    }
+    let started = try HandoffPlanStore.updatePlanWorktreeLocked(planID: plan.id, branch: "switchboard/plan-x", path: "/slot-0", directory: folder)
+    #expect(started.planBranch == "switchboard/plan-x" && started.planWorktreePath == "/slot-0")
+    guard case .startCountdown = decision(started) else { Issue.record("Not started: \(decision(started))"); return }
+    let changed = try HandoffPlanStore.updateDeliveryPolicyLocked(planID: plan.id, policy: .perStep, directory: folder)
+    #expect(HandoffPlanStore.load(id: plan.id, directory: folder)?.deliveryPolicy == .perStep && changed.planBranch == started.planBranch)
+    #expect(decision(changed) == .pause(.planModified))
+}
+
+@Test func planBranchPromptsNameTheDeliveryOfEachStep() {
+    var plan = planBranchFixture(.planBranch, steps: 2)
+    plan.planBranch = "switchboard/plan-x"; plan.planWorktreePath = "/slots/slot-0"
+    func prompt(_ index: Int, language: AppLanguage = .english) -> String {
+        HandoffProposal.resolvedPlanStepPrompt(plan: plan, step: plan.steps[index], stepPosition: index + 1, control: nil, sourceChatID: "chat", sourceChatTitle: nil, sourceProjectName: nil,
+                                               targetProjectID: plan.steps[index].targetProjectID, targetProjectName: "App", useWorktree: true, language: language)
+    }
+    let submit = #"submit-commits --range origin/main..HEAD --worktree "/slots/slot-0""#, ownRules = "governed solely by"
+    #expect(prompt(0).contains("do NOT submit") && !prompt(0).contains("submit-commits") && prompt(0).contains("changelog.d/<slug>.md"))
+    #expect(prompt(1).contains(submit) && !prompt(1).contains("do NOT submit"))
+    #expect(!prompt(0).contains(ownRules) && prompt(0, language: .russian).contains("## Plan Branch Delivery"))
+    plan.steps[0].isReleaseCheckpoint = true
+    #expect(prompt(0).contains(submit))
+    plan.deliveryPolicy = nil
+    #expect(prompt(0).contains(ownRules) && !prompt(0).contains("## Plan Branch Delivery"))
+}
+
+@Test func aPlanOwnsItsSlotIndependentlyOfItsChats() async throws {
+    let base = FileManager.default.temporaryDirectory.appendingPathComponent("plan-slot-" + UUID().uuidString)
+    let repo = base.appendingPathComponent("Repo")
+    try FileManager.default.createDirectory(at: repo, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: base) }
+    let git = GitRunner(environment: ["GIT_AUTHOR_NAME": "Test", "GIT_AUTHOR_EMAIL": "test@example.com", "GIT_COMMITTER_NAME": "Test", "GIT_COMMITTER_EMAIL": "test@example.com"])
+    func run(_ arguments: String..., in path: String) async throws {
+        let result = try await git.run(["-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null"] + arguments, in: path)
+        #expect(result.succeeded, "\(result.errors)")
+    }
+    try await run("init", "-q", "-b", "main", in: repo.path)
+    try await run("commit", "-q", "--allow-empty", "-m", "initial", in: repo.path)
+    let pool = WorktreeSlotPool(worktrees: GitWorktrees(root: base.appendingPathComponent("root"), git: git), stateRoot: base.appendingPathComponent("state"), freeDiskGB: { _ in 500 })
+    let owner = SlotOwnerID.plan("p")
+    #expect(SlotOwnerID.planID(of: owner) == "p" && SlotOwnerID.planID(of: SlotOwnerID.chat("p")) == nil)
+
+    let slot = try await pool.acquire(projectPath: repo.path, ownerID: owner, branch: "switchboard/plan-p", maxSlots: 1, minFreeDiskGB: 1)
+    try await run("commit", "-q", "--allow-empty", "-m", "step 1", in: slot.path)
+    let head = await pool.worktrees.verifyRef("HEAD", in: slot.path)
+    // Archiving the chat of step 1 releases what the chat owns: nothing.
+    #expect(try await pool.release(projectPath: repo.path, ownerID: SlotOwnerID.chat("step-1")) == nil)
+    let again = try await pool.reacquire(projectPath: repo.path, ownerID: owner, branch: "switchboard/plan-p", preferredSlotIndex: 0, maxSlots: 1, minFreeDiskGB: 1)
+    #expect(again.worktree.path == slot.path && again.worktree.poolOwnerID == owner && !again.pathChanged)
+    #expect(await pool.worktrees.verifyRef("HEAD", in: slot.path) == head)
+    #expect(try await pool.release(projectPath: repo.path, ownerID: owner)?.branch == "switchboard/plan-p")
+    #expect(try await pool.leases(projectPath: repo.path).isEmpty)
+}

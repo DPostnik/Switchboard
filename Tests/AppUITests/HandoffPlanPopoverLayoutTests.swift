@@ -133,7 +133,7 @@ struct HandoffPlanPopoverLayoutTests {
         let coordinator: Chat, launcher: Chat, stepChat: Chat
         let plan: HandoffPlan
 
-        @MainActor init() throws {
+        @MainActor init(planBranch: Bool = false) throws {
             let project = Project(path: root.appendingPathComponent("switchboard").path)
             self.project = project
             model = WorkspaceModel(agents: [], store: AppStore(file: root.appendingPathComponent("meta.sqlite")),
@@ -153,7 +153,12 @@ struct HandoffPlanPopoverLayoutTests {
             self.stepChat = stepChat
             launcher = Chat(id: "launcher", projectID: project.id, title: "Launcher", model: "m")
             plan = HandoffPlan(id: planID, sourceChatID: coordinator.id, title: "Исправление находок ревью Switchboard (21–24 дек, 12 шагов) и проверка",
-                               steps: steps)
+                               steps: steps, deliveryPolicy: planBranch ? .planBranch : nil)
+            if planBranch {
+                let scripts = URL(fileURLWithPath: project.path).appendingPathComponent("scripts")
+                try FileManager.default.createDirectory(at: scripts, withIntermediateDirectories: true)
+                try Data().write(to: scripts.appendingPathComponent("verify-project.py"))
+            }
             model.state.projects = [project]
             model.state.chats = [coordinator, launcher, stepChat]
             model.handoffPlans = [plan]
@@ -218,6 +223,24 @@ struct HandoffPlanPopoverLayoutTests {
         }
     }
 
+    @Test func planBranchToggleFitsAndLeavesWithAClosedPlan() throws {
+        let fixture = try Fixture(planBranch: true), model = fixture.model, plan = fixture.plan
+        defer { InterfaceZoom.shared.set(1); fixture.remove() }
+        #expect(model.canChoosePlanBranch(plan))
+        for zoom in [1.0, 1.3] as [CGFloat] {
+            InterfaceZoom.shared.set(zoom)
+            let (host, window) = host(HandoffPlanPopover(model: model, plan: plan, chat: fixture.coordinator), width: 440, height: 700)
+            defer { window.orderOut(nil) }
+            try snapshot(host, "popover-plan-branch-\(Double(zoom))")
+            #expect(host.fittingSize.width <= 440.5)
+        }
+        var single = plan
+        single.steps = [plan.steps[2]]
+        #expect(!model.canChoosePlanBranch(single))
+        model.state.handoffPlanControls = [plan.id: HandoffPlanControl(cancelledAt: Date())]
+        #expect(!model.canChoosePlanBranch(plan))
+    }
+
     @Test func theStripNamesTheStepAtWork() throws {
         let fixture = try Fixture(); defer { fixture.remove() }
         let plan = fixture.plan, steps = plan.steps.map { $0.id.lowercased() }
@@ -232,8 +255,9 @@ struct HandoffPlanPopoverLayoutTests {
         #expect(index(fixture.coordinator, HandoffPlanControl(cancelledAt: Date())) == nil)
     }
 
-    @Test(arguments: [560, 960] as [CGFloat]) func planBarIsOneLineWithoutScrolling(width: CGFloat) throws {
-        let fixture = try Fixture()
+    @Test(arguments: [560, 960] as [CGFloat], [false, true]) func planBarIsOneLineWithoutScrolling(width: CGFloat, planBranch: Bool) throws {
+        let fixture = try Fixture(planBranch: planBranch)
+        #expect(fixture.model.usesPlanBranch(fixture.plan) == planBranch)
         defer { InterfaceZoom.shared.set(1); fixture.remove() }
         for zoom in [1.0, 1.3] as [CGFloat] {
             InterfaceZoom.shared.set(zoom)
@@ -248,7 +272,7 @@ struct HandoffPlanPopoverLayoutTests {
                 let bar = HandoffPlanBar(model: fixture.model, chat: fixture.stepChat)
                 let (host, window) = host(bar.frame(maxHeight: .infinity, alignment: .top), width: width, height: 60)
                 defer { window.orderOut(nil) }
-                try snapshot(host, "plan-bar-\(Int(width))-\(Double(zoom))-\(countdown)")
+                try snapshot(host, "plan-bar-\(Int(width))-\(Double(zoom))-\(countdown)-\(planBranch)")
                 #expect(scrollViews(in: host).isEmpty)
                 let size = NSHostingController(rootView: bar.modifier(InterfaceZoomed())).sizeThatFits(in: CGSize(width: width, height: 1000))
                 #expect(size.width <= width + 0.5, "\(Double(size.width)) at \(Double(zoom))")

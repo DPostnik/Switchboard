@@ -432,6 +432,13 @@ import Foundation
         let skipped = model.handoffPlanControl(for: plan.id).skippedStepIDs
         for step in plan.steps where step.targetProjectID == project.id && !skipped.contains(step.id.lowercased()) {
             guard let branch = model.stepChat(step, of: plan)?.worktree?.branch, !branch.isEmpty else { continue }
+            if branch == plan.planBranch {
+                // Publishing gives the commits of the plan's branch new IDs, so the branch answers for its steps.
+                let merged = await isMerged(branch, project.path)
+                if merged == true { continue }
+                // Only a deleted branch leaves the answer to the step's commit.
+                guard merged == nil, step.commitSHA != nil else { return false }
+            }
             guard await isMerged(step.commitSHA ?? branch, project.path) == true else { return false }
         }
         return true

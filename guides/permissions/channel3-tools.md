@@ -97,6 +97,15 @@ Transport and formatting flags (excluded from functional gate checks): `--chat`,
   re-approval; `boundaryCrossing` pauses for manual launch before resuming in the new
   `(project, role)` boundary. Editing/skipping a `pending` step writes atomically under `flock` and
   pauses `autoAdvance` with `planModified`.
+  - **Plan branch (`delivery_policy`, `release_checkpoint`, 2026-12-31):** `plan_branch` is the default for two or more
+    steps in one project; a cross-project or single-step plan is always `per_step`. The app applies it only in a project with
+    `scripts/verify-project.py`. All steps then work in one warm slot of `plan:<planID>` on one branch, and archiving a step's
+    chat keeps the slot. It is given back when the plan is finished, cancelled, closed or replaced and none of its chats
+    needs the folder. The step prompt forbids queue submission, install and restart in intermediate steps; a checkpoint (the last
+    step by default) submits `origin/main..HEAD`. This is an instruction, not a grant or a block: tools and rights stay the same.
+    `plan_branch` and an explicit `release_checkpoint` are part of the approved digests, so changing them needs a new
+    approval; plans without them keep their digests. Between steps auto-advance needs a new commit and a clean tree
+    (`stepNotDone`) instead of a merge into `HEAD`.
 - **Plan cross-review (`start_cross_review` & `review_plan`, 2026-12-21, 2026-12-23):** interactive
   Antigravity/Claude/Codex chats receive `start_cross_review` (`--cross-review-inbox`, owner-only
   `cross-review-requests/` outside every sandbox; bounded task, rounds 2–3, at most one pending
@@ -360,7 +369,7 @@ Transport and formatting flags (excluded from functional gate checks): `--chat`,
         digest, switches, predecessor and project are checked again; a change rolls the claim back. The plan leaves the queue
         in the write that marks the step `.launching`. A claim left by a crash costs one attempt.
       - A failed, cancelled, missing or stopped predecessor (`queuedPredecessorFailed`), commits missing from the project's
-        `HEAD` (`unmergedWorktreeCommits`, also for a step with its own worktree) and 72 hours ready without a launch
+        `HEAD` (`unmergedWorktreeCommits`, also for a step with its own worktree; for a plan branch, the branch itself) and 72 hours ready without a launch
         (`queuedExpired`) stop the plan for the user. Quota and slot waits (`queuedQuotaWait`, `queuedCapacityWait`) end by
         themselves, for auto-advance too, and are reported after 45 minutes.
       - `resume_plan` never starts a queued plan. A switch turned off keeps its place (`coordinatorMandatePaused`); turned on,

@@ -15,6 +15,16 @@ public enum HandoffPlanStepResult: String, Codable, Equatable, Sendable {
     case notDone = "not_done"
 }
 
+/// How the work of a plan reaches the project.
+public enum HandoffPlanDeliveryPolicy: String, Codable, Equatable, Sendable, UnknownTolerantEnum {
+    /// All steps commit to one branch in one checkout; only release checkpoints build, install and publish it.
+    case planBranch = "plan_branch"
+    /// Each step delivers its own work.
+    case perStep = "per_step"
+
+    public static var unknownFallback: Self { .perStep }
+}
+
 /// Effective step status resolved by combining `plan.json` with app-owned `SavedState.handoffPlanControls`
 /// and live chats, ordered from highest to lowest priority.
 public enum HandoffPlanEffectiveStepStatus: String, Codable, Equatable, Sendable {
@@ -192,6 +202,8 @@ public struct HandoffPlanControl: Codable, Equatable, Sendable {
     public var transientWaitSince: Date?
     /// Since when that wait has no known end, because the limits are unknown or name no reset.
     public var quotaUnknownSince: Date?
+    /// HEAD of the plan's checkout when each step started, by lowercase step ID; only for steps on the plan's branch.
+    public var stepBaseSHAs: [String: String]
 
     public init(
         stepChatIDs: [String: String] = [:],
@@ -231,7 +243,8 @@ public struct HandoffPlanControl: Codable, Equatable, Sendable {
         transientWaitSince: Date? = nil,
         quotaUnknownSince: Date? = nil,
         queuedAfterChatID: String? = nil,
-        userPriority: Bool? = nil
+        userPriority: Bool? = nil,
+        stepBaseSHAs: [String: String] = [:]
     ) {
         self.stepChatIDs = stepChatIDs
         self.stepLaunchStates = stepLaunchStates
@@ -271,6 +284,7 @@ public struct HandoffPlanControl: Codable, Equatable, Sendable {
         self.quotaUnknownSince = quotaUnknownSince
         self.queuedAfterChatID = queuedAfterChatID
         self.userPriority = userPriority
+        self.stepBaseSHAs = stepBaseSHAs
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -279,7 +293,7 @@ public struct HandoffPlanControl: Codable, Equatable, Sendable {
         case coordinatorDigestEligible, coordinatorManagedAutoAdvance
         case queueState, queuedAfterPlanID, queuedForProjectID, queuedAt, queuedEligibleSince, queuedAutoAdvance, queuedByCoordinatorChatID
         case queuedLaunchClaimID, resumeAfter, transientWaitSince, quotaUnknownSince
-        case queuedAfterChatID, userPriority
+        case queuedAfterChatID, userPriority, stepBaseSHAs
     }
 
     public init(from decoder: Decoder) throws {
@@ -323,6 +337,7 @@ public struct HandoffPlanControl: Codable, Equatable, Sendable {
         quotaUnknownSince = try container.decodeIfPresent(Date.self, forKey: .quotaUnknownSince)
         queuedAfterChatID = try container.decodeIfPresent(String.self, forKey: .queuedAfterChatID)
         userPriority = try container.decodeIfPresent(Bool.self, forKey: .userPriority)
+        stepBaseSHAs = try container.decodeIfPresent([String: String].self, forKey: .stepBaseSHAs) ?? [:]
     }
 }
 
@@ -347,6 +362,8 @@ public struct HandoffPlanStep: Codable, Identifiable, Equatable, Sendable {
     public var requiredExtraRoots: [String]?
     /// The step cannot work without the project's `.env*` files.
     public var requiredDevEnvFiles: Bool?
+    /// Whether the step builds, installs and publishes the plan's branch; nil means only the last step does.
+    public var isReleaseCheckpoint: Bool?
     public var status: HandoffPlanStepStatus
     public var proposalID: String?
     /// Nil for an unfinished step and for steps completed before results existed.
@@ -373,6 +390,7 @@ public struct HandoffPlanStep: Codable, Identifiable, Equatable, Sendable {
         requiredKeychainItems: [String]? = nil,
         requiredExtraRoots: [String]? = nil,
         requiredDevEnvFiles: Bool? = nil,
+        isReleaseCheckpoint: Bool? = nil,
         status: HandoffPlanStepStatus = .pending,
         proposalID: String? = nil,
         result: HandoffPlanStepResult? = nil,
@@ -396,6 +414,7 @@ public struct HandoffPlanStep: Codable, Identifiable, Equatable, Sendable {
         self.requiredKeychainItems = requiredKeychainItems
         self.requiredExtraRoots = requiredExtraRoots
         self.requiredDevEnvFiles = requiredDevEnvFiles
+        self.isReleaseCheckpoint = isReleaseCheckpoint
         self.status = status
         self.proposalID = proposalID
         self.result = result
@@ -405,6 +424,10 @@ public struct HandoffPlanStep: Codable, Identifiable, Equatable, Sendable {
         self.nextStepNotes = nextStepNotes
         self.completedAt = completedAt
         self.completedByChatID = completedByChatID
+    }
+
+    public func isEffectiveReleaseCheckpoint(at index: Int, in plan: HandoffPlan) -> Bool {
+        isReleaseCheckpoint ?? (index == plan.steps.count - 1)
     }
 }
 
@@ -440,6 +463,11 @@ public struct HandoffPlan: Codable, Identifiable, Equatable, Sendable {
     /// When a newer plan or card of the same chat replaced this plan, and its ID.
     public var replacedAt: Date?
     public var replacedByID: String?
+    /// Nil in plans made before the policy existed; read `effectiveDeliveryPolicy`.
+    public var deliveryPolicy: HandoffPlanDeliveryPolicy?
+    /// The branch and checkout of a `planBranch` plan, set by the app when the first step starts.
+    public var planBranch: String?
+    public var planWorktreePath: String?
 
     public init(
         id: String = UUID().uuidString.lowercased(),
@@ -452,7 +480,10 @@ public struct HandoffPlan: Codable, Identifiable, Equatable, Sendable {
         steps: [HandoffPlanStep],
         createdAt: Date = Date(),
         updatedAt: Date = Date(),
-        version: Int = HandoffPlan.currentVersion
+        version: Int = HandoffPlan.currentVersion,
+        deliveryPolicy: HandoffPlanDeliveryPolicy? = nil,
+        planBranch: String? = nil,
+        planWorktreePath: String? = nil
     ) {
         self.version = version
         self.id = id.lowercased()
@@ -465,6 +496,14 @@ public struct HandoffPlan: Codable, Identifiable, Equatable, Sendable {
         self.steps = steps
         self.createdAt = createdAt
         self.updatedAt = updatedAt
+        self.deliveryPolicy = deliveryPolicy
+        self.planBranch = planBranch
+        self.planWorktreePath = planWorktreePath
+    }
+
+    /// One branch needs several steps, all in one project; any other plan delivers each step on its own.
+    public var effectiveDeliveryPolicy: HandoffPlanDeliveryPolicy {
+        deliveryPolicy == .planBranch && steps.count > 1 && Set(steps.map(\.targetProjectID)).count == 1 ? .planBranch : .perStep
     }
 
     /// Normalizes a UUID string to lowercase canonical form, returning nil for non-UUID strings.
@@ -861,7 +900,8 @@ public enum HandoffPlanStore {
                 prompt: step.prompt, useWorktree: step.useWorktree, acceptanceCriteria: step.acceptanceCriteria,
                 model: step.model, effort: step.effort, skipVerifyBuild: step.skipVerifyBuild,
                 requiredKeychainItems: step.requiredKeychainItems, requiredExtraRoots: step.requiredExtraRoots,
-                requiredDevEnvFiles: step.requiredDevEnvFiles, status: status, proposalID: proposalID))
+                requiredDevEnvFiles: step.requiredDevEnvFiles, isReleaseCheckpoint: step.isReleaseCheckpoint,
+                status: status, proposalID: proposalID))
         }
     }
 
@@ -886,6 +926,25 @@ public enum HandoffPlanStore {
             plan.steps[index].requiredKeychainItems = step.requiredKeychainItems
             plan.steps[index].requiredExtraRoots = step.requiredExtraRoots
             plan.steps[index].requiredDevEnvFiles = step.requiredDevEnvFiles
+        }
+    }
+
+    /// Part of the approved plan: a change to or from `planBranch` changes `planImmutableDigest`.
+    @discardableResult
+    public static func updateDeliveryPolicyLocked(
+        planID: String, policy: HandoffPlanDeliveryPolicy, now: Date = Date(), directory: URL = directory, manager: FileManager = .default
+    ) throws -> HandoffPlan {
+        try mutatePlanLocked(planID: planID, now: now, directory: directory, manager: manager) { $0.deliveryPolicy = policy }
+    }
+
+    /// Runtime state outside every digest.
+    @discardableResult
+    public static func updatePlanWorktreeLocked(
+        planID: String, branch: String?, path: String, now: Date = Date(), directory: URL = directory, manager: FileManager = .default
+    ) throws -> HandoffPlan {
+        try mutatePlanLocked(planID: planID, now: now, directory: directory, manager: manager) {
+            $0.planBranch = branch
+            $0.planWorktreePath = path
         }
     }
 

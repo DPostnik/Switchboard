@@ -805,7 +805,7 @@ def _extract_handoff_plan_steps(arguments):
 def create_handoff_plan(options, arguments):
     if not handoff_plans_available(options):
         raise ValueError("Handoff plans are unavailable in this chat")
-    if arguments.keys() - {"title", "steps", "steps_json", "document_path", "shared_context", "skip_verify_build", "replaces"}:
+    if arguments.keys() - {"title", "steps", "steps_json", "document_path", "shared_context", "skip_verify_build", "delivery_policy", "replaces"}:
         raise ValueError("Unexpected arguments")
     title = _sanitize_single_line(arguments.get("title"), HANDOFF_PLAN_MAX_TITLE_BYTES, "title")
     document_path = _sanitize_document_path(arguments.get("document_path"))
@@ -813,6 +813,9 @@ def create_handoff_plan(options, arguments):
     plan_skip_verify_build = arguments.get("skip_verify_build", False)
     if not isinstance(plan_skip_verify_build, bool):
         raise ValueError("skip_verify_build must be boolean")
+    delivery_policy = arguments.get("delivery_policy")
+    if delivery_policy is not None and delivery_policy not in HANDOFF_PLAN_DELIVERY_POLICIES:
+        raise ValueError("delivery_policy must be \"plan_branch\" or \"per_step\"")
     replaces = _sanitize_optional_single_line(arguments.get("replaces"), HANDOFF_MAX_ID_BYTES, "replaces")
     raw_steps, used_steps_json = _extract_handoff_plan_steps(arguments)
 
@@ -853,7 +856,7 @@ def create_handoff_plan(options, arguments):
             raise ValueError(
                 f"Step {idx + 1} must be an object (got {actual}; if your tool wrapper drops nested objects inside steps, pass steps_json as a JSON string instead)"
             )
-        if raw_step.keys() - {"project", "title", "prompt", "worktree", "acceptance_criteria", "model", "effort", "skip_verify_build"}:
+        if raw_step.keys() - {"project", "title", "prompt", "worktree", "acceptance_criteria", "model", "effort", "skip_verify_build", "release_checkpoint"}:
             raise ValueError(f"Unexpected fields in step {idx + 1}")
         matched = _resolve_project(raw_step.get("project"), projects)
         target_projects.append(matched)
@@ -868,6 +871,9 @@ def create_handoff_plan(options, arguments):
                 raise ValueError(f"steps[{idx}].skip_verify_build must be boolean")
         else:
             step_skip_verify_build = plan_skip_verify_build
+        release_checkpoint = raw_step.get("release_checkpoint")
+        if "release_checkpoint" in raw_step and not isinstance(release_checkpoint, bool):
+            raise ValueError(f"steps[{idx}].release_checkpoint must be boolean")
         criteria = _sanitize_multi_line(raw_step.get("acceptance_criteria"), HANDOFF_PLAN_MAX_ACCEPTANCE_BYTES, f"steps[{idx}].acceptance_criteria", required=False)
         step_model = _sanitize_optional_single_line(raw_step.get("model"), HANDOFF_PLAN_MAX_MODEL_BYTES, f"steps[{idx}].model")
         step_effort = _sanitize_optional_single_line(raw_step.get("effort"), HANDOFF_PLAN_MAX_EFFORT_BYTES, f"steps[{idx}].effort")
@@ -889,6 +895,9 @@ def create_handoff_plan(options, arguments):
             step_obj["effort"] = step_effort
         if step_skip_verify_build:
             step_obj["skipVerifyBuild"] = True
+        # Absent means the default (the last step only) and keeps the step digest of earlier plans.
+        if release_checkpoint is not None:
+            step_obj["isReleaseCheckpoint"] = release_checkpoint
         if idx == 0:
             step_obj["proposalID"] = _deterministic_proposal_id(plan_id, step_id)
         steps.append(step_obj)
@@ -896,6 +905,10 @@ def create_handoff_plan(options, arguments):
     doc_project = _document_project(document_path, source_project, target_projects)
     if doc_project is not None:
         doc_project_id, doc_project_name = doc_project["id"], doc_project["name"]
+
+    # One branch needs several steps, all in one project; `HandoffPlan.effectiveDeliveryPolicy` applies the same rule.
+    shares_project = len(steps) > 1 and len({step["targetProjectID"].lower() for step in steps}) == 1
+    resolved_policy = (delivery_policy or "plan_branch") if shares_project else "per_step"
 
     plan_payload = {
         "version": 1,
@@ -914,6 +927,8 @@ def create_handoff_plan(options, arguments):
         plan_payload["documentProjectName"] = doc_project_name
     if shared_context is not None:
         plan_payload["sharedContext"] = shared_context
+    if resolved_policy == "plan_branch" or delivery_policy is not None:
+        plan_payload["deliveryPolicy"] = resolved_policy
 
     encoded_plan = json.dumps(plan_payload, ensure_ascii=False).encode("utf-8")
     if len(encoded_plan) + len(steps) * HANDOFF_PLAN_STEP_RESERVE_BYTES > HANDOFF_PLAN_MAX_FILE_BYTES:
@@ -954,6 +969,7 @@ def create_handoff_plan(options, arguments):
         "plan_id": plan_id,
         "title": title,
         "step_count": len(steps),
+        "delivery_policy": resolved_policy,
         "first_step_id": steps[0]["id"],
         "proposal_id": first_proposal["id"],
         **selections[0],
@@ -974,6 +990,7 @@ def create_handoff_plan(options, arguments):
 
 
 HANDOFF_PLAN_STEP_RESULTS = ("done", "not_done")
+HANDOFF_PLAN_DELIVERY_POLICIES = ("plan_branch", "per_step")
 VIDEO_GUIDE_MARKERS = (
     "feature-video-guide", "video guide", "video-guide", "demo video", "screencast",
     "walkthrough video", "feature video", "видеогайд", "видео-гайд", "видеообзор", "демо-видео", "демо видео",

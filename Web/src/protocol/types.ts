@@ -1163,6 +1163,19 @@ export interface RemoteHandoffPlan {
   queuedAfterPlanTitle?: string | null
   /** The Mac accepts `commands.handoffPlanClose` now. */
   canClose?: boolean | null
+  /** How the steps deliver their work now; absent on older hosts. */
+  deliveryPolicy?: RemoteHandoffPlanDeliveryPolicyID | (string & {}) | null
+  /** The branch the steps share; absent before the first step starts. */
+  planBranch?: string | null
+  /** The Mac accepts `commands.handoffPlanDeliveryPolicy` now. */
+  canToggleDeliveryPolicy?: boolean | null
+}
+
+export type RemoteHandoffPlanDeliveryPolicyID = 'plan_branch' | 'per_step'
+
+export interface RemoteHandoffPlanDeliveryPolicy {
+  planID: string
+  deliveryPolicy: RemoteHandoffPlanDeliveryPolicyID
 }
 
 export type RemoteHandoffPlanStepActionID = 'reset_uncertain' | 'restore_dismissed' | 'skip' | 'unskip'

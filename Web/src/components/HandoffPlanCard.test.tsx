@@ -322,6 +322,38 @@ describe('the shared handoff card', () => {
     expect(sent.map(({ text }) => text)).toEqual(['handoff-plan-close:' + planID])
   })
 
+  it('names the plan branch in both languages until the plan is closed', async () => {
+    const pill = () => [...container.querySelectorAll<HTMLElement>('.handoff-plan-pill')].find((item) => item.title === 'switchboard/plan-x')
+    const onBranch = { deliveryPolicy: 'plan_branch', planBranch: 'switchboard/plan-x' }
+    await renderPlan(plan(onBranch))
+    expect(pill()?.textContent).toBe('Plan branch')
+    setLanguage('ru')
+    await renderPlan(plan(onBranch))
+    expect(pill()?.textContent).toBe('Ветка плана')
+    for (const fields of [{ closed: true }, { cancelled: true }, { deliveryPolicy: 'per_step' }]) {
+      await renderPlan(plan({ ...onBranch, ...fields }))
+      expect(pill()).toBeUndefined()
+    }
+  })
+
+  it('switches the plan branch only when the Mac allows it', async () => {
+    const toggle = () => [...document.querySelectorAll('label')].find((item) => item.textContent === s('handoffPlanBranch'))?.querySelector('input')
+    await renderPlan(plan({ deliveryPolicy: 'per_step', canToggleDeliveryPolicy: true }))
+    await click(s('progressSteps'))
+    expect(toggle()?.checked).toBe(false)
+    await act(async () => toggle()!.click())
+    await renderPlan(plan({ deliveryPolicy: 'plan_branch', canToggleDeliveryPolicy: true }))
+    expect(toggle()?.checked).toBe(true)
+    await act(async () => toggle()!.click())
+    expect(sent.map(({ text }) => JSON.parse(text.slice('handoff-plan-delivery-policy:'.length)) as unknown)).toEqual([
+      { planID, deliveryPolicy: 'plan_branch' }, { planID, deliveryPolicy: 'per_step' },
+    ])
+    for (const fields of [{ canToggleDeliveryPolicy: false }, { canToggleDeliveryPolicy: undefined }, { closed: true }, { cancelled: true }, { finished: true }]) {
+      await renderPlan(plan({ deliveryPolicy: 'plan_branch', canToggleDeliveryPolicy: true, ...fields }))
+      expect(toggle()).toBeUndefined()
+    }
+  })
+
   it('links to the source chat and lists the chats started from this one', async () => {
     await renderProposal(proposal({ sourceChatID: 'source', sourceChatTitle: 'Where it began' }), [], true)
     await act(async () => container.querySelector<HTMLButtonElement>('.handoff-link')!.click())

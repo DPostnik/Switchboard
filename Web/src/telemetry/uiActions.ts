@@ -139,6 +139,7 @@ export const UIElementID = {
   planQueueCancel: 'plan.queue.cancel',
   planStepAction: 'plan.step.action',
   planClose: 'plan.close',
+  planDeliveryPolicyToggle: 'plan.delivery_policy.toggle',
 
   // Approvals & questions
   approvalAllow: 'approval.allow',

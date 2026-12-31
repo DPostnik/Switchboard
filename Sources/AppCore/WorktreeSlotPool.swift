@@ -9,6 +9,8 @@ public enum SlotOwnerID {
     public static func plan(_ id: String) -> String { "plan:" + id }
     /// The chat of a `chat:` owner; nil for a plan.
     public static func chatID(of owner: String) -> String? { owner.hasPrefix("chat:") ? String(owner.dropFirst("chat:".count)) : nil }
+    /// The plan of a `plan:` owner; nil for a chat.
+    public static func planID(of owner: String) -> String? { owner.hasPrefix("plan:") ? String(owner.dropFirst("plan:".count)) : nil }
 }
 
 /// Linked worktrees with fixed paths, `<worktrees root>/<project>/slot-<n>`, that interactive chats and plans use one after

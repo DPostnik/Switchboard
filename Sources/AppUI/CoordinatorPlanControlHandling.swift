@@ -832,7 +832,7 @@ import Foundation
         let previous = plan.steps[previousIndex], next = plan.steps[nextIndex]
         let previousChat = try checkStepEnded(previous, of: plan)
         try checkUnstartedStep(nextIndex, of: plan)
-        if !next.useWorktree, previous.targetProjectID == next.targetProjectID, let branch = previousChat.worktree?.branch, let target = project(next.targetProjectID) {
+        if !next.useWorktree, !usesPlanBranch(plan), previous.targetProjectID == next.targetProjectID, let branch = previousChat.worktree?.branch, let target = project(next.targetProjectID) {
             // An unknown answer counts as unmerged.
             let engine = worktrees, ref = previous.commitSHA ?? branch, path = target.path
             guard await Task.detached(operation: { await engine.isAncestor(ref, of: "HEAD", in: path) }).value == true else {

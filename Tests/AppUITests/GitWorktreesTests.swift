@@ -553,6 +553,105 @@ private actor WarmSlotAgent: AgentIntegration {
     }
 }
 
+@Test @MainActor func aPlanBranchKeepsOneSlotUntilThePlanEnds() async throws {
+    try await WarmSlotFixture.with { fixture in
+        let model = fixture.model, project = fixture.project
+        model.handoffPlansDirectory = fixture.sandbox.folder.appendingPathComponent("plans")
+        model.handoffProposalDirectory = fixture.sandbox.folder.appendingPathComponent("cards")
+        try FileManager.default.createDirectory(at: model.handoffPlansDirectory, withIntermediateDirectories: true)
+        let source = Chat(session: .init(connection: fixture.connection, nativeID: "source"), projectID: project.id, title: "Source", model: "m")
+        model.state.chats.append(source)
+        var plan = HandoffPlan(sourceChatID: source.id, title: "Два шага", steps: (1...2).map {
+            HandoffPlanStep(title: "Step \($0)", targetProjectID: project.id, targetProjectName: project.name, prompt: "Do \($0)", status: .staged)
+        }, deliveryPolicy: .planBranch)
+        plan.createdAt = Date(timeIntervalSince1970: 1_000); plan.updatedAt = plan.createdAt
+        let planID = plan.id, owner = "0 plan:" + plan.id
+        @MainActor func save(_ plan: HandoffPlan) throws {
+            let encoder = JSONEncoder()
+            encoder.dateEncodingStrategy = .iso8601
+            try encoder.encode(plan).write(to: HandoffPlanStore.planURL(id: planID, directory: model.handoffPlansDirectory))
+            model.refreshHandoffPlans(); model.refreshHandoffProposals()
+        }
+        @MainActor func launch(_ index: Int) async throws -> Chat {
+            let step = plan.steps[index]
+            let chat = await model.launchHandoffProposal(HandoffPlan.deterministicProposalID(planID: planID, stepID: step.id), projectID: project.id, agent: fixture.connection, model: "m",
+                                                         effort: "low", title: step.title, prompt: step.prompt, useWorktree: false, openAfterLaunch: false)
+            let launched = try #require(chat, "\(model.error ?? "")")
+            fixture.endTurn(launched.id)
+            return launched
+        }
+        try save(plan)
+        #expect(model.usesPlanBranch(plan))
+
+        let first = try await launch(0), slot = try fixture.worktree(first.id)
+        #expect(try await fixture.owners() == [owner])
+        let started = try #require(model.handoffPlan(id: planID))
+        #expect(started.planBranch == slot.branch && started.planWorktreePath == slot.path && slot.branch?.hasPrefix(GitWorktrees.branchPrefix + "plan-") == true)
+        #expect(try await model.handoffPlanControl(for: planID).stepBaseSHAs[plan.steps[0].id] == fixture.sandbox.run("rev-parse", "HEAD"))
+        try await fixture.commit("one.txt", in: slot.path)
+        // An ignored file is not in any commit; the next step still finds it.
+        try Data("*.log\n".utf8).write(to: URL(fileURLWithPath: fixture.sandbox.repo.path + "/.git/info/exclude"))
+        try Data("notes".utf8).write(to: URL(fileURLWithPath: slot.path + "/notes.log"))
+
+        // Archiving the first step's chat, and the periodic pass, leave the slot with the plan.
+        #expect(await model.setChatArchived(first.id, archived: true, revealArchive: false), "\(model.error ?? "")")
+        await model.releaseIdleShippedWarmSlots()
+        #expect(try await fixture.owners() == [owner] && fixture.worktree(first.id).poolDetached == nil)
+
+        plan = started
+        plan.steps[0].status = .completed
+        try save(plan)
+        let second = try await launch(1)
+        #expect(try fixture.worktree(second.id).path == slot.path && fixture.worktree(second.id).branch == slot.branch)
+        #expect(["/one.txt", "/notes.log"].allSatisfy { FileManager.default.fileExists(atPath: slot.path + $0) })
+        #expect(try await fixture.owners() == [owner])
+        #expect(try await model.handoffPlanControl(for: planID).stepBaseSHAs[plan.steps[1].id] == fixture.sandbox.run("rev-parse", "HEAD", in: slot.path))
+
+        // The finished plan gives the slot back, but not under a running turn.
+        plan.steps[1].status = .completed
+        try save(plan)
+        model.runs[second.id, default: ChatRunState()].running = true
+        await model.releasePlanWarmSlot(ifEnded: planID)
+        #expect(try await fixture.owners() == [owner])
+        fixture.endTurn(second.id)
+        await model.releaseIdleShippedWarmSlots()
+        #expect(try await fixture.owners().isEmpty && fixture.worktree(first.id).poolDetached == true && fixture.worktree(second.id).poolDetached == true)
+
+        // A later message brings the branch back in a slot of the chat.
+        #expect(await fixture.send(to: second.id) == .accepted, "\(model.error ?? "")")
+        #expect(try await fixture.owners() == ["0 chat:" + second.id])
+        #expect(try fixture.worktree(second.id).branch == slot.branch && FileManager.default.fileExists(atPath: slot.path + "/one.txt"))
+    }
+}
+
+@Test @MainActor func cancellingAPlanGivesItsSlotBackAndAPolicyChangePausesIt() async throws {
+    try await WarmSlotFixture.with { fixture in
+        let model = fixture.model, project = fixture.project
+        model.handoffPlansDirectory = fixture.sandbox.folder.appendingPathComponent("plans")
+        model.handoffProposalDirectory = fixture.sandbox.folder.appendingPathComponent("cards")
+        try FileManager.default.createDirectory(at: model.handoffPlansDirectory, withIntermediateDirectories: true)
+        let plan = HandoffPlan(sourceChatID: "gone", title: "P", steps: (1...2).map {
+            HandoffPlanStep(title: "Step \($0)", targetProjectID: project.id, targetProjectName: project.name, prompt: "Do")
+        }, deliveryPolicy: .planBranch)
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        try encoder.encode(plan).write(to: HandoffPlanStore.planURL(id: plan.id, directory: model.handoffPlansDirectory))
+        model.refreshHandoffPlans()
+
+        model.mutateHandoffPlanControl(for: plan.id) { $0.autoAdvanceEnabled = true; $0.planImmutableDigest = HandoffPlanAutoAdvance.planImmutableDigest(for: plan) }
+        #expect(model.setHandoffPlanDeliveryPolicy(planID: plan.id, policy: .planBranch) && model.handoffPlanControl(for: plan.id).pausedReason == nil)
+        #expect(model.setHandoffPlanDeliveryPolicy(planID: plan.id, policy: .perStep) && model.handoffPlanControl(for: plan.id).pausedReason == .planModified)
+        #expect(model.handoffPlan(id: plan.id).map(model.usesPlanBranch) == false)
+        #expect(model.setHandoffPlanDeliveryPolicy(planID: plan.id, policy: .planBranch))
+
+        _ = try await model.planWorktree(for: plan.id, project: project, baseRef: nil)
+        #expect(try await fixture.owners() == ["0 plan:" + plan.id])
+        model.cancelHandoffPlan(plan.id)
+        await model.releasePlanWarmSlot(ifEnded: plan.id)
+        #expect(try await fixture.owners().isEmpty && !model.setHandoffPlanDeliveryPolicy(planID: plan.id, policy: .perStep))
+    }
+}
+
 @Test func warmSlotFieldsAreOptionalInSavedChats() throws {
     let old = try JSONDecoder().decode(ChatWorktree.self, from: Data(#"{"path":"/r/p/slot-0","branch":"b"}"#.utf8))
     #expect(old == ChatWorktree(path: "/r/p/slot-0", branch: "b") && old.poolSlotIndex == nil && old.poolDetached == nil && old.shippedAt == nil)

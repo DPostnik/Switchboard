@@ -520,7 +520,14 @@ import AppCore
         }
 
         var worktree: ChatWorktree?
-        if useWorktree {
+        // A step that the user moves to another project on its card leaves the plan's branch.
+        let planOnBranch = planSnapshot.flatMap { $0.step.targetProjectID == targetProject.id && usesPlanBranch($0.plan) ? $0.plan : nil }
+        /// The checkout of a launch that did not happen; the plan keeps its own for the next try.
+        func discardWorktree() async {
+            if planOnBranch == nil, let worktree { _ = await worktrees.remove(worktree, projectPath: targetProject.path) }
+        }
+        var stepBaseSHA: String?
+        if useWorktree || planOnBranch != nil {
             let engine = worktrees, path = targetProject.path
             var baseRef: String?
             if let branch = previousWorktreeBranch {
@@ -530,24 +537,24 @@ import AppCore
                 if verified != nil { baseRef = branch }
             }
             let resolvedBaseRef = baseRef
-            let outcome = await Task.detached { () async -> Result<ChatWorktree, GitWorktrees.Failure> in
-                do { return .success(try await engine.create(projectPath: path, baseRef: resolvedBaseRef)) } catch {
-                    return .failure(error as? GitWorktrees.Failure ?? GitWorktrees.Failure(error.localizedDescription))
+            do {
+                if let planOnBranch {
+                    let created = try await planWorktree(for: planOnBranch.id, project: targetProject, baseRef: resolvedBaseRef)
+                    worktree = created
+                    stepBaseSHA = await Task.detached { await engine.verifyRef("HEAD", in: created.path) }.value
+                } else {
+                    worktree = try await Task.detached { try await engine.create(projectPath: path, baseRef: resolvedBaseRef) }.value
                 }
-            }.value
-            switch outcome {
-            case .success(let created):
-                worktree = created
-            case .failure(let failure):
+            } catch {
                 await rollbackPreparing()
                 if !launchedByCoordinator || reportUIError {
-                    self.error = L10n.text("Не удалось создать worktree: ", "Could not create the worktree: ") + failure.message
+                    self.error = L10n.text("Не удалось создать worktree: ", "Could not create the worktree: ") + error.localizedDescription
                 }
                 return .rejected
             }
         }
         guard !launchedByCoordinator || state.coordinatorMayLaunch else {
-            if let worktree { _ = await worktrees.remove(worktree, projectPath: targetProject.path) }
+            await discardWorktree()
             await rollbackPreparing()
             return .rejected
         }
@@ -557,8 +564,11 @@ import AppCore
         let sourceProject = sourceChat.flatMap { self.project($0.projectID) }
         let fullPrompt: String
         if let snap = planSnapshot {
+            var promptPlan = snap.plan
+            if planOnBranch == nil { promptPlan.deliveryPolicy = nil }
+            else { promptPlan.planBranch = worktree?.branch; promptPlan.planWorktreePath = worktree?.path }
             fullPrompt = HandoffProposal.resolvedPlanStepPrompt(
-                plan: snap.plan,
+                plan: promptPlan,
                 step: snap.step,
                 stepPosition: snap.position,
                 control: handoffPlanControl(for: snap.plan.id),
@@ -569,7 +579,7 @@ import AppCore
                 targetProjectID: targetProject.id,
                 targetProjectName: targetProject.name,
                 targetProjectPath: workingDirectory,
-                useWorktree: useWorktree,
+                useWorktree: worktree != nil,
                 previousStepBranch: previousWorktreeBranch
             )
         } else {
@@ -588,17 +598,18 @@ import AppCore
             // write, so a crash leaves either a claim without a chat or an uncertain launch.
             if let snap = planSnapshot {
                 if let queueClaimID, !holdsQueueClaim(queueClaimID, planID: snap.plan.id) {
-                    if let worktree { _ = await worktrees.remove(worktree, projectPath: targetProject.path) }
+                    await discardWorktree()
                     await rollbackPreparing()
                     return .rejected
                 }
                 mutateHandoffPlanControl(for: snap.plan.id) {
                     $0.stepLaunchStates[snap.step.id] = .launching
+                    $0.stepBaseSHAs[snap.step.id] = stepBaseSHA
                     $0.leaveQueue()
                 }
                 try await store.save(state)
             } else if let queueClaimID, !holdsDeferredCardClaim(queueClaimID, proposalID: id) {
-                if let worktree { _ = await worktrees.remove(worktree, projectPath: targetProject.path) }
+                await discardWorktree()
                 return .rejected
             }
 

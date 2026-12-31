@@ -4,6 +4,12 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Multi-step handoff plans in one project now share one branch and one warm worktree slot (`delivery_policy: plan_branch`), and only release checkpoints build, restart and publish.
+
+- Auto-advance on a plan branch checks for a new commit and a clean working copy instead of a merge into the project.
+
+- The Mac and the web show a "Plan branch" badge on such plans and a switch in the plan's details.
+
 - Add warm linked worktree slot pool (`WorktreeSlotPool`, `maxWarmWorktreeSlots`) as the default workspace for new Switchboard chats, with rescue refs on dirty archive, slot reacquisition with session relocation, and universal `changelog.d/` fragments.
 
 - Stop asking about `rm` of a command's own temporary folders (`T=$(mktemp -d)`, `W=/tmp/x`, `"$TMPDIR"/*.log`) and about text in quoted heredocs, show the exact matched command on role approval cards, and check commands inside shell loops and conditions against the role's lists.

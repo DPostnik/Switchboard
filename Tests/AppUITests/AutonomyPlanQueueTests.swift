@@ -460,6 +460,23 @@ import Testing
         await fixture.base.remove()
     }
 
+    /// Publishing rewrites the commits of a plan's branch, so the branch counts; the commits do only once the branch is deleted.
+    @Test(arguments: [(true, false, true), (false, true, false), (nil, true, true), (nil, false, false)] as [(Bool?, Bool, Bool)])
+    func thePlanBranchAnswersForItsSteps(_ branch: Bool?, _ commit: Bool, _ starts: Bool) async throws {
+        let fixture = try await QueueFixture()
+        var a = try fixture.previous(done: true)
+        a.planBranch = "work/a"
+        for index in a.steps.indices { a.steps[index].commitSHA = "abcdef1" }
+        try fixture.plans.write(a)
+        let b = try fixture.plan("Plan B")
+        #expect(await fixture.enqueue(b, after: a).status == .done)
+        try fixture.giveWorktree()
+        fixture.queue.isMerged = { ref, _ in ref == "work/a" ? branch : commit }
+        try await fixture.start()
+        #expect((fixture.chat(of: b) != nil) == starts && (fixture.control(b).pausedReason == .unmergedWorktreeCommits) == !starts)
+        await fixture.base.remove()
+    }
+
     @Test(arguments: [false, true]) func workThatIsNotMergedStopsThePlan(_ usesWorktree: Bool) async throws {
         let fixture = try await QueueFixture(), a = try fixture.previous(done: true)
         let b = try fixture.plan("Plan B") { $0.steps[0].useWorktree = usesWorktree }

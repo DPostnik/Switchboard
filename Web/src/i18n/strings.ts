@@ -817,6 +817,11 @@ export const strings = {
   handoffPlanClosed: ['закрыт', 'closed'],
   handoffPlanClosedNote: [`План закрыт. Вернуть его можно в ${APP_NAME} на Mac.`, `This plan is closed. You can restore it in ${APP_NAME} on the Mac.`],
   handoffPlanAutoBadge: ['Авто', 'Auto'],
+  handoffPlanBranch: ['Ветка плана', 'Plan branch'],
+  handoffPlanBranchHint: [
+    'Все шаги работают в одной ветке. Если автозапуск уже подтверждён, смена режима поставит его на паузу до нового подтверждения.',
+    'All steps work in one branch. If auto-advance is already approved, a change pauses it until you approve the plan again.',
+  ],
   handoffPlanPausedBadge: ['Пауза', 'Paused'],
   handoffPlanPause: ['Пауза', 'Pause'],
   handoffPlanLaunchFullAccess: ['Запустить вручную с полными правами', 'Launch manually with full access'],

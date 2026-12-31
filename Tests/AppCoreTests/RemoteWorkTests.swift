@@ -226,6 +226,16 @@ private func archivedChat(_ index: Int = 0, snippet: String? = nil) -> RemoteArc
     }
     #expect(throws: RemoteFailure.self) { try RemoteHandoffPlanStepAction(planID: plan, stepID: step, action: "launch").validate() }
     #expect(throws: RemoteFailure.self) { try RemoteHandoffPlanStepAction(planID: "../x", stepID: step, action: "skip").validate() }
+    for policy in ["plan_branch", "per_step"] {
+        var command = try RemoteCommand.handoffPlanDeliveryPolicy(owner: "o", device: "d", project: UUID().uuidString, chat: "c", payload: .init(planID: plan, deliveryPolicy: policy))
+        try command.validate()
+        #expect(RemoteCommand.isQueueControlText(command.text))
+        #expect(try command.handoffPlanDeliveryPolicyPayload() == .init(planID: plan.lowercased(), deliveryPolicy: policy))
+        command.turn = "t"
+        #expect(throws: RemoteFailure.self) { try command.validate() }
+    }
+    #expect(throws: RemoteFailure.self) { try RemoteHandoffPlanDeliveryPolicy(planID: plan, deliveryPolicy: "other").validate() }
+    #expect(throws: RemoteFailure.self) { try RemoteHandoffPlanDeliveryPolicy(planID: "../x", deliveryPolicy: "per_step").validate() }
     for command in [RemoteCommand.handoffPlanDequeue(owner: "o", device: "d", project: UUID().uuidString, chat: "c", planID: plan),
                     RemoteCommand.handoffPlanClose(owner: "o", device: "d", project: UUID().uuidString, chat: "c", planID: plan)] {
         try command.validate()

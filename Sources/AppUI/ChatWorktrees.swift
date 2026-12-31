@@ -209,7 +209,7 @@ enum WorktreeText {
     /// Gives a chat whose slot was given back a checkout of its branch again, before anything runs in it. False, with `error`
     /// set, when that failed; the chat then stays detached.
     @discardableResult func reacquireWarmSlotIfNeeded(forChat id: String) async -> Bool {
-        while let running = warmSlotWork[id] { await running.value }
+        while let running = warmSlotWork[id] ?? chat(id)?.worktree?.poolOwnerID.flatMap({ warmSlotWork[$0] }) { await running.value }
         guard chat(id)?.worktree?.poolDetached == true else { return true }
         let failure = await warmSlotOperation(id) { [self] () -> String? in
             do { try await attachWarmSlot(id); return nil } catch { return error.localizedDescription }
@@ -272,6 +272,7 @@ enum WorktreeText {
                 guard now.timeIntervalSince(state.chats[index].autoArchiveClockStart) >= WorktreeSlotPool.shippedIdleInterval, queue(for: id).isEmpty else { continue }
                 await releaseWarmSlot(forChat: id, onlyIfClean: true)
             }
+            for planID in leases.compactMap({ SlotOwnerID.planID(of: $0.ownerID) }) { await releasePlanWarmSlot(ifEnded: planID) }
             for lease in leases where isAbandoned(lease) {
                 guard let id = SlotOwnerID.chatID(of: lease.ownerID), warmSlotWork[id] == nil else { continue }
                 await warmSlotOperation(id) { [self] in
@@ -280,6 +281,114 @@ enum WorktreeText {
                     catch { worktreeLog.error("Abandoned slot \(lease.path, privacy: .public) kept: \(error.localizedDescription, privacy: .public)") }
                 }
             }
+        }
+    }
+
+    // MARK: Plan branches
+
+    /// The plan's steps share one branch and checkout. Only a project with a verification queue can deliver that branch; in any
+    /// other project the steps work as in a `perStep` plan.
+    func usesPlanBranch(_ plan: HandoffPlan) -> Bool {
+        guard plan.effectiveDeliveryPolicy == .planBranch, let project = plan.steps.first.flatMap({ project($0.targetProjectID) }) else { return false }
+        return ChatDirectory.supportsVerifyBuild(projectPath: project.path)
+    }
+
+    /// Whether the user can switch the plan between one branch and `perStep` now.
+    func canChoosePlanBranch(_ plan: HandoffPlan) -> Bool {
+        let control = handoffPlanControl(for: plan.id)
+        guard !control.isWithdrawn, !plan.isFinished(control: control) else { return false }
+        var candidate = plan
+        candidate.deliveryPolicy = .planBranch
+        return usesPlanBranch(candidate)
+    }
+
+    /// The checkout of the plan's branch for its next step: the one of the step before as it is, else the branch in a slot again,
+    /// else a new branch from `baseRef`. With all slots taken it is a worktree of its own, also kept for the whole plan.
+    func planWorktree(for planID: String, project: Project, baseRef: String?) async throws -> ChatWorktree {
+        let owner = SlotOwnerID.plan(planID.lowercased())
+        return try await warmSlotOperation(owner) { [self] () -> Result<ChatWorktree, any Error> in
+            guard let plan = HandoffPlanStore.load(id: planID, projects: state.projects, directory: handoffPlansDirectory) else {
+                return .failure(GitWorktrees.Failure(L10n.text("план не найден", "the plan was not found")))
+            }
+            let pool = warmSlotPool, limits = warmSlotLimits, path = project.path
+            do {
+                var worktree = try await Task.detached { try await Self.checkOutPlanBranch(plan, owner: owner, projectPath: path, baseRef: baseRef, pool: pool, limits: limits) }.value
+                // The branch belongs to the plan, so no chat renames it after its own title.
+                worktree.branchSettled = true
+                if plan.planBranch != worktree.branch || plan.planWorktreePath != worktree.path {
+                    replaceHandoffPlan(try HandoffPlanStore.updatePlanWorktreeLocked(planID: plan.id, branch: worktree.branch, path: worktree.path, directory: handoffPlansDirectory))
+                }
+                return .success(worktree)
+            } catch { return .failure(error) }
+        }.get()
+    }
+
+    nonisolated private static func checkOutPlanBranch(_ plan: HandoffPlan, owner: String, projectPath: String, baseRef: String?, pool: WorktreeSlotPool,
+                                                       limits: (slots: Int, freeDiskGB: Int)) async throws -> ChatWorktree {
+        // The plan's ID makes the name unique, so a launch that a crash interrupted finds its branch again.
+        let branch = plan.planBranch ?? GitWorktrees.branchPrefix + ["plan", GitWorktrees.slug(plan.title, limit: 24), String(plan.id.prefix(8))].filter { !$0.isEmpty }.joined(separator: "-")
+        if let folder = plan.planWorktreePath, var current = try await pool.worktrees.list(projectPath: projectPath).first(where: { $0.path == folder && $0.branch == branch }) {
+            current.existing = nil
+            guard let slot = GitWorktrees.poolSlotIndex(for: folder) else { return current }
+            // A slot that was given back may belong to someone else now.
+            if try await pool.leases(projectPath: projectPath).contains(where: { $0.ownerID == owner && $0.path == folder }) {
+                current.poolSlotIndex = slot; current.poolOwnerID = owner
+                return current
+            }
+        }
+        if await pool.worktrees.verifyRef("refs/heads/" + branch, in: projectPath) != nil {
+            return try await pool.reacquire(projectPath: projectPath, ownerID: owner, branch: branch, preferredSlotIndex: plan.planWorktreePath.flatMap(GitWorktrees.poolSlotIndex),
+                                            maxSlots: limits.slots, minFreeDiskGB: limits.freeDiskGB).worktree
+        }
+        return try await pool.acquire(projectPath: projectPath, ownerID: owner, branch: branch, baseRef: baseRef, maxSlots: limits.slots, minFreeDiskGB: limits.freeDiskGB)
+    }
+
+    /// Gives back the slot of a finished, cancelled, closed or replaced plan once none of its chats needs the folder; the periodic
+    /// pass tries again. The plan and its chats keep the branch: a message to one of them, or a restored plan, takes a slot again.
+    func releasePlanWarmSlot(ifEnded planID: String) async {
+        guard idleChatsOfEndedPlan(planID) != nil else { return }
+        await warmSlotOperation(SlotOwnerID.plan(planID.lowercased())) { [self] in await detachPlanWarmSlot(planID) }
+    }
+
+    /// The chats that still work in the plan's slot; nil while the plan goes on or one of them needs the folder.
+    private func idleChatsOfEndedPlan(_ planID: String) -> [String]? {
+        guard !shuttingDown, let plan = handoffPlan(id: planID) else { return nil }
+        let control = handoffPlanControl(for: planID), owner = SlotOwnerID.plan(planID.lowercased())
+        guard control.isWithdrawn || control.finishedAt != nil || plan.isFinished(control: control),
+              !control.stepLaunchStates.values.contains(where: { $0 == .preparing || $0 == .launching }) else { return nil }
+        let ids = state.chats.filter { $0.worktree?.poolOwnerID == owner && $0.worktree?.poolDetached != true }.map(\.id)
+        return ids.allSatisfy(canDetachWarmSlot) ? ids : nil
+    }
+
+    private func detachPlanWarmSlot(_ planID: String) async {
+        guard let project = handoffPlan(id: planID)?.steps.first.flatMap({ project($0.targetProjectID) }),
+              ChatDirectory.supportsVerifyBuild(projectPath: project.path) else { return }
+        // Idle agent processes still run in the folder.
+        for id in idleChatsOfEndedPlan(planID) ?? [] where !hasNoEngineSession(id) {
+            if let client = try? clientForChat(id) { await client.releaseIdleWorkers() }
+        }
+        guard let ids = idleChatsOfEndedPlan(planID) else { return }
+        func setDetached(_ detached: Bool?, branch: String? = nil) {
+            for index in ids.compactMap(chatIndex) {
+                state.chats[index].worktree?.poolDetached = detached
+                if let branch { state.chats[index].worktree?.branch = branch }
+            }
+        }
+        for id in ids { loadedThreads.remove(id) }
+        // Saved before the slot is free, as for a chat's own slot.
+        setDetached(true)
+        let pool = warmSlotPool, path = project.path, owner = SlotOwnerID.plan(planID.lowercased())
+        do {
+            try await store.save(state)
+            guard let release = try await Task.detached(operation: { try await pool.release(projectPath: path, ownerID: owner) }).value else { return }
+            if let branch = release.branch { setDetached(true, branch: branch) }
+            persist()
+            let kept = release.rescueRef.map { "; uncommitted changes are in \($0)" } ?? ""
+            worktreeLog.notice("Plan \(planID, privacy: .public) released warm slot \(release.slotIndex, privacy: .public)\(kept, privacy: .public)")
+        } catch {
+            setDetached(nil)
+            persist()
+            worktreeLog.error("Warm slot of plan \(planID, privacy: .public) kept: \(error.localizedDescription, privacy: .public)")
         }
     }
 

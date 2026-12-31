@@ -99,6 +99,7 @@ public struct HandoffProposal: Codable, Identifiable, Equatable, Sendable {
     /// Builds the first user message for a handoff plan step (`k/N`), wrapping untrusted reports from previous steps
     /// inside a per-prompt random nonce tag `<previous-step-report-<12hex> untrusted-data="true">` and capping the
     /// reports block to `<= 8 KiB`. Never instructs the agent to perform autonomous `git push` or merge.
+    /// A `planBranch` plan adds its delivery rules, which take the place of the project's rules for a single task.
     public static func resolvedPlanStepPrompt(
         plan: HandoffPlan,
         step: HandoffPlanStep,
@@ -249,7 +250,6 @@ public struct HandoffProposal: Codable, Identifiable, Equatable, Sendable {
             - Когда шаг завершён и проверки пройдены, вызови `complete_handoff_step` с краткой сводкой (`summary`), опционально `commit_sha` и `next_step_notes`.
             - Если шаг закрывается, но его задача не выполнена, передай `result: "not_done"` и укажи причину в `summary`. Одна непроверенная деталь не делает шаг невыполненным.
             - При блокере, вопросе к пользователю или падении проверок остановись и сообщи о проблеме **без** вызова `complete_handoff_step`.
-            - Правила коммитов, слияния и отправки в удалённый репозиторий определяются только `AGENTS.md` и инструкциями текущего проекта.
             """,
             """
             ## Step Execution Contract
@@ -257,12 +257,45 @@ public struct HandoffProposal: Codable, Identifiable, Equatable, Sendable {
             - When this step is finished and checks pass, call `complete_handoff_step` with a concise `summary`, and optional `commit_sha` and `next_step_notes`.
             - If the step is being closed but its task was not carried out, pass `result: "not_done"` and give the reason in `summary`. An unverified detail alone does not make the step not_done.
             - On any blocker, user question, or failing check, stop and report the issue **without** calling `complete_handoff_step`.
-            - Commit, merge, and push rules are governed solely by the current project's `AGENTS.md` and instructions.
             """,
             language: language
         )
-        sections.append(contract)
+        if plan.effectiveDeliveryPolicy == .planBranch {
+            sections.append(contract)
+            sections.append(planBranchContract(plan: plan, isCheckpoint: step.isEffectiveReleaseCheckpoint(at: currentIndex, in: plan),
+                                               worktreePath: plan.planWorktreePath ?? targetProjectPath))
+        } else {
+            sections.append(contract + "\n" + L10n.text(
+                "- Правила коммитов, слияния и отправки в удалённый репозиторий определяются только `AGENTS.md` и инструкциями текущего проекта.",
+                "- Commit, merge, and push rules are governed solely by the current project's `AGENTS.md` and instructions.",
+                language: language
+            ))
+        }
         return sections.joined(separator: "\n\n")
+    }
+
+    private static func planBranchContract(plan: HandoffPlan, isCheckpoint: Bool, worktreePath: String?) -> String {
+        let branch = plan.planBranch.map { "`\($0)`" } ?? "the current branch", folder = worktreePath ?? "PATH"
+        var lines = [
+            "## Plan Branch Delivery",
+            "All steps of this plan commit to one branch (\(branch)) in one worktree (`\(folder)`). Keep that branch checked out; do not rename it or create another one. For this plan, these rules take precedence over the project's per-task rules for installing, restarting and publishing.",
+            "- Run the project's lint and the targeted tests for your changes in this worktree.",
+            "- Commit all your changes as atomic commits; a user-visible change needs a `changelog.d/<slug>.md` fragment in its commit. Leave the working tree clean.",
+        ]
+        if isCheckpoint {
+            lines += [
+                "- This step is a release checkpoint: it delivers every unpublished commit of the branch, also those of earlier steps. Run `git fetch origin main`, rebase the branch on `origin/main` if it moved, then submit the stack with `python3 scripts/verify-project.py submit-commits --range origin/main..HEAD --worktree \"\(folder)\"`.",
+                "- Continue with the project's normal queue flow for that batch: run, install, restart, live check and publish.",
+                "- Published commits get new IDs. After `publish`, run `git fetch origin main` and `git rebase --onto origin/main HEAD`, so the branch starts from the published state.",
+                "- Call `complete_handoff_step` only after the stack is published.",
+            ]
+        } else {
+            lines += [
+                "- This is an intermediate step: do NOT submit to the verification queue, build or install the app, publish, or call `request_app_restart`. A later step delivers the whole branch.",
+                "- Then call `complete_handoff_step` with the `commit_sha` of your last commit.",
+            ]
+        }
+        return lines.joined(separator: "\n")
     }
 
     /// True when the relative path names a file inside `root`; `..` and symlinks that leave `root` do not count.

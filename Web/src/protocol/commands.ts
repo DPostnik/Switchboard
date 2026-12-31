@@ -11,6 +11,7 @@ import type { LimitResumeChoice,
   RemoteHandoffLaunch,
   RemoteHandoffPlanAuto,
   RemoteHandoffPlanStageNext,
+  RemoteHandoffPlanDeliveryPolicy,
   RemoteHandoffPlanStepAction,
   RemoteHandoffPlanStepConfig,
   RemoteInteraction,
@@ -226,10 +227,12 @@ export const handoffPlanStepActionPrefix = 'handoff-plan-step-action:'
 export const handoffPlanDequeuePrefix = 'handoff-plan-dequeue:'
 export const handoffPlanClosePrefix = 'handoff-plan-close:'
 export const handoffPlanLaunchQueuedPrefix = 'handoff-plan-launch-queued:'
+export const handoffPlanDeliveryPolicyPrefix = 'handoff-plan-delivery-policy:'
 
 const handoffIDPattern = /^[A-Za-z0-9_-]{1,80}$/
 const sha256HexPattern = /^[0-9a-f]{64}$/i
 const handoffPlanStepActions = new Set(['reset_uncertain', 'restore_dismissed', 'skip', 'unskip'])
+const handoffPlanDeliveryPolicies = new Set(['plan_branch', 'per_step'])
 const handoffPlanAutoActions = new Set(['enable', 'disable', 'resume', 'reapprove'])
 const validHandoffRoleAddOns = new Set(['mail', 'userChrome'])
 const asciiControlPattern = /[\u0000-\u001f\u007f]/
@@ -303,6 +306,7 @@ export function isHandoffControlText(text: string | null | undefined): boolean {
       || text.startsWith(handoffPlanDequeuePrefix)
       || text.startsWith(handoffPlanClosePrefix)
       || text.startsWith(handoffPlanLaunchQueuedPrefix)
+      || text.startsWith(handoffPlanDeliveryPolicyPrefix)
     ))
 }
 
@@ -704,6 +708,11 @@ export const commands = {
   handoffPlanLaunchQueued(base: Base, chat: string, planID: string): RemoteCommand {
     return make(base, chat, 'queue', { text: handoffPlanLaunchQueuedPrefix + planID.toLowerCase() })
   },
+  /** Sets whether all steps of a plan share one branch. A change of an approved plan pauses its auto-advance. */
+  handoffPlanDeliveryPolicy(base: Base, chat: string, { planID, deliveryPolicy }: RemoteHandoffPlanDeliveryPolicy): RemoteCommand {
+    const clean: RemoteHandoffPlanDeliveryPolicy = { planID: planID.toLowerCase(), deliveryPolicy }
+    return make(base, chat, 'queue', { text: handoffPlanDeliveryPolicyPrefix + JSON.stringify(clean) })
+  },
   /** Manually marks the current step complete and stages the next step card on the Mac. */
   handoffPlanStageNext(base: Base, chat: string, payload: RemoteHandoffPlanStageNext): RemoteCommand {
     const clean: RemoteHandoffPlanStageNext = {
@@ -1081,6 +1090,18 @@ export function validateCommand(command: RemoteCommand): void {
     if (!isUUID(parsed?.planID) || !isUUID(parsed?.stepID) || !handoffPlanStepActions.has(parsed?.action ?? '')
       || turn != null || photos.length > 0 || (command.attachment_ids?.length ?? 0) > 0 || settings != null) {
       fail('handoff plan step action')
+    }
+  }
+  if (kind === 'queue' && text.startsWith(handoffPlanDeliveryPolicyPrefix)) {
+    let parsed: Partial<RemoteHandoffPlanDeliveryPolicy> | null
+    try {
+      parsed = JSON.parse(text.slice(handoffPlanDeliveryPolicyPrefix.length)) as Partial<RemoteHandoffPlanDeliveryPolicy> | null
+    } catch {
+      fail('handoff plan delivery policy json')
+    }
+    if (!isUUID(parsed?.planID) || !handoffPlanDeliveryPolicies.has(parsed?.deliveryPolicy ?? '')
+      || turn != null || photos.length > 0 || (command.attachment_ids?.length ?? 0) > 0 || settings != null) {
+      fail('handoff plan delivery policy')
     }
   }
   if (kind === 'queue' && text.startsWith(handoffPlanStageNextPrefix)) {

@@ -1384,6 +1384,7 @@ enum HandoffModelValidationOutcome: Equatable {
         reconcileCoordinatorDigests()
         refreshDockBadge()
         planQueue.reconcile()
+        Task { [weak self] in await self?.releasePlanWarmSlot(ifEnded: planKey) }
     }
 
     /// Removes the plan's cards that were not launched.
@@ -1429,12 +1430,13 @@ enum HandoffModelValidationOutcome: Equatable {
         mobileRemote.requestPublication(immediate: true)
         refreshDockBadge()
         planQueue.reconcile()
+        Task { [weak self] in for planKey in closable { await self?.releasePlanWarmSlot(ifEnded: planKey) } }
         return closable
     }
 
     /// Closes each plan that an agent replaced since the last refresh; `restoreHandoffPlan` undoes it like any other closing.
     private func closeReplacedHandoffPlans(_ plans: [HandoffPlan]) {
-        var changed = false
+        var closed: [String] = []
         for plan in plans {
             let planKey = plan.id.lowercased()
             guard let replacedAt = plan.unhandledReplacement(control: handoffPlanControl(for: planKey)) else { continue }
@@ -1447,14 +1449,15 @@ enum HandoffModelValidationOutcome: Equatable {
                 control.pausedReason = nil
             }
             withdrawHandoffPlanProposals(planKey)
-            changed = true
+            closed.append(planKey)
         }
-        guard changed else { return }
+        guard !closed.isEmpty else { return }
         persist()
         refreshHandoffProposals()
         mobileRemote.requestPublication(immediate: true)
         refreshDockBadge()
         planQueue.reconcile()
+        Task { [weak self] in for planKey in closed { await self?.releasePlanWarmSlot(ifEnded: planKey) } }
     }
 
     /// Returns a closed plan and its staged card. Auto-advance stays off until the user approves the steps again.
@@ -1506,7 +1509,10 @@ enum HandoffModelValidationOutcome: Equatable {
             persist()
             refreshHandoffProposals()
             reconcileCoordinatorDigests()
-            Task { [weak self] in _ = await self?.autoArchiveCompletedPlanChats(planID: planKey) }
+            Task { [weak self] in
+                _ = await self?.autoArchiveCompletedPlanChats(planID: planKey)
+                await self?.releasePlanWarmSlot(ifEnded: planKey)
+            }
             return nil
         }
         let nextKey = nextStep.id.lowercased()
@@ -1588,11 +1594,7 @@ enum HandoffModelValidationOutcome: Equatable {
                 useWorktree: useWorktree,
                 directory: handoffPlansDirectory
             )
-            if let existingIndex = handoffPlans.firstIndex(where: { $0.id.lowercased() == planKey }) {
-                handoffPlans[existingIndex] = updated
-            } else {
-                refreshHandoffPlans()
-            }
+            replaceHandoffPlan(updated)
             if control.autoAdvanceEnabled {
                 cancelHandoffPlanCountdown(planID: planKey)
                 mutateHandoffPlanControl(for: planKey) { current in
@@ -1607,6 +1609,35 @@ enum HandoffModelValidationOutcome: Equatable {
                 "Не удалось сохранить изменения шага плана.",
                 "Could not save changes to the plan step."
             )
+            return false
+        }
+    }
+
+    /// Shows a plan that was just written without reading all plans again.
+    func replaceHandoffPlan(_ plan: HandoffPlan) {
+        if let index = handoffPlans.firstIndex(where: { $0.id.lowercased() == plan.id.lowercased() }) { handoffPlans[index] = plan } else { refreshHandoffPlans() }
+    }
+
+    /// Sets how the plan delivers its work in `plan.json` under the shared `flock`. The policy is part of the approved plan, so a
+    /// change pauses auto-advance with `.planModified`. False when nothing was saved or the plan cannot use one branch.
+    @discardableResult
+    func setHandoffPlanDeliveryPolicy(planID: String, policy: HandoffPlanDeliveryPolicy) -> Bool {
+        let planKey = planID.lowercased(), control = handoffPlanControl(for: planKey)
+        guard var plan = HandoffPlanStore.load(id: planKey, projects: state.projects, directory: handoffPlansDirectory),
+              !control.isWithdrawn, !plan.isFinished(control: control) else { return false }
+        let digest = HandoffPlanAutoAdvance.planImmutableDigest(for: plan)
+        plan.deliveryPolicy = policy
+        guard plan.effectiveDeliveryPolicy == policy else { return false }
+        do {
+            let updated = try HandoffPlanStore.updateDeliveryPolicyLocked(planID: planKey, policy: policy, directory: handoffPlansDirectory)
+            replaceHandoffPlan(updated)
+            if control.autoAdvanceEnabled, HandoffPlanAutoAdvance.planImmutableDigest(for: updated) != digest {
+                pauseHandoffPlanAutoAdvance(planID: planKey, reason: .planModified)
+            }
+            mobileRemote.requestPublication(immediate: true)
+            return true
+        } catch {
+            self.error = L10n.text("Не удалось сохранить способ доставки плана.", "Could not save how the plan delivers its work.")
             return false
         }
     }
@@ -1648,7 +1679,10 @@ enum HandoffModelValidationOutcome: Equatable {
         persist()
         refreshHandoffPlans()
         if isFinished {
-            Task { [weak self] in _ = await self?.autoArchiveCompletedPlanChats(planID: planKey) }
+            Task { [weak self] in
+                _ = await self?.autoArchiveCompletedPlanChats(planID: planKey)
+                await self?.releasePlanWarmSlot(ifEnded: planKey)
+            }
         }
         return true
     }
@@ -1693,7 +1727,7 @@ enum HandoffModelValidationOutcome: Equatable {
     }
 
     /// Resolves the previous completed step's worktree branch (if it targeted the same project) and checks
-    /// whether its commits are already merged into the target project's `HEAD`.
+    /// whether its commits are already merged into the target project's `HEAD`. Steps on the plan's branch need no merge between them.
     func previousWorktreeInfoForPlanStep(
         plan: HandoffPlan,
         stepID: String,
@@ -1718,7 +1752,7 @@ enum HandoffModelValidationOutcome: Equatable {
             let isMerged = await Task.detached(priority: .utility) {
                 await engine.isAncestor(checkRef, of: "HEAD", in: projectPath)
             }.value
-            return (branch, checkRef, isMerged == false)
+            return (branch, checkRef, isMerged == false && !usesPlanBranch(plan))
         }
         return (nil, nil, false)
     }
@@ -2205,6 +2239,7 @@ enum HandoffModelValidationOutcome: Equatable {
               let ref = chat.handoffPlanRef else { return }
         let planKey = ref.planID.lowercased()
         await autoArchiveCompletedPlanChats(planID: planKey)
+        await releasePlanWarmSlot(ifEnded: planKey)
         let control = handoffPlanControl(for: planKey)
         guard control.autoAdvanceEnabled, control.pausedReason == nil else { return }
 
@@ -2260,6 +2295,15 @@ enum HandoffModelValidationOutcome: Equatable {
             }
         }
 
+        let supportsPlanBranch = plan.map(usesPlanBranch) == true
+        let prevStepBaseSHA = control.stepBaseSHAs[ref.stepID.lowercased()]
+        var planCheckout: GitStatus?
+        // Without a recorded start the step did not run on the plan's branch, for example before the policy changed.
+        if supportsPlanBranch, prevStepBaseSHA != nil, nextStep != nil, let path = chat.worktree?.path {
+            planCheckout = try? await Task.detached(priority: .utility) { try await GitStatus.read(at: path) }.value
+        }
+        let isPlanWorktreeClean = !supportsPlanBranch || prevStepBaseSHA == nil || planCheckout?.hasChanges == false
+
         let alreadyLaunched = Set(state.chats.compactMap { candidate -> String? in
             guard candidate.handoffPlanRef?.planID.lowercased() == planKey else { return nil }
             return candidate.handoffPlanRef?.stepID.lowercased()
@@ -2291,6 +2335,10 @@ enum HandoffModelValidationOutcome: Equatable {
             targetAgentAvailable: targetAgentAvailable,
             targetRoleSupported: targetRoleSupported,
             hasUnmergedWorktreeCommits: hasUnmergedWorktreeCommits,
+            supportsPlanBranch: supportsPlanBranch,
+            isPlanWorktreeClean: isPlanWorktreeClean,
+            planHeadSHA: planCheckout?.commit,
+            prevStepBaseSHA: prevStepBaseSHA,
             currentTurnWaitsForUser: self.chat(threadID)?.currentTurnCheck?.waits == true
         )
         var action = HandoffPlanAutoAdvance.evaluate(input: input)
@@ -2312,7 +2360,15 @@ enum HandoffModelValidationOutcome: Equatable {
         case .noop:
             return
         case .pause(let reason):
-            pauseHandoffPlanAutoAdvance(planID: planKey, reason: reason, detail: unavailableDetail)
+            var detail = reason == .stepNotDone ? nil : unavailableDetail
+            if reason == .stepNotDone, plan?.step(id: ref.stepID)?.result != .notDone {
+                detail = isPlanWorktreeClean
+                    ? L10n.text("Предыдущий шаг не добавил ни одного коммита в ветку плана. Проверь его и запусти следующий шаг вручную.",
+                                "The previous step added no commit to the plan's branch. Check it and launch the next step manually.")
+                    : L10n.text("В рабочей копии плана остались незакоммиченные изменения предыдущего шага.",
+                                "The previous step left uncommitted changes in the plan's working copy.")
+            }
+            pauseHandoffPlanAutoAdvance(planID: planKey, reason: reason, detail: detail)
             if reason == .coordinatorGuardrailBlocked || reason == .coordinatorMandatePaused || reason.isAutoResumableByQueue, let plan, let nextStep {
                 recordManagedAdvance(nil, plan: plan, step: nextStep)
             }
@@ -2718,6 +2774,7 @@ enum HandoffModelValidationOutcome: Equatable {
         let autoAgentTag = firstRemainingApproved.flatMap { profile($0.agent)?.remoteAgent }
             ?? profile(defaultHandoffAgent(for: firstRemaining?.targetProjectID))?.remoteAgent
         let progress = overviewUnfinishedPlans().first { $0.id.lowercased() == planKey }
+        let onPlanBranch = usesPlanBranch(plan)
         let targetProject = progress?.targetProjectID ?? (firstRemaining ?? plan.steps.last)?.targetProjectID
         let predecessor = control.queueState == nil ? nil : (
             control.queuedAfterPlanID.flatMap(handoffPlan(id:)).flatMap { isHandoffPlanShared($0, projects: projects) ? $0.title : nil }
@@ -2750,7 +2807,10 @@ enum HandoffModelValidationOutcome: Equatable {
             queueState: control.queueState?.rawValue,
             queuedAfterPlanID: control.queueState == nil ? nil : control.queuedAfterPlanID?.lowercased(),
             queuedAfterPlanTitle: predecessor,
-            canClose: progress?.canClose == true ? true : nil
+            canClose: progress?.canClose == true ? true : nil,
+            deliveryPolicy: onPlanBranch ? RemoteHandoffPlanDeliveryPolicy.planBranch : RemoteHandoffPlanDeliveryPolicy.perStep,
+            planBranch: onPlanBranch ? plan.planBranch : nil,
+            canToggleDeliveryPolicy: canChoosePlanBranch(plan) ? true : nil
         )
     }
 

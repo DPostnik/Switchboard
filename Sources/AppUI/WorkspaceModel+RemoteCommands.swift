@@ -1083,6 +1083,13 @@ extension RemoteCommand {
                 AppLog.lifecycle.notice("Remote client launched queued handoff plan \(plan.id, privacy: .public)")
                 return "submitted"
             }
+            if command.text.hasPrefix(RemoteCommand.handoffPlanDeliveryPolicyPrefix) {
+                let payload = try command.handoffPlanDeliveryPolicyPayload(), plan = try await remoteSharedPlan(command, id: payload.planID)
+                guard let policy = HandoffPlanDeliveryPolicy(rawValue: payload.deliveryPolicy), canChoosePlanBranch(plan),
+                      setHandoffPlanDeliveryPolicy(planID: plan.id, policy: policy) else { throw RemoteFailure.invalidCommand }
+                AppLog.lifecycle.notice("Remote client set delivery policy \(payload.deliveryPolicy, privacy: .public) of handoff plan \(plan.id, privacy: .public)")
+                return "submitted"
+            }
             if command.text.hasPrefix(RemoteCommand.handoffPlanClosePrefix) {
                 let plan = try await remoteSharedPlan(command, id: command.handoffPlanCloseID())
                 if handoffPlanControl(for: plan.id).closedAt != nil { return "submitted" }
