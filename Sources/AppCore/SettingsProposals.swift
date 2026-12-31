@@ -484,35 +484,34 @@ public enum SettingsProposalInbox {
     public static func instructions(sharedChatVariable: String? = nil, shellEnabled: Bool = true) -> String {
         let presets = AccessPresetCatalog.all.map(\.id).joined(separator: ", ")
         let format = format(sharedChatVariable: sharedChatVariable)
-        let author = sharedChatVariable.map { variable in "- The `chat` field is REQUIRED: put the value of `$\(variable)` there. Without it the app does not know which chat asks, and the task will not continue by itself after the user decides." } ?? "- This folder belongs to this chat: the app knows which chat asks, so no `chat` field is needed."
+        let author = sharedChatVariable.map { "- `chat` is REQUIRED (`$\($0)`); without it the task will not continue by itself." } ?? "- Per-chat folder: no `chat` field is needed."
         let shellRules = shellEnabled ? "\n" + [boundaryCommandRule(), keychainItemRule(), gitBoundaryRule()].joined(separator: "\n") : ""
         return """
-            Project settings in Switchboard (the command sandbox, access sets, folders outside the project, commands outside the sandbox, Keychain items, semantic memory groups) are changed only by the user. When the task needs access that is missing, or the user asks to change these settings, propose the change:
-            - Write one JSON file into the folder "$\(environmentKey)" (writable inside the sandbox), for example "$\(environmentKey)/<short-name>.json". Format: \(format). Omit fields you do not need; one file may cover several projects. Keep `reason` within \(SettingsProposalReview.maximumText) characters; the rest is cut.
+            Only the user changes Switchboard project settings (sandbox, access sets, folders, commands, Keychain, semantic memory). To propose a change:
+            - Write one JSON file in "$\(environmentKey)/<short-name>.json" (writable in sandbox). Format: \(format). Omit unused fields; one file may cover several projects. `reason` max \(SettingsProposalReview.maximumText) chars.
             \(author)
             - Sets: \(presets).
-            - `memoryScope` is the project's semantic memory group: `isolated`, `personal`, `shared:<name>` or `off`; projects in one group search each other's chats. `semanticMemory` turns semantic memory on or off for the whole app. Propose either only when the user asks.
+            - `memoryScope` (`isolated`, `personal`, `shared:<name>`, `off`) groups cross-project chat search; `semanticMemory` toggles it app-wide. Propose only on user request.
             \(folderBoundaryRule())\(shellRules)
-            - The app shows the user the list of changes in this chat; only the user applies them. Tell the user the proposal waits for their decision. Propose only what the task needs; commands outside the sandbox get access to the whole Mac.
-            - When the user decides, this chat receives a message from the app. Until then continue the independent part of the task.
+            - Tell the user the proposal awaits their decision; only propose what the task needs (unsandboxed commands access the whole Mac). Continue independent work until the app delivers the decision.
             """
     }
     /// Under the external boundary a trusted command stays inside (PERMISSIONS.md, section 1); shared with the Claude
     /// boundary instructions.
     /// How git works under the external boundary: the Keychain only for push, fetch and ls-remote.
     public static func gitBoundaryRule() -> String {
-        "- Git under the external boundary: only `git push`, `git fetch` and `git ls-remote` get credentials. Instead of `git pull` run `git fetch`, then `git merge` (or `git rebase`, `git merge --ff-only`): the result is the same. Get a private repository with `git init`, `git remote add origin <https url>`, `git fetch`, `git checkout <branch>`; `git clone` runs without credentials, for public repositories only. https only; git gets a Keychain password for `github.com` only."
+        "- Git under boundary: only `git push`, `git fetch` and `git ls-remote` get Keychain credentials (https, `github.com` only). Use `git fetch` + merge/rebase instead of `git pull`. For private repos use `git init`, `git remote add origin <https>`, `git fetch`, `git checkout <branch>`; `git clone` has no credentials."
     }
     public static func folderBoundaryRule() -> String {
-        "- Saved folder access and a running process's access can differ. A missing path is omitted from the external boundary; after creation the process refreshes on the next message. Do not submit the same request again, request the parent folder, or create the path through a workaround after refusal. Report the exact path and error; continue independent work. Subagent access refreshes with the parent process, never inside an already running process. Never replay actions with uncertain outcomes."
+        "- Saved and running folder grants can differ. Missing paths are omitted and refresh on the next message after creation. Never re-request, request the parent, or work around a refusal; report path and error and continue. Subagents refresh with the parent. Never replay uncertain actions."
     }
 
     public static func boundaryCommandRule() -> String {
-        "- Under the external boundary (`SWITCHBOARD_EXTERNAL_SANDBOX=1`) `addCommands` does not take a command outside: it still runs inside. For a Keychain item request `addKeychainItems`; for a credential or a network identity, an access set with a mediated command (`addPresets`); never a trusted command. Folders with credentials (`~/.docker`, `~/.ssh`, `~/.aws`, `~/.kube` and similar) stay closed under the boundary even after a folder grant; for the Docker daemon request the `docker` set."
+        "- Under `SWITCHBOARD_EXTERNAL_SANDBOX=1`, `addCommands` does not take a command outside. Request `addKeychainItems` for Keychain items and `addPresets` for mediated credentials (`docker` for Docker daemon); never a trusted command. Credential folders (`~/.docker`, `~/.ssh`, `~/.aws`, `~/.kube`) stay closed."
     }
     /// How a project script reads a granted Keychain item under the external boundary, and the one request when it is missing.
     public static func keychainItemRule() -> String {
-        "- Under the external boundary `security` reads only the Keychain items listed in the project settings, in the form `security find-generic-password -s <service> [-a <account>] -w`, called by name (not `/usr/bin/security`). A \"command policy denied security\" refusal means the item is not listed: write one proposal with `addKeychainItems` (exact service and account, no wildcards) and the reason. Never print the secret into a reply, a file or a log."
+        "- Under boundary, `security` reads only listed Keychain items via `security find-generic-password -s <service> [-a <account>] -w` (by name, not `/usr/bin/security`). On \"command policy denied security\", propose exact `addKeychainItems` (no wildcards). Never print the secret."
     }
     private static func date(_ file: URL) -> Date? { try? file.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate }
 }
