@@ -4,6 +4,10 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- The "batch was not released" and "batch was rolled back" banners now have a close button on the Mac and the web; a closed failure stays hidden after a restart, until a newer one.
+
+- The banner also goes away by itself when the chat of the failed branch starts to work again.
+
 - Added mediated SSH access (Channel 2, v1) via per-target `nono` `/usr/bin/ssh` intercept routes with single-key `fs_read_file`, per-target worker `known_hosts`, and pinned `argv_prepend` options.
 
 - Added chat-only `RoleAddOn.ssh` on Mac (excluded from project defaults, handoffs, plans, Web enabling, scheduled and autonomous runs) with inline prerequisite status in the composer role menu and auto-reset when prerequisites vanish.

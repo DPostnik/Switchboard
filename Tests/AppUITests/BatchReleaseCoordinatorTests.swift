@@ -394,6 +394,53 @@ import Testing
         await fixture.finish()
     }
 
+    @Test func aClosedFailureStaysHiddenUntilANewerOne() async throws {
+        let fixture = try await Fixture(), model = fixture.model, project = model.state.projects[0].id.uuidString
+        func shown() async -> RemoteReadyPoolSummary? { await model.remoteSnapshot(projects: [project]).projects.first?.readyPool }
+        func dismiss(_ id: String) async throws -> String { try await model.executeRemote(.dismissPoolFailure(owner: "o", device: "d", project: project, id: id)) }
+        func fail(_ name: String) async throws -> String {
+            let entry = try await fixture.park(name, ["Sources/App/\(name).swift": "let a = 1\n"])
+            #expect(try await model.autonomyIntake.ledger.updateBatchPoolStatus(entry.entryID, from: .ready, to: .failed, detail: "tests_failed"))
+            try await fixture.look()
+            return try #require(model.batchPoolStatus.failureID)
+        }
+        _ = try await fail("A")
+        let first = try await fail("B")
+        let summary = await shown()
+        #expect(summary?.phaseCode == "failed" && summary?.failureID == first)
+        await #expect(throws: RemoteFailure.self) { try await dismiss("other") }
+        #expect(await shown()?.phaseCode == "failed")
+        #expect(try await dismiss(first) == "submitted")
+        // The older failure does not come back in its place, neither now nor after another look.
+        try await fixture.look()
+        #expect(await shown() == nil && model.batchPoolStatus == .idle)
+        #expect(try JSONDecoder().decode(SavedState.self, from: JSONEncoder().encode(model.state)).acknowledgedPoolFailures?.contains(first) == true)
+        let second = try await fail("C")
+        #expect(second != first && !fixture.pool.dismissFailure(first))
+        #expect(fixture.pool.dismissFailure(second))
+        try await fixture.eventually { fixture.pool.statusStore.status == .idle }
+        await fixture.finish()
+    }
+
+    @Test func aFailureIsClearedWhenTheChatOfItsBranchWorksAgain() async throws {
+        let fixture = try await Fixture(), model = fixture.model, store = fixture.pool.statusStore
+        let chat = Chat(id: "A", projectID: model.state.projects[0].id, title: "A", model: "model")
+        model.state.chats.append(chat)
+        let entry = try await fixture.park("A", ["Sources/App/A.swift": "let a = 1\n"])
+        #expect(try await model.autonomyIntake.ledger.updateBatchPoolStatus(entry.entryID, from: .ready, to: .failed, detail: "tests_failed"))
+        try await fixture.look()
+        try await fixture.eventually { store.status.phaseCode == "failed" }
+        model.runs["other"] = ChatRunState(running: true, turnID: "t")
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(store.status.phaseCode == "failed")
+        model.runs[chat.id] = ChatRunState(running: true, turnID: "t")
+        try await fixture.eventually { store.status == .idle }
+        // The end of the turn does not bring it back.
+        model.runs[chat.id] = ChatRunState()
+        #expect(model.batchPoolStatus == .idle)
+        await fixture.finish()
+    }
+
     @Test func aPendingRestartIsShownAsTheReasonToWait() async throws {
         let fixture = try await Fixture(), model = fixture.model, store = fixture.pool.statusStore
         let entry = try await fixture.park("A", ["Sources/App/A.swift": "let a = 1\n"])

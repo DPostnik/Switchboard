@@ -1,7 +1,7 @@
 import { useState, type ReactNode } from 'react'
 import { t } from '../i18n'
 import { s, type StringKey } from '../i18n/strings'
-import { commands, flushPoolPrefix, hostHealthDismissPrefix, hostNoticeDismissPrefix } from '../protocol/commands'
+import { commands, flushPoolPrefix, hostHealthDismissPrefix, hostNoticeDismissPrefix, poolFailureDismissPrefix } from '../protocol/commands'
 import type { MacRestart } from '../protocol/realtime'
 import type { RemoteCommand, RemoteDevice, RemoteHostHealthAlert, RemoteReadyPoolSummary } from '../protocol/types'
 import { uiActions, UIElementID } from '../telemetry/uiActions'
@@ -89,7 +89,8 @@ function ReleasePoolBanner({ engine, device, project, pool }: { engine: EngineLi
   const [sentDigest, setSentDigest] = useState('')
   const control = useControlCommand(engine, device, flushPoolPrefix + project.toLowerCase(), sentDigest)
   const online = useEngineSelector(engine, (state) => state.macs.has(device.toLowerCase()))
-  const { phaseCode, errorCode, readyCount, poolDigest, blockingChatTitle, canFlush } = pool
+  const { phaseCode, errorCode, readyCount, poolDigest, blockingChatTitle, canFlush, failureID } = pool
+  const dismissal = useControlCommand(engine, device, poolFailureDismissPrefix + project.toLowerCase(), failureID ?? '')
   const phase = poolPhases.get(phaseCode)
   const label = phaseCode === 'staged_awaiting_restart' ? s('poolRestartNow')
     : readyCount > 0 ? t(`Собрать пачку (${readyCount})`, `Build batch (${readyCount})`) : null
@@ -105,6 +106,10 @@ function ReleasePoolBanner({ engine, device, project, pool }: { engine: EngineLi
     setOffer(null)
     void engine.perform((owner) => commands.flushVerificationPool({ owner, device, project }, offer.digest))
   }
+  const dismiss = (id: string) => {
+    uiActions.record({ element: UIElementID.releasePoolDismiss, action: 'dismiss', category: 'autonomy', project })
+    void engine.perform((owner) => commands.dismissPoolFailure({ owner, device, project }, id))
+  }
   return (
     <div className={'banner host-banner pool-banner ' + tone} role="status">
       <Icon name={tone === 'neutral' ? 'tray' : 'warning'} />
@@ -117,14 +122,22 @@ function ReleasePoolBanner({ engine, device, project, pool }: { engine: EngineLi
         {control.sent?.status === 'rejected' && sentDigest !== poolDigest && <span>{s('poolChanged')}</span>}
         {!online && flushable && <span className="host-banner-text">{s('macOffline')}</span>}
         <ControlNotice engine={engine} control={control} />
+        {failureID && <ControlNotice engine={engine} control={dismissal} />}
       </div>
-      {(control.busy || flushable) && (
+      {(control.busy || flushable || failureID) && (
         <div className="banner-actions">
-          <button type="button" className="button" disabled={blocked} title={online ? undefined : s('macOffline')}
-            onClick={() => poolDigest && label && setOffer({ digest: poolDigest, label })}>
-            {control.busy && <span className="spinner small" aria-hidden="true" />}
-            {control.busy ? s(phaseCode === 'staged_awaiting_restart' ? 'poolRestartingAction' : 'poolBuildingAction') : label}
-          </button>
+          {(control.busy || flushable) && (
+            <button type="button" className="button" disabled={blocked} title={online ? undefined : s('macOffline')}
+              onClick={() => poolDigest && label && setOffer({ digest: poolDigest, label })}>
+              {control.busy && <span className="spinner small" aria-hidden="true" />}
+              {control.busy ? s(phaseCode === 'staged_awaiting_restart' ? 'poolRestartingAction' : 'poolBuildingAction') : label}
+            </button>
+          )}
+          {failureID && (
+            <button type="button" className="icon-button" disabled={dismissal.busy} onClick={() => dismiss(failureID)} aria-label={s('dismiss')} title={s('dismiss')}>
+              {dismissal.busy ? <span className="spinner small" aria-hidden="true" /> : <Icon name="close" size={14} />}
+            </button>
+          )}
         </div>
       )}
       {offer && (

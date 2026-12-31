@@ -407,6 +407,7 @@ private func archivedChat(_ index: Int = 0, snippet: String? = nil) -> RemoteArc
         (try .dismissHostHealthAlert(owner: "o", device: "d", project: project, id: "e"), "host-health-dismiss:" + column, "dismiss_host_health_alert"),
         (try .setLanguage(owner: "o", device: "d", project: project, language: .english), "app-language:" + column, "set_language"),
         (try .flushVerificationPool(owner: "o", device: "d", project: project, poolDigest: String(repeating: "a", count: 64)), "flush-verification-pool:" + column, "flush_verification_pool"),
+        (try .dismissPoolFailure(owner: "o", device: "d", project: project, id: "f"), "pool-failure-dismiss:" + column, "dismiss_pool_failure"),
     ]
     for (command, chat, action) in commands {
         try command.validate()

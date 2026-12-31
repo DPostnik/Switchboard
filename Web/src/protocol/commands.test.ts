@@ -766,6 +766,7 @@ describe('stops, retries and notices of the Mac', () => {
       commands.stopBackgroundTask(base, 'c', 'b1'), commands.stopBackgroundTask(base, 'c'), commands.stopCodingWorker(base, 'c'),
       commands.setTurnProgressAutoSummary(base, false), commands.dismissHostNotice(base, 'error', 'Disk full'), commands.dismissHostNotice(base, 'warning'),
       commands.dismissHostHealthAlert(base, 'e1'), commands.setLanguage(base, 'en'), commands.flushVerificationPool(base, 'a'.repeat(64)),
+      commands.dismissPoolFailure(base, 'f1'),
     ]
     for (const row of rows) expect(() => validateCommand(row)).not.toThrow()
     expect(rows.map((row) => [row.kind, row.chat, JSON.parse(row.text)])).toEqual([
@@ -781,6 +782,7 @@ describe('stops, retries and notices of the Mac', () => {
       ['control', 'host-health-dismiss:' + lower, { action: 'dismiss_host_health_alert', digest: 'e1' }],
       ['control', 'app-language:' + lower, { action: 'set_language', language: 'en' }],
       ['control', 'flush-verification-pool:' + lower, { action: 'flush_verification_pool', digest: 'a'.repeat(64) }],
+      ['control', 'pool-failure-dismiss:' + lower, { action: 'dismiss_pool_failure', digest: 'f1' }],
     ])
   })
 
@@ -793,6 +795,7 @@ describe('stops, retries and notices of the Mac', () => {
       commands.dismissHostHealthAlert(base, ''), { ...commands.dismissHostHealthAlert(base, 'e1'), chat: 'host-health-dismiss:other' },
       changed(commands.setLanguage(base, 'ru'), { language: 'de' }), { ...commands.setLanguage(base, 'ru'), chat: 'app-language:other' },
       commands.flushVerificationPool(base, ''), commands.flushVerificationPool(base, 'x'), { ...commands.flushVerificationPool(base, 'a'.repeat(64)), chat: 'flush-verification-pool:other' },
+      commands.dismissPoolFailure(base, ''), { ...commands.dismissPoolFailure(base, 'f1'), chat: 'pool-failure-dismiss:other' },
     ]) expect(() => validateCommand(bad)).toThrow(InvalidCommandError)
   })
 

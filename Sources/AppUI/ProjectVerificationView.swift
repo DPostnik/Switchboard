@@ -387,7 +387,7 @@ struct ReleasePoolStrip: View {
             ReleasePoolCard(status: store.status) { digest in
                 guard let project = model.project(projectID) else { return .unavailable }
                 return await model.flushBatchPool(projectPath: project.path, expectedPoolDigest: digest)
-            } confirmLive: { await model.batchReleases.confirmManualLive() }
+            } confirmLive: { await model.batchReleases.confirmManualLive() } dismiss: { model.batchReleases.dismissFailure($0) }
         }
     }
 }
@@ -397,6 +397,7 @@ struct ReleasePoolCard: View {
     let status: BatchPoolStatusSnapshot
     let flush: (String) async -> BatchReleaseCoordinator.FlushResult
     let confirmLive: () async -> Void
+    let dismiss: (String) -> Void
     /// The pool that the user saw when they pressed the button.
     private struct Offer { let digest: String, title: String }
     @State private var offer: Offer?
@@ -416,8 +417,18 @@ struct ReleasePoolCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: .ui(6)) {
-            Text(ReleasePoolText.phase(status)).font(.ui(.callout).weight(.medium)).lineLimit(2)
-                .foregroundStyle(isTrouble ? AppPalette.attentionInk : AppPalette.ink)
+            HStack(alignment: .firstTextBaseline, spacing: .ui(6)) {
+                Text(ReleasePoolText.phase(status)).font(.ui(.callout).weight(.medium)).lineLimit(2)
+                    .foregroundStyle(isTrouble ? AppPalette.attentionInk : AppPalette.ink)
+                if let failureID = status.failureID {
+                    Spacer(minLength: 0)
+                    Button { dismiss(failureID) } label: {
+                        Image(systemName: "xmark").font(.ui(.caption).weight(.semibold)).foregroundStyle(AppPalette.muted).contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .help(L10n.text("Скрыть", "Dismiss")).accessibilityLabel(L10n.text("Скрыть", "Dismiss"))
+                }
+            }
             if let code = status.errorCode { note(ReleasePoolText.error(code)).help(code) }
             if let title = status.blockingChatTitle { note(L10n.text("Ждёт чат: \(title)", "Waits for the chat: \(title)")) }
             if let refusal { note(refusal) }

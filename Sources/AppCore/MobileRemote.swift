@@ -584,9 +584,12 @@ public struct RemoteReadyPoolSummary: Codable, Sendable, Equatable {
     public var blockingChatTitle: String?
     /// The Mac accepts `RemoteControl.flushVerificationPool` now.
     public var canFlush: Bool
-    public init(phaseCode: String, errorCode: String? = nil, readyCount: Int, poolDigest: String? = nil, blockingChatTitle: String? = nil, canFlush: Bool) {
+    /// The failure that `RemoteControl.dismissPoolFailure` hides; its `digest`. Nil when there is nothing to hide.
+    public var failureID: String?
+    public init(phaseCode: String, errorCode: String? = nil, readyCount: Int, poolDigest: String? = nil, blockingChatTitle: String? = nil, canFlush: Bool, failureID: String? = nil) {
         self.phaseCode = phaseCode; self.errorCode = errorCode.flatMap(Self.code); self.readyCount = readyCount
         self.poolDigest = poolDigest; self.blockingChatTitle = blockingChatTitle.map { String($0.prefix(Self.titleLimit)) }; self.canFlush = canFlush
+        self.failureID = failureID
     }
     public init(from decoder: any Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
@@ -595,7 +598,8 @@ public struct RemoteReadyPoolSummary: Codable, Sendable, Equatable {
                   readyCount: try values.decodeIfPresent(Int.self, forKey: .readyCount) ?? 0,
                   poolDigest: try values.decodeIfPresent(String.self, forKey: .poolDigest),
                   blockingChatTitle: try values.decodeIfPresent(String.self, forKey: .blockingChatTitle),
-                  canFlush: try values.decodeIfPresent(Bool.self, forKey: .canFlush) ?? false)
+                  canFlush: try values.decodeIfPresent(Bool.self, forKey: .canFlush) ?? false,
+                  failureID: try values.decodeIfPresent(String.self, forKey: .failureID))
     }
     /// Free text never crosses to the web as a code.
     private static func code(_ text: String) -> String {
@@ -3841,6 +3845,11 @@ public struct RemoteCommand: Codable, Identifiable, Sendable {
         try control(RemoteControl(action: RemoteControl.flushVerificationPool, digest: poolDigest),
                     column: RemoteControl.flushVerificationPoolPrefix + project.lowercased(), owner: owner, device: device, project: project)
     }
+    /// Hides the failure of the release pool that the user saw (`RemoteReadyPoolSummary.failureID`). The Mac keeps a newer one.
+    public static func dismissPoolFailure(owner: String, device: String, project: String, id: String) throws -> Self {
+        try control(RemoteControl(action: RemoteControl.dismissPoolFailure, digest: id),
+                    column: RemoteControl.dismissPoolFailurePrefix + project.lowercased(), owner: owner, device: device, project: project)
+    }
     /// Answers a form that is too large for `answer`, after the client loaded all of it (`RemoteInteractionDetail`).
     public static func answerInteraction(owner: String, device: String, project: String, chat: String, interaction: String, digest: String,
                                          answers: [String: String]) throws -> Self {
@@ -4046,6 +4055,8 @@ public struct RemoteCommand: Codable, Identifiable, Sendable {
                 try requireID(control.request, prefix: control.action == RemoteControl.stopJobRun ? RemoteControl.jobStopPrefix : RemoteControl.jobQuotaPrefix)
             case RemoteControl.dismissHostHealthAlert:
                 guard control.digest?.isEmpty == false, chat == RemoteControl.dismissHostHealthAlertPrefix + project.lowercased() else { throw RemoteFailure.invalidCommand }
+            case RemoteControl.dismissPoolFailure:
+                guard control.digest?.isEmpty == false, chat == RemoteControl.dismissPoolFailurePrefix + project.lowercased() else { throw RemoteFailure.invalidCommand }
             case RemoteControl.flushVerificationPool:
                 guard control.digest?.utf8.count == 64, chat == RemoteControl.flushVerificationPoolPrefix + project.lowercased() else { throw RemoteFailure.invalidCommand }
             default: break
@@ -4371,6 +4382,10 @@ public struct RemoteControl: Codable, Sendable, Equatable {
     public static let flushVerificationPool = "flush_verification_pool"
     /// Synthetic chat column prefix (`flush-verification-pool:<lowercase project ID>`).
     public static let flushVerificationPoolPrefix = "flush-verification-pool:"
+    /// Hides the failure `digest` of the release pool on the Mac and the web.
+    public static let dismissPoolFailure = "dismiss_pool_failure"
+    /// Synthetic chat column prefix (`pool-failure-dismiss:<lowercase project ID>`).
+    public static let dismissPoolFailurePrefix = "pool-failure-dismiss:"
     /// Always refused as commands: they need a confirmation that only the direct connection gives (`DirectConfirmationGate`).
     public static let addProject = DirectDangerousAction.addProject.rawValue
     public static let deleteProject = DirectDangerousAction.deleteProject.rawValue

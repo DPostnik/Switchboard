@@ -246,6 +246,7 @@ extension WorkspaceModel {
         if let id = SlotOwnerID.chatID(of: ownerID) { return chat(id).map { $0.isArchived ? [] : [$0] } ?? [] }
         return state.chats.filter { !$0.isArchived && $0.worktree?.poolOwnerID == ownerID }.sorted { $0.updated < $1.updated }
     }
+    func isPoolAuthorWorking(_ entry: BatchPoolEntry) -> Bool { poolChats(of: entry.ownerID).contains { runs[$0.id]?.running == true } }
     /// Tells the chat of a branch why it was not released. The message has the user's role, so the output of a test never travels: only the app's own
     /// codes, the plain identifiers of `AutonomyStackFailure` and the path of the redacted log. False when no chat can take it.
     func wakePoolAuthor(_ entry: BatchPoolEntry, code: String, failure: AutonomyStackFailure? = nil, logPath: String? = nil) -> Bool {

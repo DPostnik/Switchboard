@@ -142,6 +142,28 @@ describe('release pool', () => {
     expect(banner()!.textContent).toContain(s('macOffline'))
   })
 
+  it('closes a failure with what the user saw, beside the build of what waits', async () => {
+    const sent: RemoteCommand[] = []
+    engine.perform = async (make) => { const command = make('o'); sent.push(command); return command }
+    const close = () => banner()!.querySelector<HTMLButtonElement>('.banner-actions .icon-button')
+    showPool({ phaseCode: 'failed', errorCode: 'tests_failed' })
+    expect(close()).toBeNull()
+    showPool({ phaseCode: 'failed', errorCode: 'tests_failed', failureID: 'f1' })
+    expect(close()!.getAttribute('aria-label')).toBe('Dismiss')
+    expect(close()!.title).toBe('Dismiss')
+    setLanguage('ru')
+    showPool({ phaseCode: 'failed', errorCode: 'tests_failed', failureID: 'f1' })
+    expect(close()!.getAttribute('aria-label')).toBe('Скрыть')
+    expect(close()!.title).toBe('Скрыть')
+    setLanguage('en')
+    showPool({ phaseCode: 'failed', errorCode: 'tests_failed', failureID: 'f1' })
+    await act(async () => close()!.click())
+    expect(sent.map((command) => JSON.parse(command.text))).toEqual([{ action: 'dismiss_pool_failure', digest: 'f1' }])
+    showPool({ phaseCode: 'failed', failureID: 'f1', readyCount: 1, poolDigest: digest, canFlush: true })
+    expect(button()!.textContent).toBe('Build batch (1)')
+    expect(close()).not.toBeNull()
+  })
+
   it('leaves a pending restart to the restart banner, but still shows trouble', () => {
     const id = engine.getState().devices[0]!.id.toLowerCase()
     const waiting = { phaseCode: 'waiting_for_queue', errorCode: 'restart_pending', readyCount: 1, poolDigest: digest }

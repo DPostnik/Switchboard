@@ -288,6 +288,8 @@ export interface RemoteReadyPoolSummary {
   blockingChatTitle?: string | null
   /** The Mac accepts `flush_verification_pool` now. */
   canFlush: boolean
+  /** The failure that `dismiss_pool_failure` hides; absent when there is nothing to hide or the Mac is older. */
+  failureID?: string | null
 }
 
 /** One settled entry of the Mac's "Done" page. */

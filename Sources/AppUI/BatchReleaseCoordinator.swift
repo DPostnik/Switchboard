@@ -23,10 +23,23 @@ struct BatchPoolStatusSnapshot: Codable, Equatable, Sendable {
     var poolDigest: String?
     var blockingChatTitle: String?
     var canFlush: Bool
+    /// Names the failure that `dismissFailure` hides; nil when the phase is no past failure.
+    var failureID: String?
 
     static let idle = Self(phaseCode: BatchPoolPhaseCode.idle.rawValue, errorCode: nil, readyCount: 0, poolDigest: nil, blockingChatTitle: nil, canFlush: false)
     /// The Mac and the Web show the pool whenever this is true.
     var isVisible: Bool { readyCount > 0 || phaseCode != BatchPoolPhaseCode.idle.rawValue }
+}
+
+extension BatchPoolEntry {
+    /// Names this failure of the entry; nil while the entry did not fail. A later failure of the same entry has another name.
+    var failureID: String? {
+        switch status {
+        case .conflict where awaitsIntegrator: nil
+        case .reverted, .failed, .conflict, .needsAttention, .installedUnpublished: "\(entryID.uuidString)@\(Int((updatedAt.timeIntervalSince1970 * 1000).rounded()))"
+        case .ready, .waitingForQueue, .building, .stagedAwaitingRestart, .soak, .awaitingManualLive, .shipped, .withdrawn: nil
+        }
+    }
 }
 
 /// The latest status for the views, so a sidebar row does not follow the whole model.
@@ -156,7 +169,7 @@ struct BatchPoolStatusSnapshot: Codable, Equatable, Sendable {
     }
     /// Called at every change of the work in the app, so it ends at once while nothing waits for a build.
     func projectActivityChanged() {
-        if isReady, !isStopping, !pending.isEmpty { noteStatus() }
+        if isReady, !isStopping, !pending.isEmpty || statusStore.status.failureID != nil { noteStatus() }
         guard isReady, !isStopping, !model.shuttingDown, release == nil, flushIDs.isEmpty, !pending.isEmpty, let project else { return }
         let isActive = hasActiveProjectWork(project)
         guard isActive == (projectIdleSince != nil) else { return }
@@ -535,6 +548,7 @@ struct BatchPoolStatusSnapshot: Codable, Equatable, Sendable {
         Task { [weak self] in
             guard let self else { return }
             isStatusNoted = false
+            acknowledgeResumedWork()
             let status = statusSnapshot(), id = project?.id
             if statusStore.projectID != id { statusStore.projectID = id }
             guard statusStore.status != status else { return }
@@ -542,12 +556,35 @@ struct BatchPoolStatusSnapshot: Codable, Equatable, Sendable {
             model.objectWillChange.send()
         }
     }
+    /// A failure is no news once the chat of its branch works again. Changes that are installed but not published wait for the user instead.
+    private func acknowledgeResumedWork() {
+        guard isReady, !isStopping else { return }
+        acknowledge(entries.filter { $0.status != .installedUnpublished && $0.failureID != nil && !isAcknowledged($0) && model.isPoolAuthorWorking($0) })
+    }
+    private func isAcknowledged(_ entry: BatchPoolEntry) -> Bool {
+        entry.failureID.map { model.state.acknowledgedPoolFailures?.contains($0) == true } ?? false
+    }
+    private func acknowledge(_ failed: [BatchPoolEntry]) {
+        guard !failed.isEmpty else { return }
+        // Only failures that the pool still has, so the list does not grow.
+        let known = Set(entries.compactMap(\.failureID))
+        model.state.acknowledgedPoolFailures = (model.state.acknowledgedPoolFailures ?? []).intersection(known).union(failed.compactMap(\.failureID))
+        model.persist()
+        noteStatus()
+    }
+    /// Hides the failure that the user saw (`BatchPoolStatusSnapshot.failureID`) and the older ones behind it. False when a newer one took its place.
+    @discardableResult func dismissFailure(_ id: String) -> Bool {
+        guard let shown = statusSnapshot().failureID else { return true }
+        guard shown == id else { return false }
+        acknowledge(entries.filter { $0.failureID != nil })
+        return true
+    }
     /// Codes only: the Mac and the Web put them into words.
     func statusSnapshot() -> BatchPoolStatusSnapshot {
         let release = release, chosen = Self.flushable(entries, release), waits = !flushIDs.isEmpty, waiting = pending
         let restartPending = model.restartRequested || model.shuttingDown || isStopping, laneBusy = project.map(isReleaseLaneBusy) == true
         // An older failure is no news once something else moved.
-        let latest = entries.filter { $0.status != .withdrawn }.max { $0.updatedAt < $1.updatedAt }
+        let latest = entries.filter { $0.status != .withdrawn && !isAcknowledged($0) }.max { $0.updatedAt < $1.updatedAt }
         let phase: BatchPoolPhaseCode = switch release?.phase {
         case .verifying, .building: .building
         case .waitingForQueue: .waitingForQueue
@@ -576,7 +613,7 @@ struct BatchPoolStatusSnapshot: Codable, Equatable, Sendable {
         }
         return .init(phaseCode: phase.rawValue, errorCode: error, readyCount: waiting.count, poolDigest: chosen.isEmpty ? nil : BatchRelease.digest(chosen),
                      blockingChatTitle: release?.phase == .stagedAwaitingRestart ? model.restartBlockingChatTitle : nil,
-                     canFlush: canFlush)
+                     canFlush: canFlush, failureID: release == nil && (phase == .failed || phase == .reverted) ? latest?.failureID : nil)
     }
 
     // MARK: - Tests and build
