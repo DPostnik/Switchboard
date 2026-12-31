@@ -64,13 +64,14 @@ Retained until 7-day Wave 7 soak completes (Wave 4A-4):
   mediated). Under `nono`, a Claude command on the role's ask list opens one confirmation card per
   command (`roleAsk`), without `Allow for this turn`; an earlier turn grant never covers it. An
   unattended run refuses it without a settings hint because no project setting changes a role's list.
-- **`rm -r` in the temporary folder (2026-12-25):** under `nono`, Claude may run
-  `rm -r "$TMPDIR/<path>"` (and `"${TMPDIR}/<path>"`) without a prompt. The operand must be one
-  double-quoted word without a trailing `/`, `..`, globs or other variables; the command only reads
+- **`rm -r` in the temporary folder (2026-12-25, extended 2026-12-31):** under `nono`, Claude may run
+  `rm -r` on `"$TMPDIR/<path>"`, `"$TMPDIR"/<path>` (also with a safe last-component filename glob such as
+  `"*.log"`, never `*`, `.*` or `..`), or a command's own temporary variable (`T=$(mktemp -d)`, `W=/tmp/x`;
+  full rules in [`providers-and-gaps.md`](providers-and-gaps.md)) without a prompt. The command only reads
   `TMPDIR` and runs no `eval`, `source` or `sh -c`; the real parent folder lies inside the worker's
   real temporary folder. Accepted residual risk (TOCTOU): another process of the same chat can swap
   a folder for a symlink after the check, but `rm` still reaches only what the boundary lets the
-  chat write. ACP passes no temporary folder, so Antigravity keeps asking.
+  chat write. ACP passes no temporary folder, so Antigravity keeps asking for `$TMPDIR`.
 - **Named Keychain items (2026-11-12):** a project may be granted single generic-password items
   (service, optional account) via `addKeychainItems`. Enforced by `nono`'s argument allow-list on
   mediated `/usr/bin/security` (exact `find-generic-password` forms, default deny). The whole

@@ -165,8 +165,8 @@ Do not reopen these without the user. Full specifications live in the topic guid
 - **Role command lists & `$TMPDIR` (2026-12-25):** Developer asks on `rm -r`, `git reset --hard`,
   `git clean` (under `nono` too: card per command, `roleAsk`, no turn-grant; unattended refuses
   without settings hint) and denies `sudo`, `launchctl`, `defaults write`, `diskutil`, `security`,
-  `git push --force`, `osascript`. Under `nono`, Claude `rm -r "$TMPDIR/<path>"` runs without a
-  prompt (ACP keeps asking). Routine operator runs as written under `nono` with `denyRootRemoval`.
+  `git push --force`, `osascript`. Safe `rm` (temporary paths and variables, [conditions](guides/permissions/providers-and-gaps.md))
+  is not asked. Routine operator runs as written under `nono` with `denyRootRemoval`.
 - **Scheduled runs (2026-12-25):** no cross-chat read tools, no add-ons, no `request_app_restart`
   (`--no-restart`); only `project_diagnostics` (and `app_log` in Switchboard's own project).
   `Routine operator` has connectors and mail off; a job's `allowRemoteConnectors` opt-in (job editor

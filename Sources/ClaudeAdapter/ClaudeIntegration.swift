@@ -1378,8 +1378,11 @@ public actor ClaudeIntegration: AgentIntegration {
                                     questions: questions, epoch: context.accountRevision, toolUseID: toolUseID,
                                     reason: questions == nil ? askReason : nil, wireEpoch: sessionEpochs[id])
         updateCall(toolUseID, session: id, status: .awaitingApproval)
+        let roleAskHit = roleAskCommand ? AgentCommandPolicy.askListHit(command: input["command"].string ?? "", profile: policy.profile, cwd: sessions[id]?.cwd,
+                                                                        temporaryRoot: boundaries[id]?.temporary) : nil
         let reason = unsandboxed ? L10n.text("Bash вне песочницы: команда получит доступ ко всему Mac", "Bash outside the sandbox: the command gets access to the whole Mac")
-            : roleAskCommand ? L10n.text("Команда требует подтверждения по роли", "Command requires role approval") : name
+            : roleAskHit.map { L10n.text("Команда требует подтверждения по роли: \($0.fragment)", "Command requires role approval: \($0.fragment)") }
+            ?? (roleAskCommand ? L10n.text("Команда требует подтверждения по роли", "Command requires role approval") : name)
         let metadata: AgentApprovalMetadata? = questions != nil ? nil : .init(
             toolName: name, capability: capability, askReason: askReason,
             executionMode: policy.boundary ? .externalBoundary : policy.sandbox != nil ? .oauthFallback : .noBoundary,

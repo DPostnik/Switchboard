@@ -55,11 +55,21 @@ extension WorkspaceModel {
            let project = state.projects.first(where: { $0.id == chat.projectID }) {
             let role = chat.resolvedRole(in: project, catalog: roleCatalog)
             let profile = chat.permissions(in: project, catalog: roleCatalog, sharedRoots: sharedRoots)
-            if let pattern = AgentCommandPolicy.askListMatch(command: command, profile: profile, cwd: action.interaction.workingDirectory) {
+            let cwd = action.interaction.workingDirectory, temporary = action.interaction.approvalMetadata?.sessionTemporaryRoot
+            // An agent that asks about `$TMPDIR` (Antigravity) still reports the folder: without it the rule matches.
+            if let hit = AgentCommandPolicy.askListHit(command: command, profile: profile, cwd: cwd, temporaryRoot: temporary)
+                ?? AgentCommandPolicy.askListHit(command: command, profile: profile, cwd: cwd) {
                 let roleTitle = role.title(language: language)
+                if hit.fragment != hit.pattern {
+                    return L10n.text(
+                        "Команда содержит «\(hit.fragment)»: правило «\(hit.pattern)» из списка подтверждений роли «\(roleTitle)». Полная команда — в «Деталях запроса».",
+                        "This command includes “\(hit.fragment)”, which matches “\(hit.pattern)” in the “\(roleTitle)” role's approval list. See Request details for the full command.",
+                        language: language
+                    )
+                }
                 return L10n.text(
-                    "Команда содержит «\(pattern)» из списка подтверждений роли «\(roleTitle)». Полная команда — в «Деталях запроса».",
-                    "This command includes “\(pattern)” from the “\(roleTitle)” role's approval list. See Request details for the full command.",
+                    "Команда содержит «\(hit.pattern)» из списка подтверждений роли «\(roleTitle)». Полная команда — в «Деталях запроса».",
+                    "This command includes “\(hit.pattern)” from the “\(roleTitle)” role's approval list. See Request details for the full command.",
                     language: language
                 )
             }

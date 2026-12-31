@@ -22,12 +22,32 @@ Companion guide to [`PERMISSIONS.md`](../../PERMISSIONS.md) (§4, §5, §8). Sta
 | Mode | Role | Interactive | Headless / unattended (`scheduled` or `approvals == .never`) |
 | --- | --- | --- | --- |
 | `nono` (`externalBoundary`) | Reader, Editor | `deny` (`shellOff`) | `deny` (`shellOff`) |
-| `nono` (`externalBoundary`) | Developer | `allow` (`boundary`), deny-list `deny` (mediated `security` reaches `nono`), ask-list `ask` (Claude `roleAsk`, ACP `askList`; except safe `rm`, for Claude also `"$TMPDIR/<path>"`) | `allow` (`boundary`), deny-list `deny`, ask-list `deny` (Claude `roleAsk`, ACP `askList`) |
+| `nono` (`externalBoundary`) | Developer | `allow` (`boundary`), deny-list `deny` (mediated `security` reaches `nono`), ask-list `ask` (Claude `roleAsk`, ACP `askList`; except safe `rm`, for Claude also `"$TMPDIR/<path>"`; see "Safe `rm`" below) | `allow` (`boundary`), deny-list `deny`, ask-list `deny` (Claude `roleAsk`, ACP `askList`) |
 | `nono` (`externalBoundary`) | Routine operator (`enforcesAuditRoles == true`) | `allow` (`boundary`), deny-list and root removal `deny` (`denyList`), ask-list of a custom role `deny` (Claude `roleAsk`, ACP `askList`) | Same |
 | `5-min OAuth fallback` (`oauthFallback`, CLI Seatbelt) | Developer | Sandboxed `allow` (`sandboxed`); unsandboxed trusted `allow` (`trusted`); unsandboxed untrusted `ask`; all `security` `deny` (no `nono` exemption); ask-list `ask` | Sandboxed `allow` (`sandboxed`); unsandboxed trusted `allow` (`trusted`); unsandboxed untrusted `deny` (`disableSandboxRequested:<reason>`); all `security` `deny`; ask-list `deny` — strictly fail-closed |
 | `5-min OAuth fallback` (`oauthFallback`, CLI Seatbelt) | Routine operator (`enforcesAuditRoles == true`) | Same as headless: strictly fail-closed | Same: strictly fail-closed |
 | `noBoundary` (sandbox off) | Developer | Deny-list `deny`, ask-list `ask`, otherwise `ask` (`noSandbox`) | `deny` (`unattended` / `denyList` / `askList`) |
 | `noBoundary` | Operator | `allow` (`unrestricted`) | `allow` (`unrestricted`) |
+
+**Safe `rm` (2026-12-31).** An ask-list `rm` runs without a prompt only when every target is one of:
+
+- a literal path in the project, a writable extra root or a temporary folder;
+- `"$TMPDIR/<path>"` or `"$TMPDIR"/<path>` when the adapter names the folder (Claude under `nono`).
+  Only the second form accepts a glob, only in the last component and only with a letter or digit
+  (`*.log`; never `*`, `.*`, `..`);
+- a variable of the same command (`"$W"`, `$W`, `"$W/<path>"`, `"$W"/<path>`; no globs). Every
+  assignment is a statement of its own, the first one before the `rm`, not after `||`, to a literal
+  temporary path, `"$TMPDIR/<path>"` or `$(mktemp -d [template | -t prefix])`.
+
+Any other assignment or change of that variable anywhere in the command (`+=`, `unset`, `read`,
+`for`, `printf -v`, `${W:=…}`), `eval`, `source` or `sh -c`, `..`, and substitutions in `rm`
+arguments keep the prompt. So does `"$W/etc"`: with an empty `W` it names an existing top folder.
+Quoted heredoc bodies are data. Commands after `do`, `then`, `else`, `if`, `while`, `{` and `!` are
+matched against the deny, network and ask lists too; before, a loop body escaped them. Residual
+risk: an unquoted `$T` from `mktemp -d` splits in bash if the system temporary path has a space.
+
+The approval card and its explanation name the matched command (`AskListHit.fragment`, one line, at
+most 160 characters), not only the rule.
 
 Without the boundary, a Claude command that asks to leave the sandbox and is also on the ask list
 asks about leaving the sandbox, the wider question, even when a trusted prefix matches

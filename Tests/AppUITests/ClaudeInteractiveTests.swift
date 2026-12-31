@@ -3179,12 +3179,13 @@ func claudeBoundaryStartupFailsBeforeInitialize(_ mode: String) async throws {
     try await waitFor { await events.interactions().count == 1 }
     let first = try #require(await events.interactions().first)
     #expect(first.command == "git reset --hard" && !first.canAllowTurn)
-    #expect(first.reason == L10n.text("Команда требует подтверждения по роли", "Command requires role approval"))
+    #expect(first.reason == L10n.text("Команда требует подтверждения по роли: git reset --hard", "Command requires role approval: git reset --hard"))
     // Even an answer for the turn covers this command alone: the next one asks again.
     _ = try await adapter.answer(first.id, session: session, context: descriptor.context, response: .allowTurn).value()
     try await waitFor { await events.interactions().count == 2 }
     let second = try #require(await events.interactions().last)
-    #expect(second.command == "git clean -n" && !second.canAllowTurn && second.reason == first.reason)
+    #expect(second.command == "git clean -n" && !second.canAllowTurn
+            && second.reason == L10n.text("Команда требует подтверждения по роли: git clean -n", "Command requires role approval: git clean -n"))
     _ = try await adapter.answer(second.id, session: session, context: descriptor.context, response: .deny).value()
     try await waitFor { await events.completionCount() == 1 }
     #expect(await events.interactions().count == 2)

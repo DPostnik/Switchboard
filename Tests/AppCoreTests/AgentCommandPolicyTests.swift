@@ -352,7 +352,8 @@ private func projectPolicy() -> AgentCommandPolicy {
         AgentCommandPolicy.decideBash(command: command, profile: developer, cwd: project.path, mode: mode, headless: false, temporaryRoot: root)
     }
     let safe = ["rm -rf \"$TMPDIR/probe\"", "rm -r \"${TMPDIR}/sub/a b\"", "rm -rf \"$TMPDIR/a\" \"$TMPDIR/b\" build", "mkdir -p \"$TMPDIR/x\" && rm -rf \"$TMPDIR/x\"",
-                "rm -rf \"$TMPDIR/link\"", "zsh scripts/test.sh; rm -rf \"$TMPDIR/x\""]
+                "rm -rf \"$TMPDIR/link\"", "zsh scripts/test.sh; rm -rf \"$TMPDIR/x\"",
+                "rm -rf \"$TMPDIR\"/x", "rm -rf \"${TMPDIR}\"/x", "rm -rf \"$TMPDIR\"/e2e-m \"$TMPDIR\"/*.log", "rm -rf \"$TMPDIR\"/sub/*.tmp"]
     for command in safe {
         #expect(decide(command, root: root.path) == .allow(reason: "boundary"), "\(command)")
         // Without a folder from the adapter (ACP, the CLI sandbox) nothing changes.
@@ -360,7 +361,7 @@ private func projectPolicy() -> AgentCommandPolicy {
         #expect(decide(command, root: root.path, mode: .oauthFallback) == .ask(reason: "askList"), "\(command)")
     }
     for command in ["rm -rf \"$TMPDIR/link/x\"", "rm -rf \"$TMPDIR/missing/x\"", "rm -rf \"$TMPDIR\"", "rm -rf \"$TMPDIR/\"", "rm -rf \"$TMPDIR/sub/\"", "rm -rf $TMPDIR/x",
-                    "rm -rf '$TMPDIR/x'", "rm -rf $'$TMPDIR/x'", "rm -rf \"$TMPDIR\"/x", "rm -rf \"$TMPDIR/x\"y", "rm -rf \\\"$TMPDIR/x\\\"", "rm -rf \"$TMPDIR/x\ny\"",
+                    "rm -rf '$TMPDIR/x'", "rm -rf $'$TMPDIR/x'", "rm -rf \"$TMPDIR\"/link/x", "rm -rf \"$TMPDIR/x\"y", "rm -rf \\\"$TMPDIR/x\\\"", "rm -rf \"$TMPDIR/x\ny\"",
                     "rm -rf \"$TMPDIR/../x\"", "rm -rf \"$TMPDIR/.\"", "rm -rf \"$TMPDIR/*\"", "rm -rf \"$TMPDIR/$X\"", "rm -rf \"$TMPDIR/{a,b}\"", "rm -rf \"$TMPDIRX/x\"",
                     "rm -rf \"$TMPDIR/x\" /outside",
                     "TMPDIR=/; rm -rf \"$TMPDIR/x\"", "export TMPDIR=/ && rm -rf \"$TMPDIR/x\"", "unset TMPDIR; rm -rf \"$TMPDIR/x\"", "declare TMPDIR=/; rm -rf \"$TMPDIR/x\"",
@@ -371,4 +372,72 @@ private func projectPolicy() -> AgentCommandPolicy {
     }
     // Another command of the same line keeps its own answer.
     #expect(decide("rm -rf \"$TMPDIR/x\" && git reset --hard", root: root.path) == .ask(reason: "askList"))
+}
+
+@Test(.tags(.critical)) func removalOfTheCommandsOwnTemporaryVariables() throws {
+    let manager = FileManager.default
+    let base = manager.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    let root = base.appendingPathComponent("Application Support/tmp"), project = base.appendingPathComponent("project")
+    try manager.createDirectory(at: root.appendingPathComponent("sub"), withIntermediateDirectories: true)
+    try manager.createDirectory(at: project, withIntermediateDirectories: true)
+    defer { try? manager.removeItem(at: base) }
+    try manager.createSymbolicLink(at: root.appendingPathComponent("link"), withDestinationURL: project)
+    let developer = AgentRoleCatalog.preset(AgentRoleID.developer).profile(for: Project(path: project.path))
+    func hit(_ command: String, root: String?) -> AgentCommandPolicy.AskListHit? {
+        AgentCommandPolicy.askListHit(command: command, profile: developer, cwd: project.path, temporaryRoot: root)
+    }
+
+    // Safe with and without a folder from the adapter.
+    for command in [#"C=$(mktemp -d); git -C "$C" init; echo "C=$C"; rm -rf "$C""#, #"W=$(mktemp -d /private/tmp/desk-strip.XXXXXX); ls "$W"; rm -r "$W""#,
+                    "T=$(mktemp -d /tmp/keytest.XXXX); rm -rf ${T}", "rm -rf /private/tmp/ab_nospace", "W=/tmp/rp/dbcheck; rm -rf $W", "T=$(mktemp -d); ls; rm -rf $T",
+                    #"T="$(mktemp -d)" && cd "$T" && rm -rf "${T}""#, "T=$(mktemp -d -t probe)\nrm -rf \"$T\"", #"export W=/private/tmp/foo; rm -rf "$W"/sub/file "$W/a.b""#,
+                    #"W="/tmp/rp/x"; export W; rm -rf "$W" 2>/dev/null || true"#, #"f() { local W=/tmp/rp/x; rm -rf "$W"; }; f"#, #"W=/tmp/a; W=/tmp/b; rm -rf "$W""#,
+                    #"T=$(mktemp -d); for i in 1 2; do rm -rf "$T/$i-x" build; done"#.replacingOccurrences(of: "$i-x", with: "x"),
+                    #"W=/tmp/rp/x; python3 -c 'W=1'; rm -rf "$W""#, "W=/tmp/rp/x\ncat > a.sh <<'E'\nW=$HOME # don't\nTMPDIR=/\nE\nrm -rf \"$W\"",
+                    "cat > file.md <<'E'\nrm -rf / and `rm -rf ~`, don't touch ~/.ssh\nE\nls", "cat <<\t'E'\nrm -rf /outside\nE\n", "(cat <<'E')\nrm -rf /outside\nE\n",
+                    "cat <<'E'\r\nrm -rf /outside\r\nE\r\nls\r\n", "cat <<-\\E\n\trm -rf /outside\n\tE\nls"] {
+        for folder in [nil, root.path] { #expect(hit(command, root: folder) == nil, "\(command)") }
+    }
+    // Safe only while the adapter names the folder.
+    for command in [#"T=$(mktemp -d "$TMPDIR/work.XXXXXX"); rm -rf "$T""#, #"T=$(mktemp -d "$TMPDIR"/work.XXXXXX); rm -rf "$T/x""#, #"W="$TMPDIR/foo"; rm -rf "$W" "$W/new/x""#,
+                    #"W="${TMPDIR}"/foo; rm -rf "$W""#, #"rm -rf "$TMPDIR"/e2e-m "$TMPDIR"/*.log"#] {
+        #expect(hit(command, root: root.path) == nil, "\(command)")
+        #expect(hit(command, root: nil) != nil && hit(command, root: "") != nil, "\(command)")
+    }
+    for command in [
+        // Changed, unknown, conditional or later values.
+        #"W=/tmp/a; W=$HOME; rm -rf "$W""#, #"W=/tmp/a; for i in 1 2; do rm -rf "$W"; W=$HOME; done"#, #"rm -rf "$W"; W=/tmp/a"#, #"rm -rf "$UNKNOWN""#,
+        "d=/tmp/deskvid/$o; rm -rf $d", #"W=/tmp/a; W+=/../..; rm -rf "$W""#, #"W=/tmp/a; unset W; rm -rf "$W/x""#, #"W=/tmp/a; read -r W; rm -rf "$W""#,
+        #"W=/tmp/a; printf -v W /; rm -rf "$W""#, #"W=/tmp/a; printf -vW /; rm -rf "$W""#, #"W=/tmp/a; for W in / ~; do rm -rf "$W"; done"#, #"W=/tmp/a; : "${W:=/}"; rm -rf "$W""#,
+        #"W=/tmp/a; : ${W=/}; rm -rf "$W""#, #"W=/tmp/a; export 'W=/'; rm -rf "$W""#, #"W=/tmp/a; declare "$n=/"; rm -rf "$W""#, #"W=/tmp/a; eval "$x"; rm -rf "$W""#,
+        #"W=/tmp/a; source ./env; rm -rf "$W""#, #"W=/tmp/a; bash -c "true"; rm -rf "$W""#, #"false || W=/tmp/a; rm -rf "$W""#, #"W=/tmp/a true; rm -rf "$W""#,
+        #"PWD=/tmp/a; cd /; rm -rf "$PWD""#, #"HOME=/tmp/a; rm -rf "$HOME""#, "W=/tmp/a\n# don't\nW=$HOME # it's\nrm -rf \"$W\"", "W=/tmp/a\n# <<'E'\nW=$HOME\nE\nrm -rf \"$W\"",
+        "W=/tmp/a; cat <<<'E'\nW=$HOME\nE\nrm -rf \"$W\"", "W=/tmp/a\ncat <<E\ndon't\nE\nW=$HOME\ncat <<E\ndon't\nE\nrm -rf \"$W\"", "W=/tmp/a; W\\\n=$HOME; rm -rf \"$W\"",
+        // Values outside temporary storage, or that name a whole temporary folder.
+        #"W=/tmp; rm -rf "$W""#, #"W=/tmp/; rm -rf "$W""#, #"W=/tmp/../etc; rm -rf "$W""#, #"W="$TMPDIR"; rm -rf "$W""#, #"W="$TMPDIR/link/x"; rm -rf "$W""#, #"W=$(mktemp); rm -rf "$W""#,
+        #"W=$(mktemp -d work.XXX); rm -rf "$W""#, #"W=$(mktemp -d; id); rm -rf "$W""#, #"W=$(mktemp -d /tmp/x)$(id); rm -rf "$W""#, #"mktemp() { echo /; }; W=$(mktemp -d); rm -rf "$W""#,
+        #"TMPDIR=/; W=$(mktemp -d); rm -rf "$W""#, #"export "$x"; W=$(mktemp -d); rm -rf "$W""#,
+        // Operands. The folder name has a space, at which an unquoted expansion may split.
+        #"W=/tmp/a; rm -rf "$W/../..""#, #"W=/tmp/a; rm -rf "$W"/../.."#, #"W=/tmp/a; rm -rf "$W/$(id)""#, #"W=/tmp/a; rm -rf "$W"/*"#, #"W=/tmp/a; rm -rf "$W"x"#, #"W=/tmp/a; rm -rf "${W}x""#,
+        #"W=/tmp/a; rm -rf "${W%/*}""#, #"W=/tmp/a; rm -rf '$W'"#, #"W=/tmp/a; rm -rf "$W" /outside"#, #"W=$(mktemp -d); rm -rf "$W/etc""#, #"W="$TMPDIR/foo"; rm -rf $W"#,
+        "rm -rf $(echo /)", "rm -rf `echo /`", "rm -rf$(echo ' /') build", #"rm -rf \/outside"#, "rm -rf \\\n/outside", #"rm -rf "/"outside"#,
+        #"rm -rf "$TMPDIR"/*"#, #"rm -rf "$TMPDIR"/**"#, #"rm -rf "$TMPDIR"/.*"#, #"rm -rf "$TMPDIR"/?"#, #"rm -rf "$TMPDIR"/.."#, #"rm -rf "$TMPDIR"/../x"#, #"rm -rf "$TMPDIR"/..*x"#,
+        #"rm -rf "$TMPDIR"/"#, #"rm -rf "$TMPDIR"/*/x"#, #"rm -rf "$TMPDIR"/link/*.log"#, #"rm -rf "$TMPDIR"/x>/outside"#,
+        // Text the shell runs.
+        "cat <<EOF\n$(rm -rf /)\nEOF", "cat <<'E'\r\nx\r\nE\r\nrm -rf /outside", "cat <<<'E'\nrm -rf /outside", "cat <<'E F'\nx\nE F\nrm -rf /outside", "ls\r\nrm -rf /outside",
+        "for x in /; do rm -rf \"$x\"; done"
+    ] {
+        #expect(hit(command, root: root.path)?.pattern == "rm -rf", "\(command)")
+    }
+}
+
+@Test func askListHitNamesTheMatchedCommandOfALongLine() throws {
+    let developer = AgentRoleCatalog.preset(AgentRoleID.developer).profile(for: Project(path: "/work/app"))
+    func hit(_ command: String) -> AgentCommandPolicy.AskListHit? { AgentCommandPolicy.askListHit(command: command, profile: developer, cwd: "/work/app") }
+    let multiline = "set -e\n" + String(repeating: "echo step\n", count: 40) + "W=$HOME/x\nrm  -rf \"$W\" 2>&1\nls"
+    #expect(hit(multiline)?.pattern == "rm -rf" && hit(multiline)?.fragment == "rm -rf \"$W\"")
+    #expect(hit("git fetch && git reset --hard origin/main")?.fragment == "git reset --hard origin/main")
+    let long = try #require(hit("rm -rf /outside/" + String(repeating: "a", count: 300)))
+    #expect(long.fragment.count == 160 && long.fragment.hasPrefix("rm -rf /outside/") && long.fragment.hasSuffix("…"))
+    #expect(ShellSegments.strippingQuotedHeredocs("a <<'E'\n$X\nE\nb <<E\n$Y\nE\n") == "a <<'E'\nE\nb <<E\n$Y\nE\n")
 }

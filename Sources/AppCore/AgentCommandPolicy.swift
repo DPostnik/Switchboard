@@ -494,8 +494,14 @@ public struct AgentCommandPolicy: Sendable {
     /// Each command of a shell line as written (`heads`) and as resolved (`resolvedHead` of the whole segment, so a wrapper's
     /// options are still in front of the command), in the same order.
     public static func inspectedHeads(_ text: String) -> [(written: String, resolved: String)] {
-        let segments = ShellSegments.commands(text)
-        return segments.map { (written: head($0), resolved: resolvedHead($0)) }
+        inspectedHeads(ShellSegments.commands(text))
+    }
+    private static func inspectedHeads(_ segments: [String]) -> [(written: String, resolved: String)] {
+        segments.map(withoutKeywords).map { (written: head($0), resolved: resolvedHead($0)) }
+    }
+    /// A segment without the shell keywords that stand before its command (`do rm …`, `then …`, `{ …`).
+    private static func withoutKeywords(_ segment: String) -> String {
+        segment.replacingOccurrences(of: #"^((do|then|else|elif|if|while|until|\{|!)\s+)+"#, with: "", options: .regularExpression)
     }
 
     /// Commands that reach the network; denied when the role has shell on but network off.
@@ -588,7 +594,7 @@ public struct AgentCommandPolicy: Sendable {
         let text = stripDescriptorCopies(command) + " "
         let keychainItems = boundary && effective.shell == .on ? KeychainItemRule.usable(effective.commandSandbox?.keychainItems ?? []) : []
         let signingLookup = boundary && effective.shell == .on
-        let heads = inspectedHeads(text)
+        let scan = ShellSegments.scan(text), heads = inspectedHeads(scan.commands)
         if let hit = effective.commandInspection.deny.first(where: { pattern in
             heads.contains { head in
                 (head.resolved + " ").hasPrefix(pattern)
@@ -604,69 +610,216 @@ public struct AgentCommandPolicy: Sendable {
         if !effective.network, let hit = networkCommands.first(where: { pattern in heads.contains { ($0.resolved + " ").hasPrefix(pattern) } }) {
             return .network(hit.trimmingCharacters(in: .whitespaces))
         }
-        let variableRoot = keepsTemporaryVariable(command, heads: heads) ? temporaryRoot : nil
-        if askListPattern(in: heads, effective: effective, cwd: cwd, temporaryRoot: variableRoot) != nil {
-            return .ask
+        return askListHit(scan: scan, heads: heads, effective: effective, cwd: cwd, temporaryRoot: temporaryRoot) == nil ? .allow : .ask
+    }
+
+    /// An ask-list rule and the command of the line it matched, on one line and clipped for an approval card.
+    public struct AskListHit: Equatable, Sendable {
+        public let pattern: String
+        public let fragment: String
+        static let maximumFragment = 160
+
+        init(pattern: String, command: String) {
+            self.pattern = pattern
+            let line = command.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+            fragment = line.count > Self.maximumFragment ? line.prefix(Self.maximumFragment - 1) + "…" : line
         }
-        return .allow
     }
 
-    /// Returns the role `ask`-list pattern matched by `command` (e.g. `git reset --hard`), or nil when no ask-list
-    /// rule matches (including safe `rm` inside writable project, extra, or temporary roots).
-    public static func askListMatch(command: String, profile: AgentPermissionProfile, cwd: String?) -> String? {
-        let effective = profile.effective
-        let heads = inspectedHeads(stripDescriptorCopies(command) + " ")
-        return askListPattern(in: heads, effective: effective, cwd: cwd)
+    /// The role `ask`-list rule matched by `command` (e.g. `git reset --hard`) with the matched command, or nil when no
+    /// ask-list rule matches (including safe `rm` inside writable project, extra, or temporary roots).
+    public static func askListHit(command: String, profile: AgentPermissionProfile, cwd: String?, temporaryRoot: String? = nil) -> AskListHit? {
+        let scan = ShellSegments.scan(stripDescriptorCopies(command) + " ")
+        return askListHit(scan: scan, heads: inspectedHeads(scan.commands), effective: profile.effective, cwd: cwd, temporaryRoot: temporaryRoot)
+    }
+    public static func askListMatch(command: String, profile: AgentPermissionProfile, cwd: String?, temporaryRoot: String? = nil) -> String? {
+        askListHit(command: command, profile: profile, cwd: cwd, temporaryRoot: temporaryRoot)?.pattern
     }
 
-    private static func askListPattern(in heads: [(written: String, resolved: String)],
-                                       effective: AgentPermissionProfile, cwd: String?, temporaryRoot: String? = nil) -> String? {
+    private static func askListHit(scan: ShellSegments.Scan, heads: [(written: String, resolved: String)],
+                                   effective: AgentPermissionProfile, cwd: String?, temporaryRoot: String?) -> AskListHit? {
         let writableRoots = effective.extraRoots.filter(\.writable).map(\.path)
-        for head in heads {
+        let keepsVariable = keepsTemporaryVariable(scan.withoutHeredocs, heads: heads)
+        let root = keepsVariable ? temporaryRoot : nil
+        let variables = temporaryVariables(scan, heads: heads, keepsTemporaryVariable: keepsVariable, temporaryRoot: root)
+        for (index, head) in heads.enumerated() {
             guard let pattern = effective.commandInspection.ask.first(where: { (head.resolved + " ").hasPrefix($0) }) else { continue }
-            if pattern.hasPrefix("rm "), head.written.hasPrefix("rm "), let cwd, safeRemoval(head.written, cwd: cwd, writableRoots: writableRoots, temporaryRoot: temporaryRoot) { continue }
-            return pattern.trimmingCharacters(in: .whitespaces)
+            if pattern.hasPrefix("rm "), head.written.hasPrefix("rm "), let cwd,
+               safeRemoval(head.written, cwd: cwd, writableRoots: writableRoots, temporaryRoot: root,
+                           variables: variables.filter { $0.value.firstIndex < index }) { continue }
+            return AskListHit(pattern: pattern.trimmingCharacters(in: .whitespaces), command: head.written)
         }
         return nil
     }
 
     /// `rm` targets that are plain paths inside the project, a writable extra root or a temporary folder.
-    /// Variables, `~`, globs at the root and `..` are never considered safe, except `"$TMPDIR/<path>"` when the caller knows
-    /// the variable's value for the whole command (`temporaryRoot`, see `isTemporaryOperand`).
-    public static func safeRemoval(_ head: String, cwd: String, writableRoots: [String], temporaryRoot: String? = nil) -> Bool {
-        var head = head, hasTemporaryOperand = false
-        if let temporaryRoot, let tokens = rawTokens(head) {
-            let others = tokens.filter { !isTemporaryOperand($0, root: temporaryRoot) }
-            hasTemporaryOperand = others.count < tokens.count
-            if hasTemporaryOperand { head = others.joined(separator: " ") }
-        }
-        let targets = head.split(separator: " ").dropFirst().map(String.init).filter { !$0.hasPrefix("-") }
-        guard !targets.isEmpty || hasTemporaryOperand else { return false }
-        let temporary = ["/tmp", "/private/tmp", "/var/folders", "/private/var/folders"] + [ProcessInfo.processInfo.environment["TMPDIR"]].compactMap { $0 }
+    /// Variables, substitutions, `~`, globs at the root and `..` are never considered safe, except `$TMPDIR` when the caller
+    /// knows its value for the whole command (`temporaryRoot`, see `isTemporaryOperand`) and the command's own temporary
+    /// `variables` (see `temporaryVariables`).
+    static func safeRemoval(_ head: String, cwd: String, writableRoots: [String], temporaryRoot: String? = nil,
+                            variables: [String: TemporaryVariable] = [:]) -> Bool {
+        let head = head.replacingOccurrences(of: "\\\n", with: "")
+        guard let tokens = rawTokens(head), let words = words(head), tokens.count == words.count else { return false }
+        let temporary = temporaryRoots + [ProcessInfo.processInfo.environment["TMPDIR"]].compactMap { $0 }
         let roots = [cwd] + writableRoots + temporary
-        return targets.allSatisfy { raw in
-            let path = raw.trimmingCharacters(in: CharacterSet(charactersIn: "\"'"))
-            guard !path.isEmpty, !path.contains("$"), !path.hasPrefix("~"), !path.split(separator: "/").contains(".."),
+        var hasTarget = false
+        for (token, word) in zip(tokens, words).dropFirst() {
+            if let temporaryRoot, isTemporaryOperand(token, root: temporaryRoot) { hasTarget = true; continue }
+            if isTemporaryVariableOperand(token, variables: variables) { hasTarget = true; continue }
+            let path = word.text
+            guard !path.contains("$"), !path.contains("`") else { return false }
+            if path.hasPrefix("-") { continue }
+            hasTarget = true
+            guard !path.isEmpty, !path.hasPrefix("~"), !path.split(separator: "/").contains(".."),
                   path != "/", path != ".", path != "*", !path.hasPrefix("/*") else { return false }
             let absolute = path.hasPrefix("/") ? path : cwd + "/" + path
-            return roots.contains { root in
+            guard roots.contains(where: { root in
                 let base = root.hasSuffix("/") ? String(root.dropLast()) : root
                 return absolute.hasPrefix(base + "/") && absolute.count > base.count + 1
-            }
+            }) else { return false }
         }
+        return hasTarget
     }
 
     /// Whether `$TMPDIR` in a command still has the value the process started with: every mention only reads it, and nothing
-    /// runs text this parser cannot see as the shell does (`eval`, `source`, `sh -c`).
+    /// runs text this parser cannot see as the shell does.
     private static func keepsTemporaryVariable(_ command: String, heads: [(written: String, resolved: String)]) -> Bool {
-        guard onlyExpandsTemporaryVariable(command) else { return false }
-        return !heads.contains { head in
+        onlyExpandsTemporaryVariable(command.replacingOccurrences(of: "\\\n", with: "")) && !runsOpaqueText(heads)
+            && !heads.contains { setsVariable("TMPDIR", $0.resolved) }
+    }
+    /// `eval`, `source`, `sh -c`: they run text this parser cannot see as the shell does.
+    private static func runsOpaqueText(_ heads: [(written: String, resolved: String)]) -> Bool {
+        heads.contains { head in
             let words = head.resolved.split(separator: " ")
             guard let name = words.first.map(String.init) else { return false }
             return ["eval", "source", "."].contains(name) || (ShellSegments.shells.contains(name)
                 && words.dropFirst().contains { $0.hasPrefix("-") && !$0.hasPrefix("--") && $0.contains("c") })
         }
     }
+
+    // MARK: Temporary variables of one command
+
+    /// A variable that every assignment in the command points into temporary storage.
+    struct TemporaryVariable {
+        /// Place of the first assignment among the command's heads; only a later `rm` may use the variable.
+        var firstIndex: Int
+        var assignments = 0
+        /// The assigned paths, as far as the command states them (`mktemp -d` without a template states none).
+        var paths: [String] = []
+        /// The value may contain characters at which the shell splits an unquoted expansion.
+        var needsQuotes = false
+    }
+    /// Names the shell itself changes.
+    private static let shellVariables: Set<String> = ["_", "PWD", "OLDPWD", "REPLY", "reply", "OPTARG", "OPTIND", "MATCH", "match", "TMPDIR", "IFS",
+                                                      "RANDOM", "SECONDS", "LINENO", "status", "argv", "path", "PATH", "HOME"]
+
+    /// Variables the command assigns itself, each time as a statement of its own, to a literal temporary path, a path in
+    /// `"$TMPDIR"` or `$(mktemp -d …)`. Any other assignment or change anywhere in the command drops the variable, whatever
+    /// its place: a loop or function can run it before the `rm`.
+    private static func temporaryVariables(_ scan: ShellSegments.Scan, heads: [(written: String, resolved: String)],
+                                           keepsTemporaryVariable: Bool, temporaryRoot: String?) -> [String: TemporaryVariable] {
+        let code = scan.code.replacingOccurrences(of: "\\\n", with: "")
+        func matches(_ pattern: String) -> Int {
+            (try? NSRegularExpression(pattern: pattern))?.numberOfMatches(in: code, range: NSRange(code.startIndex..., in: code)) ?? .max
+        }
+        guard !runsOpaqueText(heads), !code.contains("::="), matches(#"\bmktemp\s*\(|\b(function|alias)\s+mktemp\b"#) == 0 else { return [:] }
+        let environment = ProcessInfo.processInfo.environment
+        var result: [String: TemporaryVariable] = [:], safeStatements = Set<Int>()
+        for statement in scan.statements where !statement.afterOr {
+            let text = withoutKeywords(statement.text)
+                .replacingOccurrences(of: #"^(local|export|readonly)\s+"#, with: "", options: .regularExpression)
+            guard let equals = text.firstIndex(of: "=") else { continue }
+            let name = String(text[..<equals])
+            // A skipped assignment leaves the variable unset only when the environment does not define it.
+            guard name.range(of: "^[A-Za-z_][A-Za-z0-9_]*$", options: .regularExpression) != nil, !shellVariables.contains(name), environment[name] == nil,
+                  let paths = temporaryPaths(String(text[text.index(after: equals)...]), keepsTemporaryVariable: keepsTemporaryVariable,
+                                             temporaryRoot: temporaryRoot) else { continue }
+            var variable = result[name] ?? TemporaryVariable(firstIndex: statement.index, needsQuotes: code.contains("IFS"))
+            variable.assignments += 1
+            variable.paths += paths
+            if paths.contains(where: { $0.contains(where: \.isWhitespace) }) { variable.needsQuotes = true }
+            result[name] = variable
+            safeStatements.insert(statement.index)
+        }
+        return result.filter { name, variable in
+            matches(#"(?<![A-Za-z0-9_$./-])\#(name)(\[[^\]]*\])?(\+|:)?="#) == variable.assignments
+                && matches(#"\(\([^\n]*?(?<![A-Za-z0-9_])\#(name)(?![A-Za-z0-9_])"#) == 0
+                && !heads.enumerated().contains { !safeStatements.contains($0.offset) && setsVariable(name, $0.element.resolved) }
+        }
+    }
+    /// Whether a builtin that sets variables by name may set `name`: it is among the operands, or an operand's name is computed.
+    private static func setsVariable(_ name: String, _ head: String) -> Bool {
+        let words = head.split(whereSeparator: \.isWhitespace).map(String.init)
+        guard let command = words.first else { return false }
+        var operands = Array(words.dropFirst())
+        switch command {
+        case "for", "foreach", "select": operands = Array(operands.prefix { $0 != "in" })
+        case "export", "readonly": operands.removeAll { $0 == name }
+        case "printf": guard operands.contains(where: { $0.hasPrefix("-v") }) else { return false }
+        case "unset", "read", "local", "declare", "typeset", "integer", "float", "getopts", "mapfile", "readarray", "let", "vared", "trap": break
+        default: return false
+        }
+        return operands.contains { operand in
+            if operand.hasPrefix("-"), operand.hasSuffix(name) { return true }
+            if command != "trap", operand.prefix(while: { $0 != "=" }).contains(where: { "$`".contains($0) }) { return true }
+            return operand.range(of: #"(?<!\$|\$\{|[A-Za-z0-9_])\#(name)(?![A-Za-z0-9_])"#, options: .regularExpression) != nil
+        }
+    }
+    /// The right side of an assignment that names a temporary path: that path, or none when `mktemp` chooses it alone. Nil for any other value.
+    private static func temporaryPaths(_ text: String, keepsTemporaryVariable: Bool, temporaryRoot: String?) -> [String]? {
+        var text = text
+        if text.hasPrefix("\"$("), text.hasSuffix(")\"") { text = String(text.dropFirst().dropLast()) }
+        guard text.hasPrefix("$("), text.hasSuffix(")") else { return temporaryPath(text, temporaryRoot: temporaryRoot).map { [$0] } }
+        guard let words = rawTokens(String(text.dropFirst(2).dropLast())), words.starts(with: ["mktemp", "-d"]) else { return nil }
+        let arguments = Array(words.dropFirst(2))
+        if arguments.count == 1 { return temporaryPath(arguments[0], temporaryRoot: temporaryRoot).map { [$0] } }
+        let prefixed = arguments.count == 2 && arguments[0] == "-t" && arguments[1].range(of: "^[A-Za-z0-9._-]+$", options: .regularExpression) != nil
+        return keepsTemporaryVariable && (arguments.isEmpty || prefixed) ? [] : nil
+    }
+    /// The path a word names when it is a plain path below a temporary folder, literal or in `"$TMPDIR"`, that no existing
+    /// link leads out of it.
+    private static func temporaryPath(_ word: String, temporaryRoot: String?) -> String? {
+        if let operand = temporaryVariablePath(word) {
+            guard let temporaryRoot, isPlainPath(operand.path), let base = realDirectory(temporaryRoot), base != "/" else { return nil }
+            let path = (temporaryRoot as NSString).appendingPathComponent(operand.path)
+            return resolves(path, inside: [base]) ? path : nil
+        }
+        var path = word
+        if let quote = path.first, "'\"".contains(quote), path.count > 2, path.last == quote { path = String(path.dropFirst().dropLast()) }
+        guard temporaryRoots.contains(where: { path.hasPrefix($0 + "/") }), isPlainPath(path) else { return nil }
+        return resolves(path, inside: temporaryRoots.compactMap(realDirectory)) ? path : nil
+    }
+    private static let temporaryRoots = ["/tmp", "/private/tmp", "/var/folders", "/private/var/folders"]
+    private static func isPlainPath(_ path: String) -> Bool {
+        path.range(of: #"^[A-Za-z0-9._@%+,:/-]+$"#, options: .regularExpression) != nil && !path.hasSuffix("/")
+            && !path.split(separator: "/").contains { $0 == ".." || $0 == "." }
+    }
+    /// Whether the deepest existing part of `path` really lies in one of the real folders `bases`.
+    private static func resolves(_ path: String, inside bases: [String]) -> Bool {
+        var path = path
+        while path != "/" {
+            if let real = realDirectory(path) { return bases.contains { real == $0 || real.hasPrefix($0 + "/") } }
+            path = (path as NSString).deletingLastPathComponent
+        }
+        return false
+    }
+    /// `$W`, `"$W"`, `"$W/<path>"`, `"$W"/<path>` (also `${W}`) of one of the command's temporary variables.
+    private static func isTemporaryVariableOperand(_ token: String, variables: [String: TemporaryVariable]) -> Bool {
+        let token = token.replacingOccurrences(of: #"^("?)\$\{([A-Za-z_][A-Za-z0-9_]*)\}(?=["/]|$)"#, with: "$1\\$$2", options: .regularExpression)
+        let quoted = token.hasPrefix("\"")
+        guard token.range(of: #"^("\$\w+(/[^"]+)?"|"\$\w+"/[^"]+|\$\w+(/[^"]+)?)$"#, options: .regularExpression) != nil else { return false }
+        let text = token.replacingOccurrences(of: "\"", with: "").dropFirst()
+        let name = String(text.prefix { $0 != "/" }), path = String(text.dropFirst(name.count + 1))
+        guard let variable = variables[name], quoted || !variable.needsQuotes else { return false }
+        guard text.contains("/") else { return true }
+        // A failed `mktemp` or a skipped assignment leaves the variable empty: `"$W/etc"` is then `/etc`.
+        guard isPlainPath(path), let first = path.split(separator: "/").first, access("/" + first, F_OK) != 0 else { return false }
+        return variable.paths.allSatisfy { value in
+            let bases = temporaryRoots.compactMap(realDirectory) + [realDirectory((value as NSString).deletingLastPathComponent)].compactMap { $0 }
+            return resolves(value + "/" + path, inside: bases)
+        }
+    }
+
     /// The words of a command as written, quotes included; nil for an unfinished quote.
     private static func rawTokens(_ text: String) -> [String]? {
         var result: [String] = [], current = "", escaped = false
@@ -686,16 +839,26 @@ public struct AgentCommandPolicy: Sendable {
         if !current.isEmpty { result.append(current) }
         return result
     }
-    /// `"$TMPDIR/<path>"` or `"${TMPDIR}/<path>"`, one double-quoted word whose parent folder really lies in `root`.
+    /// The part after `$TMPDIR/` of `"$TMPDIR/<path>"` or `"$TMPDIR"/<path>` (also `${TMPDIR}`), not checked yet.
+    private static func temporaryVariablePath(_ token: String) -> (path: String, quoted: Bool)? {
+        for name in ["$TMPDIR", "${TMPDIR}"] {
+            if token.hasPrefix("\"\(name)/"), token.hasSuffix("\"") { return (String(token.dropFirst(name.count + 2).dropLast()), true) }
+            if token.hasPrefix("\"\(name)\"/") { return (String(token.dropFirst(name.count + 3)), false) }
+        }
+        return nil
+    }
+    /// `"$TMPDIR/<path>"` or `"$TMPDIR"/<path>` whose parent folder really lies in `root`. Only the second form may end in a
+    /// file name glob, and the name must keep a letter or digit: `*`, `.*` and `..` never pass.
     /// The links on the way are resolved now, before the command runs: a link that another process puts there afterwards is
     /// not seen (time of check, time of use). The external boundary still limits what `rm` can then reach.
     private static func isTemporaryOperand(_ token: String, root: String) -> Bool {
-        guard token.count > 2, token.hasPrefix("\""), token.hasSuffix("\"") else { return false }
-        let text = token.dropFirst().dropLast()
-        guard let prefix = ["$TMPDIR/", "${TMPDIR}/"].first(where: text.hasPrefix) else { return false }
-        let path = String(text.dropFirst(prefix.count))
-        guard !path.isEmpty, !path.hasSuffix("/"),
-              path.rangeOfCharacter(from: CharacterSet(charactersIn: "$`*?[]{}~\\\"'!").union(.controlCharacters).union(.newlines)) == nil,
+        guard let operand = temporaryVariablePath(token) else { return false }
+        let path = operand.path, name = path.split(separator: "/").last ?? ""
+        let folders = operand.quoted ? path : String(path.dropLast(name.count))
+        let forbidden = CharacterSet(charactersIn: "$`[]{}~\\\"'!<>").union(.controlCharacters).union(.newlines)
+        guard !path.isEmpty, !path.hasSuffix("/"), path.rangeOfCharacter(from: forbidden) == nil,
+              !folders.contains("*"), !folders.contains("?"),
+              !name.contains(where: { "*?".contains($0) }) || (!name.hasPrefix("..") && name.contains { $0.isASCII && ($0.isLetter || $0.isNumber) }),
               !path.split(separator: "/").contains(where: { $0 == ".." || $0 == "." }),
               let base = realDirectory(root), base != "/",
               let parent = realDirectory(((root as NSString).appendingPathComponent(path) as NSString).deletingLastPathComponent) else { return false }
