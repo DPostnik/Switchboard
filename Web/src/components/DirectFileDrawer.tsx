@@ -4,6 +4,7 @@ import { createPortal } from 'react-dom'
 import {
   DirectFileError, downloadDirectFile, fetchDirectDiff, fetchDirectFile, fetchDirectFiles, fetchDirectMedia, fetchDirectMediaToken, type DirectDiffFileSummary,
 } from '../direct'
+import { language } from '../i18n'
 import { openInEditor, openLineInEditor, previewFile, s, type StringKey } from '../i18n/strings'
 import { formatBytes } from '../protocol/attachments'
 import { classifyFileLink } from '../protocol/fileLinks'
@@ -12,6 +13,8 @@ import { Notice } from './DevServersStrip'
 import { useDirectBridge, type DirectBridge } from './DirectBridgeContext'
 import { Icon } from './Icon'
 import { copyText, renderMarkdown, runMarkdownAction } from './markdown'
+import { MermaidBlock } from './MermaidBlock'
+import { hasMermaidFence, splitMarkdownMermaid } from './mermaid'
 import { ImageLightbox, type ShownImage } from './MessageImages'
 import { SheetModal } from './SheetModal'
 
@@ -300,7 +303,14 @@ function indentJSON(text: string): string {
 const headingSlug = (text: string) => text.trim().toLowerCase().replace(/[^\p{L}\p{N}\s_-]/gu, '').replace(/\s/g, '-')
 
 function MarkdownFile({ path, text }: { path: string; text: string }) {
-  const html = useMemo(() => renderMarkdown(text), [text])
+  const lang = language()
+  const hasMermaid = hasMermaidFence(text)
+  const segments = useMemo(() => (hasMermaid ? splitMarkdownMermaid(text) : null), [hasMermaid, text])
+  const segmentHtmls = useMemo(
+    () => (segments ? segments.map((segment) => (segment.kind === 'markdown' ? renderMarkdown(segment.text) : '')) : null),
+    [segments, lang],
+  )
+  const html = useMemo(() => (hasMermaid ? '' : renderMarkdown(text)), [hasMermaid, text, lang])
   const onClick = (event: MouseEvent<HTMLElement>) => {
     // A text diagram already scrolls here, so its button of the chat is hidden.
     if (runMarkdownAction(event, [{ id: path, text }], () => {})) return
@@ -319,7 +329,25 @@ function MarkdownFile({ path, text }: { path: string; text: string }) {
   }
   return (
     <article data-message-id={path} onClick={onClick}>
-      <div className="markdown direct-markdown md" dangerouslySetInnerHTML={{ __html: html }} />
+      {segments && segmentHtmls ? (
+        <div className="markdown direct-markdown md">
+          {segments.map((segment, index) => (
+            segment.kind === 'mermaid' ? (
+              <MermaidBlock
+                key={`mermaid-${index}`}
+                source={segment.source}
+                closed={segment.closed}
+                streaming={false}
+                lang={lang}
+              />
+            ) : (
+              <div key={`md-${index}`} dangerouslySetInnerHTML={{ __html: segmentHtmls[index] }} />
+            )
+          ))}
+        </div>
+      ) : (
+        <div className="markdown direct-markdown md" dangerouslySetInnerHTML={{ __html: html }} />
+      )}
     </article>
   )
 }

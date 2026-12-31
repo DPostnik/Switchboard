@@ -533,3 +533,79 @@ private func temporaryDirectory() throws -> URL {
     await model.refresh()
     #expect(model.text == "# Updated")
 }
+
+@Test @MainActor func markdownDocumentPreviewRendersMermaidDiagramsAndKeepsCodeBlocks() throws {
+    MermaidRenderer.shared.clearCache()
+    defer { MermaidRenderer.shared.clearCache() }
+
+    let validDiagram = "flowchart LR\n  Agent --> Skill"
+    let invalidDiagram = "flowchart TD\n  Broken -->"
+    let doc = """
+    # Agent Flows
+
+    ```mermaid
+    \(validDiagram)
+    ```
+
+    ```swift
+    let keepPlainCode = 42
+    ```
+
+    ```mermaid
+    \(invalidDiagram)
+    ```
+    """
+
+    let view = TranscriptScrollView()
+    view.isDocument = true
+    view.frame = NSRect(x: 0, y: 0, width: 760, height: 600)
+    view.layoutSubtreeIfNeeded()
+
+    let diagramWidth = max(200, view.transcript.textContainer!.containerSize.width - 10 - TranscriptMarkdown.cardPadding + (-4 - TranscriptMarkdown.cardPadding) - 2)
+    let image = NSImage(size: NSSize(width: 280, height: 140), flipped: false) {
+        NSColor.systemTeal.setFill()
+        $0.fill()
+        return true
+    }
+    MermaidRenderer.shared.seedCacheForTesting(
+        source: validDiagram,
+        theme: view.theme,
+        maxWidth: diagramWidth,
+        result: .rendered(image: image, svg: "<svg></svg>", size: image.size)
+    )
+    MermaidRenderer.shared.seedCacheForTesting(
+        source: invalidDiagram,
+        theme: view.theme,
+        maxWidth: diagramWidth,
+        result: .failed("Syntax error near Broken")
+    )
+
+    let items = DocumentTextView.items(DocumentPreview.chunks(doc, kind: .markdown))
+    view.update(items: items, conversationID: "/tmp/08-agents-skills-flows.md", followOutput: false)
+    view.layoutSubtreeIfNeeded()
+
+    let storage = try #require(view.transcript.textStorage)
+    var hasDiagramAttachment = false
+    var hasExpandLink = false
+    var toggleLocation: Int?
+    storage.enumerateAttributes(in: NSRange(location: 0, length: storage.length)) { attrs, range, _ in
+        if attrs[.attachment] is NSTextAttachment { hasDiagramAttachment = true }
+        if let link = attrs[.link] as? String {
+            if link == "app-mermaid-open" { hasExpandLink = true }
+            if link.hasPrefix("app-toggle:"), toggleLocation == nil { toggleLocation = range.location }
+        }
+    }
+    let rendered = view.transcript.string
+    #expect(hasDiagramAttachment)
+    #expect(hasExpandLink)
+    #expect(!rendered.contains("Agent --> Skill"))
+    #expect(rendered.contains("let keepPlainCode = 42"))
+    #expect(rendered.contains("Syntax error near Broken"))
+    #expect(rendered.contains("Broken -->"))
+
+    // Toggling the diagram reveals its Mermaid source in document mode too.
+    let toggleAt = try #require(toggleLocation)
+    let toggleLink = try #require(storage.attribute(.link, at: toggleAt, effectiveRange: nil) as? String)
+    _ = view.textView(view.transcript, clickedOnLink: toggleLink, at: toggleAt)
+    #expect(view.transcript.string.contains("Agent --> Skill"))
+}

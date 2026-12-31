@@ -9,6 +9,7 @@ import type { DirectBridgeOpenResult, DirectBridgeStatus } from '../protocol/dir
 import type { RemoteTurnDetail } from '../protocol/types'
 import { DirectBridgeProvider, type BridgeTransport } from './DirectBridgeContext'
 import { DirectFileDrawer, formatJSON, parsePatch } from './DirectFileDrawer'
+import { clearMermaidCache, setMermaidRendererForTests } from './mermaid'
 import type { EngineLike } from './engineLike'
 import { DirectChatActions } from './Toolbar'
 import { TurnDetails } from './TurnDetails'
@@ -80,6 +81,8 @@ beforeEach(() => {
 afterEach(async () => {
   await act(async () => root.unmount())
   container.remove()
+  setMermaidRendererForTests(null)
+  clearMermaidCache()
   vi.useRealTimers()
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
@@ -235,6 +238,46 @@ describe('one file from a chat link', () => {
     await open('docs/a.md', '# Title\n\nline\n', 3)
     expect(pressed()).toBe(s('markdownSource'))
     expect(document.querySelector('.direct-line.target')!.textContent).toBe('3line')
+  })
+
+  it('renders Mermaid diagrams in Markdown documents, keeps code blocks, and falls back on syntax errors', async () => {
+    setMermaidRendererForTests(async (source) => {
+      if (source.includes('BROKEN')) return { ok: false, error: 'Parse error near BROKEN' }
+      return { ok: true, svg: '<svg class="doc-mermaid"><rect width="120" height="40"/></svg>' }
+    })
+    const doc = [
+      '# Flows',
+      '',
+      '```mermaid',
+      'flowchart LR',
+      '  Agent --> Skill',
+      '```',
+      '',
+      '```ts',
+      'const keepCode = true',
+      '```',
+      '',
+      '```mermaid',
+      'flowchart TD',
+      '  BROKEN -->',
+      '```',
+    ].join('\n')
+    await open('docs/08-agents-skills-flows.md', doc)
+    expect(document.querySelectorAll('.direct-markdown .mermaid-block')).toHaveLength(2)
+    expect(document.querySelector('.direct-markdown .mermaid-diagram svg.doc-mermaid')).not.toBeNull()
+    expect(document.querySelector('.direct-markdown .mermaid-error')?.textContent).toContain('Parse error near BROKEN')
+    expect(document.querySelector('.direct-markdown .mermaid-block pre code')?.textContent).toContain('BROKEN -->')
+    const plainCode = [...document.querySelectorAll('.direct-markdown pre code')]
+      .filter((el) => !el.closest('.mermaid-block'))
+      .map((el) => el.textContent)
+    expect(plainCode).toEqual(['const keepCode = true'])
+
+    await press(s('mermaidExpand'))
+    expect(document.querySelector('.lightbox .mermaid-lightbox-canvas svg.doc-mermaid')).not.toBeNull()
+    await key('Escape')
+    expect(document.querySelector('.lightbox')).toBeNull()
+    expect(document.querySelector('.modal-sheet')).not.toBeNull()
+    expect(onClose).not.toHaveBeenCalled()
   })
 
   it('formats valid JSON, and leaves other JSON as it is', async () => {

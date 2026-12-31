@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Render Mermaid diagrams inside Web Markdown document previews with zoom lightbox and syntax-error fallback, and add Web/Mac document preview tests.
+
 - Store chat transcripts compressed, and compress the transcripts of all existing chats in the background after launch.
 
 - Compact the database before the nightly backup when no chat is busy, and log its size before and after.
