@@ -155,7 +155,7 @@ export function addOnTitle(option: Pick<RemoteAddOnOption, 'id' | 'name'>): stri
 export function addOnSummary(option: Pick<RemoteAddOnOption, 'id' | 'summary'>): string | null {
   if (option.id === 'mail') return s('addOnMailSummary')
   if (option.id === 'userChrome') return s('addOnUserChromeSummary')
-  if (option.id === 'ssh') return s('addOnSSHMacOnlySummary')
+  if (option.id === 'ssh') return s('addOnSSHSummary')
   return option.summary ?? null
 }
 
@@ -264,8 +264,7 @@ export function RoleMenu({
               const checked = selectedAddOns.includes(item.id)
               const title = addOnTitle(item)
               const summary = addOnSummary(item)
-              // SSH is turned on only on the Mac; here it can only be turned off.
-              const rowDisabled = disabled || (item.id === 'ssh' && !checked)
+              const rowDisabled = disabled
               return (
                 <button
                   key={item.id}

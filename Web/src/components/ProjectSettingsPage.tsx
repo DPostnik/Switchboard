@@ -108,7 +108,7 @@ function Settings({ engine, device, project, online, warning, onDialog, onDismis
   const roles = settings?.roles ?? []
   const role = settings?.projectRole ?? ''
   const showRole = roles.length > 0 && matches(s('projectRole'), ...roles.map((item) => item.name))
-  const addOns = (settings?.addOns ?? []).filter((item) => matches(s('projectAddOns'), addOnTitle(item), addOnSummary(item)))
+  const addOns = (settings?.addOns ?? []).filter((item) => item.id !== 'ssh' && matches(s('projectAddOns'), addOnTitle(item), addOnSummary(item)))
   const showRoot = matches(s('projectFolders'), s('projectFolder'), s('folderRelocate'), meta?.projectRoot)
   const folders = (meta?.extraRoots ?? []).filter((folder) => matches(s('projectFolders'), folder.path))
   const showAddFolder = direct && matches(s('projectFolders'), s('folderGrant'))

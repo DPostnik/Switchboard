@@ -16,6 +16,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 - Extend `access-review` to audit unused SSH targets and chats with active SSH access.
 
+- Allow toggling chat-only `RoleAddOn.ssh` on/off in Switchboard Web's composer role menu (same as Mail and My Chrome when prerequisites hold) and approving `addSSHTargets` settings proposals from Web with the remote-execution warning.
+
 - Fixed: stopping a background task or turn of Claude, Codex or Antigravity inside the external boundary now also ends its `gh`, `git` and other mediated commands; before, they kept running after the task was reported as stopped.
 
 - Fixed: a chat could fail to start when several chats started at the same moment.

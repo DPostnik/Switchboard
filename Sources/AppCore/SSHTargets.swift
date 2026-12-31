@@ -113,10 +113,12 @@ public enum SSHTargetRule {
         usesExternalBoundary && !role.id.hasPrefix(AgentRoleID.internalPrefix) && role.profile.filesystem != .unrestricted
             && role.profile.shell == .on && role.profile.network && !usable(targets).isEmpty
     }
-    /// SSH is turned on only on the Mac; the web client may only turn it off.
-    public static func canEnableFromRemote(_ addOn: RoleAddOn) -> Bool { addOn != .ssh }
-    /// A settings proposal that adds targets is approved only on the Mac.
-    public static func allowsRemoteProposalApproval(adding targets: [Target]) -> Bool { targets.isEmpty }
+    /// Interactive chat add-ons (`mail`, `userChrome`, `ssh`) may be toggled from Web when their prerequisites hold.
+    public static func canEnableFromRemote(_ addOn: RoleAddOn) -> Bool { true }
+    /// Project default add-ons that may be turned on from Web settings; `.ssh` stays chat-only.
+    public static func canEnableProjectDefaultFromRemote(_ addOn: RoleAddOn) -> Bool { RoleAddOn.projectDefaultCases.contains(addOn) }
+    /// Settings proposals that add SSH targets may be approved on Mac or Web (the remote card omits `keyName` and shows the warning).
+    public static func allowsRemoteProposalApproval(adding targets: [Target]) -> Bool { true }
     /// What the web client may show: never the key file name.
     public static func remoteSummary(_ targets: [Target]) -> [String] { usable(targets).map(label) }
 

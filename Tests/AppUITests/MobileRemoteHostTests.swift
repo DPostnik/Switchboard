@@ -27,21 +27,24 @@ import Testing
                                                          chat: "t", options: options, expected: settings)) == "submitted")
     }
 
-    @Test func theWebNeverTurnsOnSSHButMayTurnItOff() async throws {
+    @Test func theWebTogglesSSHWhenEligibleAndRefusesWhenIneligible() async throws {
         try await withSSHChat { model, project in
-            await #expect(throws: RemoteFailure.self) { try await configure(model, project) { $0.addOns = [ssh] } }
-            let new = RemoteCommand.newChat(owner: UUID().uuidString, device: UUID().uuidString, project: project.id.uuidString, text: "SSH",
-                                            options: RemoteChatOptions(model: "fixture-model", addOns: [ssh]))
-            await #expect(throws: RemoteFailure.self) { try await model.executeRemote(new) }
-            #expect(model.state.chats.count == 1 && model.state.chats[0].roleAddOns == nil)
-
-            model.toggleAddOn(.ssh)
+            // Eligible Developer chat with configured targets: Web can turn SSH on and off like mail/userChrome.
+            try await configure(model, project) { $0.addOns = [ssh] }
             #expect(model.state.chats[0].roleAddOns == [ssh] && model.currentAddOns == [.ssh])
             // A change of another add-on keeps the user's choice.
             try await configure(model, project) { $0.addOns = [mail, ssh] }
             #expect(model.state.chats[0].roleAddOns == [mail, ssh])
             try await configure(model, project) { $0.addOns = [mail] }
             #expect(model.state.chats[0].roleAddOns == [mail])
+
+            // Without targets, Web cannot turn SSH on in either existing or new chats.
+            model.state.projects[0].sshTargets = nil
+            await #expect(throws: RemoteFailure.self) { try await configure(model, model.state.projects[0]) { $0.addOns = [ssh] } }
+            let new = RemoteCommand.newChat(owner: UUID().uuidString, device: UUID().uuidString, project: project.id.uuidString, text: "SSH",
+                                            options: RemoteChatOptions(model: "fixture-model", addOns: [ssh]))
+            await #expect(throws: RemoteFailure.self) { try await model.executeRemote(new) }
+            #expect(model.state.chats.count == 1)
         }
     }
 

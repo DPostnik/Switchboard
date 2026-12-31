@@ -84,7 +84,7 @@ extension SettingsProposalReview {
             for item in diff.removeKeychainItems { lines += [KeychainItemRule.removeLine(item, language: language)] }
             // The key file name never leaves the Mac.
             for target in diff.addSSHTargets { lines += [text("! SSH-цель: ", "! SSH target: ") + SSHTargetRule.label(target)] }
-            if !diff.addSSHTargets.isEmpty { lines += ["! " + SSHTargetRule.macOnlyApprovalNotice(language: language)] }
+            if !diff.addSSHTargets.isEmpty { lines += ["! " + SSHTargetRule.remoteExecutionWarning(language: language)] }
             for target in diff.removeSSHTargets { lines += ["− " + SSHTargetRule.removeLine(target, language: language)] }
             for command in diff.removeCommands { lines += [text("− Команда вне песочницы: ", "− Command outside the sandbox: ") + command] }
         }

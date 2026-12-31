@@ -215,7 +215,7 @@ struct RemoteChatCacheKey: Equatable {
             let settings: RemoteChatSettings?
             if !chat.isScheduledRecord, let project = selectedByID[chat.projectID], traits(chat.nativeSession?.connection).contains(.remoteChatSettings) {
                 settings = remoteSettings(chat, project: project, hasPending: !chatPending.isEmpty, hasQueued: !chatQueued.isEmpty,
-                                          roles: roles, allowedAddOns: allowedAddOnsByProject[project.id])
+                                          roles: roles)
             } else {
                 settings = nil
             }
@@ -1036,11 +1036,18 @@ struct RemoteChatCacheKey: Equatable {
     static func remoteAddOnOptions(_ addOns: Set<RoleAddOn>) -> [RemoteAddOnOption] {
         RoleAddOn.allCases.filter(addOns.contains).map { RemoteAddOnOption(id: $0.rawValue, name: $0.title, summary: $0.summary, symbol: $0.symbol) }
     }
-    /// Add-ons the authenticated owner may assign from Switchboard Web: `mail` and `userChrome`, as in the desktop
-    /// composer's "Add to the role" section (user decision 2026-12-29). SSH is turned on only on the Mac (`SSHTargetRule`).
-    /// Strict Reader chats (coordinator, wakeup audit) still receive none; unknown IDs fail closed.
-    func remoteAllowedAddOns(project: Project) -> Set<RoleAddOn> {
-        Set(RoleAddOn.allCases.filter(SSHTargetRule.canEnableFromRemote))
+    /// Add-ons the authenticated owner may assign from Switchboard Web: `mail` and `userChrome`, plus chat-only `ssh`
+    /// when the project and chat meet `SSHTargetRule.isAddOnEligible` (user decision 2026-12-31).
+    /// Strict Reader, scheduled, and handoff/plan chats never receive `.ssh`; unknown IDs fail closed.
+    func remoteAllowedAddOns(project: Project, role: AgentRole? = nil, chat: Chat? = nil) -> Set<RoleAddOn> {
+        var result = Set(RoleAddOn.projectDefaultCases)
+        let eligibleChat = chat.map { !$0.isStrictReader && !$0.isScheduledRecord && $0.handoffParentChatID == nil && $0.handoffPlanRef == nil } ?? true
+        if eligibleChat,
+           SSHTargetRule.canEnableFromRemote(.ssh),
+           SSHTargetRule.isAddOnEligible(role: role ?? project.chatRole(roleCatalog), usesExternalBoundary: project.usesCommandSandbox, targets: project.sshTargets ?? []) {
+            result.insert(.ssh)
+        }
+        return result
     }
     /// The add-ons a phone command asks for, or nil when it names none. Unknown ids and add-ons outside `allowed` fail closed.
     func remoteAddOns(_ options: RemoteChatOptions?, allowed: Set<RoleAddOn>) throws -> Set<RoleAddOn>? {
@@ -1085,7 +1092,7 @@ struct RemoteChatCacheKey: Equatable {
             // One role leaves the phone nothing to choose: the role of a strict Reader is fixed.
             projectRole: projectRole.id, roles: chat.isStrictReader ? [RemoteRoleOption(id: role.id, name: role.title)] : roles ?? remoteRoles(),
             // Strict Reader chats (coordinator, wakeup audit) receive no add-ons; all other chats offer the allowed ones and those on now.
-            addOns: Self.remoteAddOnOptions(chat.isStrictReader ? [] : (allowedAddOns ?? remoteAllowedAddOns(project: project)).union(addOns)), projectAddOns: Self.remoteAddOnIDs(Self.projectAddOns(project)))
+            addOns: Self.remoteAddOnOptions(chat.isStrictReader ? [] : (allowedAddOns ?? remoteAllowedAddOns(project: project, role: role, chat: chat)).union(addOns)), projectAddOns: Self.remoteAddOnIDs(Self.projectAddOns(project)))
     }
     func remoteModel(_ options: RemoteChatOptions, agent: AgentConnectionID?) throws -> AgentModelInfo {
         guard let model = agentState(agent).models.first(where: { $0.id == options.model }) else { throw RemoteFailure.invalidCommand }

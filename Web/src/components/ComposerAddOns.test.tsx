@@ -173,7 +173,7 @@ describe('Composer and NewChatForm connector add-ons', () => {
       return [...document.body.querySelectorAll<HTMLButtonElement>('button[role="menuitemcheckbox"]')].find((item) => item.textContent?.includes(s('addOnSSH')))!
     }
 
-    it.each(['en', 'ru'] as const)('shows active SSH with a Mac-only note and turns it off (%s)', async (lang) => {
+    it.each(['en', 'ru'] as const)('shows active SSH with its summary and turns it off (%s)', async (lang) => {
       setLanguage(lang)
       const submitted = await mount(['mail', 'ssh'])
       expect(triggers()[0].querySelector(terminalPath)).not.toBeNull()
@@ -181,7 +181,7 @@ describe('Composer and NewChatForm connector add-ons', () => {
       expect(row.getAttribute('aria-checked')).toBe('true')
       expect(row.disabled).toBe(false)
       expect(row.querySelector(terminalPath)).not.toBeNull()
-      expect(row.textContent).toContain(s('addOnSSHMacOnlySummary'))
+      expect(row.textContent).toContain(s('addOnSSHSummary'))
       expect(row.textContent).not.toContain('Host')
       await act(async () => { row.click() })
       expect(submitted).toHaveLength(1)
@@ -190,13 +190,15 @@ describe('Composer and NewChatForm connector add-ons', () => {
       expect(submitted[0].settings?.expected?.addOns).toEqual(['mail', 'ssh'])
     })
 
-    it('never turns SSH on', async () => {
+    it('turns SSH on like mail and userChrome', async () => {
       const submitted = await mount([])
       const row = await openRole()
       expect(row.getAttribute('aria-checked')).toBe('false')
-      expect(row.disabled).toBe(true)
+      expect(row.disabled).toBe(false)
       await act(async () => { row.click() })
-      expect(submitted).toEqual([])
+      expect(submitted).toHaveLength(1)
+      expect(submitted[0].kind).toBe('configure')
+      expect(submitted[0].settings?.options.addOns).toEqual(['ssh'])
     })
 
     it('keeps SSH when the model changes', async () => {

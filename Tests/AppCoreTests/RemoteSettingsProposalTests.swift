@@ -171,21 +171,20 @@ private func remoteProposalFixture() -> (SavedState, SettingsProposal) {
         return (review, requests, approval)
     }
     var (review, requests, approval) = try card(add: [new], remove: [old])
-    #expect(!approval.canAllow && review.skipped.isEmpty)
-    #expect(requests.take(handle: approval.id, chat: "origin", allow: true, sharedProjects: shared) == nil)
-    #expect(requests.take(handle: approval.id, chat: "origin", allow: false, sharedProjects: shared) == review)
+    #expect(approval.canAllow && review.skipped.isEmpty)
     for language in [AppLanguage.russian, .english] {
         let details = review.remoteDetails(language: language)
         #expect(details.contains("ci@new.example.com:2222") && details.contains("ci@old.example.com"))
-        #expect(details.contains(SSHTargetRule.macOnlyApprovalNotice(language: language)))
+        #expect(details.contains(SSHTargetRule.remoteExecutionWarning(language: language)))
         #expect(!details.contains("secret_"))
     }
+    #expect(requests.take(handle: approval.id, chat: "origin", allow: true, sharedProjects: shared) == review)
 
     (review, requests, approval) = try card(add: nil, remove: [old])
     #expect(approval.canAllow)
     for language in [AppLanguage.russian, .english] {
         let details = review.remoteDetails(language: language)
-        #expect(!details.contains(SSHTargetRule.macOnlyApprovalNotice(language: language)) && !details.contains("secret_"))
+        #expect(!details.contains(SSHTargetRule.remoteExecutionWarning(language: language)) && !details.contains("secret_"))
     }
     #expect(requests.take(handle: approval.id, chat: "origin", allow: true, sharedProjects: shared) == review)
 

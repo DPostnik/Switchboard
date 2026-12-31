@@ -27,7 +27,7 @@ extension RemoteCommand {
         }
         let explicitRole = try remoteRole(options)
         let role = explicitRole ?? project.chatRole(roleCatalog)
-        let explicitAddOns = try remoteAddOns(options, allowed: remoteAllowedAddOns(project: project))
+        let explicitAddOns = try remoteAddOns(options, allowed: remoteAllowedAddOns(project: project, role: role))
         // Persist the stable app ID before sending. Native identity never comes from the phone.
         // Include staged remote attachment grants before session creation so `deliver` keeps the same worker scope.
         let basePermissions = role.profile(for: project, addOns: explicitAddOns ?? Self.projectAddOns(project), sharedRoots: sharedRoots, catalog: roleCatalog)
@@ -1182,7 +1182,8 @@ extension RemoteCommand {
             }
             let role = try remoteRole(change.options)
             let currentAddOns = chat.resolvedAddOns(in: project, catalog: roleCatalog)
-            let addOns = try remoteAddOns(change.options, allowed: remoteAllowedAddOns(project: project).union(currentAddOns))
+            let targetRole = role ?? project.chatRole(roleCatalog)
+            let addOns = try remoteAddOns(change.options, allowed: remoteAllowedAddOns(project: project, role: targetRole, chat: chat).union(currentAddOns))
             // Only the model of a strict Reader may change.
             if chat.isStrictReader {
                 let resolved = chat.resolvedRole(in: project, catalog: roleCatalog)
@@ -1777,7 +1778,7 @@ extension RemoteCommand {
                     project, { self.changeProjectAccess(project, chatRole: role.id) })
         case .enableProjectAddOn:
             let addOns = Self.projectAddOns(project)
-            guard let addOn = request.value.flatMap(RoleAddOn.init(rawValue:)), SSHTargetRule.canEnableFromRemote(addOn) else { throw Self.invalidProjectTarget }
+            guard let addOn = request.value.flatMap(RoleAddOn.init(rawValue:)), SSHTargetRule.canEnableProjectDefaultFromRemote(addOn) else { throw Self.invalidProjectTarget }
             guard !addOns.contains(addOn) else { throw Self.alreadyOn(addOn.title) }
             return ((DirectProjectActionTarget(project: id, value: addOn.rawValue).target,
                      L10n.text("Включить «\(addOn.title)» в проекте?", "Turn on “\(addOn.title)” in the project?"), addOn.summary,

@@ -61,8 +61,9 @@ private func withHome(_ body: (_ home: URL, _ ssh: URL) throws -> Void) throws {
 @Test func sshPredicatesKeepEnablingOnTheMac() {
     let targets = [target(port: 2222), target("10.0.0.7", user: "root", key: "secret_name")]
     #expect(SSHTargetRule.remoteSummary(targets) == ["deploy@a.example.com:2222", "root@10.0.0.7"])
-    #expect(RoleAddOn.allCases.filter(SSHTargetRule.canEnableFromRemote) == [.mail, .userChrome])
-    #expect(SSHTargetRule.allowsRemoteProposalApproval(adding: []) && !SSHTargetRule.allowsRemoteProposalApproval(adding: targets))
+    #expect(RoleAddOn.allCases.filter(SSHTargetRule.canEnableFromRemote) == [.mail, .userChrome, .ssh])
+    #expect(RoleAddOn.allCases.filter(SSHTargetRule.canEnableProjectDefaultFromRemote) == [.mail, .userChrome])
+    #expect(SSHTargetRule.allowsRemoteProposalApproval(adding: []) && SSHTargetRule.allowsRemoteProposalApproval(adding: targets))
     let eligible = AgentRoleID.order.filter { SSHTargetRule.isAddOnEligible(role: AgentRoleCatalog.preset($0), usesExternalBoundary: true, targets: targets) }
     #expect(eligible == [AgentRoleID.developer, AgentRoleID.routineOperator])
     let developer = AgentRoleCatalog.preset(AgentRoleID.developer)
