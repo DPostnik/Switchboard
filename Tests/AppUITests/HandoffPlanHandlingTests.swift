@@ -2461,7 +2461,10 @@ func coordinatorHandoffsStartWithTheTargetProjectsDefault(coordinatorAgent: Agen
         #expect(try await model.executeRemote(click) == "submitted")
         #expect(card() == nil && fixture.reason == .planModified)
         #expect(try await model.autonomyIntake.ledger.incident(incident.id)?.state == .ignored)
-        await #expect(throws: RemoteFailure.self) { try await model.executeRemote(click) }
+        // Repeated dismissal is idempotent (`isIncidentAlreadyDismissed`), while resuming a dismissed incident is refused.
+        #expect(try await model.executeRemote(click) == "submitted")
+        let resume = try RemoteCommand.backlogAction(owner: "o", device: "d", project: project.uuidString, card: shown.id, action: .resume, digest: shown.digest)
+        await #expect(throws: RemoteFailure.self) { try await model.executeRemote(resume) }
         await fixture.plans.base.remove()
     }
 
