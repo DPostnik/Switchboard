@@ -210,6 +210,19 @@ import UniformTypeIdentifiers
     /// Grows across app launches too, so a phone never takes a new launch's text for an old run.
     private var liveRun = Int(Date().timeIntervalSince1970 * 1000)
     private let liveWork = RemoteEventWork()
+    private(set) lazy var hostLoad = HostLoadBroadcaster(
+        canSend: { [weak self] in
+            guard let self, enabled, !sleeping, !stopping, let realtime else { return false }
+            return hasListeners(realtime)
+        },
+        queue: { [weak self] in self?.model?.verificationObserver.hostLoadQueue ?? .init() },
+        now: { [weak self] in self?.now() ?? Date() },
+        send: { [weak self] in await self?.sendHostLoad($0) })
+    /// Tests replace what the Mac reports.
+    var sampleHostLoad: @Sendable () -> HostLoadSampler.Sample? {
+        get { hostLoad.sample }
+        set { hostLoad.sample = newValue }
+    }
     private var workspaceObservers: [NSObjectProtocol] = []
     private var powerSource: CFRunLoopSource?
     private var sleeping = false
@@ -440,7 +453,9 @@ import UniformTypeIdentifiers
             requestCommands()
             // Phones may name their chats while this connection still synchronizes.
             for chat in Set(phoneChats.values) { restartLive(chat) }
-        }
+            // The packet channel may still be joining; the loop then sends on a later turn.
+            if realtime?.presence.livePhones.isEmpty == false { hostLoad.start() }
+        } else { hostLoad.stop() }
     }
     func connectionFailed(_ error: Error) {
         AppLog.remote.error("Remote channel error: \(error.localizedDescription, privacy: .public)")
@@ -467,9 +482,21 @@ import UniformTypeIdentifiers
             notePhonePresence(!peers.phones.isEmpty)
             // A phone may name its chat before its Presence arrives.
             for phone in peers.livePhones.subtracting(live) { if let chat = phoneChats[phone] { restartLive(chat) } }
+            updateHostLoad(joined: !peers.livePhones.subtracting(live).isEmpty)
             live = peers.livePhones
             if phonePresent { requestPublication(immediate: true) }
         }
+    }
+    private func updateHostLoad(joined: Bool) {
+        guard enabled, !sleeping, !stopping, realtime?.presence.livePhones.isEmpty == false else { hostLoad.stop(); return }
+        guard joined, let recent = hostLoad.tabJoined() else { return }
+        Task { await sendHostLoad(recent) }
+    }
+    func sendHostLoadNow() async { await hostLoad.sendNow() }
+    private func sendHostLoad(_ load: RemoteHostLoad) async {
+        guard enabled, !sleeping, !stopping, let realtime, realtime.canSendPackets else { return }
+        // The next one follows in a few seconds.
+        try? await realtime.sendLive(load.packet(device: device))
     }
     private func pushConfigChanged() {
         saveConfig()
@@ -1555,6 +1582,7 @@ import UniformTypeIdentifiers
         let wasTransitioning = transitioning && !stopping
         stopping = true
         defer { stopping = false }
+        hostLoad.stop()
         flushTask?.cancel()
         let shouldFlush = flushPending && enabled && !sleeping && connectionState == .connected
             && publication.hasPendingWork && model?.restartRequested != true
@@ -1653,7 +1681,7 @@ import UniformTypeIdentifiers
         guard enabled else { return }
         AppLog.remote.notice("Mac goes to sleep, remote channel stops")
         let shouldFlush = !sleeping && !stopping && connectionState == .connected && publication.hasPendingWork
-        sleeping = true; cancelPublication(); commandWork.cancel()
+        sleeping = true; cancelPublication(); commandWork.cancel(); hostLoad.stop()
         let channel = realtime
         if shouldFlush || channel.map(hasListeners) == true {
             stopsAfterSleepNotice = true
@@ -1809,6 +1837,15 @@ struct MobilePushSettings: View {
             Button(L10n.text("Отправить тестовое уведомление", "Send test notification")) { push.test() }
                 .disabled(!host.enabled || !host.pushEnabled)
             if !push.status.isEmpty { Text(push.status).font(.ui(.caption)).textSelection(.enabled) }
+        }
+    }
+}
+
+extension VerificationQueueObserver {
+    var hostLoadQueue: RemoteHostLoad.Queue {
+        snapshots.values.reduce(into: .init()) { queue, snapshot in
+            guard let status = snapshot.status else { return }
+            queue.add(status, forceReleasedSlotIDs: snapshot.forceReleasedSlotIDs, removedWaitlistIDs: snapshot.removedWaitlistIDs)
         }
     }
 }

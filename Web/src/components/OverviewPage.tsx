@@ -4,6 +4,7 @@ import { s, type StringKey } from '../i18n/strings'
 import { APP_NAME } from '../identity'
 import { allDeliverables, allProjectsScope, attentionChatPrefix, autonomyEventChatPrefix, autonomyHandoffPrefix, autoReadyChatPrefix, backlogChatPrefix, cardChatPrefix, chatAnswerPrefix, chatWaitingPrefix, commands, jobChatPrefix, webChatID } from '../protocol/commands'
 import { uiActions, UIElementID } from '../telemetry/uiActions'
+import type { LiveHostLoad } from '../protocol/live'
 import { activePlans, autonomyEvents, autoReadyItems, backlogCards, backlogItems, doneChats, entryCategory, hasRemoteCapability, isDoneEvent, isHandoffCard, isRunBannerCard, isStale, needsUser, overviewCategories, planNeedsAttention, progressChats, recentDoneItems, waitingEntries, type ActivePlanEntry, type OverviewCategory, type WaitingEntry } from '../protocol/overview'
 import { chatKey } from '../protocol/receipts'
 import { findCoordinatorHome, isChatUnread } from '../protocol/snapshot'
@@ -114,6 +115,7 @@ export function OverviewPage({ engine, state, device, covered = false, onOpen, o
     return { counts, total: owners.length }
   }, [everything, allBacklog])
   const online = state.macs.has(device.id.toLowerCase())
+  const hostLoad = online ? state.hostLoad.get(device.id.toLowerCase()) : undefined
   const lang = language()
   const notices = useMemo(
     () => projects.filter((value) => projectID === undefined || value.id === projectID).flatMap((value) => {
@@ -747,6 +749,7 @@ export function OverviewPage({ engine, state, device, covered = false, onOpen, o
                 </>
               ) : (
                 <>
+                  {hostLoad && <p className="overview-host-load">{formatHostLoadText(hostLoad)}</p>}
                   {notices.length > 0 && (
                     <ul className="overview-notices">
                       {notices.map((notice) => <li key={notice}><Icon name="warning" size={14} /><span>{notice}</span></li>)}
@@ -871,6 +874,29 @@ export function OverviewPage({ engine, state, device, covered = false, onOpen, o
       )}
     </section>
   )
+}
+
+const heavyJobForms: Partial<Record<Intl.LDMLPluralRule, string>> = { one: 'тяжёлая задача', few: 'тяжёлые задачи' }
+
+/** "Mac online · CPU 70% · memory 42 of 64 GB · build running, 1 heavy job, 1 in queue". */
+export function formatHostLoadText(load: LiveHostLoad): string {
+  const gigabytes = (bytes: number) => {
+    const value = bytes / 1024 ** 3
+    return value.toLocaleString(locale(), { maximumFractionDigits: value < 10 ? 1 : 0 })
+  }
+  const used = gigabytes(load.memoryUsedBytes), total = gigabytes(load.memoryTotalBytes)
+  const { heavyJobs, queueCount } = load
+  const activity = [
+    load.buildRunning && t('идёт сборка', 'build running'),
+    heavyJobs > 0 && t(`${heavyJobs} ${heavyJobForms[new Intl.PluralRules('ru').select(heavyJobs)] ?? 'тяжёлых задач'}`, `${heavyJobs} heavy ${heavyJobs === 1 ? 'job' : 'jobs'}`),
+    queueCount > 0 && t(`${queueCount} в очереди`, `${queueCount} in queue`),
+  ].filter(Boolean).join(', ')
+  return [
+    t('Mac в сети', 'Mac online'),
+    load.cpuPercent != null && `CPU ${Math.round(load.cpuPercent)}%`,
+    t(`память ${used} из ${total} ГБ`, `memory ${used} of ${total} GB`),
+    activity,
+  ].filter(Boolean).join(' · ')
 }
 
 /** The items by project, the largest share first. */

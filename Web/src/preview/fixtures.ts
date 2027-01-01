@@ -613,7 +613,7 @@ export function previewState(): EngineState {
   chats.forEach((chat, index) => { lastActive[chat.id] = activeAt(index) })
   return {
     connection: 'connected', error: null, checkingConnection: false, checkResult: null, synced: true, devices: [previewDevice], commands: [], own: new Set(),
-    macs: new Map([[deviceID.toLowerCase(), null]]), macOfflineReason: new Map(), linkFailure: null, receipts: new Receipts(), outgoing: [], settledCreations: new Set(), undelivered: new Set(), inFlight: new Set(),
+    macs: new Map([[deviceID.toLowerCase(), null]]), macOfflineReason: new Map(), hostLoad: new Map(), linkFailure: null, receipts: new Receipts(), outgoing: [], settledCreations: new Set(), undelivered: new Set(), inFlight: new Set(),
     chatErrors: {}, web: {}, lastActive: { [deviceID]: lastActive }, webTables: true,
     readCompletions: {}, voice: { key: null, phase: null, partial: '' }, live: {},
   }

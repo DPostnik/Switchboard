@@ -11,7 +11,7 @@ import {
   bytesToBase64,
   parseVoicePacket,
 } from '../protocol/dictation'
-import { applyLiveText, clearLiveTexts, emptyLive, hasLiveGap, parseLivePacket, settleLive, type HostStopReason, type LiveChat } from '../protocol/live'
+import { applyLiveText, clearLiveTexts, emptyLive, hasLiveGap, parseLivePacket, settleLive, type HostStopReason, type LiveChat, type LiveHostLoad } from '../protocol/live'
 import { Receipts, chatKey, receiptKey } from '../protocol/receipts'
 import { mergeTranscript, normalizeWebMessages, type TranscriptMessage } from '../protocol/messages'
 import {
@@ -94,6 +94,8 @@ export interface EngineState {
   macs: ReadonlyMap<string, MacRestart | null>
   /** Why a Mac left, as it announced itself, by lowercased device ID; forgotten once it is back. */
   macOfflineReason: ReadonlyMap<string, HostStopReason>
+  /** The latest load of each Mac, by lowercased device ID; forgotten when no newer one arrives. */
+  hostLoad: ReadonlyMap<string, LiveHostLoad>
   /** Direct only: what is known about the lost connection; null while connected. */
   linkFailure: LinkFailure | null
   receipts: Receipts
@@ -161,6 +163,8 @@ const replicationWait = 5000
 const presenceIdle = 120_000
 /** Packets of a Mac that said it leaves may still arrive for this time. */
 const leavingMs = 10_000
+/** The Mac sends its load every 5 seconds; an older one says nothing about now. */
+const hostLoadExpiryMs = 30_000
 /** A check ends after this time at the latest; longer than the 10 s a channel join may take. */
 const checkWindowMs = 15_000
 /** On a connected channel a present Mac shows up within this time. */
@@ -340,6 +344,7 @@ export class Engine {
   private sentReads = new Map<string, string>()
   /** When each entry of `macOfflineReason` arrived. */
   private readonly offlineReasonTimes = new Map<string, number>()
+  private readonly hostLoadTimers = new Map<string, ReturnType<typeof setTimeout>>()
   private watched: { device: string; chat: string } | null = null
   private tracked = false
   /** This tab's Presence says that it takes live packets. */
@@ -384,7 +389,7 @@ export class Engine {
     }
     const outgoing = parseOutgoing(sent)
     this.state = {
-      connection: 'stopped', error: null, checkingConnection: false, checkResult: null, synced: false, devices: [], commands: [], own: new Set(outgoing.map((item) => item.command.id)), macs: new Map(), macOfflineReason: new Map(), linkFailure: null,
+      connection: 'stopped', error: null, checkingConnection: false, checkResult: null, synced: false, devices: [], commands: [], own: new Set(outgoing.map((item) => item.command.id)), macs: new Map(), macOfflineReason: new Map(), hostLoad: new Map(), linkFailure: null,
       receipts: Receipts.parse(stored), outgoing, settledCreations: new Set(), undelivered: new Set(), inFlight: new Set(), chatErrors: {}, web: {}, lastActive: {}, webTables: null,
       readCompletions: {}, voice: idleVoice, live: {},
     }
@@ -572,6 +577,7 @@ export class Engine {
     this.removeChannels()
     this.channelState = 'idle'
     this.set({ connection: 'stopped', macs: new Map(), checkingConnection: false, checkResult: null })
+    this.forgetHostLoad()
   }
 
   private removeChannels(): void {
@@ -657,6 +663,7 @@ export class Engine {
     this.channelState = 'subscribing'
     this.removeChannels()
     this.set({ connection: 'connecting', macs: new Map() })
+    this.forgetHostLoad()
     try {
       await this.api.disconnect()
     } catch {
@@ -699,10 +706,12 @@ export class Engine {
           this.tracked = false
           const unauthorized = /unauthori[sz]ed|permission|denied|jwt/i.test(error?.message ?? '')
           this.set({ connection: navigator.onLine === false ? 'offline' : unauthorized ? 'failed' : 'retrying', macs: new Map() })
+          this.forgetHostLoad()
         } else {
           this.channelState = 'disconnected'
           this.tracked = false
           this.set({ connection: 'retrying', macs: new Map() })
+          this.forgetHostLoad()
           this.scheduleReconnect()
         }
       },
@@ -721,6 +730,7 @@ export class Engine {
     const previous = this.state.macs
     if (macs.size !== previous.size || [...macs].some(([id, restart]) => previous.get(id) !== restart)) this.set({ macs })
     for (const id of macs.keys()) if (!previous.has(id)) this.forgetOfflineReason(id)
+    this.forgetHostLoad((device) => !macs.has(device))
     this.advanceCheck()
     const result = this.state.checkResult
     if (result?.outcome === 'unreachable' && macs.has(result.device)) this.setCheckResult(null)
@@ -729,6 +739,24 @@ export class Engine {
     if (this.voiceSession && !macs.has(this.voiceSession.device)) {
       this.cancelVoice(this.voiceSession.key, { ru: 'Mac вышел из сети.', en: 'The Mac went offline.' }, false)
     }
+  }
+
+  private setHostLoad(device: string, load: LiveHostLoad): void {
+    clearTimeout(this.hostLoadTimers.get(device))
+    this.hostLoadTimers.set(device, setTimeout(() => this.forgetHostLoad((id) => id === device), hostLoadExpiryMs))
+    this.set({ hostLoad: new Map(this.state.hostLoad).set(device, load) })
+  }
+
+  private forgetHostLoad(isGone: (device: string) => boolean = () => true): void {
+    const gone = [...this.state.hostLoad.keys()].filter(isGone)
+    if (gone.length === 0) return
+    const hostLoad = new Map(this.state.hostLoad)
+    for (const device of gone) {
+      clearTimeout(this.hostLoadTimers.get(device))
+      this.hostLoadTimers.delete(device)
+      hostLoad.delete(device)
+    }
+    this.set({ hostLoad })
   }
 
   private setOfflineReason(device: string, reason: HostStopReason): void {
@@ -1398,8 +1426,12 @@ export class Engine {
   private receiveLive(payload: unknown): void {
     const packet = parseLivePacket(payload)
     if (!packet) return
-    if (packet.kind === 'host_status') return this.setOfflineReason(packet.device, packet.reason)
+    if (packet.kind === 'host_status') {
+      this.forgetHostLoad((device) => device === packet.device)
+      return this.setOfflineReason(packet.device, packet.reason)
+    }
     this.heardFrom(packet.device)
+    if (packet.kind === 'host_load') return this.setHostLoad(packet.device, packet.load)
     if (packet.kind === 'work_detail') return this.settleDetail(this.workDetailWaiters, packet)
     if (packet.kind === 'skills_list') return this.settleDetail(this.skillsWaiters, packet)
     if (packet.kind === 'archive_list') return this.settleDetail(this.archiveListWaiters, packet)

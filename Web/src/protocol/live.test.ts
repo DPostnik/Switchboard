@@ -318,4 +318,18 @@ describe('stuck turns, coding workers and a Mac that leaves', () => {
     expect(parseLivePacket({ ...packet, reason: 'bored' })).toBeNull()
     expect(parseLivePacket({ ...packet, device: 'x' })).toBeNull()
   })
+
+  it('parses the load of the Mac and refuses impossible values', () => {
+    const load = { cpuPercent: 70, memoryUsedBytes: 42 * 1024 ** 3, memoryTotalBytes: 64 * 1024 ** 3, heavyJobs: 1, buildRunning: true, queueCount: 2, at: '2026-12-31T10:00:00Z' }
+    const parse = (change: Record<string, unknown> = {}) => parseLivePacket({ kind: 'host_load', device: device.toUpperCase(), data: JSON.stringify({ ...load, ...change }) })
+    expect(parse()).toEqual({ kind: 'host_load', device, load })
+    const { cpuPercent: _, ...first } = load
+    expect(parse({ cpuPercent: undefined })).toEqual({ kind: 'host_load', device, load: first })
+    expect(parse({ cpuPercent: null })).toEqual({ kind: 'host_load', device, load: first })
+    for (const change of [{ cpuPercent: 101 }, { cpuPercent: -1 }, { cpuPercent: '70' }, { memoryUsedBytes: -1 }, { memoryUsedBytes: null }, { memoryTotalBytes: 0 },
+      { heavyJobs: '1' }, { queueCount: -2 }, { buildRunning: 1 }, { at: undefined }]) expect(parse(change), JSON.stringify(change)).toBeNull()
+    for (const packet of [{ device: 'x', data: JSON.stringify(load) }, { device, data: '{' }, { device, data: 'null' }, { device }]) {
+      expect(parseLivePacket({ kind: 'host_load', ...packet })).toBeNull()
+    }
+  })
 })

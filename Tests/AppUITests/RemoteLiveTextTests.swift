@@ -78,7 +78,8 @@ private struct ReplyTraffic {
         socket.sent.compactMap { value in
             let payload = value["payload"] as? [String: Any]
             return payload?["event"] as? String == "live" ? payload?["payload"] as? [String: String] : nil
-        }
+        // The load of the Mac follows its own clock.
+        }.filter { $0["kind"] != RemoteHostLoad.packetKind }
     }
     var requests: [(url: String, body: Data)] { recorder.lock.withLock { recorder.requests.map { ($0.url, $0.body ?? Data()) } } }
     /// What the cloud holds for the chat after all writes so far.

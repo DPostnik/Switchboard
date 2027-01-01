@@ -184,6 +184,26 @@ export interface LiveHostStatusPacket {
   at: string
 }
 
+/** How busy a Mac is right now. */
+export interface LiveHostLoad {
+  /** Absent in the first sample after a tab joins. */
+  cpuPercent?: number | null
+  memoryUsedBytes: number
+  memoryTotalBytes: number
+  /** Builds, test runs and probes across the Mac. */
+  heavyJobs: number
+  buildRunning: boolean
+  /** What waits in the verification queues of all projects. */
+  queueCount: number
+  at: string
+}
+
+export interface LiveHostLoadPacket {
+  kind: 'host_load'
+  device: string
+  load: LiveHostLoad
+}
+
 export type LivePacket =
   | LiveTextPacket
   | (LiveActivity & { kind: 'activity'; device: string; chat: string })
@@ -204,6 +224,7 @@ export type LivePacket =
   | LiveChatHistoryPacket
   | LiveTurnDetailPacket
   | LiveHostStatusPacket
+  | LiveHostLoadPacket
 
 export interface LiveText {
   message: string
@@ -526,12 +547,33 @@ function parseHostStatus({ device, reason, at }: Fields): LiveHostStatusPacket |
   return { kind: 'host_status', device: device.toLowerCase(), reason: reason as HostStopReason, at: typeof at === 'string' ? at : '' }
 }
 
+const isAmount = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value) && value >= 0
+
+function parseHostLoad({ device, data }: Fields): LiveHostLoadPacket | null {
+  if (typeof device !== 'string' || !isUUID(device) || typeof data !== 'string' || data.length > maxLiveJSONBytes) return null
+  try {
+    const value = JSON.parse(data) as Fields | null
+    if (!value || typeof value !== 'object') return null
+    const { cpuPercent, memoryUsedBytes, memoryTotalBytes, heavyJobs, buildRunning, queueCount, at } = value
+    if (!isAmount(memoryUsedBytes) || !isAmount(memoryTotalBytes) || memoryTotalBytes === 0 || !isAmount(heavyJobs) || !isAmount(queueCount)) return null
+    if (typeof buildRunning !== 'boolean' || typeof at !== 'string') return null
+    if (cpuPercent != null && !(isAmount(cpuPercent) && cpuPercent <= 100)) return null
+    return {
+      kind: 'host_load', device: device.toLowerCase(),
+      load: { ...(cpuPercent != null ? { cpuPercent } : {}), memoryUsedBytes, memoryTotalBytes, heavyJobs, buildRunning, queueCount, at },
+    }
+  } catch {
+    return null
+  }
+}
+
 /** Parses a `live` broadcast of the Mac; malformed or unknown payloads return null. */
 export function parseLivePacket(payload: unknown): LivePacket | null {
   if (!payload || typeof payload !== 'object') return null
   const fields = payload as Record<string, unknown>
   // These do not belong to a chat on the list.
   if (fields.kind === 'host_status') return parseHostStatus(fields)
+  if (fields.kind === 'host_load') return parseHostLoad(fields)
   if (fields.kind === 'skills_list') return parseSkills(fields)
   if (fields.kind === 'project_chats') return parseProjectChats(fields)
   if (fields.kind === 'archive_list' || fields.kind === 'archive_chat') return parseArchive(fields.kind, fields)

@@ -611,6 +611,36 @@ describe('Engine Wave 4A-1 incremental web sync & IndexedDB purge', () => {
     engine.stop()
   })
 
+  it('keeps the load of a Mac only while it is fresh and the Mac is online', async () => {
+    const { mock, engine } = await openIdle(macMeta)
+    const send = (cpuPercent: number) => mock.live({ kind: 'host_load', data: JSON.stringify({
+      cpuPercent, memoryUsedBytes: 1, memoryTotalBytes: 2, heavyJobs: 0, buildRunning: false, queueCount: 0, at: isoAt(0) }) })
+    const shown = () => engine.getState().hostLoad.get(DEVICE)?.cpuPercent
+    send(10)
+    expect(shown()).toBe(10)
+    await vi.advanceTimersByTimeAsync(20_000)
+    send(20)
+    await vi.advanceTimersByTimeAsync(29_000)
+    expect(shown()).toBe(20)
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(engine.getState().hostLoad.size).toBe(0)
+    expect(engine.getState().macs.has(DEVICE)).toBe(true)
+
+    send(30)
+    mock.live({ kind: 'host_status', reason: 'sleep', at: isoAt(0) })
+    expect(shown()).toBeUndefined()
+    send(40)
+    mock.presence({})
+    expect(shown()).toBeUndefined()
+    mock.presence(macMeta)
+    send(50)
+    mock.channelStatus('CHANNEL_ERROR')
+    expect(shown()).toBeUndefined()
+    send(60)
+    engine.stop()
+    expect(shown()).toBeUndefined()
+  })
+
   it('replaces a channel lost in the background on return and checks until the Mac is back', async () => {
     const { mock, engine } = await openIdle(macMeta)
     setVisibility('hidden')

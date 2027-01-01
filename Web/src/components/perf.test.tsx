@@ -67,7 +67,7 @@ function makeState(device: RemoteDevice, messages: WebMessage[]): EngineState {
     devices: [device],
     commands: [],
     own: new Set(),
-    macs: new Map([[DEVICE_ID, null]]), macOfflineReason: new Map(), linkFailure: null,
+    macs: new Map([[DEVICE_ID, null]]), macOfflineReason: new Map(), hostLoad: new Map(), linkFailure: null,
     receipts: new Receipts(),
     outgoing: [],
     settledCreations: new Set(),

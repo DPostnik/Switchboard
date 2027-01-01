@@ -92,7 +92,7 @@ beforeEach(async () => {
   result = { ok: true, projectId: projectID }
   delta = null
   state = {
-    connection: 'connected', error: null, checkingConnection: false, checkResult: null, synced: true, devices: [], commands: [], own: new Set(), macs: new Map([[deviceID, null]]), macOfflineReason: new Map(), linkFailure: null,
+    connection: 'connected', error: null, checkingConnection: false, checkResult: null, synced: true, devices: [], commands: [], own: new Set(), macs: new Map([[deviceID, null]]), macOfflineReason: new Map(), hostLoad: new Map(), linkFailure: null,
     receipts: new Receipts(), outgoing: [], settledCreations: new Set(), undelivered: new Set(), inFlight: new Set(), chatErrors: {}, web: {}, lastActive: {},
     webTables: true, readCompletions: {}, voice: idleVoice, live: {},
   }

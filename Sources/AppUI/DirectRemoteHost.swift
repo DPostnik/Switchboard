@@ -438,6 +438,7 @@ enum DirectRemoteSystemEvent: Equatable, Sendable {
         guard isEnabled, isSleeping else { return }
         isSleeping = false
         updatePower()
+        content?.didWake()
         _ = start()
     }
     func displayDidWake() { recheck() }
@@ -615,6 +616,13 @@ enum DirectRemoteSystemEvent: Equatable, Sendable {
     /// Nil until the first scan for the connected clients.
     private var sentServers: [DirectDevServer]?
     private var isStopped = false
+    private(set) lazy var hostLoad = HostLoadBroadcaster(
+        canSend: { [weak self] in self.map { !$0.tabs.isEmpty && !$0.isStopped } ?? false },
+        queue: { [weak self] in self?.model?.verificationObserver.hostLoadQueue ?? .init() },
+        send: { [weak self] in
+            guard let self else { return }
+            sendHostLoad($0, to: tabs)
+        })
     var restart: RemoteRestart? { didSet { if restart != oldValue { sendRestart(to: nil) } } }
 
     init(model: WorkspaceModel, device: String, folder: URL, attachments: DirectAttachmentsHandler, sshTarget: @escaping @MainActor () async -> SSHTarget,
@@ -640,6 +648,7 @@ enum DirectRemoteSystemEvent: Equatable, Sendable {
         endVoice()
         tabs = []; watched = [:]; bridges = []
         isStopped = true
+        hostLoad.stop()
         updateServersWatch()
     }
 
@@ -941,10 +950,12 @@ enum DirectRemoteSystemEvent: Equatable, Sendable {
         if isDirty { requestPublication(delay: .zero) }
         updateServersWatch()
         sendServers(to: [peer.connection])
+        if !isStopped, let recent = hostLoad.tabJoined() { sendHostLoad(recent, to: [peer.connection]) }
     }
     func disconnected(_ peer: DirectEventsPeer) async {
         tabs.remove(peer.connection); watched[peer.connection] = nil
         if voice?.connection == peer.connection { endVoice() }
+        if tabs.isEmpty { hostLoad.stop() }
         updateServersWatch()
     }
     func bridgeConnected(_ connection: UUID) async {
@@ -971,8 +982,17 @@ enum DirectRemoteSystemEvent: Equatable, Sendable {
         send(DirectEventsPacket(type: DirectEventsPacket.restart, payload: ["device": device, "status": restart?.rawValue ?? "none"]), connections)
     }
 
+    private func sendHostLoad(_ load: RemoteHostLoad, to connections: Set<UUID>) {
+        send(DirectEventsPacket(type: DirectEventsPacket.live, payload: load.packet(device: device)), connections)
+    }
+    /// A tab may stay connected through a short sleep.
+    func didWake() {
+        if !tabs.isEmpty, !isStopped { hostLoad.start() }
+    }
+
     /// Tells every open page why the Mac leaves, while its address still works.
     func announceStop(_ reason: RemoteHostStopReason) {
+        hostLoad.stop()
         send(DirectEventsPacket(type: DirectEventsPacket.live, payload: reason.packet(device: device, at: WorkspaceModel.remoteTimestampFormatter.string(from: Date()))), nil)
     }
 

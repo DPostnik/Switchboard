@@ -471,7 +471,7 @@ function samePageState(a: EngineState, b: EngineState): boolean {
   )
 }
 
-const sameOverviewState = (a: EngineState, b: EngineState) => samePageState(a, b) && a.readCompletions === b.readCompletions
+const sameOverviewState = (a: EngineState, b: EngineState) => samePageState(a, b) && a.readCompletions === b.readCompletions && a.hostLoad === b.hostLoad
 const sameFormState = (a: EngineState, b: EngineState) => samePageState(a, b) && a.voice === b.voice
 
 /** Passes the engine state on, re-rendering only when `isEqual` reports a change. Give each `isEqual` its own `key`:

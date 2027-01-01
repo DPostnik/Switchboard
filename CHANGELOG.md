@@ -12,6 +12,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 - Mark chats whose turn or coding worker a Switchboard restart interrupted, with the time of that restart, until a later turn finishes.
 
+- The web Overview shows the live load of the Mac: CPU, used memory, running build, heavy jobs and verification queue.
+
 - Overview on the Mac has a Backlog page with cards of every open item: filters by status, project, zone, effort and origin, instant search, sorting, and 20 cards per page.
 
 - A backlog card can be approved, deferred, marked as waiting for others, closed as a duplicate, or sent to the coordinator as a question. A change that waits in the hub inbox is marked at once.

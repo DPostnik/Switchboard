@@ -13,7 +13,7 @@ import { Engine } from '../sync/engine'
 import { ChatView } from './ChatView'
 import { armDelay } from './DecisionsModal'
 import { backlogReasonText, trainStateText } from './OverviewCards'
-import { OverviewPage } from './OverviewPage'
+import { formatHostLoadText, OverviewPage } from './OverviewPage'
 import { readNewChatDraft, writeNewChatDraft } from './storage'
 
 const owner = '11111111-1111-4111-8111-111111111111'
@@ -1204,7 +1204,7 @@ describe('structured backlog item cards on Overview', () => {
   const engine = { owner, isBlocked: () => false, perform: async () => null } as unknown as Engine
 
   const render = (device: RemoteDevice) => act(async () => {
-    const state = { devices: [device], commands: [], inFlight: new Set<string>(), macs: new Map([[deviceID, null]]), readCompletions: {} } as unknown as ReturnType<Engine['getState']>
+    const state = { devices: [device], commands: [], inFlight: new Set<string>(), macs: new Map([[deviceID, null]]), hostLoad: new Map(), readCompletions: {} } as unknown as ReturnType<Engine['getState']>
     root.render(<OverviewPage engine={engine} state={state} device={device} onOpen={() => {}} />)
   })
 
@@ -1312,5 +1312,44 @@ describe('structured backlog item cards on Overview', () => {
     await render(device({}, {}))
     expect(container.querySelector('.backlog-tile')).toBeNull()
     expect(container.querySelector('.backlog-item-card')?.textContent).toContain('Old card')
+  })
+})
+
+describe('load of the Mac', () => {
+  const gigabyte = 1024 ** 3
+  const load = { cpuPercent: 70, memoryUsedBytes: 42.3 * gigabyte, memoryTotalBytes: 64 * gigabyte, heavyJobs: 1, buildRunning: true, queueCount: 1, at: '2026-12-31T10:00:00Z' }
+  const idle = { ...load, cpuPercent: undefined, memoryUsedBytes: 8.46 * gigabyte, heavyJobs: 0, buildRunning: false, queueCount: 0 }
+  afterEach(() => setLanguage('en'))
+
+  it('names every activity in both languages', () => {
+    setLanguage('en')
+    expect(formatHostLoadText(load)).toBe('Mac online · CPU 70% · memory 42 of 64 GB · build running, 1 heavy job, 1 in queue')
+    expect(formatHostLoadText({ ...load, buildRunning: false, heavyJobs: 2, queueCount: 0 })).toBe('Mac online · CPU 70% · memory 42 of 64 GB · 2 heavy jobs')
+    expect(formatHostLoadText(idle)).toBe('Mac online · memory 8.5 of 64 GB')
+    setLanguage('ru')
+    expect(formatHostLoadText(load)).toBe('Mac в сети · CPU 70% · память 42 из 64 ГБ · идёт сборка, 1 тяжёлая задача, 1 в очереди')
+    expect(formatHostLoadText(idle)).toBe('Mac в сети · память 8,5 из 64 ГБ')
+    const jobs = (heavyJobs: number) => formatHostLoadText({ ...idle, heavyJobs }).split(' · ').at(-1)
+    expect([2, 5, 11, 21].map(jobs)).toEqual(['2 тяжёлые задачи', '5 тяжёлых задач', '11 тяжёлых задач', '21 тяжёлая задача'])
+  })
+
+  it('shows one line above the notices while the Mac is online', async () => {
+    ;(globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+    setLanguage('en')
+    const device: RemoteDevice = { id: deviceID.toUpperCase(), owner, name: 'Mac', seen: '', revision: 1, projects: [project],
+      snapshot: { version: 1, chats: [], projects: [{ id: project, name: 'p', backlogCardsOmitted: 1 }] } }
+    const engine = new Engine({} as SupabaseClient, owner)
+    const container = document.createElement('div'), root = createRoot(container)
+    const render = (online: boolean, hostLoad: ReadonlyMap<string, typeof load>) => act(async () => root.render(
+      <OverviewPage engine={engine} state={{ ...engine.getState(), macs: new Map(online ? [[deviceID, null]] : []), hostLoad }} device={device} onOpen={() => {}} />))
+    const line = () => container.querySelector('.overview-host-load')
+    await render(true, new Map([[deviceID, load]]))
+    expect(line()?.textContent).toBe(formatHostLoadText(load))
+    expect(line()?.nextElementSibling?.className).toBe('overview-notices')
+    await render(true, new Map())
+    expect(line()).toBeNull()
+    await render(false, new Map([[deviceID, load]]))
+    expect(line()).toBeNull()
+    act(() => root.unmount())
   })
 })
