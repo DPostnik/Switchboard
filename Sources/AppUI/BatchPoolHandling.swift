@@ -247,6 +247,8 @@ extension WorkspaceModel {
         return state.chats.filter { !$0.isArchived && $0.worktree?.poolOwnerID == ownerID }.sorted { $0.updated < $1.updated }
     }
     func isPoolAuthorWorking(_ entry: BatchPoolEntry) -> Bool { poolChats(of: entry.ownerID).contains { runs[$0.id]?.running == true } }
+    /// The chat that `wakePoolAuthor` tells.
+    func poolAuthorChatID(for entry: BatchPoolEntry) -> String? { poolChats(of: entry.ownerID).last?.id }
     /// Tells the chat of a branch why it was not released. The message has the user's role, so the output of a test never travels: only the app's own
     /// codes, the plain identifiers of `AutonomyStackFailure` and the path of the redacted log. False when no chat can take it.
     func wakePoolAuthor(_ entry: BatchPoolEntry, code: String, failure: AutonomyStackFailure? = nil, logPath: String? = nil) -> Bool {
@@ -267,7 +269,10 @@ extension WorkspaceModel {
         if let id = poolChats(of: entry.ownerID).last?.id { Task { await rebaseIdleWarmSlot(chatID: id, pinnedHeadSHA: entry.pinnedHeadSHA, onto: commit) } }
         for (planID, control) in state.handoffPlanControls ?? [:] where control.pausedReason == .awaitingBatchPublish {
             // The plan is judged anew: another commit may still be in the pool.
-            if resumeHandoffPlanAutoAdvance(planID: planID) { Task { await continueHandoffPlanAfterWait(planID) } }
+            if resumeHandoffPlanAutoAdvance(planID: planID) {
+                autonomyIntake.resolveOverviewEvent(episodeKey: Self.batchPublishEpisodePrefix + planID)
+                Task { await continueHandoffPlanAfterWait(planID) }
+            }
         }
         planQueue.reconcile()
     }
@@ -296,6 +301,11 @@ extension WorkspaceModel {
         }
     }
 
+    /// The user settled an event on the Mac or the Web. The banner of the release pool tells about the same failure, so it closes too.
+    func resolveAutonomyOverviewEvent(_ event: OverviewAutonomyEvent) {
+        autonomyIntake.resolveOverviewEvent(id: event.id)
+        if event.kind == .batchFailure { batchReleases.acknowledgeFailures(toldBy: event.episodeKey) }
+    }
     /// "Build batch" (`BatchReleaseCoordinator.flushNow`).
     func flushBatchPool(projectPath: String, expectedPoolDigest: String) async -> BatchReleaseCoordinator.FlushResult {
         await batchReleases.flushNow(projectPath: projectPath, expectedPoolDigest: expectedPoolDigest)
@@ -313,14 +323,20 @@ extension WorkspaceModel {
         }
         return waits == true ? .waiting : nil
     }
-    /// Plans outside the queue that waited too long for a release go to the user.
+    private static let batchPublishEpisodePrefix = "plan-batch-publish:"
+    /// Plans outside the queue that waited too long for a release go to the user, until the plan goes on or ends.
     func settleBatchPublishWaits(limit: TimeInterval, now: Date) async {
+        for event in autonomyIntake.openOverviewEvents where event.episodeKey.hasPrefix(Self.batchPublishEpisodePrefix) {
+            guard let planID = event.planID, handoffPlanControl(for: planID).pausedReason != .unmergedWorktreeCommits else { continue }
+            autonomyIntake.resolveOverviewEvent(id: event.id)
+        }
         for (planID, control) in state.handoffPlanControls ?? [:] where control.pausedReason == .awaitingBatchPublish && control.queueState == nil {
             guard let since = control.awaitingBatchPublishSince, now.timeIntervalSince(since) >= limit else { continue }
             pauseHandoffPlanAutoAdvance(planID: planID, reason: .unmergedWorktreeCommits)
+            let plan = handoffPlan(id: planID), step = plan.flatMap { remainingStepsForAutoAdvanceReview(plan: $0).first ?? $0.steps.first }
             _ = await autonomyIntake.recordOverviewEvent(.init(
-                episodeKey: "plan-batch-publish:" + planID, kind: .queueBlocked, tone: .warning, title: L10n.text("План ждёт выпуска больше часа", "A plan has waited for the release for over an hour"),
-                detail: HandoffPlanPauseReason.awaitingBatchPublish.localizedDescription(), projectID: nil, chatID: nil, planID: planID, needsAttention: true, createdAt: now))
+                episodeKey: Self.batchPublishEpisodePrefix + planID, kind: .batchFailure, tone: .warning, title: L10n.text("План ждёт выпуска больше часа", "A plan has waited for the release for over an hour"),
+                detail: HandoffPlanPauseReason.awaitingBatchPublish.localizedDescription(), projectID: step?.targetProjectID, chatID: nil, planID: planID, needsAttention: true, createdAt: now))
         }
     }
 }

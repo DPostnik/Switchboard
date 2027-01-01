@@ -167,6 +167,8 @@ extension OverviewAutonomyEvent {
     var tag: OverviewTag {
         if resolvedAt != nil { return OverviewTag(title: L10n.text("Решено", "Resolved"), tone: .neutral) }
         if kind == .deliverables { return OverviewTag(title: L10n.text("Материалы", "Deliverables"), tone: .neutral) }
+        if kind == .manualLiveRequired { return OverviewTag(title: L10n.text("Нужна проверка", "Check required"), tone: .attention) }
+        if kind == .batchFailure { return OverviewTag(title: L10n.text("Сбой выпуска", "Release failed"), tone: tone == .critical ? .problem : .attention) }
         return switch tone {
         case .critical: OverviewTag(title: L10n.text("Критично", "Critical"), tone: .problem)
         case .warning: OverviewTag(title: isOpen ? L10n.text("Ждёт решения", "Needs a decision") : L10n.text("Внимание", "Warning"), tone: .attention)

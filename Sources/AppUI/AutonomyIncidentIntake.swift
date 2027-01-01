@@ -78,6 +78,13 @@ import Observation
     func recordOverviewEvent(_ event: OverviewAutonomyEvent) async -> OverviewAutonomyEvent? { await write { try await $0.recordOverviewEvent(event) }.value }
     func resolveOverviewEvent(id: UUID) { write { try await $0.resolveOverviewEvent(id: id) } }
     func resolveOverviewEvent(episodeKey: String) { write { try await $0.resolveOverviewEvent(episodeKey: episodeKey) } }
+    /// In one write; unknown keys do nothing.
+    func resolveOverviewEvents(episodeKeys keys: Set<String>) {
+        guard !keys.isEmpty else { return }
+        write { ledger in for key in keys { try await ledger.resolveOverviewEvent(episodeKey: key) } }
+    }
+    /// Reads the ledger again, for changes that did not come through here.
+    func refresh() async { _ = await write { _ in }.value }
     func dismissOverviewEvent(id: UUID) { write { try await $0.dismissOverviewEvent(id: id) } }
     func dismissOverviewEvent(episodeKey: String) { write { try await $0.dismissOverviewEvent(episodeKey: episodeKey) } }
     func dismissDeliverablesOverviewEvents() { write { try await $0.dismissDeliverablesOverviewEvents() } }
@@ -119,12 +126,16 @@ import Observation
             do {
                 let result = try await change(ledger), open = try await ledger.open()
                 let events = try await ledger.recentOverviewEvents(), waiting = try await ledger.unresolvedAttentionOverviewEvents(), linked = try await ledger.recentOverviewEventChatIDs()
-                if let self, self.incidents != open { self.incidents = open }
-                if let self, self.overviewEvents != events || self.openOverviewEvents != waiting {
-                    self.overviewEvents = events; self.openOverviewEvents = waiting; self.overviewEventChatIDs = linked
-                    self.model?.publishCoordinatorState()
-                    self.model?.refreshDockBadge()
-                    self.model?.mobileRemote.requestPublication(immediate: true)
+                if let self {
+                    let incidentsChanged = self.incidents != open, eventsChanged = self.overviewEvents != events || self.openOverviewEvents != waiting
+                    if incidentsChanged { self.incidents = open }
+                    if eventsChanged { self.overviewEvents = events; self.openOverviewEvents = waiting; self.overviewEventChatIDs = linked }
+                    if incidentsChanged || eventsChanged {
+                        self.model?.publishCoordinatorState()
+                        // Sends `overviewChanges` too.
+                        self.model?.refreshDockBadge()
+                        self.model?.mobileRemote.requestPublication(immediate: true)
+                    }
                 }
                 self?.model?.reconcileAutonomyTriage()
                 self?.model?.autonomyEngine.reconcile()

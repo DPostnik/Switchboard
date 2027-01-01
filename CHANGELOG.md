@@ -4,6 +4,12 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Route release-pool failures, manual-live checks, and auto-ready violations into Overview Needs attention on Mac and Web instead of Done, and keep Done limited to digests and deliverables.
+
+- Persist release-pool Overview event keys so re-parking, shipping, withdrawing, rolling back, or dismissing a pool failure resolves matching Overview cards cleanly even after a batch closes.
+
+- Sync incident updates from AutonomyIncidentIntake to Overview, Dock badge, coordinator state, and Web remote snapshots immediately, and handle unknown future Overview event kinds forward-compatibly on Web.
+
 - Antigravity sub-agents that were stopped no longer return as running when the agent lists them after its process restarts.
 
 - Stop on a sub-agent or background task that has already stopped no longer shows an error in the web app.

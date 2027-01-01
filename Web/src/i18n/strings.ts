@@ -578,6 +578,8 @@ export const strings = {
   autonomyToneWarning: ['Внимание', 'Warning'],
   autonomyToneSuccess: ['Готово', 'Done'],
   autonomyToneInfo: ['Событие', 'Event'],
+  autonomyManualLive: ['Нужна проверка', 'Check required'],
+  autonomyBatchFailure: ['Сбой выпуска', 'Release failed'],
   autonomyEventResolveFailed: ['Не удалось отметить решённым. Обнови и попробуй ещё раз.', 'Could not mark as resolved. Refresh and try again.'],
   autonomyResolved: ['Решено', 'Resolved'],
   metrics: ['Показатели', 'Metrics'],

@@ -193,6 +193,8 @@ extension BatchPoolEntry {
         await intake.settle()
         guard let project else { release = nil; entries = []; return }
         let ledger = intake.ledger
+        // A parking resolves events inside the ledger.
+        if let waiting = try? await ledger.unresolvedAttentionOverviewEvents(), !Set(intake.openOverviewEvents.map(\.id)).isSubset(of: waiting.map(\.id)) { await intake.refresh() }
         if let stored = try? await ledger.batchPoolEntries(projectID: project.id) { entries = stored }
         release = (try? await ledger.batchRelease(projectID: project.id)) ?? nil
     }
@@ -215,16 +217,22 @@ extension BatchPoolEntry {
         return true
     }
     private func close() async {
-        guard let project = release?.projectID else { return }
+        guard let ended = release else { return }
+        let project = ended.projectID
         soakTask?.cancel(); soakTask = nil
         release = nil
+        // Also for a batch that an older build stored without its keys.
+        intake.resolveOverviewEvents(episodeKeys: Set(ended.episodeKeys ?? []).union([Self.liveEpisodeKey(ended.id), Self.watchdogEpisodeKey(ended.id)]))
         _ = await intake.commit { try await $0.removeBatchRelease(projectID: project) }
     }
     @discardableResult private func move(_ id: UUID, to status: BatchPoolStatus, batchID: String? = nil, bootNonce: String? = nil, detail: String? = nil) async -> Bool {
         guard let old = entry(id)?.status, old != status else { return false }
         let moved = await intake.commit { try await $0.updateBatchPoolStatus(id, from: old, to: status, batchID: batchID, bootNonce: bootNonce, detail: detail) } == true
         await refresh(id)
-        if moved, let entry = entry(id) { await executor.followPoolEntry(entry) }
+        if moved, let entry = entry(id) {
+            if status == .withdrawn { resolveEntryEvents(for: entry) }
+            await executor.followPoolEntry(entry)
+        }
         return moved
     }
     private func refresh(_ id: UUID) async {
@@ -236,8 +244,44 @@ extension BatchPoolEntry {
         guard await intake.commit({ try await $0.recordBatchPoolShipped(id, shippedSHA: commit, patchID: patch) }) == true else { return }
         await refresh(id)
         AppLog.lifecycle.notice("Release pool: \(entry.pinnedHeadSHA, privacy: .public) is \(commit, privacy: .public) on main")
-        if let stored = self.entry(id) { await executor.followPoolEntry(stored) }
+        if let stored = self.entry(id) { resolveEntryEvents(for: stored); await executor.followPoolEntry(stored) }
+        // A release that works answers the ones of the project that did not.
+        intake.resolveOverviewEvents(episodeKeys: Set(intake.openOverviewEvents.filter {
+            $0.projectID == entry.projectID && ($0.episodeKey.hasPrefix(Self.revertedEpisodePrefix) || $0.episodeKey.hasPrefix(Self.escalatedEpisodePrefix))
+        }.map(\.episodeKey)))
         model.poolEntryShipped(entry, commit: commit)
+    }
+
+    // MARK: - Overview events
+
+    private static let revertedEpisodePrefix = "batch-pool-reverted:", escalatedEpisodePrefix = "batch-pool-escalated:"
+    static func entryEpisodeKey(_ entryID: UUID) -> String { BatchPoolEntry.episodeKey(entryID) }
+    static func liveEpisodeKey(_ releaseID: UUID) -> String { "batch-pool-live:" + releaseID.uuidString }
+    static func unpublishedEpisodeKey(_ releaseID: UUID) -> String { BatchPoolEntry.unpublishedEpisodePrefix + releaseID.uuidString }
+    static func revertedEpisodeKey(_ releaseID: UUID) -> String { revertedEpisodePrefix + releaseID.uuidString }
+    static func escalatedEpisodeKey(_ releaseID: UUID) -> String { escalatedEpisodePrefix + releaseID.uuidString }
+    static func watchdogEpisodeKey(_ releaseID: UUID) -> String { "batch-pool-watchdog:" + releaseID.uuidString }
+
+    /// Before the batch is closed: the keys on its entries are the only way from a failure to its events after that.
+    private func attach(_ key: String, to ids: [UUID]) async {
+        guard !ids.isEmpty else { return }
+        _ = await intake.commit { try await $0.attachBatchPoolEpisodeKeys(ids, episodeKeys: [key]) }
+        for id in ids { await refresh(id) }
+    }
+    /// The entry shipped or was taken back. Its batch shares the event about unpublished changes, which stays while another entry holds it.
+    func resolveEntryEvents(for entry: BatchPoolEntry) {
+        let held = Set(entries.filter { $0.entryID != entry.entryID && $0.status == .installedUnpublished }.flatMap { $0.episodeKeys ?? [] })
+        let unpublished = (entry.episodeKeys ?? []).filter { $0.hasPrefix(BatchPoolEntry.unpublishedEpisodePrefix) && !held.contains($0) }
+        intake.resolveOverviewEvents(episodeKeys: Set(unpublished + [Self.entryEpisodeKey(entry.entryID)]))
+    }
+    /// The event asks for the look at the build that runs now.
+    func awaitsManualLive(_ event: OverviewAutonomyEvent) -> Bool {
+        guard event.kind == .manualLiveRequired, let release, release.phase == .awaitingManualLive else { return false }
+        return event.episodeKey == Self.liveEpisodeKey(release.id)
+    }
+    /// The user settled the event, so the pool no longer shows the failures that it told about.
+    func acknowledgeFailures(toldBy key: String) {
+        acknowledge(entries.filter { $0.failureID != nil && (Self.entryEpisodeKey($0.entryID) == key || $0.episodeKeys?.contains(key) == true) })
     }
     private func mayTry(_ kind: String, _ fingerprint: String, limit: Int = 1) async -> Bool {
         await intake.commit { try await $0.consumeAttempt(kind, fingerprint: fingerprint, limit: limit) } == true
@@ -406,9 +450,14 @@ extension BatchPoolEntry {
             AppLog.lifecycle.notice("Release pool: \(entry.pinnedHeadSHA, privacy: .public) failed at \(stage, privacy: .public); failing tests: \(tests, privacy: .public)")
             logPath = persistFailureLog(entryID: entry.entryID, failure: failure)
         }
-        guard entry.sourceKind != .backlogAuto, !model.wakePoolAuthor(entry, code: code, failure: failure, logPath: logPath) else { return }
-        await tell("batch-pool-entry:" + entry.entryID.uuidString, L10n.text("Ветка «\(entry.title)» не вошла в выпуск", "The branch \"\(entry.title)\" was not released"),
-                   L10n.text("Код: \(code). Чат ветки недоступен.", "Code: \(code). The chat of the branch is not available."), needsAttention: true)
+        guard entry.sourceKind != .backlogAuto else { return }
+        let woke = model.wakePoolAuthor(entry, code: code, failure: failure, logPath: logPath), key = Self.entryEpisodeKey(entry.entryID)
+        await attach(key, to: [entry.entryID])
+        await tell(key, kind: .batchFailure, L10n.text("Ветка «\(entry.title)» не вошла в выпуск", "The branch \"\(entry.title)\" was not released"),
+                   woke ? L10n.text("Код: \(code). Чат ветки получил сообщение о сбое и должен передать исправленный коммит.",
+                                    "Code: \(code). The chat of the branch was told about the failure and has to park a fixed commit.")
+                        : L10n.text("Код: \(code). Чат ветки недоступен.", "Code: \(code). The chat of the branch is not available."),
+                   chatID: woke ? model.poolAuthorChatID(for: entry) : nil, needsAttention: true)
     }
     /// Writes the names of the failures and the kept output beside the caches and returns its path; nil when there is no output or it could not be written.
     func persistFailureLog(entryID: UUID, failure: AutonomyStackFailure) -> String? {
@@ -433,8 +482,9 @@ extension BatchPoolEntry {
         for old in logs.sorted(by: { $0.date > $1.date }).dropFirst(Self.maximumFailureLogs - 1) { unlink(old.path) }
         return file.path
     }
-    private func tell(_ key: String, _ title: String, _ detail: String, tone: OverviewAutonomyEvent.Tone = .warning, needsAttention: Bool = false) async {
-        _ = await intake.recordOverviewEvent(.init(episodeKey: key, kind: .queueBlocked, tone: tone, title: title, detail: detail, projectID: project?.id, chatID: nil,
+    private func tell(_ key: String, kind: OverviewAutonomyEvent.Kind = .queueBlocked, _ title: String, _ detail: String, chatID: String? = nil,
+                      tone: OverviewAutonomyEvent.Tone = .warning, needsAttention: Bool = false) async {
+        _ = await intake.recordOverviewEvent(.init(episodeKey: key, kind: kind, tone: tone, title: title, detail: detail, projectID: project?.id, chatID: chatID,
                                                    needsAttention: needsAttention, createdAt: clock()))
         model.refreshDockBadge()
     }
@@ -576,7 +626,9 @@ extension BatchPoolEntry {
     @discardableResult func dismissFailure(_ id: String) -> Bool {
         guard let shown = statusSnapshot().failureID else { return true }
         guard shown == id else { return false }
-        acknowledge(entries.filter { $0.failureID != nil })
+        let failed = entries.filter { $0.failureID != nil }
+        intake.resolveOverviewEvents(episodeKeys: Set(failed.flatMap { ($0.episodeKeys ?? []) + [Self.entryEpisodeKey($0.entryID)] }))
+        acknowledge(failed)
         return true
     }
     /// Codes only: the Mac and the Web put them into words.
@@ -776,16 +828,22 @@ extension BatchPoolEntry {
         let new = pending
         // A batch that the user chose keeps its changes.
         if isOverdue, release.skipsIdleWindow != true, isDue(new), BatchRelease.digest(members + new) != release.poolDigest { return await returnToPool("pool_changed") }
+        let watchdogKey = Self.watchdogEpisodeKey(release.id)
         guard deployment.watchdogStatus() == .current else {
             // Nothing could take a bad build back, so the user looks at every change, and at the watchdog first.
             await requireManualLive(members)
             if release.isWaitTold != true {
-                await advance(to: .stagedAwaitingRestart, from: .stagedAwaitingRestart) { $0.isWaitTold = true }
-                await tell("batch-pool-watchdog:" + release.id.uuidString, L10n.text("Общая сборка готова, но нужен Watchdog", "The common build is ready but needs the watchdog"),
+                await advance(to: .stagedAwaitingRestart, from: .stagedAwaitingRestart) { $0.isWaitTold = true; $0.episodeKeys = ($0.episodeKeys ?? []) + [watchdogKey] }
+                await tell(watchdogKey, kind: .batchFailure, L10n.text("Общая сборка готова, но нужен Watchdog", "The common build is ready but needs the watchdog"),
                            L10n.text("Установи или обнови Watchdog в Настройках. После перезапуска изменения подождут твоей проверки.",
                                      "Install or update the watchdog in Settings. After the restart the changes wait for your check."), needsAttention: true)
             }
             return
+        }
+        if release.episodeKeys?.contains(watchdogKey) == true {
+            intake.resolveOverviewEvent(episodeKey: watchdogKey)
+            // The next wait is another one.
+            await advance(to: .stagedAwaitingRestart, from: .stagedAwaitingRestart) { $0.isWaitTold = nil; $0.episodeKeys = nil }
         }
         if isOverdue, release.isWaitTold != true {
             await advance(to: .stagedAwaitingRestart, from: .stagedAwaitingRestart) { $0.isWaitTold = true }
@@ -907,11 +965,12 @@ extension BatchPoolEntry {
             await advance(to: .publishing, from: .soak)
             return reconcile()
         }
-        await advance(to: .awaitingManualLive, from: .soak)
+        let key = Self.liveEpisodeKey(release.id)
+        await advance(to: .awaitingManualLive, from: .soak) { $0.episodeKeys = ($0.episodeKeys ?? []) + [key] }
         for entry in manual { await move(entry.entryID, to: .awaitingManualLive) }
         // The hint is text of an agent: only for display.
         let list = manual.map { "- " + $0.title + ($0.verifyHint.map { ": " + $0 } ?? "") }.joined(separator: "\n")
-        await tell("batch-pool-live:" + release.id.uuidString, L10n.text("Проверь изменения в новой сборке", "Check the changes in the new build"), list, needsAttention: true)
+        await tell(key, kind: .manualLiveRequired, L10n.text("Проверь изменения в новой сборке", "Check the changes in the new build"), list, needsAttention: true)
         lookAgain(at: clock().addingTimeInterval(Self.manualLiveLimit))
     }
     /// The user looked at every change that needed it.
@@ -919,7 +978,7 @@ extension BatchPoolEntry {
         guard release?.phase == .awaitingManualLive else { return }
         if let trouble = await soakTrouble(isOver: false) { return await rollBack(trouble) }
         guard await advance(to: .publishing, from: .awaitingManualLive), let release else { return }
-        intake.resolveOverviewEvent(episodeKey: "batch-pool-live:" + release.id.uuidString)
+        intake.resolveOverviewEvent(episodeKey: Self.liveEpisodeKey(release.id))
         reconcile()
     }
 
@@ -931,6 +990,7 @@ extension BatchPoolEntry {
         guard let release, release.phase == .soak || release.phase == .awaitingManualLive, let nonce = release.bootNonce, let batch = release.batchID else { return }
         AppLog.lifecycle.error("Release pool: the build does not work: \(code, privacy: .public)")
         guard await advance(to: .rollingBack, from: release.phase, { $0.failureCode = code }) else { return }
+        intake.resolveOverviewEvent(episodeKey: Self.liveEpisodeKey(release.id))
         guard !model.restartRequested, await deployment.mayRestart(trainBatch: batch, rollsBack: true), let previous = await deployment.stagePreviousBuild(before: nonce) else {
             return await escalate(code)
         }
@@ -947,8 +1007,10 @@ extension BatchPoolEntry {
         await executor.tripBreaker("batch_pool_escalated", runID: nil, projectID: project.id)
         await discard(nil, release.batchID, "escalated", project, trainState: "escalated")
         for entry in left { await move(entry.entryID, to: .needsAttention, detail: code) }
+        let key = Self.escalatedEpisodeKey(release.id)
+        await attach(key, to: left.map(\.entryID))
         await close()
-        await tell("batch-pool-escalated:" + release.id.uuidString, AutonomyBacklogExecutor.trainEscalatedTitle(), AutonomyBacklogExecutor.trainEscalatedDetail(left.map(\.title)),
+        await tell(key, kind: .batchFailure, AutonomyBacklogExecutor.trainEscalatedTitle(), AutonomyBacklogExecutor.trainEscalatedDetail(left.map(\.title)),
                    tone: .critical, needsAttention: true)
     }
     /// The previous build runs again. The entries that the trouble points to are kept out with these commits; each other one gets one more
@@ -976,9 +1038,11 @@ extension BatchPoolEntry {
                 if await move(entry.entryID, to: .ready, detail: "retry_after_revert") { waiting += 1 }
             } else { await leave(entry, .needsAttention, code: "retry_spent") }
         }
+        let key = Self.revertedEpisodeKey(release.id)
+        await attach(key, to: left.map(\.entryID))
         await close()
         let titles = left.filter { suspects.contains($0.entryID) }.map(\.title).joined(separator: ", ")
-        await tell("batch-pool-reverted:" + release.id.uuidString, L10n.text("Общая сборка откачена", "The common build was taken back"),
+        await tell(key, kind: .batchFailure, L10n.text("Общая сборка откачена", "The common build was taken back"),
                    L10n.text("Код: \(code). Под подозрением: \(titles.isEmpty ? "неясно" : titles). Ещё одну попытку получат: \(waiting).",
                              "Code: \(code). Suspected: \(titles.isEmpty ? "unclear" : titles). Entries that get one more try: \(waiting)."), needsAttention: true)
         reconcile()
@@ -1048,20 +1112,24 @@ extension BatchPoolEntry {
         guard let release, let project = model.project(release.projectID) else { return }
         if let batch = release.batchID { _ = await deployment.slot(.release("installedUnpublished"), batch, release.baseSHA, project) }
         for entry in entries { await move(entry.entryID, to: .installedUnpublished, detail: code) }
+        let key = Self.unpublishedEpisodeKey(release.id)
+        await attach(key, to: entries.map(\.entryID))
         await close()
         guard !entries.isEmpty else { return }
-        await tell("batch-pool-unpublished:" + release.id.uuidString, L10n.text("Изменения установлены, но не опубликованы", "Changes are installed but not published"),
+        await tell(key, kind: .batchFailure, L10n.text("Изменения установлены, но не опубликованы", "Changes are installed but not published"),
                    L10n.text("Код: \(code). ", "Code: \(code). ") + entries.map(\.title).joined(separator: ", "), needsAttention: true)
     }
     /// Nobody confirmed the changes that need the user's look. They are last in the stack, so the ones before them go out without them.
     private func publishWithoutManualTail(_ release: BatchRelease, _ project: Project) async {
         if let trouble = await soakTrouble(isOver: true) { return await rollBack(trouble) }
         let manual = members.filter(\.needsManualLive), automatic = members.filter { !$0.needsManualLive }
-        intake.resolveOverviewEvent(episodeKey: "batch-pool-live:" + release.id.uuidString)
+        intake.resolveOverviewEvent(episodeKey: Self.liveEpisodeKey(release.id))
         guard !automatic.isEmpty else { return await leaveUnpublished(manual, "live_check_timed_out") }
         for entry in manual { await move(entry.entryID, to: .installedUnpublished, detail: "live_check_timed_out") }
+        let key = Self.unpublishedEpisodeKey(release.id)
+        await attach(key, to: manual.map(\.entryID))
         await publishAgainOnMovedBase(automatic, project)
-        await tell("batch-pool-unpublished:" + release.id.uuidString, L10n.text("Изменения установлены, но не опубликованы", "Changes are installed but not published"),
+        await tell(key, kind: .batchFailure, L10n.text("Изменения установлены, но не опубликованы", "Changes are installed but not published"),
                    L10n.text("Их никто не проверил за 30 минут: ", "Nobody checked them within 30 minutes: ") + manual.map(\.title).joined(separator: ", "), needsAttention: true)
     }
     /// Publishes entries that already run in the app without another restart: the queue's batch holds another base or more entries.

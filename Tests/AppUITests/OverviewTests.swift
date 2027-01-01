@@ -389,7 +389,8 @@ private actor RunCounter {
     }
     _ = await intake.recordOverviewEvent(.init(episodeKey: "digest:c", kind: .digest, tone: .success, title: "Finished", projectID: fixture.other.id))
     #expect(intake.overviewEvents.count == 4 && model.needsYouCount == 0 && model.overviewAutonomyDecisions.isEmpty && !model.projectPageSnapshot(fixture.project).showsWaiting)
-    #expect(model.overviewCategories(projectID: nil).count(.attention) == 0 && model.overviewCategories(projectID: project).items(.done).count == 3)
+    #expect(model.overviewCategories(projectID: nil).count(.attention) == 0 && model.overviewCategories(projectID: project).items(.done).isEmpty)
+    #expect(model.overviewCategories(projectID: nil).items(.done).count == 1)
     let told = model.coordinatorQueueSnapshot()
     #expect(told.decisions.items.isEmpty && Set(told.recentEvents.items.compactMap(\.status)) == ["queueBlocked", "breakerOpened", "routineFailed", "digest"])
 
@@ -408,13 +409,30 @@ private actor RunCounter {
 
     intake.resolveOverviewEvent(id: asked.id)
     #expect(await fixture.eventually { model.needsYouCount == 0 })
-    #expect(!model.projectPageSnapshot(fixture.project).showsWaiting && model.overviewCategories(projectID: nil).items(.done).contains { $0.id == "event:\(asked.id)" })
+    #expect(!model.projectPageSnapshot(fixture.project).showsWaiting && !model.overviewCategories(projectID: nil).items(.done).contains { $0.id == "event:\(asked.id)" })
     #expect(model.overviewCategories(projectID: fixture.other.id).items(.done).count == 1)
+
+    for (kind, russian, english) in [(.manualLiveRequired, "Нужна проверка", "Check required"), (.batchFailure, "Сбой выпуска", "Release failed")] as [(OverviewAutonomyEvent.Kind, String, String)] {
+        let event = try #require(await intake.recordOverviewEvent(.init(episodeKey: kind.rawValue, kind: kind, tone: .warning, title: "Release", projectID: project, needsAttention: true)))
+        #expect(model.needsYouCount == 1 && model.overviewCategories(projectID: nil).count(.attention) == 1 && event.tag.title == L10n.text(russian, english))
+        model.resolveAutonomyOverviewEvent(event)
+        #expect(await fixture.eventually { model.needsYouCount == 0 })
+    }
 
     model.state.autonomyCircuitBreaker = .init()
     model.state.autonomyCircuitBreaker?.trip()
     model.resetAutonomyCircuitBreaker()
     #expect(await fixture.eventually { intake.overviewEvents.first { $0.kind == .breakerOpened }?.resolvedAt != nil })
+
+    // An incident alone is news for the page too; a write without a change is none.
+    await intake.settle()
+    var changes = 0
+    let watch = model.overviewChanges.sink { changes += 1 }
+    defer { watch.cancel() }
+    await intake.refresh()
+    #expect(changes == 0)
+    _ = await intake.commit { try await $0.record(AutonomySignal(kind: .diagnosticError, severity: .p1, code: "x", projectID: project, detail: "Broken")) }
+    #expect(intake.incidents.count == 1 && changes > 0)
 }
 
 struct OverviewCategoriesTests {
@@ -441,7 +459,8 @@ struct OverviewCategoriesTests {
         func event(_ key: String, _ kind: OverviewAutonomyEvent.Kind, _ tone: OverviewAutonomyEvent.Tone, needsAttention: Bool, age: TimeInterval) -> OverviewAutonomyEvent {
             .init(episodeKey: key, kind: kind, tone: tone, title: key, projectID: project, needsAttention: needsAttention, createdAt: now.addingTimeInterval(-age))
         }
-        let events = [event("open", .userDecision, .warning, needsAttention: true, age: 1), event("report", .digest, .success, needsAttention: false, age: 20), event("late", .queueBlocked, .warning, needsAttention: true, age: 5)]
+        let events = [event("open", .userDecision, .warning, needsAttention: true, age: 1), event("report", .digest, .success, needsAttention: false, age: 20), event("late", .deliverables, .success, needsAttention: false, age: 5)]
+            + OverviewAutonomyEvent.Kind.allCases.filter { $0 != .digest && $0 != .deliverables }.map { event("trouble-\($0)", $0, .warning, needsAttention: false, age: 3) }
         let entry = OverviewDoneEntry(id: "x", projectID: project, chatID: nil, title: "Read", at: now.addingTimeInterval(-10))
         let duplicate = AutonomyBacklogDuplicateWarning(projectID: project, projectName: "a", itemKey: "k", title: "Same", place: "", count: 2)
         let auto = AutonomyAutoReadyEntry(id: "i", projectID: project, projectName: "a", title: "Light", summary: nil, phase: .queued, branch: nil, chatID: nil, canCancel: true, updatedAt: now)

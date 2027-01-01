@@ -594,8 +594,13 @@ struct OverviewCategoryRow: View {
                 }
             }
         } buttons: {
-            Button(event.kind == .deliverables ? L10n.text("Готово", "Done") : L10n.text("Решено", "Resolved")) { model.autonomyIntake.resolveOverviewEvent(id: event.id) }
-                .buttonStyle(AppButtonStyle(kind: .primary, compact: true)).fixedSize()
+            if model.batchReleases.awaitsManualLive(event) {
+                Button(L10n.text("Проверено, опубликовать", "Checked, publish")) { Task { await model.batchReleases.confirmManualLive() } }
+                    .buttonStyle(AppButtonStyle(kind: .primary, compact: true)).fixedSize()
+            } else {
+                Button(event.kind == .deliverables ? L10n.text("Готово", "Done") : L10n.text("Решено", "Resolved")) { model.resolveAutonomyOverviewEvent(event) }
+                    .buttonStyle(AppButtonStyle(kind: .primary, compact: true)).fixedSize()
+            }
             if let planID = event.planID, model.handoffPlanNeedsVideoGuide(forPlanID: planID) {
                 Button(L10n.text("Записать видеогайд", "Record video guide")) {
                     Task { _ = await model.appendAndLaunchVideoGuideStep(forPlanID: planID) }

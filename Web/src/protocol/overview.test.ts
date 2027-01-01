@@ -8,7 +8,7 @@ import { describe, expect, it } from 'vitest'
 import { HandoffPlanCard } from '../components/HandoffPlanCard'
 import { setLanguage } from '../i18n'
 import type { EngineLike } from '../components/engineLike'
-import { actionBlocker, autonomyEvents, backlogItems, chatState, doneChats, isOpenEvent, isStale, progressChats, safeLink, waitingCount, waitingEntries } from './overview'
+import { actionBlocker, autonomyEvents, backlogItems, chatState, doneChats, isDoneEvent, isOpenEvent, isStale, needsYouCount, progressChats, safeLink, waitingCount, waitingEntries } from './overview'
 import type { RemoteAutonomyEvent, RemoteBacklogItem, RemoteChat, RemoteDevice, RemoteHandoffPlan, RemoteOverview } from './types'
 
 /** Also read by RemoteOverviewTests.swift: the Mac must publish exactly this. */
@@ -86,6 +86,20 @@ describe('overview data', () => {
       .toEqual([['autonomyEvent', 'userDecision'], ['autonomyEvent', 'unlisted'], ['notice', 'queueBlocked']])
     expect(autonomyEvents(shown).filter(({ event }) => isOpenEvent(event)).map(({ event }) => event.id)).toEqual(['userDecision'])
     expect(autonomyEvents(shown)).toHaveLength(4)
+  })
+
+  it('counts what a release asks for and a kind of a newer Mac once, and only reports as done', () => {
+    const event = (kind: string, fields: Partial<RemoteAutonomyEvent> = {}): RemoteAutonomyEvent => ({ id: kind, kind, tone: 'warning', title: kind, needsAttention: true, occurrences: 1, at: '2026-12-23T12:00:00Z', ...fields })
+    const open = ['userDecision', 'manualLiveRequired', 'batchFailure', 'kindOfTomorrow'].map((kind) => event(kind))
+    const settled = [event('resolvedFailure', { kind: 'batchFailure', resolved: true }), event('toldOnly', { kind: 'kindOfTomorrow', needsAttention: false })]
+    const shown = { ...device, snapshot: { ...device.snapshot, chats: [], projects: [
+      { id: 'a', name: 'A', autonomyEvents: [...open, ...settled], waiting: [...open, ...settled].map(({ id, title }) => ({ id, kind: 'autonomyEvent', title })) },
+    ] } } as RemoteDevice
+    expect(waitingEntries(shown, now).map((entry) => entry.kind === 'item' && entry.item.id)).toEqual(open.map(({ id }) => id))
+    expect(needsYouCount(shown, now)).toBe(4)
+    expect([...open, ...settled].filter(isDoneEvent)).toEqual([])
+    const kinds = ['digest', 'deliverables', 'queueBlocked', 'queueWaiting', 'dailyLimit', 'routineFailed', 'breakerOpened', 'userDecision', 'manualLiveRequired', 'batchFailure', 'unknown']
+    expect(kinds.filter((kind) => isDoneEvent(event(kind, { resolved: true })))).toEqual(['digest', 'deliverables'])
   })
 
   it('drops an expired card and calls day-old data out of date', () => {

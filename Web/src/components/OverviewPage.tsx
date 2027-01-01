@@ -4,7 +4,7 @@ import { s, type StringKey } from '../i18n/strings'
 import { APP_NAME } from '../identity'
 import { allDeliverables, allProjectsScope, attentionChatPrefix, autonomyEventChatPrefix, autonomyHandoffPrefix, autoReadyChatPrefix, backlogChatPrefix, cardChatPrefix, chatAnswerPrefix, chatWaitingPrefix, commands, jobChatPrefix, webChatID } from '../protocol/commands'
 import { uiActions, UIElementID } from '../telemetry/uiActions'
-import { activePlans, autonomyEvents, autoReadyItems, backlogCards, backlogItems, doneChats, entryCategory, isHandoffCard, isOpenEvent, isRunBannerCard, isStale, needsUser, overviewCategories, planNeedsAttention, progressChats, recentDoneItems, waitingEntries, type ActivePlanEntry, type OverviewCategory, type WaitingEntry } from '../protocol/overview'
+import { activePlans, autonomyEvents, autoReadyItems, backlogCards, backlogItems, doneChats, entryCategory, isDoneEvent, isHandoffCard, isRunBannerCard, isStale, needsUser, overviewCategories, planNeedsAttention, progressChats, recentDoneItems, waitingEntries, type ActivePlanEntry, type OverviewCategory, type WaitingEntry } from '../protocol/overview'
 import { chatKey } from '../protocol/receipts'
 import { findCoordinatorHome, isChatUnread } from '../protocol/snapshot'
 import type { RemoteAttentionItem, RemoteAutonomyEvent, RemoteAutoReadyItem, RemoteBacklogActionID, RemoteBacklogCard, RemoteChat, RemoteChatState, RemoteCommand, RemoteDevice, RemoteOverview, RemoteOverviewCard, RemoteOverviewEvent, RemoteOverviewRoutine, RemoteProject, RemoteRecentDoneItem } from '../protocol/types'
@@ -46,6 +46,8 @@ const panelKey = 'switchboard.coordinator'
 const pageLimit = 7
 /** Cards on one page of the lists that only inform: full rows of two. */
 const listLimit = 8
+/** What an open autonomy event asks for; any other kind shows its tone. */
+const eventKindTexts: Record<string, StringKey> = { manualLiveRequired: 'autonomyManualLive', batchFailure: 'autonomyBatchFailure' }
 
 type Base = { owner: string; device: string; project: string }
 type ChatEntry = { chat: RemoteChat; state: RemoteChatState; project: RemoteProject | undefined }
@@ -386,8 +388,10 @@ export function OverviewPage({ engine, state, device, covered = false, onOpen, o
     }
     const { item } = entry
     const text = waitingItemText(item)
+    // The waiting item has only the tone; the event has the kind.
+    const label = item.kind === 'autonomyEvent' ? eventKindTexts[owner.autonomyEvents?.find((event) => event.id === item.id)?.kind ?? ''] : undefined
     return {
-      key: `item:${owner.id}:${item.id}`, category, kind: text.kind ?? s('actionRequired'), title: text.title ?? item.title, detail: text.detail, project: owner,
+      key: `item:${owner.id}:${item.id}`, category, kind: label ? s(label) : text.kind ?? s('actionRequired'), title: text.title ?? item.title, detail: text.detail, project: owner,
       meta: item.url && <SiteLink url={item.url} />, chat: listedChat(item.chat), chatID: item.chat,
       actions: () => (
         <div className="attention-card-actions">
@@ -458,8 +462,7 @@ export function OverviewPage({ engine, state, device, covered = false, onOpen, o
 
   const inScope = (entry: { project: RemoteProject | undefined }) => projectID === undefined || entry.project?.id === projectID
   const backlog = allBacklog.filter(inScope)
-  // An open event is already among what waits.
-  const events = autonomyEvents(device, projectID).filter(({ event }) => !isOpenEvent(event))
+  const events = autonomyEvents(device, projectID).filter(({ event }) => isDoneEvent(event))
   const deliverables = events.filter(({ event }) => event.kind === 'deliverables')
   const items = [
     ...everything.filter(inScope).map(waitingItem),

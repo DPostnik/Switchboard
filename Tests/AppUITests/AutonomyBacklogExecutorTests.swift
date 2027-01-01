@@ -1570,7 +1570,7 @@ private typealias Failure = AutonomyBacklogExecutor.ActionFailure
             groomedAt: groomedAt, updatedAt: groomedAt
         ))
 
-        // Worker edits 6 files (> 5 cap) -> must quarantine with `.autoReadyScopeExceeded` and tell the coordinator without asking the user.
+        // Worker edits 6 files (> 5 cap) -> must quarantine with `.autoReadyScopeExceeded` and ask the user.
         fixture.work = { run in
             for i in 1...6 { try fixture.edit(run, "Extra\(i).swift", "let x = \(i)\n") }
             return .finished
@@ -1578,8 +1578,31 @@ private typealias Failure = AutonomyBacklogExecutor.ActionFailure
         try await fixture.start()
         let run = try await fixture.reach(.quarantined)
         #expect(run.isAutoReadyLight == true && run.quarantineReason == .autoReadyScopeExceeded)
-        try await fixture.eventually { fixture.model.autonomyIntake.unsettledOverviewEvents.contains { $0.episodeKey == "auto-ready-violation:\(run.runID.uuidString)" } }
-        #expect(fixture.model.overviewAutonomyDecisions.isEmpty)
+        let key = "auto-ready-violation:\(run.runID.uuidString)", model = fixture.model
+        try await fixture.eventually { model.overviewAutonomyDecisions.contains { $0.episodeKey == key } }
+        let event = try #require(model.overviewAutonomyDecisions.first), categories = model.overviewCategories(projectID: nil)
+        #expect(model.overviewAutonomyDecisions.count == 1 && event.kind == .batchFailure && event.tone == .warning && event.projectID == run.projectID && model.needsYouCount == 1)
+        #expect(categories.items(.attention).contains { if case .waiting(let entry) = $0, case .autonomyEvent(let shown) = entry.item { shown.id == event.id } else { false } })
+        #expect(!categories.items(.done).contains { $0.id == "event:\(event.id)" })
+
+        try await fixture.executor.discardRun(run.runID)
+        try await fixture.eventually { model.overviewAutonomyDecisions.isEmpty }
+        #expect(try await fixture.ledger.overviewEvent(episodeKey: key)?.resolvedAt != nil && !model.overviewCategories(projectID: nil).items(.done).contains { $0.id == "event:\(event.id)" })
+        await fixture.finish()
+    }
+
+    @Test(arguments: [true, false]) func autoReadyViolationEndsWithATakeoverOrANewTry(isTakeover: Bool) async throws {
+        let fixture = try await Fixture(), executor = fixture.executor, model = fixture.model
+        let run = try await fixture.store(.quarantined, clone: true) { $0.isAutoReadyLight = true; $0.quarantineReason = .autoReadyScopeExceeded }
+        let key = "auto-ready-violation:\(run.runID.uuidString)"
+        _ = await model.autonomyIntake.recordOverviewEvent(.init(episodeKey: key, kind: .batchFailure, tone: .warning, title: "T", projectID: run.projectID, needsAttention: true))
+        fixture.work = { [weak fixture] in try fixture?.edit($0); return .finished }
+        try await fixture.start()
+        #expect(model.overviewAutonomyDecisions.map(\.episodeKey) == [key])
+        if isTakeover { _ = try await executor.launchManuallyFullAccess(run.runID) } else { try await executor.retryRun(run.runID) }
+        try await fixture.eventually { model.overviewAutonomyDecisions.isEmpty }
+        #expect(try await fixture.ledger.overviewEvent(episodeKey: key)?.resolvedAt != nil)
+        if isTakeover { #expect(executor.run(run.runID)?.state == .quarantined) }
         await fixture.finish()
     }
 

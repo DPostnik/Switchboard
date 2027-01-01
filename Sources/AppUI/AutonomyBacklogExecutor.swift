@@ -700,6 +700,9 @@ extension AutonomyVerificationFailure {
         guard await intake.commit({ try await $0.updateBacklogRun(changed, from: expected) }) == true else { await reload(); return false }
         guard let index = runs.firstIndex(where: { $0.runID == id }) else { return true }
         if changed.state.releasesItem { runs.remove(at: index) } else { runs[index] = changed }
+        if changed.isAutoReadyLight == true, old.state == .quarantined, changed.state != .quarantined || changed.quarantineReason == .userTookOver {
+            intake.resolveOverviewEvent(episodeKey: Self.autoReadyViolationEpisode(id))
+        }
         await followRun(changed, was: old)
         return true
     }
@@ -2131,6 +2134,7 @@ extension AutonomyVerificationFailure {
             await move(id, to: .cancelled)
         }
     }
+    private static func autoReadyViolationEpisode(_ id: UUID) -> String { "auto-ready-violation:" + id.uuidString }
     private func quarantine(_ id: UUID, _ reason: Reason, detail: String? = nil) async {
         guard var run = run(id) else { return }
         AppLog.lifecycle.notice("Backlog run waits for the user: \(reason.rawValue, privacy: .public)")
@@ -2150,14 +2154,15 @@ extension AutonomyVerificationFailure {
         await record(run, reason.rawValue, .denied, AgentCapabilityRecord.Reason.autonomyBacklogExecQuarantined)
         // A red stop is a calm card, not a call for attention.
         let isRedStop = (reason == .protectedPathsPredicted || reason == .protectedPathViolation) && isThreeZone(run.projectID)
-        if run.isAutoReadyLight == true, !isRedStop {
+        // The user may have settled the run meanwhile.
+        if run.isAutoReadyLight == true, !isRedStop, reason != .userTookOver, self.run(id)?.state == .quarantined {
             let itemTitle = CodingWorkerRedaction.redact(title(of: run))
             let event = OverviewAutonomyEvent(
-                episodeKey: "auto-ready-violation:\(run.runID.uuidString)",
-                kind: .queueBlocked, tone: .warning,
+                episodeKey: Self.autoReadyViolationEpisode(id),
+                kind: .batchFailure, tone: .warning,
                 title: L10n.text("Авто-ready задача «\(itemTitle)» требует решения", "Auto-ready task \"\(itemTitle)\" needs your decision"),
                 detail: reason.localizedDescription(),
-                projectID: run.projectID, chatID: run.chatID, createdAt: Date()
+                projectID: run.projectID, chatID: run.chatID, needsAttention: true, createdAt: Date()
             )
             _ = await intake.recordOverviewEvent(event)
             model.refreshDockBadge()
@@ -4066,6 +4071,7 @@ extension AutonomyVerificationFailure {
         default: throw ActionFailure.unavailable
         }
         notBefore[old.itemKey] = nil; refusals[old.itemKey] = nil
+        if old.isAutoReadyLight == true { intake.resolveOverviewEvent(episodeKey: Self.autoReadyViolationEpisode(id)) }
         await reload()
         if let stored = run(new.runID) { await followRun(stored, was: old) }
     }

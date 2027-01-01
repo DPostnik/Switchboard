@@ -518,7 +518,7 @@ extension WorkspaceModel {
     /// Autonomy events that wait for the user, without operational ones, which only inform, and those that an open message already lists.
     var overviewAutonomyDecisions: [OverviewAutonomyEvent] {
         let listed = Set(attention.open.lazy.filter { $0.kind == .runProblem }.compactMap(\.jobID).map(Self.routineEpisodeKey))
-        return autonomyIntake.openOverviewEvents.filter { $0.isOpen && $0.kind == .userDecision && !listed.contains($0.episodeKey) }
+        return autonomyIntake.openOverviewEvents.filter { $0.isOpen && !listed.contains($0.episodeKey) }
     }
 
     /// Finished answers nobody opened, for the "Notifications" page. A chat with a notification is already listed there and

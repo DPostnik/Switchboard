@@ -57,13 +57,19 @@ export function isStale(overview: RemoteOverview, now: number): boolean {
   return overview.generatedAt != null && now - Date.parse(overview.generatedAt) > staleAfter
 }
 
-/** Only a decision waits for the user. A cached snapshot or one of an older Mac also marks operational events. */
-export const isOpenEvent = (event: RemoteAutonomyEvent): boolean => event.kind === 'userDecision' && event.needsAttention && event.resolved !== true
+/** Kinds that only inform. A cached snapshot or one of an older Mac marks them as waiting too. */
+const operationalEventKinds = new Set(['digest', 'deliverables', 'queueBlocked', 'queueWaiting', 'dailyLimit', 'routineFailed', 'breakerOpened'])
 
-/** The project's waiting items without operational autonomy events. */
+/** The event waits for the user. A kind that this page does not know comes from a newer Mac, which marks only what waits. */
+export const isOpenEvent = (event: RemoteAutonomyEvent): boolean => event.needsAttention && event.resolved !== true && !operationalEventKinds.has(event.kind)
+
+/** A report about finished work. A trouble is none, also after it was resolved. */
+export const isDoneEvent = (event: RemoteAutonomyEvent): boolean => !isOpenEvent(event) && (event.kind === 'digest' || event.kind === 'deliverables')
+
+/** The project's waiting items without the autonomy events that are known not to wait. */
 function waitingItems(project: RemoteProject): RemoteWaitingItem[] {
-  const operational = new Set((project.autonomyEvents ?? []).filter((event) => event.kind !== 'userDecision').map((event) => event.id))
-  return (project.waiting ?? []).filter((item) => item.kind !== 'autonomyEvent' || !operational.has(item.id))
+  const settled = new Set((project.autonomyEvents ?? []).filter((event) => !isOpenEvent(event)).map((event) => event.id))
+  return (project.waiting ?? []).filter((item) => item.kind !== 'autonomyEvent' || !settled.has(item.id))
 }
 
 /** Everything that waits for the user outside hidden projects, in the order of the Mac's page. */

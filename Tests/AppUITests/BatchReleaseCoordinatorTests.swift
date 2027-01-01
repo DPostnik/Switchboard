@@ -190,6 +190,22 @@ import Testing
         later = 31 * 60
         return entry
     }
+    func event(_ key: String) async throws -> OverviewAutonomyEvent? { try await model.autonomyIntake.ledger.overviewEvent(episodeKey: key) }
+    /// The event is one card of "Needs attention", counts once and is no finished work.
+    func expectWaits(_ key: String, _ kind: OverviewAutonomyEvent.Kind, sourceLocation: SourceLocation = #_sourceLocation) async throws {
+        try await eventually({ self.model.overviewAutonomyDecisions.contains { $0.episodeKey == key } }, sourceLocation: sourceLocation)
+        let event = try #require(try await event(key), sourceLocation: sourceLocation), categories = model.overviewCategories(projectID: nil)
+        #expect(event.kind == kind && event.isOpen && event.projectID == model.state.projects[0].id, sourceLocation: sourceLocation)
+        let cards = categories.items(.attention).filter { if case .waiting(let entry) = $0, case .autonomyEvent(let shown) = entry.item { shown.id == event.id } else { false } }
+        #expect(cards.count == 1 && !categories.items(.done).contains { $0.id == "event:\(event.id)" }, sourceLocation: sourceLocation)
+        #expect(model.needsYouCount == model.overviewAutonomyDecisions.count, sourceLocation: sourceLocation)
+    }
+    /// Settled in the ledger and on the page, and not listed as done.
+    func expectSettled(_ key: String, sourceLocation: SourceLocation = #_sourceLocation) async throws {
+        try await eventually({ try await self.event(key)?.resolvedAt != nil && !self.model.overviewAutonomyDecisions.contains { $0.episodeKey == key } }, sourceLocation: sourceLocation)
+        let id = try await event(key)?.id
+        #expect(!model.overviewCategories(projectID: nil).items(.done).contains { $0.id == "event:\(id?.uuidString ?? "")" }, sourceLocation: sourceLocation)
+    }
     /// Builds what waits and starts the new build.
     func install() async throws {
         try await look(); try await reach(.restartIssued)
@@ -214,8 +230,15 @@ import Testing
         // The entry follows the phase of the batch.
         try await fixture.eventually { try await fixture.status(first) == .awaitingManualLive }
         #expect(try await fixture.status(second) == .soak && fixture.pool.release?.phase == .awaitingManualLive && fixture.verifier.count("publish") == 0)
+        try await fixture.reach(.awaitingManualLive)
+        let live = BatchReleaseCoordinator.liveEpisodeKey(try #require(fixture.pool.release?.id))
+        try await fixture.expectWaits(live, .manualLiveRequired)
+        let look = try #require(fixture.model.overviewAutonomyDecisions.first)
+        #expect(fixture.pool.release?.episodeKeys == [live] && fixture.pool.awaitsManualLive(look))
         await fixture.pool.confirmManualLive()
         try await fixture.reach(nil)
+        try await fixture.expectSettled(live)
+        #expect(fixture.model.needsYouCount == 0)
         #expect(try await fixture.statuses([first, second, third]) == [.shipped, .shipped, .shipped] && fixture.restarts.count == 1)
         let shipped = try #require(try await fixture.model.autonomyIntake.ledger.batchPoolEntry(first.entryID))
         #expect(try await fixture.main() == shipped.shippedSHA && shipped.patchID != nil && shipped.shippedSHA != first.pinnedHeadSHA)
@@ -263,11 +286,20 @@ import Testing
         try await fixture.install(); try await fixture.reach(.awaitingManualLive)
         try await fixture.look()
         #expect(fixture.pool.release?.phase == .awaitingManualLive)
+        let id = try #require(fixture.pool.release?.id), live = BatchReleaseCoordinator.liveEpisodeKey(id), unpublished = BatchReleaseCoordinator.unpublishedEpisodeKey(id)
+        try await fixture.expectWaits(live, .manualLiveRequired)
         fixture.later = 31 * 60
         try await fixture.look(); try await fixture.reach(nil)
         #expect(try await fixture.statuses(automatic + [manual]) == [.shipped, .shipped, .installedUnpublished] && fixture.restarts.count == 1)
         #expect(fixture.verifier.count("publish") == 0 && fixture.verifier.count("publish-branch") == 2)
         #expect((try? await fixture.git(["cat-file", "-e", "main:Sources/App/C.swift"])) == nil)
+        try await fixture.expectSettled(live)
+        try await fixture.expectWaits(unpublished, .batchFailure)
+        #expect(try await fixture.stored(manual).episodeKeys == [unpublished])
+        // The author's next commit answers it.
+        _ = try await fixture.parkAgain("C", ["Sources/App/C.swift": "let c = 2\n"])
+        try await fixture.look()
+        try await fixture.expectSettled(unpublished)
         await fixture.finish()
     }
 
@@ -567,10 +599,13 @@ import Testing
         try await fixture.reach(.rollingBack)
         try await fixture.eventually { fixture.restarts.count == 2 }
         #expect(fixture.restarts[1].backlogItemKey == nil)
+        let first = BatchReleaseCoordinator.revertedEpisodeKey(try #require(fixture.pool.release?.id)), suspect = BatchReleaseCoordinator.entryEpisodeKey(entries[1].entryID)
         fixture.isAway = false
         await fixture.model.autonomyDeployment.deploymentHealthy(fixture.restarts[1].bootNonce)
         #expect(try await fixture.status(entries[1]) == .reverted)
         #expect(try await fixture.model.autonomyIntake.ledger.hasRevertedBreaker(ownerID: entries[1].ownerID, pinnedHeadSHA: entries[1].pinnedHeadSHA))
+        try await fixture.expectWaits(first, .batchFailure); try await fixture.expectWaits(suspect, .batchFailure)
+        #expect(try await fixture.stored(entries[1]).episodeKeys == [suspect, first])
         // The others get one more try, and no second one.
         #expect(try await fixture.statuses([entries[0], entries[2]]) == [.ready, .ready])
         fixture.later = 31 * 60
@@ -580,6 +615,11 @@ import Testing
         await fixture.pool.restartTakenBack("nonce-2", isBuildAtFault: true)
         for status in try await fixture.statuses([entries[0], entries[2]]) { #expect(status == .reverted || status == .needsAttention) }
         #expect(fixture.pool.release == nil)
+        // The batch is gone; the entries still know its events.
+        #expect(fixture.model.overviewAutonomyDecisions.count { $0.episodeKey.hasPrefix("batch-pool-reverted:") } == 2)
+        #expect(fixture.pool.dismissFailure(try #require(fixture.model.batchPoolStatus.failureID)))
+        try await fixture.expectSettled(first); try await fixture.expectSettled(suspect)
+        try await fixture.eventually { fixture.model.overviewAutonomyDecisions.isEmpty && fixture.model.needsYouCount == 0 }
         await fixture.finish()
     }
 
@@ -612,11 +652,18 @@ import Testing
     @Test func aFastLaneEntryNeedsNoBuildAndHidesNoAppCode() async throws {
         let fixture = try await Fixture()
         let text = try await fixture.park("Text", ["guides/a.md": "a\n"], fast: true)
+        let reverted = BatchReleaseCoordinator.revertedEpisodeKey(UUID()), escalated = BatchReleaseCoordinator.escalatedEpisodeKey(UUID()), foreign = BatchReleaseCoordinator.revertedEpisodeKey(UUID())
+        for (key, project) in [(reverted, text.projectID), (escalated, text.projectID), (foreign, UUID())] {
+            _ = await fixture.model.autonomyIntake.recordOverviewEvent(.init(episodeKey: key, kind: .batchFailure, tone: .warning, title: key, projectID: project, needsAttention: true))
+        }
         // Its base was moved at parking, so the entry says that no file of the app is in it.
         let hidden = try await fixture.park("Hidden", ["Sources/App/Hidden.swift": "let h = 1\n"], fast: true)
         try await fixture.look()
         #expect(try await fixture.statuses([text, hidden]) == [.shipped, .needsAttention])
         #expect(fixture.restarts.isEmpty && fixture.verifier.count("build") == 0 && fixture.verifier.count("publish-branch") == 1)
+        // A release that works answers the earlier ones of its project.
+        try await fixture.expectSettled(reverted); try await fixture.expectSettled(escalated)
+        #expect(Set(fixture.model.overviewAutonomyDecisions.map(\.episodeKey)) == [foreign, BatchReleaseCoordinator.entryEpisodeKey(hidden.entryID)])
         await fixture.finish()
     }
 
@@ -627,6 +674,12 @@ import Testing
         try await fixture.look(); try await fixture.reach(.stagedAwaitingRestart)
         try await fixture.look()
         #expect(fixture.restarts.isEmpty && fixture.pool.entries.filter { entries.map(\.entryID).contains($0.entryID) }.allSatisfy(\.needsManualLive))
+        let key = BatchReleaseCoordinator.watchdogEpisodeKey(try #require(fixture.pool.release?.id))
+        try await fixture.expectWaits(key, .batchFailure)
+        fixture.isAway = false; fixture.watchdogStatus = .current
+        try await fixture.look()
+        try await fixture.expectSettled(key)
+        #expect(fixture.pool.release?.phase == .stagedAwaitingRestart && fixture.pool.release?.episodeKeys == nil)
         await fixture.finish()
     }
 
@@ -794,7 +847,8 @@ import Testing
         // The new fields of the pool are optional both ways.
         let entry = BatchPoolEntry(projectID: UUID(), ownerID: "chat:a", sourceKind: .interactiveChat, pinnedHeadSHA: "1", baseSHA: "0", title: "T", needsManualLive: false, createdAt: .distantPast)
         var release = BatchRelease(projectID: entry.projectID, phase: .stagedAwaitingRestart, entryIDs: [entry.entryID], baseSHA: "0", treeSHA: "t", poolDigest: "d", createdAt: .distantPast)
-        #expect(try !String(decoding: JSONEncoder().encode(release), as: UTF8.self).contains("skipsIdleWindow") && !String(decoding: JSONEncoder().encode(entry), as: UTF8.self).contains("integratedHeadSHA"))
+        #expect(try !String(decoding: JSONEncoder().encode(release), as: UTF8.self).contains("skipsIdleWindow") && !String(decoding: JSONEncoder().encode(release), as: UTF8.self).contains("episodeKeys")
+            && !String(decoding: JSONEncoder().encode(entry), as: UTF8.self).contains("episodeKeys") && !String(decoding: JSONEncoder().encode(entry), as: UTF8.self).contains("integratedHeadSHA"))
         #expect(try JSONDecoder().decode(BatchRelease.self, from: JSONEncoder().encode(release)) == release && JSONDecoder().decode(BatchPoolEntry.self, from: JSONEncoder().encode(entry)) == entry)
         release.skipsIdleWindow = true
         #expect(try JSONDecoder().decode(BatchRelease.self, from: JSONEncoder().encode(release)).skipsIdleWindow == true)
@@ -883,6 +937,84 @@ import Testing
         try manager.createSymbolicLink(at: link, withDestinationURL: folder)
         fixture.pool.failureLogsRoot = link
         #expect(fixture.pool.persistFailureLog(entryID: UUID(), failure: failure) == nil)
+        await fixture.finish()
+    }
+
+    @Test(arguments: [true, false]) func aFailedBranchWaitsForTheUserUntilItsNextCommit(isAuthorHere: Bool) async throws {
+        let fixture = try await Fixture(), model = fixture.model
+        _ = try await fixture.park("A", "B")
+        let broken = try await fixture.park("Broken", ["Sources/App/Broken.swift": "?\n"]), key = BatchReleaseCoordinator.entryEpisodeKey(broken.entryID)
+        if isAuthorHere { model.state.chats = [Chat(id: "Broken", projectID: broken.projectID, title: "Broken", model: "")] }
+        fixture.verifier.broken = ["Sources/App/Broken.swift"]
+        try await fixture.look(); try await fixture.reach(.restartIssued)
+        try await fixture.expectWaits(key, .batchFailure)
+        let event = try #require(try await fixture.event(key))
+        #expect(model.queuedMessages.contains { $0.id.hasPrefix("batch-pool-wake:\(broken.entryID.uuidString)") } == isAuthorHere)
+        #expect(event.chatID == (isAuthorHere ? "Broken" : nil) && event.detail?.contains("tests_failed") == true)
+        #expect(event.detail?.contains(L10n.text("Чат ветки недоступен", "The chat of the branch is not available")) == !isAuthorHere)
+        #expect(try await fixture.stored(broken).episodeKeys == [key])
+        // Parked in the ledger alone; the next look brings the page up to date.
+        _ = try await fixture.parkAgain("Broken", ["Sources/App/Broken.swift": "let b = 1\n"])
+        #expect(try await fixture.event(key)?.resolvedAt != nil)
+        try await fixture.look()
+        try await fixture.expectSettled(key)
+        #expect(model.needsYouCount == 0)
+        await fixture.finish()
+    }
+
+    @Test func aBuildThatCannotGoBackIsOneCardAndClosesTheBannerWithIt() async throws {
+        let fixture = try await Fixture(), model = fixture.model
+        let entry = try await fixture.park("A", ["Sources/App/A.swift": "let a = 1\n"], manual: true)
+        fixture.later = 31 * 60
+        try await fixture.install(); try await fixture.reach(.awaitingManualLive)
+        let id = try #require(fixture.pool.release?.id), live = BatchReleaseCoordinator.liveEpisodeKey(id), escalated = BatchReleaseCoordinator.escalatedEpisodeKey(id)
+        try await fixture.expectWaits(live, .manualLiveRequired)
+        let after = Date().addingTimeInterval(fixture.later + 1)
+        _ = await model.autonomyIntake.commit {
+            try await $0.record(AutonomySignal(kind: .diagnosticError, severity: .p0, code: "crash", projectID: entry.projectID, detail: "Fatal error in A.swift"), now: after)
+        }
+        // No earlier build is kept, so the way back ends with the user.
+        await fixture.pool.confirmManualLive()
+        try await fixture.reach(nil)
+        try await fixture.expectSettled(live)
+        try await fixture.expectWaits(escalated, .batchFailure)
+        let left = try await fixture.stored(entry), told = try #require(try await fixture.event(escalated))
+        #expect(left.episodeKeys == [escalated] && left.status == .needsAttention && told.tone == .critical)
+        #expect(model.batchPoolStatus.failureID != nil)
+        model.resolveAutonomyOverviewEvent(told)
+        #expect(model.batchPoolStatus.failureID == nil)
+        try await fixture.expectSettled(escalated)
+        await fixture.finish()
+    }
+
+    @Test func anEntryThatEndsKeepsTheSharedEventForTheOthers() async throws {
+        let fixture = try await Fixture(), ledger = fixture.model.autonomyIntake.ledger, entries = try await fixture.park("A", "B")
+        let shared = BatchReleaseCoordinator.unpublishedEpisodeKey(UUID())
+        for entry in entries { #expect(try await ledger.updateBatchPoolStatus(entry.entryID, from: .ready, to: .installedUnpublished)) }
+        try await ledger.attachBatchPoolEpisodeKeys(entries.map(\.entryID), episodeKeys: [shared])
+        _ = await fixture.model.autonomyIntake.recordOverviewEvent(.init(episodeKey: shared, kind: .batchFailure, tone: .warning, title: "T", projectID: entries[0].projectID, needsAttention: true))
+        try await fixture.look()
+        fixture.pool.resolveEntryEvents(for: try await fixture.stored(entries[0]))
+        try await fixture.expectWaits(shared, .batchFailure)
+        #expect(try await ledger.recordBatchPoolShipped(entries[0].entryID, shippedSHA: "1"))
+        try await fixture.look()
+        fixture.pool.resolveEntryEvents(for: try await fixture.stored(entries[1]))
+        try await fixture.expectSettled(shared)
+        await fixture.finish()
+    }
+
+    @Test func aPlanThatWaitedTooLongIsToldUntilItGoesOn() async throws {
+        let fixture = try await Fixture(), model = fixture.model, now = Date()
+        var control = HandoffPlanControl()
+        control.pausedReason = .awaitingBatchPublish; control.awaitingBatchPublishSince = now.addingTimeInterval(-3601)
+        model.state.handoffPlanControls = ["p": control]
+        await model.settleBatchPublishWaits(limit: 3600, now: now)
+        #expect(model.overviewAutonomyDecisions.map(\.episodeKey) == ["plan-batch-publish:p"] && model.overviewAutonomyDecisions.first?.kind == .batchFailure && model.needsYouCount == 1)
+        await model.settleBatchPublishWaits(limit: 3600, now: now)
+        #expect(model.overviewAutonomyDecisions.count == 1)
+        model.state.handoffPlanControls?["p"]?.pausedReason = nil
+        await model.settleBatchPublishWaits(limit: 3600, now: now)
+        try await fixture.expectSettled("plan-batch-publish:p")
         await fixture.finish()
     }
 

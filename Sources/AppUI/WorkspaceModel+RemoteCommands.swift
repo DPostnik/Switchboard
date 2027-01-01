@@ -194,7 +194,7 @@ extension RemoteCommand {
                       $0.id == eventID && ($0.projectID == nil || $0.projectID?.uuidString == command.project)
                   }) else { throw RemoteFailure.invalidCommand }
             guard event.resolvedAt == nil else { return "submitted" }
-            autonomyIntake.resolveOverviewEvent(id: event.id)
+            resolveAutonomyOverviewEvent(event)
             await autonomyIntake.settle()
             // The ledger only logs a failed write.
             guard !(autonomyIntake.openOverviewEvents + autonomyIntake.overviewEvents).contains(where: { $0.id == eventID && $0.resolvedAt == nil }) else {

@@ -140,10 +140,13 @@ struct AutonomyLedgerTests {
         try await withLedger { ledger, _ in
             let old = now.addingTimeInterval(-31 * 86_400)
             for (key, attention) in [("open", true), ("resolved", true), ("told", false)] { try await ledger.recordOverviewEvent(event(key, attention: attention, at: old)) }
+            for kind in [OverviewAutonomyEvent.Kind.manualLiveRequired, .batchFailure] { try await ledger.recordOverviewEvent(event(kind.rawValue, kind, attention: true, at: old)) }
             try await ledger.resolveOverviewEvent(episodeKey: "resolved", now: old)
             try await ledger.recordOverviewEvent(event("new", at: now))
             try await ledger.sweep(now: now)
-            #expect(try await Set(ledger.recentOverviewEvents().map(\.episodeKey)) == ["open", "new"])
+            #expect(try await Set(ledger.recentOverviewEvents().map(\.episodeKey)) == ["open", "new", "manualLiveRequired", "batchFailure"])
+            #expect(try await Set(ledger.unresolvedAttentionOverviewEvents().map(\.kind)) == [.userDecision, .manualLiveRequired, .batchFailure])
+            #expect(OverviewAutonomyEvent.Kind.allCases.filter(\.isAttentionKind) == [.userDecision, .manualLiveRequired, .batchFailure])
         }
     }
 
@@ -898,6 +901,42 @@ struct AutonomyLedgerTests {
             #expect(try await reopened.batchPoolEntries(projectID: project, statuses: [.ready]) == [other, third])
             let building = try #require(try await reopened.batchPoolEntry(second.entryID))
             #expect(building.batchID == "b1" && building.attempts == 1 && building.verifyHint == "Look")
+        }
+    }
+
+    @Test func aNewCommitResolvesTheEventsOfTheOwnersEarlierEntries() async throws {
+        try await withLedger { ledger, file in
+            let shared = BatchPoolEntry.unpublishedEpisodePrefix + "r", other = "batch-pool-reverted:r"
+            func park(_ sha: String, _ owner: String) async throws -> BatchPoolEntry {
+                let entry = BatchPoolEntry(projectID: project, ownerID: owner, sourceKind: .interactiveChat, pinnedHeadSHA: sha, baseSHA: "base", title: sha, needsManualLive: false, createdAt: now)
+                guard case .parked = try await ledger.parkBatchPoolEntry(entry, now: now) else { throw CancellationError() }
+                try await ledger.recordOverviewEvent(event(BatchPoolEntry.episodeKey(entry.entryID), .batchFailure, attention: true, at: now))
+                return entry
+            }
+            func open() async throws -> Set<String> { Set(try await ledger.unresolvedAttentionOverviewEvents().map(\.episodeKey)) }
+            let failed = try await park("1", "chat:a")
+            #expect(try await ledger.updateBatchPoolStatus(failed.entryID, from: .ready, to: .failed, now: now))
+            // The name of a failure has the time of the row, so a key must not move it.
+            let before = try #require(try await ledger.batchPoolEntry(failed.entryID))
+            #expect(before.episodeKeys == nil)
+            try await ledger.attachBatchPoolEpisodeKeys([failed.entryID], episodeKeys: [other])
+            try await ledger.attachBatchPoolEpisodeKeys([failed.entryID, UUID()], episodeKeys: [other, "x"])
+            let after = try #require(try await AutonomyLedger(file: file).batchPoolEntry(failed.entryID))
+            #expect(after.episodeKeys == [other, "x"] && after.updatedAt == before.updatedAt)
+
+            let a = try await park("2", "chat:a"), b = try await park("3", "chat:b")
+            #expect(try await open() == Set([a, b].map { BatchPoolEntry.episodeKey($0.entryID) }))
+            for id in [a.entryID, b.entryID] { #expect(try await ledger.updateBatchPoolStatus(id, from: .ready, to: .installedUnpublished, now: now)) }
+            try await ledger.attachBatchPoolEpisodeKeys([a.entryID, b.entryID], episodeKeys: [shared, other])
+            for key in [shared, other] { try await ledger.recordOverviewEvent(event(key, .batchFailure, attention: true, at: now)) }
+            // The batch still has an unpublished change of the other owner.
+            let nextA = try await park("4", "chat:a")
+            let left = try await open()
+            #expect(left.isSuperset(of: [shared, other, BatchPoolEntry.episodeKey(b.entryID)]) && !left.contains(BatchPoolEntry.episodeKey(a.entryID)))
+            let nextB = try await park("5", "chat:b")
+            #expect(try await open() == [other, BatchPoolEntry.episodeKey(nextA.entryID), BatchPoolEntry.episodeKey(nextB.entryID)])
+            let detached = try #require(try await ledger.batchPoolEntry(a.entryID))
+            #expect(detached.updatedAt == now && detached.episodeKeys == [other])
         }
     }
 

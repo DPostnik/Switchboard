@@ -99,9 +99,15 @@ public struct AutonomyIncident: Identifiable, Hashable, Sendable {
 /// One line of what the app did or could not do without the user, for Overview. Repeats of one episode share a row.
 public struct OverviewAutonomyEvent: Identifiable, Codable, Hashable, Sendable {
     public enum Kind: String, Codable, Hashable, Sendable, CaseIterable, UnknownTolerantEnum {
-        /// Only `userDecision` waits for the user; every other kind is operational and only informs.
-        case digest, deliverables, queueBlocked, queueWaiting, dailyLimit, routineFailed, breakerOpened, userDecision, unknown
+        case digest, deliverables, queueBlocked, queueWaiting, dailyLimit, routineFailed, breakerOpened, userDecision, manualLiveRequired, batchFailure, unknown
         public static var unknownFallback: Self { .unknown }
+        /// May wait for the user; every other kind is operational and only informs.
+        public var isAttentionKind: Bool {
+            switch self {
+            case .userDecision, .manualLiveRequired, .batchFailure: true
+            case .digest, .deliverables, .queueBlocked, .queueWaiting, .dailyLimit, .routineFailed, .breakerOpened, .unknown: false
+            }
+        }
     }
     public enum Tone: String, Codable, Hashable, Sendable, CaseIterable, UnknownTolerantEnum {
         case info, success, warning, critical
@@ -126,7 +132,7 @@ public struct OverviewAutonomyEvent: Identifiable, Codable, Hashable, Sendable {
     public var occurrences: Int
     public var createdAt: Date
     public var updatedAt: Date
-    public var isOpen: Bool { needsAttention && resolvedAt == nil && kind == .userDecision }
+    public var isOpen: Bool { needsAttention && resolvedAt == nil && kind.isAttentionKind }
 
     /// Redacts the texts.
     public init(id: UUID = UUID(), episodeKey: String, kind: Kind, tone: Tone, title: String, detail: String? = nil, projectID: UUID? = nil, chatID: String? = nil,
@@ -347,13 +353,15 @@ public struct BatchPoolEntry: Codable, Hashable, Sendable, Identifiable {
     public let createdAt: Date
     public var updatedAt: Date
     public var detail: String?
+    /// The Overview events that tell the user about this entry, so they can be resolved after its batch is gone.
+    public var episodeKeys: [String]?
 
     public init(entryID: UUID = UUID(), projectID: UUID, ownerID: String, sourceKind: BatchPoolSourceKind, pinnedHeadSHA: String, baseSHA: String,
                 patchID: String? = nil, shippedSHA: String? = nil, title: String, needsManualLive: Bool, verifyHint: String? = nil,
                 integratorTouched: Bool = false, fastLane: Bool = false, status: BatchPoolStatus = .ready, batchID: String? = nil,
                 bootNonce: String? = nil, attempts: Int = 0, revertedBreakerKey: String? = nil, createdAt: Date = Date(), updatedAt: Date? = nil,
-                detail: String? = nil, integratedHeadSHA: String? = nil) {
-        self.integratedHeadSHA = integratedHeadSHA
+                detail: String? = nil, integratedHeadSHA: String? = nil, episodeKeys: [String]? = nil) {
+        self.integratedHeadSHA = integratedHeadSHA; self.episodeKeys = episodeKeys
         self.entryID = entryID; self.projectID = projectID; self.ownerID = ownerID; self.sourceKind = sourceKind
         self.pinnedHeadSHA = pinnedHeadSHA; self.baseSHA = baseSHA; self.patchID = patchID; self.shippedSHA = shippedSHA
         self.title = Self.displayText(title, limit: Self.maximumTitleLength); self.needsManualLive = needsManualLive
@@ -362,6 +370,11 @@ public struct BatchPoolEntry: Codable, Hashable, Sendable, Identifiable {
         self.bootNonce = bootNonce; self.attempts = attempts; self.revertedBreakerKey = revertedBreakerKey
         self.createdAt = createdAt; self.updatedAt = updatedAt ?? createdAt; self.detail = detail
     }
+
+    /// The Overview event about this entry alone.
+    public static func episodeKey(_ entryID: UUID) -> String { "batch-pool-entry:" + entryID.uuidString }
+    /// Before the ID of the release whose installed changes are not published; its entries share the event.
+    public static let unpublishedEpisodePrefix = "batch-pool-unpublished:"
 
     /// `detail` of a conflict that the app resolves before it asks the author.
     public static let awaitsIntegratorDetail = "awaiting_integrator"
@@ -460,6 +473,8 @@ public struct BatchRelease: Codable, Equatable, Sendable, Identifiable {
     public var skipsIdleWindow: Bool?
     /// Stable code of the trouble that the way back is for.
     public var failureCode: String?
+    /// The Overview events that end with this batch.
+    public var episodeKeys: [String]?
 
     public init(id: UUID = UUID(), projectID: UUID, phase: BatchReleasePhase, entryIDs: [UUID], baseSHA: String, treeSHA: String, poolDigest: String, createdAt: Date) {
         self.id = id; self.projectID = projectID; self.phase = phase; self.entryIDs = entryIDs; self.baseSHA = baseSHA; self.treeSHA = treeSHA

@@ -109,8 +109,9 @@ struct OverviewCategories {
         items[.attention, default: []] += duplicates.map { .duplicate($0) }
         items[.notices, default: []] += unread.map { .unread($0) }
         items[.working, default: []] += autoReady.map { .autoReady($0) }
-        // An open event waits for the user in `attention`.
-        let settled = done.map { (date: $0.at, item: OverviewCategoryItem.done($0)) } + events.filter { !$0.isOpen }.map { (date: $0.updatedAt, item: .event($0)) }
+        // An open event waits for the user in `attention`. A trouble is no finished work, also after it was resolved.
+        let reports = events.filter { !$0.isOpen && ($0.kind == .digest || $0.kind == .deliverables) }
+        let settled = done.map { (date: $0.at, item: OverviewCategoryItem.done($0)) } + reports.map { (date: $0.updatedAt, item: .event($0)) }
         items[.done] = settled.sorted { $0.date > $1.date }.map(\.item)
     }
 

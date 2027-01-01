@@ -330,7 +330,7 @@ public actor AutonomyLedger {
     }
     /// Everything that waits for the user, latest first, however old it is. Operational events only inform.
     public func unresolvedAttentionOverviewEvents() throws -> [OverviewAutonomyEvent] {
-        try withDatabase { try Self.overviewEvents($0, where: "needs_attention = 1 AND resolved_at IS NULL AND kind = 'userDecision' ORDER BY updated_at DESC, id", []) }
+        try withDatabase { try Self.overviewEvents($0, where: "needs_attention = 1 AND resolved_at IS NULL AND kind IN (\(Self.attentionKinds)) ORDER BY updated_at DESC, id", []) }
     }
     public func overviewEvent(episodeKey: String) throws -> OverviewAutonomyEvent? {
         try withDatabase { try Self.overviewEvents($0, where: "episode_key = ?", [.text(episodeKey)]).first }
@@ -339,10 +339,11 @@ public actor AutonomyLedger {
     @discardableResult public func resolveOverviewEvent(id: UUID, now: Date = Date()) throws -> Bool { try resolveOverviewEvent("id", id.uuidString, now) }
     @discardableResult public func resolveOverviewEvent(episodeKey: String, now: Date = Date()) throws -> Bool { try resolveOverviewEvent("episode_key", episodeKey, now) }
     private func resolveOverviewEvent(_ column: String, _ value: String, _ now: Date) throws -> Bool {
-        try transaction { db in
-            try Self.run(db, "UPDATE overview_autonomy_events SET resolved_at = ? WHERE \(column) = ? AND resolved_at IS NULL", [.real(now), .text(value)])
-            return sqlite3_changes(db) > 0
-        }
+        try transaction { try Self.resolveOverviewEvent($0, column, value, now) }
+    }
+    @discardableResult private static func resolveOverviewEvent(_ db: OpaquePointer, _ column: String, _ value: String, _ now: Date) throws -> Bool {
+        try run(db, "UPDATE overview_autonomy_events SET resolved_at = ? WHERE \(column) = ? AND resolved_at IS NULL", [.real(now), .text(value)])
+        return sqlite3_changes(db) > 0
     }
     /// Deletes the event; false for an unknown one.
     @discardableResult public func dismissOverviewEvent(id: UUID) throws -> Bool { try deleteOverviewEvents("id = ?", [.text(id.uuidString)]) > 0 }
@@ -958,7 +959,8 @@ public actor AutonomyLedger {
 
     // MARK: - Release pool
 
-    /// Puts a branch into the pool. An earlier entry of the owner that no batch works on is withdrawn in the same transaction.
+    /// Puts a branch into the pool. An earlier entry of the owner that no batch works on is withdrawn in the same transaction, and the events
+    /// about the owner's earlier entries are resolved: the new commit answers them.
     public func parkBatchPoolEntry(_ entry: BatchPoolEntry, now: Date = Date()) throws -> BatchPoolParkOutcome {
         try transaction { db in
             guard try !Self.hasRevertedBreaker(db, ownerID: entry.ownerID, pinnedHeadSHA: entry.pinnedHeadSHA) else { return .refusedReverted }
@@ -977,17 +979,52 @@ public actor AutonomyLedger {
             let superseded = try Self.batchPoolEntries(db, where: waiting, [.text(entry.ownerID)]).map(\.entryID)
             try Self.run(db, "UPDATE batch_pool SET status = ?, updated_at = ? WHERE \(waiting)",
                          [.text(BatchPoolStatus.withdrawn.rawValue), .real(now), .text(entry.ownerID)])
+            try Self.resolveReplacedEntryEvents(db, superseded: superseded, by: entry, now: now)
             try Self.run(db, """
                 INSERT INTO batch_pool (entry_id, project_id, owner_id, source_kind, pinned_head_sha, base_sha, patch_id, shipped_sha, title, needs_manual_live,
-                    verify_hint, integrator_touched, fast_lane, status, batch_id, boot_nonce, attempts, reverted_breaker_key, created_at, updated_at, detail)
-                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                    verify_hint, integrator_touched, fast_lane, status, batch_id, boot_nonce, attempts, reverted_breaker_key, created_at, updated_at, detail, episode_keys)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                 """, [.text(entry.entryID.uuidString), .text(entry.projectID.uuidString), .text(entry.ownerID), .text(entry.sourceKind.rawValue),
                       .text(entry.pinnedHeadSHA), .text(entry.baseSHA), .text(entry.patchID), .text(entry.shippedSHA), .text(entry.title),
                       .int(entry.needsManualLive ? 1 : 0), .text(entry.verifyHint), .int(entry.integratorTouched ? 1 : 0), .int(entry.fastLane ? 1 : 0),
                       .text(entry.status.rawValue), .text(entry.batchID), .text(entry.bootNonce), .int(entry.attempts), .text(entry.revertedBreakerKey),
-                      .real(entry.createdAt), .real(entry.updatedAt), .text(entry.detail)])
+                      .real(entry.createdAt), .real(entry.updatedAt), .text(entry.detail), .text(try Self.episodeKeysText(entry.episodeKeys))])
             return .parked(entry, superseded: superseded)
         }
+    }
+    private static func resolveReplacedEntryEvents(_ db: OpaquePointer, superseded: [UUID], by entry: BatchPoolEntry, now: Date) throws {
+        let replaced = try superseded.flatMap { try batchPoolEntries(db, where: "entry_id = ?", [.text($0.uuidString)]) }
+            + batchPoolEntries(db, where: "owner_id = ? AND project_id = ? AND status IN ('reverted', 'installed_unpublished')", [.text(entry.ownerID), .text(entry.projectID.uuidString)])
+        var released: Set<String> = []
+        for old in replaced {
+            try resolveOverviewEvent(db, "episode_key", BatchPoolEntry.episodeKey(old.entryID), now)
+            let keys = old.episodeKeys ?? [], shared = keys.filter { $0.hasPrefix(BatchPoolEntry.unpublishedEpisodePrefix) }
+            guard !shared.isEmpty else { continue }
+            released.formUnion(shared)
+            // The entry stays `installed_unpublished`, so without this it would hold the event for the other owners of its batch.
+            try setEpisodeKeys(db, old.entryID, keys.filter { !shared.contains($0) })
+        }
+        guard !released.isEmpty else { return }
+        let held = Set(try batchPoolEntries(db, where: "status = 'installed_unpublished'", []).flatMap { $0.episodeKeys ?? [] })
+        for key in released.subtracting(held) { try resolveOverviewEvent(db, "episode_key", key, now) }
+    }
+    /// Notes which Overview events tell about the entries. `updated_at` stays: it names a failure that the user may have closed.
+    public func attachBatchPoolEpisodeKeys(_ entryIDs: [UUID], episodeKeys: [String]) throws {
+        try transaction { db in
+            for id in entryIDs {
+                guard let entry = try Self.batchPoolEntries(db, where: "entry_id = ?", [.text(id.uuidString)]).first else { continue }
+                var keys = entry.episodeKeys ?? []
+                for key in episodeKeys where !keys.contains(key) { keys.append(key) }
+                if keys != entry.episodeKeys ?? [] { try Self.setEpisodeKeys(db, id, keys) }
+            }
+        }
+    }
+    private static func setEpisodeKeys(_ db: OpaquePointer, _ id: UUID, _ keys: [String]) throws {
+        try run(db, "UPDATE batch_pool SET episode_keys = ? WHERE entry_id = ?", [.text(try episodeKeysText(keys)), .text(id.uuidString)])
+    }
+    private static func episodeKeysText(_ keys: [String]?) throws -> String? {
+        guard let keys, !keys.isEmpty else { return nil }
+        return String(decoding: try JSONEncoder().encode(keys), as: UTF8.self)
     }
     /// Oldest first; without `statuses` every entry of the project.
     public func batchPoolEntries(projectID: UUID, statuses: Set<BatchPoolStatus>? = nil) throws -> [BatchPoolEntry] {
@@ -1080,7 +1117,7 @@ public actor AutonomyLedger {
     private static func batchPoolEntries(_ db: OpaquePointer, where condition: String, _ values: [Value]) throws -> [BatchPoolEntry] {
         let statement = try prepare(db, """
             SELECT entry_id, project_id, owner_id, source_kind, pinned_head_sha, base_sha, patch_id, shipped_sha, title, needs_manual_live, verify_hint,
-                integrator_touched, fast_lane, status, batch_id, boot_nonce, attempts, reverted_breaker_key, created_at, updated_at, detail, integrated_head_sha
+                integrator_touched, fast_lane, status, batch_id, boot_nonce, attempts, reverted_breaker_key, created_at, updated_at, detail, integrated_head_sha, episode_keys
             FROM batch_pool WHERE \(condition)
             """, values)
         defer { sqlite3_finalize(statement) }
@@ -1097,7 +1134,8 @@ public actor AutonomyLedger {
             result.append(BatchPoolEntry(entryID: id, projectID: project, ownerID: owner, sourceKind: known(3), pinnedHeadSHA: head, baseSHA: base,
                                          patchID: text(6), shippedSHA: text(7), title: text(8) ?? "", needsManualLive: int(9) != 0, verifyHint: text(10),
                                          integratorTouched: int(11) != 0, fastLane: int(12) != 0, status: known(13), batchID: text(14), bootNonce: text(15),
-                                         attempts: int(16), revertedBreakerKey: text(17), createdAt: date(18), updatedAt: date(19), detail: text(20), integratedHeadSHA: text(21)))
+                                         attempts: int(16), revertedBreakerKey: text(17), createdAt: date(18), updatedAt: date(19), detail: text(20), integratedHeadSHA: text(21),
+                                         episodeKeys: text(22).flatMap { try? JSONDecoder().decode([String].self, from: Data($0.utf8)) }))
         }
     }
 
@@ -1117,7 +1155,7 @@ public actor AutonomyLedger {
             // An older build asked the user about the deliverables of every finished plan.
             try Self.run(db, "DELETE FROM overview_autonomy_events WHERE kind = 'deliverables' AND needs_attention = 1", [])
             // An older build also asked the user about operational events; they stay as recent ones.
-            try Self.run(db, "UPDATE overview_autonomy_events SET needs_attention = 0 WHERE needs_attention = 1 AND kind != 'userDecision'", [])
+            try Self.run(db, "UPDATE overview_autonomy_events SET needs_attention = 0 WHERE needs_attention = 1 AND kind NOT IN (\(Self.attentionKinds))", [])
             // An unfinished claim stays for `recoverPendingWakeupClaims`.
             try Self.run(db, "DELETE FROM wakeup_claims WHERE phase IN ('done', 'parked') AND updated_at < ?", [cutoff])
             // `backlog_completed_tombstones` is never swept: a finished item must not run again.
@@ -1145,6 +1183,7 @@ public actor AutonomyLedger {
 
     // MARK: - SQLite
 
+    private static let attentionKinds = OverviewAutonomyEvent.Kind.allCases.filter(\.isAttentionKind).map { "'\($0.rawValue)'" }.joined(separator: ",")
     private static let closedStates = AutonomyIncidentState.allCases.filter(\.isTerminal).map { "'\($0.rawValue)'" }.joined(separator: ",")
     private static let releasedStates = AutonomyBacklogExecutionState.allCases.filter(\.releasesItem).map { "'\($0.rawValue)'" }.joined(separator: ",")
     private static let supersededStatuses = BatchPoolStatus.allCases.filter { !$0.isIntegrating && !$0.isTerminal }.map { "'\($0.rawValue)'" }.joined(separator: ",")
@@ -1292,6 +1331,7 @@ public actor AutonomyLedger {
         try Self.addColumn(db, "deployments", "issued_uptime", "REAL")
         try Self.addColumn(db, "backlog_work_items", "routed_to_coordinator_at", "REAL")
         try Self.addColumn(db, "batch_pool", "integrated_head_sha", "TEXT")
+        try Self.addColumn(db, "batch_pool", "episode_keys", "TEXT")
         connection = opened
         return db
     }
