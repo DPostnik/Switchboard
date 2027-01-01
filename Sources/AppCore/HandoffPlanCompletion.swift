@@ -124,10 +124,10 @@ public enum HandoffPlanCompletion {
               plan.steps.count < HandoffPlan.maximumSteps else {
             return false
         }
-        if hasVideoGuideStep(in: plan, control: control) || hasVideoDeliverable(in: deliverables) {
-            return false
-        }
-        return looksLikeUIFeature(plan: plan, control: control)
+        // Overview asks on every refresh: the scan of the full step prompts comes last.
+        return !hasVideoDeliverable(in: deliverables)
+            && looksLikeUIFeature(plan: plan, control: control)
+            && !hasVideoGuideStep(in: plan, control: control)
     }
 
     /// Builds a readable user-facing summary of a completed plan from its step reports and deliverables.

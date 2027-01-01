@@ -108,6 +108,19 @@ struct HandoffPlanCompletionUITests {
         #expect(overviewCompleted.finalSummary == summary)
         #expect(overviewCompleted.needsVideoGuide)
 
+        // A later pass keeps the stored summary, also when it tells about the plan again.
+        #expect(control.deliverablesSurfacedAt == now)
+        let later = now.addingTimeInterval(60)
+        model.mutateHandoffPlanControl(for: plan.id) { $0.finalSummary = "Stored summary" }
+        await model.collectAndSurfacePlanDeliverables(for: plan, now: later)
+        #expect(model.handoffPlanControl(for: plan.id).finalSummary == "Stored summary")
+        #expect(model.handoffPlanControl(for: plan.id).deliverablesSurfacedAt == now)
+        model.mutateHandoffPlanControl(for: plan.id) { $0.deliverablesSurfacedAt = nil }
+        await model.collectAndSurfacePlanDeliverables(for: plan, now: later)
+        #expect(model.handoffPlanControl(for: plan.id).finalSummary == "Stored summary")
+        #expect(model.handoffPlanControl(for: plan.id).deliverablesSurfacedAt == later)
+        #expect(model.autonomyIntake.overviewEvents.contains { $0.planID == plan.id && $0.detail == "Stored summary" })
+
         model.dismissPlanVideoGuide(planID: plan.id)
         #expect(!model.handoffPlanNeedsVideoGuide(for: plan))
         #expect(model.handoffPlanControl(for: plan.id).videoGuideDismissedAt != nil)

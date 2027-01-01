@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Fix frequent short window freezes on the Mac: finished plans no longer have their summary rebuilt from the full step texts on every pass.
+
 - The "batch was not released" and "batch was rolled back" banners now have a close button on the Mac and the web; a closed failure stays hidden after a restart, until a newer one.
 
 - The banner also goes away by itself when the chat of the failed branch starts to work again.

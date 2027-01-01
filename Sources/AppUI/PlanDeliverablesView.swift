@@ -325,23 +325,30 @@ private struct PlanDeliverableChip: View {
             persist()
         }
 
+        // Every pass visits every finished plan: one that is summarized and told about must not scan its step texts again.
         let updatedControl = handoffPlanControl(for: planKey)
+        let canSurface = updatedControl.deliverablesSurfacedAt == nil && updatedControl.deliverablesDismissedAt == nil
+        guard updatedControl.finalSummary == nil || canSurface else { return }
+
         let deliverables = handoffPlanDeliverables(for: plan)
         let primaryProjectID = primaryDeliverableProjectID(for: plan)
         let primaryProjectPath = primaryProjectID.flatMap { project($0)?.path }
-        let synthesizedSummary = HandoffPlanCompletion.buildFinalSummary(
-            plan: plan,
-            control: updatedControl,
-            deliverables: deliverables,
-            projectPath: primaryProjectPath
-        )
-        if updatedControl.finalSummary == nil {
-            mutateHandoffPlanControl(for: planKey) { $0.finalSummary = synthesizedSummary }
+        let summary: String
+        if let stored = updatedControl.finalSummary {
+            summary = stored
+        } else {
+            summary = HandoffPlanCompletion.buildFinalSummary(
+                plan: plan,
+                control: updatedControl,
+                deliverables: deliverables,
+                projectPath: primaryProjectPath
+            )
+            mutateHandoffPlanControl(for: planKey) { $0.finalSummary = summary }
             persist()
         }
 
+        guard canSurface else { return }
         let controlForSurfacing = handoffPlanControl(for: planKey)
-        guard controlForSurfacing.deliverablesSurfacedAt == nil, controlForSurfacing.deliverablesDismissedAt == nil else { return }
         let stepDates = plan.steps.compactMap { step in
             step.completedAt ?? (controlForSurfacing.manualStepCompletions[step.id.lowercased()] ?? controlForSurfacing.manualStepCompletions[step.id])?.completedAt
         }
@@ -352,18 +359,17 @@ private struct PlanDeliverableChip: View {
             return
         }
 
-        let needsVideo = HandoffPlanCompletion.needsVideoGuide(plan: plan, control: controlForSurfacing, deliverables: deliverables)
-        let shouldSurfaceSummary = needsVideo
+        guard !deliverables.isEmpty
             || controlForSurfacing.coordinatorDigestEligible != true
             || !state.isCoordinatorAutonomyEnabled
-        guard !deliverables.isEmpty || shouldSurfaceSummary else { return }
+            || HandoffPlanCompletion.needsVideoGuide(plan: plan, control: controlForSurfacing, deliverables: deliverables)
+        else { return }
 
         let sourceChatID = deliverables.reversed().lazy.compactMap { item -> String? in
             guard let stepID = item.stepID, let step = plan.step(id: stepID) else { return nil }
             return self.stepChat(step, of: plan)?.id
         }.first ?? plan.steps.reversed().lazy.compactMap { self.stepChat($0, of: plan)?.id }.first
 
-        let detail = controlForSurfacing.finalSummary ?? synthesizedSummary
         let hasIssues = plan.completedCount(control: controlForSurfacing) < plan.steps.count
         let event: OverviewAutonomyEvent
         if !deliverables.isEmpty {
@@ -372,7 +378,7 @@ private struct PlanDeliverableChip: View {
                 kind: .deliverables,
                 tone: hasIssues ? .warning : .success,
                 title: L10n.text("Материалы плана: \(plan.title)", "Plan deliverables: \(plan.title)"),
-                detail: detail,
+                detail: summary,
                 projectID: primaryProjectID,
                 chatID: sourceChatID,
                 planID: planKey,
@@ -386,7 +392,7 @@ private struct PlanDeliverableChip: View {
                 kind: .digest,
                 tone: hasIssues ? .warning : .success,
                 title: L10n.text("Готово: \(plan.title)", "Finished: \(plan.title)"),
-                detail: detail,
+                detail: summary,
                 projectID: primaryProjectID,
                 chatID: sourceChatID,
                 planID: planKey,
