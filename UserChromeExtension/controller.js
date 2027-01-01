@@ -46,7 +46,7 @@ function pageError(exceptionDetails) {
 export const websiteURL = value => { try { return ['http:', 'https:'].includes(new URL(value).protocol); } catch { return false; } };
 
 export class Controller {
-  constructor(chrome, {operationTimeoutMs = 30000, fileChooserTimeoutMs = 3000, heartbeatTimeoutMs = 5000, reconnectDelaysMs = RECONNECT_DELAYS_MS} = {}) {
+  constructor(chrome, {operationTimeoutMs = 30000, fileChooserTimeoutMs = 3000, heartbeatTimeoutMs = 5000, handshakeTimeoutMs = 10000, reconnectDelaysMs = RECONNECT_DELAYS_MS} = {}) {
     this.chrome = chrome;
     this.session = null;
     this.leases = new Map();
@@ -74,10 +74,13 @@ export class Controller {
     this.operationTimeoutMs = operationTimeoutMs;
     this.fileChooserTimeoutMs = fileChooserTimeoutMs;
     this.heartbeatTimeoutMs = heartbeatTimeoutMs;
+    this.handshakeTimeoutMs = handshakeTimeoutMs;
     this.reconnectDelaysMs = reconnectDelaysMs;
     this.reconnectAttempt = 0;
     this.reconnectTimer = null;
     this.pongTimer = null;
+    this.handshakeTimer = null;
+    this.welcomed = false;
     // Safe code of the first failure since the last welcome; later failed attempts do not replace it.
     this.lastDisconnectReason = null;
     this.quarantined = false;
@@ -107,8 +110,10 @@ export class Controller {
     }
     this.session = message.paired === true && identifier(message.sessionId) && identifier(message.capability)
       ? {sessionId: message.sessionId, capability: message.capability, runtimeRevision: message.runtimeRevision || 1} : null;
+    this.welcomed = true;
     this.error = null;
     this.lastDisconnectReason = null;
+    this.clearHandshakeTimer();
     this.clearReconnect();
     this.settleHandshake();
   }
@@ -128,6 +133,8 @@ export class Controller {
     if (this.quarantined) { this.error = 'previous_operation_still_pending'; this.scheduleReconnect(); return; }
     if (this.port) return;
     this.error = null;
+    this.welcomed = false;
+    this.clearHandshakeTimer();
     this.handshake = new Promise(resolve => { this.settleHandshake = resolve; });
     try {
       const port = this.chrome.runtime.connectNative(HOST);
@@ -137,6 +144,10 @@ export class Controller {
         const message = this.chrome.runtime.lastError?.message;
         if (this.port === port) this.dropPort('native_disconnected', message);
       });
+      this.handshakeTimer = setTimeout(() => {
+        if (this.port === port && !this.welcomed) this.dropPort('handshake_timeout');
+      }, this.handshakeTimeoutMs);
+      this.handshakeTimer.unref?.();
       port.postMessage(this.hello());
     } catch (error) { this.dropPort('connect_error', error.message); }
   }
@@ -150,9 +161,10 @@ export class Controller {
   }
   dropPort(reason, message = reason) {
     const port = this.port;
-    this.port = null; this.session = null;
+    this.port = null; this.session = null; this.welcomed = false;
     this.error = message;
     this.lastDisconnectReason ||= reason;
+    this.clearHandshakeTimer();
     this.clearPongTimer();
     try { port?.disconnect(); } catch { /* Already disconnected. */ }
     void this.revoke();
@@ -179,9 +191,14 @@ export class Controller {
     clearTimeout(this.pongTimer);
     this.pongTimer = null;
   }
+  clearHandshakeTimer() {
+    clearTimeout(this.handshakeTimer);
+    this.handshakeTimer = null;
+  }
   // A port can stay open while nothing answers behind it. Coordinators before revision 9 reject ping.
   async heartbeat() {
     if (!this.port) return this.connect();
+    if (!this.welcomed && !this.handshakeTimer) return this.dropPort('handshake_timeout');
     if (this.pongTimer || (this.session?.runtimeRevision || 0) < 9) return;
     this.pongTimer = setTimeout(() => this.dropPort('heartbeat_timeout'), this.heartbeatTimeoutMs);
     this.pongTimer.unref?.();
@@ -198,7 +215,7 @@ export class Controller {
       this.generation++;
       const port = this.port;
       // A welcome that waited behind a hung operation may outlive its port.
-      this.queue = this.queue.then(() => { if (this.port === port) return this.welcome(message); }).catch(error => { this.error = error.code || error.message; this.settleHandshake(); });
+      this.queue = this.queue.then(() => { if (this.port === port) return this.welcome(message); }).catch(error => { this.clearHandshakeTimer(); this.error = error.code || error.message; this.settleHandshake(); });
     } else if (message.type === 'pong') {
       this.clearPongTimer();
     } else if (message.type === 'request') {

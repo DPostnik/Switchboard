@@ -1600,6 +1600,35 @@ test('heartbeat never pings an older coordinator and connects without a port', a
   assert.equal(ports.length, 2);
 });
 
+test('silent handshake times out and reconnects while an unpaired welcome stays open', async () => {
+  const chrome = mockChrome(), ports = withPorts(chrome);
+  const controller = new Controller(chrome, {handshakeTimeoutMs: 25, reconnectDelaysMs: [5]});
+  await controller.initialize();
+  await controller.connect();
+  await pause(35);
+  assert.equal(ports[0].closed, true);
+  assert.equal(ports.length, 2);
+  assert.equal(ports[1].sent[0].lastDisconnectReason, 'handshake_timeout');
+  ports[1].message({type: 'welcome', version: 1, profileId: controller.profileId, paired: false});
+  await pause(40);
+  assert.equal(ports[1].closed, false);
+  await controller.heartbeat();
+  assert.equal(ports[1].closed, false);
+});
+
+test('heartbeat drops a wedged pre-welcome port whose handshake timer is absent', async () => {
+  const chrome = mockChrome(), ports = withPorts(chrome);
+  const controller = new Controller(chrome, {handshakeTimeoutMs: 60000, reconnectDelaysMs: [5]});
+  await controller.initialize();
+  await controller.connect();
+  controller.clearHandshakeTimer();
+  await controller.heartbeat();
+  assert.equal(ports[0].closed, true);
+  await pause(20);
+  assert.equal(ports.length, 2);
+  assert.equal(ports[1].sent[0].lastDisconnectReason, 'handshake_timeout');
+});
+
 test('worker creates the keepalive alarm and reconnects on alarms and Chrome activity', async () => {
   const chrome = mockChrome(), ports = withPorts(chrome), listeners = {};
   const on = name => ({addListener(fn) { listeners[name] = fn; }});
@@ -1615,7 +1644,7 @@ test('worker creates the keepalive alarm and reconnects on alarms and Chrome act
     assert.ok(chrome.alarmCalls.some(x => x[0] === 'create' && x[1] === 'keepalive' && x[2].periodInMinutes === 0.5));
     assert.equal(ports.length, 1);
     for (const [name, ...args] of [['installed'], ['startup'], ['focus', 1], ['activated', {}], ['created', {}],
-      ['alarm', {name: 'reconnect'}], ['alarm', {name: 'keepalive'}]]) {
+      ['updated', 1, {status: 'complete'}], ['alarm', {name: 'reconnect'}], ['alarm', {name: 'keepalive'}]]) {
       const before = ports.length;
       ports.at(-1).drop();
       listeners[name](...args);

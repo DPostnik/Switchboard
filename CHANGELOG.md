@@ -4,6 +4,10 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- My Chrome extension: add a 10-second `hello` -> `welcome` handshake timeout and heartbeat fallback so wedged pre-welcome native ports automatically drop and reconnect.
+
+- My Chrome extension: re-verify the 30-second `keepalive` alarm on `onInstalled`/`onStartup` and trigger reconnect on `tabs.onUpdated`.
+
 - Include non-secret `ssh_targets` (`user`, `host`, optional `port`, omitting `keyName`) in `get_project_settings` so agents see configured project SSH destinations.
 
 - Bind Google Drive `rclone` transfers to IPv4 (`--bind 0.0.0.0`) so uploads and session offloads do not stall on broken IPv6 routes.
