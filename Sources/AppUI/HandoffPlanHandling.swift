@@ -1477,7 +1477,16 @@ enum HandoffModelValidationOutcome: Equatable {
 
     /// Logs each plan whose state changed since the last call, so the app log shows which plans are active, old or closed.
     private func logHandoffPlanStates() {
-        let lines = handoffPlanLogLines()
+        // A completed plan costs a whole Overview card, and only its plan or control changes its line.
+        let controls = state.handoffPlanControls
+        let completed: [String]
+        if let known = proposalsStore.loggedCompletedPlans, known.plans == handoffPlans, known.controls == controls {
+            completed = known.lines
+        } else {
+            completed = completedHandoffPlanLogLines()
+            proposalsStore.loggedCompletedPlans = (handoffPlans, controls, completed)
+        }
+        let lines = handoffPlanLogLines(completed: completed)
         for line in lines where !proposalsStore.loggedHandoffPlanLines.contains(line) { AppLog.ui.notice("\(line, privacy: .public)") }
         proposalsStore.loggedHandoffPlanLines = Set(lines)
     }

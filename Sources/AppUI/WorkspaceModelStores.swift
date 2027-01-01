@@ -29,6 +29,8 @@ import AppCore
     private(set) var handoffPlans: [HandoffPlan] = []
     /// The last logged state of the plans, so a refresh logs only what changed.
     @ObservationIgnored var loggedHandoffPlanLines: Set<String> = []
+    /// The completed plans behind the last logged lines, with their controls.
+    @ObservationIgnored var loggedCompletedPlans: (plans: [HandoffPlan], controls: [String: HandoffPlanControl]?, lines: [String])?
     /// Tracked revision bumped whenever `settingsProposals` or `handoffProposals` changes,
     /// allowing memoized `WorkspaceModel.attentionChats` to stay O(1) while preserving Observation tracking.
     private(set) var attentionInputsRevision: UInt64 = 0

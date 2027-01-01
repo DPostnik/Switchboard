@@ -1,4 +1,5 @@
 import Foundation
+import os
 import AgentContract
 import AppCore
 import CodexAdapter
@@ -237,7 +238,17 @@ enum AgentIntegrationFactory {
         subagentsByDefault: { AgentModelContext.delegatesByDefault(model: $0, provider: .antigravity) })
 
     /// The Claude adapter's model, effort and advisor catalog in the app's neutral form.
+    /// Built once per language: its titles are localized, everything else is fixed in the build.
     static var claudeCatalog: AgentModelCatalog {
+        let language = L10n.language
+        if let known = claudeCatalogs.withLock({ $0[language] }) { return known }
+        let catalog = makeClaudeCatalog()
+        // A switch of the language during the build would store titles of the other one.
+        if L10n.language == language { claudeCatalogs.withLock { $0[language] = catalog } }
+        return catalog
+    }
+    private static let claudeCatalogs = OSAllocatedUnfairLock<[AppLanguage: AgentModelCatalog]>(initialState: [:])
+    private static func makeClaudeCatalog() -> AgentModelCatalog {
         AgentModelCatalog(
             entries: ClaudeModel.catalog.map { .init(id: $0.id, name: $0.name, menuTitle: $0.menuTitle, isCurrent: $0.isCurrent, requirementNote: $0.requirementNote()) },
             defaultModel: ClaudeModel.defaultID,

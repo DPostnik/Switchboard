@@ -616,18 +616,23 @@ extension WorkspaceModel {
     }
 
     /// One line per unfinished plan and per project's latest completed plan, for the app log.
-    func handoffPlanLogLines(now: Date = Date()) -> [String] {
-        func line(_ id: String, _ project: UUID, _ status: String, _ done: Int, _ total: Int, _ date: Date, _ title: String) -> String {
-            "Handoff plan \(id.prefix(8)) [\(self.project(project)?.name ?? "?")] \(status) \(done)/\(total) \(date.formatted(.iso8601.year().month().day())) \(title.prefix(60))"
-        }
+    /// `completed`: the lines of completed plans when the caller still has them (`completedHandoffPlanLogLines`).
+    func handoffPlanLogLines(now: Date = Date(), completed: [String]? = nil) -> [String] {
         let unfinished = overviewUnfinishedPlans(now: now).map { plan in
             let status = plan.isReplaced ? "replaced" : plan.closedAt != nil ? "closed" : plan.staleReason.map { "stale:\($0.rawValue)" } ?? "active:\(plan.health)"
-            return line(plan.id, plan.targetProjectID, status, plan.completedSteps, plan.totalSteps, plan.closedAt ?? plan.lastActivity, plan.title)
+            return handoffPlanLogLine(plan.id, plan.targetProjectID, status, plan.completedSteps, plan.totalSteps, plan.closedAt ?? plan.lastActivity, plan.title)
         }
+        return unfinished + (completed ?? completedHandoffPlanLogLines())
+    }
+    func completedHandoffPlanLogLines() -> [String] {
         var seen: Set<UUID> = []
-        return unfinished + overviewCompletedPlans.filter { seen.insert($0.projectID).inserted }.map {
-            line($0.id, $0.projectID, $0.hasIssues ? "completed-with-issues" : "completed", $0.doneSteps, $0.steps.count, $0.finishedAt, $0.title)
+        return overviewCompletedPlans.filter { seen.insert($0.projectID).inserted }.map {
+            handoffPlanLogLine($0.id, $0.projectID, $0.hasIssues ? "completed-with-issues" : "completed", $0.doneSteps, $0.steps.count, $0.finishedAt, $0.title)
         }
+    }
+
+    private func handoffPlanLogLine(_ id: String, _ project: UUID, _ status: String, _ done: Int, _ total: Int, _ date: Date, _ title: String) -> String {
+        "Handoff plan \(id.prefix(8)) [\(self.project(project)?.name ?? "?")] \(status) \(done)/\(total) \(date.formatted(.iso8601.year().month().day())) \(title.prefix(60))"
     }
 
     private var overviewPlanChatStates: [String: ChatState] {
@@ -769,7 +774,7 @@ extension WorkspaceModel {
     /// The chat of the job's newest run that still has one; the job ID on the chat outlives the run history.
     func latestRunChat(of job: UUID) -> Chat? {
         let threads = jobLedger.runs.filter { $0.jobID == job && $0.threadID != nil }.sorted { $0.started > $1.started }.compactMap(\.threadID)
-        return threads.lazy.compactMap(chat).first ?? state.chats.filter { $0.scheduledJobID == job }.max { $0.updated < $1.updated }
+        return threads.lazy.compactMap(chat).first ?? latestScheduledChat(of: job)
     }
 
     /// The user wrote in the chat: a question resolved before may be asked again, and a scheduled run's or handler chat

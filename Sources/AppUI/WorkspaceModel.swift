@@ -125,6 +125,8 @@ struct ChatRunState: Equatable {
                                       totalMessages: Int, turnSummaries: [RemoteTurnSummary])] = [:]
     /// Chat ID -> cached `RemoteChat` snapshot entry, keyed by every input field of `RemoteChat`.
     var remoteChatCache: [String: (key: RemoteChatCacheKey, value: RemoteChat)] = [:]
+    /// Project ID -> the roles its agents refuse, keyed by every input (`remoteRoleRefusals`).
+    var remoteRoleRefusalsCache: [UUID: (key: RemoteRoleRefusalsKey, value: [String: [String: [String]]]?)] = [:]
     /// Chat ID -> the latest stored messages of a web chat in full (`WebChats.messageLimit`), keyed the same way.
     var webHistoryCache: [String: (revision: Int, session: AgentSessionReference?, limit: Int, messages: [TranscriptItem])] = [:]
     @Published var configuringBrowserChats: Set<String> = [] {
@@ -307,7 +309,7 @@ struct ChatRunState: Equatable {
         // Any state change may add, remove or re-key a chat; the next event rebuilds the map.
         didSet {
             stateRevision &+= 1
-            nativeSessionMap = nil; lookupIsCurrent = false; sidebarChats = nil; activeChatsCache = nil
+            nativeSessionMap = nil; lookupIsCurrent = false; sidebarChats = nil; activeChatsCache = nil; latestJobChats = nil
             syncMenu(); syncBrowsersMenu(); syncHistoryState()
         }
     }
@@ -373,6 +375,19 @@ struct ChatRunState: Equatable {
         let active = state.activeChats()
         activeChatsCache = active
         return active
+    }
+    private var latestJobChats: [UUID: Int]?
+    /// The newest chat of a scheduled job, archived ones included; one pass over the archive per state change serves every job.
+    func latestScheduledChat(of job: UUID) -> Chat? {
+        if latestJobChats == nil {
+            let list = state.chats
+            latestJobChats = list.indices.reduce(into: [:]) { newest, index in
+                guard let job = list[index].scheduledJobID else { return }
+                if let known = newest[job], list[known].updated >= list[index].updated { return }
+                newest[job] = index
+            }
+        }
+        return latestJobChats?[job].map { state.chats[$0] }
     }
     private var sidebarChats: [UUID: [Chat]]?
     /// Active chats per project in sidebar order, grouped once per state change instead of once per project row.
@@ -624,6 +639,7 @@ struct ChatRunState: Equatable {
         releaseOpenTranscriptCache(keeping: kept)
         remoteHistoryCache.removeAll()
         remoteChatCache.removeAll()
+        remoteRoleRefusalsCache.removeAll()
         webHistoryCache.removeAll()
         directoryHistoryCache.removeAll()
         lastChatDirectoryContent = nil

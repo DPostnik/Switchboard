@@ -4,6 +4,10 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Shorten window freezes on the Mac while data for Switchboard Web is prepared: routines no longer scan the whole chat archive, and role checks and the model list are reused until their inputs change.
+
+- The log of handoff plan states no longer rebuilds the Overview cards of completed plans on every refresh.
+
 - Fix frequent short window freezes on the Mac: finished plans no longer have their summary rebuilt from the full step texts on every pass.
 
 - The "batch was not released" and "batch was rolled back" banners now have a close button on the Mac and the web; a closed failure stays hidden after a restart, until a newer one.

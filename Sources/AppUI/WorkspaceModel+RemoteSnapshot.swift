@@ -80,6 +80,14 @@ struct RemoteChatCacheKey: Equatable {
     var codingWorkers: [RemoteCodingWorker]?
 }
 
+struct RemoteRoleRefusalsKey: Equatable {
+    let project: Project
+    let sharedRoots: [AgentPermissionProfile.Root]
+    let catalog: AgentRoleCatalog
+    let tags: [String]
+    let supports: [AgentPermissionSupport]
+}
+
 @MainActor extension WorkspaceModel {
     func remoteSnapshot(projects: Set<String>, profile limits: RemoteSnapshotProfile = .supabase, useCache: Bool = true) async -> RemoteSnapshot {
         await refreshSettingsProposalsAsync()
@@ -89,7 +97,7 @@ struct RemoteChatCacheKey: Equatable {
         let selectedIDs = Set(selectedByID.keys)
         var chats: [RemoteChat] = []
         var projectApprovals: [String: [RemoteApproval]] = [:]
-        let enabled = state.chats.filter { selectedIDs.contains($0.projectID) && !$0.isArchived }
+        let enabled = activeChats.filter { selectedIDs.contains($0.projectID) }
         for chat in enabled {
             let requests = remoteSettingsProposals.approvals(chat: chat.id, sharedProjects: projects)
             if !requests.isEmpty { projectApprovals[chat.id] = requests }
@@ -579,6 +587,9 @@ struct RemoteChatCacheKey: Equatable {
             return (tag, support)
         }
         guard !supports.isEmpty else { return nil }
+        // Every snapshot asks for every project; the role profiles are costly and their inputs rarely change.
+        let key = RemoteRoleRefusalsKey(project: project, sharedRoots: sharedRoots, catalog: roleCatalog, tags: supports.map(\.tag), supports: supports.map(\.support))
+        if let cached = remoteRoleRefusalsCache[project.id], cached.key == key { return cached.value }
         var refusals: [String: [String: [String]]] = [:]
         for role in roleCatalog.interactive {
             let permissions = role.profile(for: project, addOns: Self.projectAddOns(project), sharedRoots: sharedRoots, catalog: roleCatalog)
@@ -587,7 +598,9 @@ struct RemoteChatCacheKey: Equatable {
                 if !unmet.isEmpty { refusals[tag, default: [:]][role.id] = unmet }
             }
         }
-        return refusals.isEmpty ? nil : refusals
+        let result = refusals.isEmpty ? nil : refusals
+        remoteRoleRefusalsCache[project.id] = (key, result)
+        return result
     }
     /// The release pool on the project this app is built from, while it has something to show.
     func remoteReadyPool(for project: Project, sharedProjectIDs: Set<String>) -> RemoteReadyPoolSummary? {
@@ -717,7 +730,10 @@ struct RemoteChatCacheKey: Equatable {
     /// The wakeup logs the web can open now: those it was asked to open and those its events name. They stay in the archive on the Mac.
     private func remoteWakeupAudits(_ projects: Set<String>) -> [Chat] {
         let named = Set(remoteAutonomyEvents(projects).values.joined().compactMap(\.chatID))
-        return Array(state.chats.filter { $0.isWakeupAudit && projects.contains($0.projectID.uuidString) && ($0.isWebVisible || named.contains($0.id)) }
+        // By index: filtering the elements copies every chat of the archive.
+        let list = state.chats
+        return Array(list.indices.filter { list[$0].isWakeupAudit }.map { list[$0] }
+            .filter { projects.contains($0.projectID.uuidString) && ($0.isWebVisible || named.contains($0.id)) }
             .sorted { $0.isWebVisible != $1.isWebVisible ? $0.isWebVisible : $0.updated == $1.updated ? $0.id < $1.id : $0.updated > $1.updated }
             .prefix(Self.wakeupAuditLimit))
     }

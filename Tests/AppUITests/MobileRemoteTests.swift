@@ -2256,6 +2256,46 @@ private func storedClient(_ session: Data?) throws -> RemoteAPI {
     #expect(try await projects(requires: [.shell, .network], connect: false).roleRefusals == nil)
 }
 
+@Test @MainActor func repeatedSnapshotsFollowChangedRolesAndRoutineChats() async throws {
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent("remote-reuse-" + UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    var profile = AgentIntegrationFactory.antigravityProfile
+    profile.installation = nil
+    let stub = CompactionStubAgent(connection: profile.connection, capabilities: [.interactiveSessions, .modelDiscovery],
+                                   models: [AgentModelInfo(id: "m", displayName: "M", isDefault: true, defaultEffort: "", efforts: [])],
+                                   permissions: AgentPermissionSupport(roleProfiles: true, requires: [.shell]))
+    let model = WorkspaceModel(agents: [AgentRegistration(profile: profile, integration: stub, home: folder, generationHome: folder, generationExecutable: nil)],
+                               store: AppStore(file: folder.appendingPathComponent("state.sqlite")),
+                               capabilityLedger: CapabilityLedger(file: folder.appendingPathComponent("ledger.sqlite")),
+                               summaryResources: nil, summaryHome: folder, jobStore: JobStore(file: folder.appendingPathComponent("jobs.json")))
+    let project = Project(path: folder.path), job = UUID(), other = UUID()
+    model.state.projects = [project]
+    await model.connect(profile.connection)
+    func refusals() async throws -> [String: [String]] {
+        let shared = try #require(await model.remoteSnapshot(projects: [project.id.uuidString]).projects.first)
+        return try #require(shared.roleRefusals?[RemoteModelOption.antigravityAgent])
+    }
+    let first = try await refusals()
+    #expect(try await refusals() == first && first[AgentRoleID.editor] == ["shell"] && first["quiet"] == nil)
+    var quiet = AgentRoleCatalog.preset(AgentRoleID.editor)
+    quiet.id = "quiet"
+    model.state.roles = AgentRoleCatalog(custom: [quiet])
+    #expect(try await refusals()["quiet"] == ["shell"])
+
+    func chat(_ id: String, _ updated: TimeInterval, job: UUID) -> Chat {
+        var chat = Chat(id: id, projectID: project.id, title: id, model: "m")
+        chat.scheduledJobID = job; chat.archived = true; chat.updated = Date(timeIntervalSince1970: updated)
+        return chat
+    }
+    model.state.chats = [chat("old", 1, job: job), chat("new", 3, job: job), chat("middle", 2, job: job), chat("foreign", 9, job: other)]
+    #expect(model.latestRunChat(of: job)?.id == "new" && model.latestRunChat(of: other)?.id == "foreign" && model.latestRunChat(of: UUID()) == nil)
+    model.state.chats.insert(chat("newest", 4, job: job), at: 0)
+    #expect(model.latestRunChat(of: job)?.id == "newest" && model.latestRunChat(of: other)?.id == "foreign")
+    model.state.chats.removeAll { $0.scheduledJobID == job }
+    #expect(model.latestRunChat(of: job) == nil && model.latestRunChat(of: other)?.id == "foreign")
+}
+
 /// Idle chats of one connected agent, for the chat menu and the Archive page of the web client.
 @MainActor private struct RemoteChatMenuFixture {
     let folder: URL, model: WorkspaceModel, agent: CompactionStubAgent, project: Project

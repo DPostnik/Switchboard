@@ -96,7 +96,9 @@ import AgentContract
         if env["SWITCHBOARD_WORKSPACE_STREAM_MODE"] == "state" {
             // The newest chats come last in the app's list, after the archive.
             model.state.chats = Array(chats.dropFirst(100)) + chats.prefix(100)
-            try JSONSerialization.data(withJSONObject: measureState(model, chat: chat), options: [.prettyPrinted, .sortedKeys]).write(to: URL(fileURLWithPath: path))
+            var report = measureState(model, chat: chat)
+            report.merge(try await measureRemoteSnapshot(model, chat: chat, root: root)) { _, new in new }
+            try JSONSerialization.data(withJSONObject: report, options: [.prettyPrinted, .sortedKeys]).write(to: URL(fileURLWithPath: path))
             return
         }
         let window = NSWindow(contentRect: NSRect(x: 80, y: 80, width: 1200, height: 800), styleMask: [.titled, .closable, .resizable, .fullSizeContentView],
@@ -211,6 +213,39 @@ import AgentContract
                 "sidebar_after_change": median(change) { _ = model.sidebarSnapshot(listing) },
                 "overview_after_change": median(change) { _ = model.overviewChats },
                 "attention_after_change": median(change) { _ = model.attentionChats }]
+    }
+
+    /// The web snapshot of 25 projects with 12 routines, and its parts that repeat per project. Medians of 15 runs, in
+    /// milliseconds. No agent is connected, so role profiles and the model catalog are measured on their own.
+    @MainActor static func measureRemoteSnapshot(_ model: WorkspaceModel, chat: Chat, root: URL) async throws -> [String: Any] {
+        for index in 4..<25 {
+            let folder = root.appendingPathComponent("project-\(index)")
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            model.state.projects.append(Project(path: folder.path))
+        }
+        for index in model.state.projects.indices { model.state.projects[index].accessPresets = ["github", "node", "swift"] }
+        let projects = model.state.projects
+        model.jobLedger.jobs = (0..<12).map { index in
+            var job = ManagedJob(); job.name = "Routine \(index)"; job.prompt = "Probe"; job.projectID = projects[index].id
+            return job
+        }
+        let jobs = model.jobLedger.jobs.map(\.id), ids = Set(projects.map(\.id.uuidString))
+        var runs: [String: [Double]] = [:]
+        func timed(_ name: String, _ body: () async -> Void) async {
+            let start = CACurrentMediaTime(); await body()
+            runs[name, default: []].append((CACurrentMediaTime() - start) * 1000)
+        }
+        for run in 0..<15 {
+            if let index = model.chatIndex(chat.id) { model.state.chats[index].recap = "Snapshot \(run)" }
+            await timed("routine_chats_after_change") { for job in jobs { _ = model.latestRunChat(of: job) } }
+            if let index = model.chatIndex(chat.id) { model.state.chats[index].recap = "Snapshot again \(run)" }
+            await timed("remote_snapshot_after_change") { _ = await model.remoteSnapshot(projects: ids, profile: .direct) }
+            await timed("claude_catalog_x100") { for _ in 0..<100 { _ = AgentIntegrationFactory.claudeCatalog } }
+            await timed("role_profiles_of_all_projects") {
+                for project in projects { for role in model.roleCatalog.interactive { _ = role.profile(for: project, addOns: [], catalog: model.roleCatalog) } }
+            }
+        }
+        return runs.mapValues { (($0.sorted()[$0.count / 2]) * 1000).rounded() / 1000 }
     }
 
     /// Every step three times; the numbers are medians. The switch of the toolbar changes the mode inside an animation.

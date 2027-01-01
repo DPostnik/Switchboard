@@ -21,7 +21,7 @@ import time
 
 ROOT = Path(__file__).resolve().parent.parent.parent
 MODULES = ['AppUI', 'AgentContract', 'AppCore', 'AppTranscript', 'ClaudeAdapter', 'CodexAdapter',
-           'ACPAdapter', 'FringeProtocol']
+           'ACPAdapter', 'FringeProtocol', 'DirectRemote', 'SwitchboardShared']
 
 
 def run(command, **kwargs):

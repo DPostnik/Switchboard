@@ -23,7 +23,7 @@ import xml.etree.ElementTree as ET
 ROOT = Path(__file__).resolve().parent.parent.parent
 SCRATCH = Path(os.environ.get('DIFF_PROBE_SCRATCH', '/private/tmp/sb-diff-probe/build'))
 MODULES = ['AppUI', 'AgentContract', 'AppCore', 'AppTranscript', 'ClaudeAdapter', 'CodexAdapter',
-           'ACPAdapter', 'FringeProtocol']
+           'ACPAdapter', 'FringeProtocol', 'DirectRemote', 'SwitchboardShared']
 
 
 def run(command, **kwargs):
