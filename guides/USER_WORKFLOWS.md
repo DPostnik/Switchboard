@@ -1,12 +1,12 @@
 # Switchboard User Workflows
 
-Ground truth for how Daniil actually uses Switchboard across Mac and Web (native iOS is removed). Planning and cross-review chats must validate user-facing changes, autonomous loops, and UX trade-offs against this document.
+Ground truth for how Daniil actually uses Switchboard. **Web** (desktop and phone browsers) is the active UI surface for all new user-facing features, UX improvements, and settings; the native Mac app acts as the local API/host runtime and is not actively developed for UI changes (native iOS is removed). Planning and cross-review chats must validate user-facing changes, autonomous loops, and UX trade-offs against this document.
 
 ---
 
 ## 1. Product Model: Overview Hub & Three Interaction Layers
 
-**Overview** is the primary hub of Switchboard on Mac and phone. Individual project chats are for deep work or inspection, not the only way to find active conversations.
+**Overview** is the primary hub of Switchboard in the Web client (desktop and phone). Individual project chats are for deep work or inspection, not the only way to find active conversations. All new UI features, UX improvements, and settings surfaces are built in `Web/`; the Mac app serves as the local API/host runtime and is not actively developed for UI changes unless explicitly requested.
 
 Do not burn frontier model tokens on navigation or lookups that belong in 1–2 clicks of UI:
 1. **Fast deterministic UI (0 tokens, 1–2 clicks):** instant search across chats and archive (`⌘K` / mobile search icon), project filter selector, Overview digest, Active & Recent interactive chats, autonomy toggle, and focused Decisions modal.
@@ -108,7 +108,7 @@ Never apply the same auto-archive timer to autonomous background jobs and live h
 
 ## 6. Remote Surfaces: Phone Web & Mac Studio Topology
 
-Native iOS is removed; product surfaces are **Mac + Web** (phone and desktop browsers). Web redesign is tracked separately — below are the ground-truth user requirements and confirmed blockers.
+Native iOS is removed; **Web** (desktop and phone browsers) is the active UI surface for all new user-facing features and settings, while the Mac app acts as the local API/host runtime and is not actively developed for UI changes. Below are the ground-truth Web requirements, confirmed blockers, and Mac Studio host topology.
 
 ### Primary phone workflow
 - **Overview Coordinator chat** right on the mobile home screen (ask statuses, review what was built, steer work) alongside **0-token fast UI** (search icon, project selector, status pills).
