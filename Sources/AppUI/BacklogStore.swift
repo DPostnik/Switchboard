@@ -493,6 +493,12 @@ private struct BacklogInboxReconciler {
         } else {
             suppression = hubFileToken()
         }
+        // Re-bind the file descriptor to the atomically replaced hub file so subsequent in-place edits are observed.
+        attach(model)
+        if let suppression, suppression == hubFileToken() {
+            fingerprints[.hub] = fingerprint(.hub)
+            dirty.remove(.hub)
+        }
         await refreshChanged(Set(scope.projects.keys), model)
     }
 

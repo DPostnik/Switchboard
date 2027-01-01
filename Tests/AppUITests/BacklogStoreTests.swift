@@ -189,6 +189,7 @@ import Testing
         fixture.countReads()
         var runs = 0, readsBefore = 0
         store.reconcileOverride = { [weak fixture] _ in
+            while (fixture?.reads ?? 0) == 0 { try await Task.sleep(for: .milliseconds(10)) }
             runs += 1
             readsBefore = fixture?.reads ?? 0
             try Data("B\n".utf8).write(to: file, options: .atomic)
@@ -197,7 +198,7 @@ import Testing
             return BacklogInboxReconcileReport(unprocessable: [.init(file: "x.md", reason: "unmatched")], changed: true)
         }
         store.start(model: fixture.model)
-        try await fixture.eventually { store.inboxReconcileReport != nil }
+        try await fixture.eventually { store.inboxReconcileReport != nil && fixture.reads >= readsBefore + 1 }
         try await Task.sleep(for: .milliseconds(600))
         #expect(runs == 1 && fixture.reads == readsBefore + 1)
 
