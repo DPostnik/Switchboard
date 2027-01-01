@@ -59,6 +59,7 @@ FENCED_MUTATIONS = ('input', 'upload')
 OBSERVATION_OPERATIONS = ('read', 'find', 'screenshot', 'verify')
 SCOPED_ACTION_RE = re.compile(r'^act_[0-9a-f]{32}$')
 DISCONNECT_REASON_RE = re.compile(r'[A-Za-z0-9_.:-]{1,80}')
+EXTENSION_VERSION_RE = re.compile(r'^\d+(?:\.\d+){1,3}$')
 OPERATION_TIMEOUT = 'operation_timeout_unknown_outcome'
 READ_FILTER_KEYS = frozenset({'mode', 'maxTextChars', 'textOffset', 'maxControls', 'controlsOffset'})
 FIND_FILTER_KEYS = frozenset({'maxControls', 'controlsOffset'})
@@ -414,10 +415,21 @@ class Coordinator:
             pending = self.dispatch(identifier, 'release-lease', profile, info, lease['chatId'], lease_id, {})
         return self.wait_for_response(identifier, pending)
 
+    def installed_extension_version(self):
+        try:
+            manifest = json.loads((self.root / 'extension' / 'manifest.json').read_text('utf-8'))
+        except (OSError, ValueError):
+            return None
+        version = manifest.get('version') if isinstance(manifest, dict) else None
+        return version if isinstance(version, str) and EXTENSION_VERSION_RE.fullmatch(version) else None
+
     def welcome(self, profile):
         info = self.links[profile]
         welcome = {'type': 'welcome', 'version': VERSION, 'runtimeRevision': RUNTIME_REVISION, 'profileId': profile,
                    'paired': info['paired'], 'sessionId': info['sessionId'], 'capability': info['capability']}
+        extension_version = self.installed_extension_version()
+        if extension_version:
+            welcome['extensionVersion'] = extension_version
         if info['paired']:
             welcome['pairingSecret'] = self.state['profiles'][profile]['pairingSecret']
         info['link'].send(welcome)
@@ -437,9 +449,12 @@ class Coordinator:
             require(bool(paired.get('pairingSecret')) and hmac.compare_digest(paired['pairingSecret'], str(hello.get('pairingSecret', ''))), 'profile_pairing_proof_required')
         revision = hello.get('revision', 1)
         reported = hello.get('lastDisconnectReason')
+        raw_ext_version = hello.get('extensionVersion')
+        ext_version = raw_ext_version if isinstance(raw_ext_version, str) and EXTENSION_VERSION_RE.fullmatch(raw_ext_version) else None
         info = {'link': Link(stream, connection), 'sessionId': secrets.token_urlsafe(24), 'capability': secrets.token_urlsafe(32),
                 'paired': bool(paired), 'profileName': str(hello.get('profileName', ''))[:200], 'pairingCode': code,
-                'revision': revision if isinstance(revision, int) and not isinstance(revision, bool) and 0 < revision < 1000 else 1}
+                'revision': revision if isinstance(revision, int) and not isinstance(revision, bool) and 0 < revision < 1000 else 1,
+                'extensionVersion': ext_version}
         with self.lock:
             stale = self.links.get(profile)
             if stale:
@@ -452,7 +467,8 @@ class Coordinator:
                 paired['name'] = info['profileName']
                 self.save()
             self.log_event('profile_connected', profileId=profile, profileName=info['profileName'], paired=info['paired'],
-                           revision=info['revision'], lastDisconnectReason=reported if isinstance(reported, str)
+                           revision=info['revision'], extensionVersion=info['extensionVersion'],
+                           lastDisconnectReason=reported if isinstance(reported, str)
                            and DISCONNECT_REASON_RE.fullmatch(reported) else None)
             try:
                 self.welcome(profile)

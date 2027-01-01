@@ -1269,7 +1269,7 @@ struct ChatRunState: Equatable {
             }
             if state.userChromeEnabled != false {
                 Task.detached(priority: .utility) {
-                    do { try await UserChromeControl.shared.startIfConfigured() }
+                    do { try await UserChromeControl.shared.startIfConfigured(resources: Bundle.main.resourceURL) }
                     catch { AppLog.lifecycle.error("Chrome coordinator did not start at launch: \(error.localizedDescription, privacy: .public)") }
                 }
             }

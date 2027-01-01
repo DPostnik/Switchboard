@@ -493,8 +493,12 @@ Transport and formatting flags (excluded from functional gate checks): `--chat`,
   (up to 800 controls), inline combobox options, typed ref-only `batch` (1–15 steps, fail-fast
   without replay). The MCP adapter runs from the app bundle, the coordinator from the copy installed in
   Settings: the adapter refuses arguments that an older coordinator does not check
-  (`extension_update_required`). Shared RU/EN guidance in `BrowserGuidance.userChrome` +
-  `BrowserGuidance.browserPriorityRule`.
+  (`extension_update_required`). On app launch (`UserChromeControl.startIfConfigured(resources:)`),
+  Switchboard auto-syncs bundled `UserChromeRuntime` and `UserChromeExtension` when already installed
+  and changed; the coordinator reports the installed `extensionVersion` in `welcome`, and an idle
+  extension (`leases == 0`, `pending == 0`) calls `chrome.runtime.reload()` at most once per newer
+  version (`lastAutoReloadedVersion` loop guard) without opening `chrome://extensions`. Shared RU/EN
+  guidance in `BrowserGuidance.userChrome` + `BrowserGuidance.browserPriorityRule`.
 - **`switchboard_mail` (`MailRuntime/server.py`):** `Switchboard.Mail.v1` in Keychain, owner-only
   `0600` socket + per-chat capability file; silent reads; `mail_draft`/`mail_send` (`--allow-writes`)
   require interactive `PendingAction` (`connectorWrite`, `audit: false` since 2026-12-25; earlier

@@ -1629,6 +1629,34 @@ test('heartbeat drops a wedged pre-welcome port whose handshake timer is absent'
   assert.equal(ports[1].sent[0].lastDisconnectReason, 'handshake_timeout');
 });
 
+test('welcome auto-reloads unpacked extension once when coordinator reports a newer version and no leases are active', async () => {
+  const chrome = mockChrome(), ports = withPorts(chrome);
+  let reloads = 0;
+  chrome.runtime.getManifest = () => ({version: '1.5.11'});
+  chrome.runtime.reload = () => { reloads++; };
+  const controller = new Controller(chrome, {reconnectDelaysMs: []});
+  await controller.initialize();
+  await controller.connect();
+  assert.equal(ports[0].sent[0].extensionVersion, '1.5.11');
+  // Same or older version: never reloads.
+  ports[0].message(welcomeFor(controller, {extensionVersion: '1.5.11'}));
+  await pause(5);
+  assert.equal(reloads, 0);
+  // Newer version while idle: reloads once and records lastAutoReloadedVersion.
+  ports[0].message(welcomeFor(controller, {extensionVersion: '1.5.12'}));
+  await pause(5);
+  assert.equal(reloads, 1);
+  // Same target version again (loop guard if user loaded extension from a custom folder): does not reload again.
+  ports[0].message(welcomeFor(controller, {extensionVersion: '1.5.12'}));
+  await pause(5);
+  assert.equal(reloads, 1);
+  // Newer version while a lease or pending op is active: skips reload.
+  controller.pending = 1;
+  ports[0].message(welcomeFor(controller, {extensionVersion: '1.5.13'}));
+  await pause(5);
+  assert.equal(reloads, 1);
+});
+
 test('worker creates the keepalive alarm and reconnects on alarms and Chrome activity', async () => {
   const chrome = mockChrome(), ports = withPorts(chrome), listeners = {};
   const on = name => ({addListener(fn) { listeners[name] = fn; }});

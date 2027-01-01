@@ -477,3 +477,34 @@ private final class LogLines: Sendable {
         }
     }
 }
+
+@Test func userChromeAutoSyncsInstalledComponentsOnlyWhenChanged() async throws {
+    let temp = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: temp) }
+    let root = temp.appendingPathComponent("user-chrome")
+    let resources = temp.appendingPathComponent("resources")
+    let fm = FileManager.default
+    try fm.createDirectory(at: resources.appendingPathComponent("UserChromeRuntime"), withIntermediateDirectories: true)
+    try fm.createDirectory(at: resources.appendingPathComponent("UserChromeExtension"), withIntermediateDirectories: true)
+    try Data("print('v1')\n".utf8).write(to: resources.appendingPathComponent("UserChromeRuntime/server.py"))
+    try Data(#"{"version":"1.5.11"}"#.utf8).write(to: resources.appendingPathComponent("UserChromeExtension/manifest.json"))
+
+    let control = UserChromeControl(root: root, nativeHostsDirectory: temp.appendingPathComponent("hosts")) { _ in }
+    // Not installed yet (no control-token): auto-sync is a no-op.
+    #expect(try await control.syncInstalledComponentsIfNeeded(resources: resources) == false)
+
+    // Simulate an installed copy matching bundled contents: no-op.
+    try fm.createDirectory(at: root.appendingPathComponent("runtime"), withIntermediateDirectories: true)
+    try fm.createDirectory(at: root.appendingPathComponent("extension"), withIntermediateDirectories: true)
+    try Data("tok".utf8).write(to: root.appendingPathComponent("control-token"))
+    try Data("print('v1')\n".utf8).write(to: root.appendingPathComponent("runtime/server.py"))
+    try Data(#"{"version":"1.5.11"}"#.utf8).write(to: root.appendingPathComponent("extension/manifest.json"))
+    #expect(try await control.syncInstalledComponentsIfNeeded(resources: resources) == false)
+
+    // Bundled extension updates to 1.5.12: auto-sync replaces installed copy and becomes a no-op afterwards.
+    try Data(#"{"version":"1.5.12"}"#.utf8).write(to: resources.appendingPathComponent("UserChromeExtension/manifest.json"))
+    #expect(try await control.syncInstalledComponentsIfNeeded(resources: resources) == true)
+    let installedManifest = try String(contentsOf: root.appendingPathComponent("extension/manifest.json"), encoding: .utf8)
+    #expect(installedManifest == #"{"version":"1.5.12"}"#)
+    #expect(try await control.syncInstalledComponentsIfNeeded(resources: resources) == false)
+}

@@ -792,6 +792,15 @@ class Transport(unittest.TestCase):
         self.assertEqual(self.events('profile_disconnected')[-1]['reason'], 'welcome_failed')
         self.assertEqual(self.reconnect()[1]['type'], 'welcome')
 
+    def test_welcome_reports_installed_extension_version_and_logs_client_version(self):
+        ext_dir = self.coordinator.root / 'extension'
+        ext_dir.mkdir(parents=True, exist_ok=True)
+        (ext_dir / 'manifest.json').write_text(json.dumps({'version': '1.5.12'}), encoding='utf-8')
+        stream, welcome = self.reconnect(extensionVersion='1.5.11')
+        self.assertEqual(welcome.get('extensionVersion'), '1.5.12')
+        self.assertEqual(self.events('profile_connected')[-1].get('extensionVersion'), '1.5.11')
+        stream.close()
+
     def test_disconnect_reasons_reach_the_log_and_the_error_message(self):
         output = {}
         def run():

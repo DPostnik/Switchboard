@@ -4,6 +4,10 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- My Chrome: automatically sync bundled `UserChromeRuntime` and `UserChromeExtension` on Switchboard launch when already installed and out of date.
+
+- My Chrome extension (`1.5.12`): report `extensionVersion` in `hello`, read coordinator `welcome.extensionVersion`, and automatically call `chrome.runtime.reload()` once per newer version while idle (`leases == 0`, `pending == 0`).
+
 - My Chrome extension: add a 10-second `hello` -> `welcome` handshake timeout and heartbeat fallback so wedged pre-welcome native ports automatically drop and reconnect.
 
 - My Chrome extension: re-verify the 30-second `keepalive` alarm on `onInstalled`/`onStartup` and trigger reconnect on `tabs.onUpdated`.

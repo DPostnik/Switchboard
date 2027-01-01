@@ -43,6 +43,16 @@ function pageError(exceptionDetails) {
   if (PAGE_ERRORS.has(code)) return fail(code, firstLine);
   return fail('page_operation_failed', raw || 'page_operation_failed');
 }
+const validVersion = value => typeof value === 'string' && /^\d+(?:\.\d+){1,3}$/.test(value);
+function compareVersions(a, b) {
+  if (!validVersion(a) || !validVersion(b)) return 0;
+  const pa = a.split('.').map(Number), pb = b.split('.').map(Number);
+  for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
+    const diff = (pa[i] || 0) - (pb[i] || 0);
+    if (diff) return diff;
+  }
+  return 0;
+}
 export const websiteURL = value => { try { return ['http:', 'https:'].includes(new URL(value).protocol); } catch { return false; } };
 
 export class Controller {
@@ -98,8 +108,25 @@ export class Controller {
     this.journal = stored.journal || {};
     await this.chrome.storage.local.set({profileId: this.profileId, profileName: this.profileName});
   }
-  hello() { return {type: 'hello', version: VERSION, revision: REVISION, profileId: this.profileId, profileName: this.profileName, pairingCode: this.pairingCode, ...(this.pairingSecret ? {pairingSecret: this.pairingSecret} : {}),
-    ...(this.lastDisconnectReason ? {lastDisconnectReason: this.lastDisconnectReason} : {})}; }
+  hello() {
+    const extensionVersion = this.chrome.runtime.getManifest?.()?.version;
+    return {type: 'hello', version: VERSION, revision: REVISION, profileId: this.profileId, profileName: this.profileName, pairingCode: this.pairingCode,
+      ...(validVersion(extensionVersion) ? {extensionVersion} : {}),
+      ...(this.pairingSecret ? {pairingSecret: this.pairingSecret} : {}),
+      ...(this.lastDisconnectReason ? {lastDisconnectReason: this.lastDisconnectReason} : {})};
+  }
+  async maybeAutoReload(targetVersion) {
+    const currentVersion = this.chrome.runtime.getManifest?.()?.version;
+    if (!validVersion(targetVersion) || !validVersion(currentVersion)) return false;
+    if (compareVersions(targetVersion, currentVersion) <= 0) return false;
+    if (this.leases.size > 0 || this.pending > 0 || typeof this.chrome.runtime.reload !== 'function') return false;
+    const stored = await this.chrome.storage.local.get(['lastAutoReloadedVersion']);
+    if (stored.lastAutoReloadedVersion === targetVersion) return false;
+    await this.chrome.storage.local.set({lastAutoReloadedVersion: targetVersion});
+    if (this.leases.size > 0 || this.pending > 0) return false;
+    this.chrome.runtime.reload();
+    return true;
+  }
   async welcome(message) {
     if (this.quarantined) throw fail('previous_operation_still_pending');
     if (message.version !== VERSION || message.profileId !== this.profileId) throw fail('protocol_mismatch');
@@ -116,6 +143,7 @@ export class Controller {
     this.clearHandshakeTimer();
     this.clearReconnect();
     this.settleHandshake();
+    await this.maybeAutoReload(message.extensionVersion);
   }
   status() {
     return {profileId: this.profileId, profileName: this.profileName, pairingCode: this.session ? null : this.pairingCode,

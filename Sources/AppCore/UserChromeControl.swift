@@ -14,13 +14,16 @@ public actor UserChromeControl {
     /// The extension runtime was installed from the app's settings (its control token exists). Pairing is not checked.
     public static var isInstalled: Bool { FileManager.default.fileExists(atPath: directory.appendingPathComponent("control-token").path) }
     private let root: URL
+    private let nativeHostsDirectory: URL?
     private var coordinator: Process?
     private static let logger = Logger(subsystem: AppIdentity.logSubsystem, category: "browser")
     private let log: @Sendable (String) -> Void
     public init(root: URL = UserChromeControl.directory) {
-        self.init(root: root) { Self.logger.notice("\($0, privacy: .public)") }
+        self.init(root: root, nativeHostsDirectory: nil) { Self.logger.notice("\($0, privacy: .public)") }
     }
-    init(root: URL, log: @escaping @Sendable (String) -> Void) { self.root = root; self.log = log }
+    init(root: URL, nativeHostsDirectory: URL? = nil, log: @escaping @Sendable (String) -> Void) {
+        self.root = root; self.nativeHostsDirectory = nativeHostsDirectory; self.log = log
+    }
 
     public struct Profile: Decodable, Identifiable, Sendable {
         public let id: String
@@ -103,7 +106,7 @@ public actor UserChromeControl {
                     "native", "--state-dir", root.path, "--extension-id", Self.extensionID]
         try Data(("#!/bin/sh\nexec " + args.map(quoted).joined(separator: " ") + " \"$@\"\n").utf8).write(to: launcher, options: .atomic)
         try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: launcher.path)
-        let hosts = fm.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/Google/Chrome/NativeMessagingHosts")
+        let hosts = nativeHostsDirectory ?? fm.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/Google/Chrome/NativeMessagingHosts")
         try fm.createDirectory(at: hosts, withIntermediateDirectories: true)
         let manifest: [String: Any] = ["name": Self.hostName, "description": "Switchboard Browser", "path": launcher.path,
                                        "type": "stdio", "allowed_origins": ["chrome-extension://" + Self.extensionID + "/"]]
@@ -111,10 +114,62 @@ public actor UserChromeControl {
             .write(to: hosts.appendingPathComponent(Self.hostName + ".json"), options: .atomic)
     }
 
-    /// Starts the coordinator at app launch when Chrome control is on and a profile is paired, so the extension
-    /// reconnects without waiting for a chat. Returns false when there is nothing to start.
+    /// Syncs bundled runtime and extension files into `root` when already installed and out of date.
     @discardableResult
-    public func startIfConfigured() async throws -> Bool {
+    public func syncInstalledComponentsIfNeeded(resources: URL) async throws -> Bool {
+        guard hasControlToken else { return false }
+        let pairs = [("UserChromeRuntime", "runtime"), ("UserChromeExtension", "extension")]
+        let fm = FileManager.default
+        guard pairs.allSatisfy({ fm.fileExists(atPath: resources.appendingPathComponent($0.0).path) }) else { return false }
+        let upToDate = pairs.allSatisfy { source, target in
+            Self.directoryContentsMatch(resources.appendingPathComponent(source), root.appendingPathComponent(target))
+        }
+        guard !upToDate else { return false }
+        try await install(resources: resources)
+        log("components_auto_synced")
+        return true
+    }
+
+    private static func directoryContentsMatch(_ left: URL, _ right: URL) -> Bool {
+        guard let leftFiles = regularFiles(in: left), let rightFiles = regularFiles(in: right),
+              leftFiles.count == rightFiles.count else { return false }
+        for (rel, leftURL) in leftFiles {
+            guard let rightURL = rightFiles[rel],
+                  let leftData = try? Data(contentsOf: leftURL),
+                  let rightData = try? Data(contentsOf: rightURL),
+                  leftData == rightData else { return false }
+        }
+        return true
+    }
+
+    private static func regularFiles(in root: URL) -> [String: URL]? {
+        let fm = FileManager.default
+        var isDir: ObjCBool = false
+        guard fm.fileExists(atPath: root.path, isDirectory: &isDir), isDir.boolValue,
+              let enumerator = fm.enumerator(at: root, includingPropertiesForKeys: [.isRegularFileKey, .isDirectoryKey],
+                                             options: [.skipsHiddenFiles]) else { return nil }
+        let base = root.standardizedFileURL.path + "/"
+        var out: [String: URL] = [:]
+        for case let url as URL in enumerator {
+            if url.lastPathComponent == "__pycache__" { enumerator.skipDescendants(); continue }
+            guard let values = try? url.resourceValues(forKeys: [.isRegularFileKey]),
+                  values.isRegularFile == true else { continue }
+            let path = url.standardizedFileURL.path
+            guard path.hasPrefix(base) else { continue }
+            out[String(path.dropFirst(base.count))] = url
+        }
+        return out
+    }
+
+    /// Starts the coordinator at app launch when Chrome control is on and a profile is paired, so the extension
+    /// reconnects without waiting for a chat. When `resources` is provided, also syncs bundled components if needed.
+    /// Returns false when there is nothing to start.
+    @discardableResult
+    public func startIfConfigured(resources: URL? = nil) async throws -> Bool {
+        if let resources {
+            do { _ = try await syncInstalledComponentsIfNeeded(resources: resources) }
+            catch { log("components_auto_sync_failed error=\(error.localizedDescription)") }
+        }
         guard hasControlToken,
               let data = try? Data(contentsOf: root.appendingPathComponent("state.json")),
               let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
@@ -257,7 +312,7 @@ public actor UserChromeControl {
     /// `event key=value ...` for a coordinator event with known fields only; any other line is passed on as bounded text.
     nonisolated static func coordinatorLogMessage(_ line: Data) -> String? {
         if let object = try? JSONSerialization.jsonObject(with: line) as? [String: Any], let event = object["event"] as? String {
-            let fields = ["profileId", "profileName", "paired", "revision", "reason", "lastDisconnectReason",
+            let fields = ["profileId", "profileName", "paired", "revision", "extensionVersion", "reason", "lastDisconnectReason",
                           "droppedLeases", "waitedMs", "connected"]
             return ([event] + fields.compactMap { key in
                 guard let value = object[key] else { return nil }
