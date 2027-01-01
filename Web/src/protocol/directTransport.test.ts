@@ -8,7 +8,7 @@ import { Engine } from '../sync/engine'
 import { describeError } from '../sync/errors'
 import { RemoteError } from './api'
 import { commands } from './commands'
-import { DirectTailscaleTransport, directRestartLimitMs } from './directTransport'
+import { confirmManualLiveTarget, DirectTailscaleTransport, directRestartLimitMs } from './directTransport'
 import { SupabaseTransport } from './supabaseTransport'
 import type { RealtimeHandlers } from './transport'
 import type { RemoteChat, RemoteDevice } from './types'
@@ -62,6 +62,11 @@ afterEach(() => {
   document.head.querySelector(`meta[name="${DIRECT_META_NAME}"]`)?.remove()
   vi.unstubAllGlobals()
   vi.useRealTimers()
+})
+
+it('writes the target of a manual check as the Mac does', () => {
+  expect(confirmManualLiveTarget('awaiting_manual_live', 'd1')).toBe('{"confirmDigest":"d1","kind":"awaiting_manual_live"}')
+  expect(confirmManualLiveTarget('installed_unpublished', 'd2')).toBe('{"confirmDigest":"d2","kind":"installed_unpublished"}')
 })
 
 describe('Direct requests', () => {

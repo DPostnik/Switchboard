@@ -104,6 +104,18 @@ describe('DirectConfirmDialog', () => {
     expect(alert()).toBe(s('directActionRefused'))
   })
 
+  it.each([['stale_confirm_digest', 'directConfirmStale'], ['manual_live_unavailable', 'directManualLiveUnavailable'], ['unpublished_unavailable', 'directUnpublishedUnavailable']] as const)(
+    'names %s in both languages when the Mac sent no text', async (errorCode, key) => {
+      confirm = () => json({ errorCode }, 409)
+      for (const language of ['en', 'ru'] as const) {
+        setLanguage(language)
+        await show(<DirectConfirmDialog key={language} action="confirm_manual_live" target="x" title="Publish" onClose={onClose} />)
+        expect(alert()).toBe(s(key))
+      }
+      expect(button(s('directConfirmAgain'))).toBeUndefined()
+      expect(sent('/api/v1/actions/execute')).toEqual([])
+    })
+
   it.each([['confirmation_expired', 'directConfirmExpired'], ['confirmation_reused', 'directConfirmReused']] as const)('asks for a fresh token after %s', async (errorCode, key) => {
     let issued = 0
     confirm = (body) => json(confirmation(body, `token-${++issued}`))

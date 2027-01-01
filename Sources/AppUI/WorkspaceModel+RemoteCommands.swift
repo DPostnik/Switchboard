@@ -548,7 +548,8 @@ extension RemoteCommand {
         case RemoteControl.addProject, RemoteControl.deleteProject, RemoteControl.launchPlanStepFullAccess, RemoteControl.widenProjectRole,
              RemoteControl.enableProjectAddOn, RemoteControl.addProjectFolder, RemoteControl.grantProjectFolderWrite,
              RemoteControl.enableProjectAccessPreset, RemoteControl.relocateProject, RemoteControl.runOverviewCardAction,
-             RemoteControl.enableAutonomy, RemoteControl.clearAutonomyPause, RemoteControl.installWatchdog, RemoteControl.raiseProjectAutonomyMode:
+             RemoteControl.enableAutonomy, RemoteControl.clearAutonomyPause, RemoteControl.installWatchdog, RemoteControl.raiseProjectAutonomyMode,
+             RemoteControl.confirmManualLive:
             throw refuseWithoutConfirmation(control.action, target: control.input ?? command.project)
         default: throw RemoteFailure.invalidCommand
         }
@@ -1546,6 +1547,7 @@ extension RemoteCommand {
             case .clearAutonomyPause: try clearAutonomyPauseSummary(request.target)
             case .installWatchdog: try installWatchdogSummary(request.target)
             case .raiseProjectAutonomyMode: try raisedAutonomyMode(request.target).summary
+            case .confirmManualLive: try manualLiveSummary(request.target)
             }
         } catch { return .failure(error) }
         let issued = directConfirmationGate.issue(sessionID: sessionID, action: action.rawValue, target: confirmedSubject(action, summary.target))
@@ -1574,6 +1576,7 @@ extension RemoteCommand {
             case .clearAutonomyPause: try clearDirectAutonomyPause(request.target)
             case .installWatchdog: try installDirectWatchdog(request.target)
             case .raiseProjectAutonomyMode: try raiseDirectAutonomyMode(request.target)
+            case .confirmManualLive: try await confirmDirectManualLive(request.target)
             }
             AppLog.remote.notice("Direct action \(action.rawValue, privacy: .public) done")
             return .success(response)
@@ -1608,6 +1611,7 @@ extension RemoteCommand {
             guard var request = DirectOverviewCardActionTarget(target) else { return target }
             request.projectID = UUID(uuidString: request.projectID)?.uuidString ?? request.projectID
             return request.target
+        case .confirmManualLive: return DirectConfirmManualLiveTarget(target)?.target ?? target
         }
     }
 
@@ -1836,7 +1840,7 @@ extension RemoteCommand {
                      Self.folderWriteEffect, [projectLine, L10n.text("Папка на Mac: \(path)", "Folder on the Mac: \(path)")]),
                     project, { self.changeProjectAccess(project, extraRoots: changed) })
         case .addProject, .deleteProject, .launchPlanStepFullAccess, .relocateProject, .runOverviewCardAction,
-             .enableAutonomy, .clearAutonomyPause, .installWatchdog, .raiseProjectAutonomyMode: throw Self.unknownDirectAction
+             .enableAutonomy, .clearAutonomyPause, .installWatchdog, .raiseProjectAutonomyMode, .confirmManualLive: throw Self.unknownDirectAction
         }
     }
     private static var folderWriteEffect: String {
@@ -1948,6 +1952,70 @@ extension RemoteCommand {
         let change = try raisedAutonomyMode(target)
         updateProjectAutonomyMode(change.project.id, change.mode)
         return DirectExecuteActionResponse(ok: true, projectId: change.project.id.uuidString)
+    }
+
+    // MARK: confirm_manual_live
+
+    private static var staleConfirmDigest: DirectActionError {
+        directError(409, "stale_confirm_digest", ReleasePoolText.staleCheck)
+    }
+    private static var manualLiveUnavailable: DirectActionError {
+        directError(409, "manual_live_unavailable", L10n.text("Сейчас нет сборки, которая ждёт твоей проверки.", "No build waits for your check now."))
+    }
+    private static var unpublishedUnavailable: DirectActionError {
+        directError(409, "unpublished_unavailable", L10n.text("Сейчас эти изменения нельзя опубликовать. Повтори позже.", "These changes cannot be published now. Try again later."))
+    }
+    /// The changes that the target names, as the pool has them now: both before the confirmation and before the publication.
+    private func manualLiveChanges(_ target: String) throws(DirectActionError) -> (request: DirectConfirmManualLiveTarget, titles: [String], bundle: String) {
+        guard let request = DirectConfirmManualLiveTarget(target) else { throw Self.invalidProjectTarget }
+        switch request.kind {
+        case .awaitingManualLive:
+            guard let current = batchReleases.manualLiveConfirmDigest(), let bundle = batchReleases.release?.bundleSHA256 else { throw Self.manualLiveUnavailable }
+            guard current == request.confirmDigest else { throw Self.staleConfirmDigest }
+            return (request, batchReleases.manualLiveEntries.map(\.title), bundle)
+        case .installedUnpublished:
+            guard let info = batchReleases.unpublishedActionInfo() else { throw Self.unpublishedUnavailable }
+            guard info.confirmDigest == request.confirmDigest else { throw Self.staleConfirmDigest }
+            return (request, info.titles, info.bundleSHA256)
+        }
+    }
+    private func manualLiveSummary(_ target: String) throws(DirectActionError) -> ActionSummary {
+        let (request, titles, bundle) = try manualLiveChanges(target), hash = String(bundle.prefix(12))
+        let effect = switch request.kind {
+        case .awaitingManualLive:
+            L10n.text("Ты подтверждаешь, что проверил изменения в новой сборке. Mac опубликует её в main.",
+                      "You confirm that you checked the changes in the new build. The Mac publishes it to main.")
+        case .installedUnpublished:
+            L10n.text("Mac опубликует изменения в main без новой сборки. Если уже работает другая сборка, изменения вернутся в пачку.",
+                      "The Mac publishes the changes to main without a new build. If another build runs already, the changes go back to the batch.")
+        }
+        return (request.target, L10n.text("Опубликовать проверенные изменения (\(titles.count))?", "Publish the checked changes (\(titles.count))?"), effect,
+                titles.map { L10n.text("Ветка: \($0)", "Branch: \($0)") } + [L10n.text("Сборка: \(hash)", "Build: \(hash)")])
+    }
+    private func confirmDirectManualLive(_ target: String) async throws(DirectActionError) -> DirectExecuteActionResponse {
+        let request = try manualLiveChanges(target).request, project = autonomyBacklogExecutor.hostProject?.uuidString
+        switch request.kind {
+        case .awaitingManualLive:
+            let result = await batchReleases.confirmManualLive(expectedDigest: request.confirmDigest)
+            switch result {
+            case .confirmed: return .init(ok: true, projectId: project, message: ReleasePoolText.outcome(result))
+            case .staleDigest: throw Self.staleConfirmDigest
+            case .unavailable: throw Self.manualLiveUnavailable
+            case .rolledBack: throw Self.directError(409, "manual_live_rolled_back", ReleasePoolText.outcome(result))
+            }
+        case .installedUnpublished:
+            switch await batchReleases.startPublishUnpublished(expectedDigest: request.confirmDigest) {
+            case .started:
+                return .init(ok: true, projectId: project, message: ReleasePoolText.outcome(.confirmed))
+            case .finished(let result):
+                switch result {
+                case .published, .reparked: return .init(ok: true, projectId: project, message: ReleasePoolText.outcome(result))
+                case .staleTarget: throw Self.staleConfirmDigest
+                case .unavailable: throw Self.unpublishedUnavailable
+                case .failed: throw Self.directError(409, "not_published", ReleasePoolText.outcome(result))
+                }
+            }
+        }
     }
 
     // MARK: relocate_project

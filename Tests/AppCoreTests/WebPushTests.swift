@@ -139,3 +139,17 @@ private func makeTestSubscription(
     let authClient = WebPushClient(credentials: credentials, transport: StubWebPushTransport(status: 401))
     #expect(await authClient.send(req, subscription: sub) == .credentials("HTTP 401"))
 }
+
+@Test func manualLivePushIsUrgentAndOpensTheStartPage() throws {
+    let event = PushEvent(id: "batch-pool-live:" + UUID().uuidString, subject: .manualLiveRequired(count: 2), chat: nil, project: "Switchboard", created: Date())
+    for (locale, title, body) in [
+        ("ru", "Проверь изменения в новой сборке", "Switchboard: ждут проверки и публикации: 2."),
+        ("en", "Check the changes in the new build", "Switchboard: changes that wait for your check and publication: 2."),
+    ] {
+        let request = WebPushRequest.alert(event: event, subscription: makeTestSubscription(locale: locale).0, mac: UUID().uuidString, badge: 1, detail: false)
+        #expect(request.urgency == "high" && request.ttl == 3600)
+        let json = try #require(try JSONSerialization.jsonObject(with: request.payload) as? [String: Any])
+        #expect(json["title"] as? String == title && json["body"] as? String == body && json["url"] as? String == "/")
+        #expect(PushMarker(userInfo: json)?.event == event.id)
+    }
+}

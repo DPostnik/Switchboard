@@ -188,8 +188,11 @@ another worktree. Nothing answers a request from this verdict yet.
 - **Autonomy, Watchdog and the task hand-off on the web (2026-12-30):**
   - *More power is Direct-only with a confirmation:* `enable_autonomy` and `clear_autonomy_pause` (target
     `autonomy`; the latter resets only the circuit breaker, never budgets or quotas), `install_watchdog`
-    (target `watchdog`; only the script of the running build), and `raise_project_autonomy_mode`
-    (`DirectProjectActionTarget` with the mode in `value`). The host checks each again on execution.
+    (target `watchdog`; only the script of the running build), `raise_project_autonomy_mode`
+    (`DirectProjectActionTarget` with the mode in `value`), and `confirm_manual_live`
+    (`DirectConfirmManualLiveTarget` with `awaiting_manual_live` or `installed_unpublished` and the
+    `confirmDigest` CAS over the release/entries and `bundleSHA256`; never over Supabase). The host checks
+    each again on execution.
   - *Less power works on both transports without one:* `set_autonomy_enabled` only with `enabled: false`,
     `set_project_autonomy_mode` only to the current mode or a lower one. The other direction is refused
     as a command, also over Direct.

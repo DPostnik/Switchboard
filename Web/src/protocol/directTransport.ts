@@ -87,6 +87,7 @@ export type DirectDangerousAction = 'add_project' | 'delete_project' | 'launch_p
   | 'widen_project_role' | 'enable_project_add_on' | 'add_project_folder' | 'grant_project_folder_write' | 'enable_project_access_preset' | 'relocate_project'
   | 'run_overview_card_action'
   | 'enable_autonomy' | 'clear_autonomy_pause' | 'install_watchdog' | 'raise_project_autonomy_mode'
+  | 'confirm_manual_live'
   | (string & {})
 
 /** The target of `enable_autonomy` and `clear_autonomy_pause`. */
@@ -97,6 +98,13 @@ export const watchdogTarget = 'watchdog'
 /** `DirectProjectActionTarget` as the Mac writes it: sorted keys, absent values left out. */
 export function projectActionTarget({ project, value, path, writable }: { project: string; value?: string; path?: string; writable?: boolean }): string {
   return JSON.stringify({ path, project, value, writable })
+}
+
+export type DirectManualLiveKind = 'awaiting_manual_live' | 'installed_unpublished'
+
+/** `DirectConfirmManualLiveTarget` as the Mac writes it: sorted keys. */
+export function confirmManualLiveTarget(kind: DirectManualLiveKind, confirmDigest: string): string {
+  return JSON.stringify({ confirmDigest, kind })
 }
 
 /** One action of one Overview card, as the user saw it (`DirectOverviewCardActionTarget`). */

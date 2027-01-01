@@ -195,6 +195,7 @@ export const UIElementID = {
   hostNoticeDismiss: 'host_notice.dismiss',
   releasePoolFlush: 'release_pool.flush',
   releasePoolDismiss: 'release_pool.dismiss',
+  releasePoolConfirmManualLive: 'release_pool.confirm_manual_live',
 } as const
 
 const MAX_TOKEN_LEN = 64

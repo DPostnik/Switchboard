@@ -504,6 +504,10 @@ import UniformTypeIdentifiers
         push.post(PushEvent(id: id, subject: .hostHealth(crashes: crashes, fixture: fixture),
                             chat: nil, project: AppIdentity.displayName, created: Date()))
     }
+    func postManualLivePush(id: String, project: String, count: Int) {
+        guard enabled, pushEnabled else { return }
+        push.post(PushEvent(id: id, subject: .manualLiveRequired(count: count), chat: nil, project: project, created: Date()))
+    }
     func withdrawPushChat(_ chat: String) {
         guard let model else { return }
         let events = Set(model.pending.filter { $0.threadID == chat }.map(\.id))

@@ -4,6 +4,14 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Manual live release checks now bind confirmation to a `confirmDigest` over the release, manual entries, and running bundle SHA-256, and send desktop and mobile push notifications when a new build awaits verification.
+
+- Installed changes that missed the 30-minute manual live window can now be published in one click without rebuilding while the same bundle is still running, or are automatically re-parked into the release pool when a newer build has replaced it.
+
+- Branches requiring manual live verification are held out of unattended autonomous batches while the user is away so their 30-minute window does not expire overnight.
+
+- Added Direct-only `confirm_manual_live` with one-time confirmation on Web for both awaiting-live and installed-unpublished pool changes, with a Russian/English hint on Supabase connections to open via Direct Tailscale or the Mac.
+
 - Route release-pool failures, manual-live checks, and auto-ready violations into Overview Needs attention on Mac and Web instead of Done, and keep Done limited to digests and deliverables.
 
 - Persist release-pool Overview event keys so re-parking, shipping, withdrawing, rolling back, or dismissing a pool failure resolves matching Overview cards cleanly even after a batch closes.

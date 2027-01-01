@@ -586,10 +586,17 @@ public struct RemoteReadyPoolSummary: Codable, Sendable, Equatable {
     public var canFlush: Bool
     /// The failure that `RemoteControl.dismissPoolFailure` hides; its `digest`. Nil when there is nothing to hide.
     public var failureID: String?
-    public init(phaseCode: String, errorCode: String? = nil, readyCount: Int, poolDigest: String? = nil, blockingChatTitle: String? = nil, canFlush: Bool, failureID: String? = nil) {
+    /// The `confirmDigest` of `DirectConfirmManualLiveTarget` while the new build waits for the user's check.
+    public var manualLiveConfirmDigest: String?
+    /// Installed changes that are not published, and the `confirmDigest` that publishes them.
+    public var unpublishedCount: Int?
+    public var unpublishedConfirmDigest: String?
+    public init(phaseCode: String, errorCode: String? = nil, readyCount: Int, poolDigest: String? = nil, blockingChatTitle: String? = nil, canFlush: Bool, failureID: String? = nil,
+                manualLiveConfirmDigest: String? = nil, unpublishedCount: Int? = nil, unpublishedConfirmDigest: String? = nil) {
         self.phaseCode = phaseCode; self.errorCode = errorCode.flatMap(Self.code); self.readyCount = readyCount
         self.poolDigest = poolDigest; self.blockingChatTitle = blockingChatTitle.map { String($0.prefix(Self.titleLimit)) }; self.canFlush = canFlush
-        self.failureID = failureID
+        self.failureID = failureID; self.manualLiveConfirmDigest = manualLiveConfirmDigest
+        self.unpublishedCount = unpublishedCount; self.unpublishedConfirmDigest = unpublishedConfirmDigest
     }
     public init(from decoder: any Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
@@ -599,7 +606,10 @@ public struct RemoteReadyPoolSummary: Codable, Sendable, Equatable {
                   poolDigest: try values.decodeIfPresent(String.self, forKey: .poolDigest),
                   blockingChatTitle: try values.decodeIfPresent(String.self, forKey: .blockingChatTitle),
                   canFlush: try values.decodeIfPresent(Bool.self, forKey: .canFlush) ?? false,
-                  failureID: try values.decodeIfPresent(String.self, forKey: .failureID))
+                  failureID: try values.decodeIfPresent(String.self, forKey: .failureID),
+                  manualLiveConfirmDigest: try values.decodeIfPresent(String.self, forKey: .manualLiveConfirmDigest),
+                  unpublishedCount: try values.decodeIfPresent(Int.self, forKey: .unpublishedCount),
+                  unpublishedConfirmDigest: try values.decodeIfPresent(String.self, forKey: .unpublishedConfirmDigest))
     }
     /// Free text never crosses to the web as a code.
     private static func code(_ text: String) -> String {
@@ -4401,6 +4411,7 @@ public struct RemoteControl: Codable, Sendable, Equatable {
     public static let clearAutonomyPause = DirectDangerousAction.clearAutonomyPause.rawValue
     public static let installWatchdog = DirectDangerousAction.installWatchdog.rawValue
     public static let raiseProjectAutonomyMode = DirectDangerousAction.raiseProjectAutonomyMode.rawValue
+    public static let confirmManualLive = DirectDangerousAction.confirmManualLive.rawValue
     public var action: String
     public var job: String?
     public var card: String?

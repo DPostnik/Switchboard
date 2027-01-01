@@ -982,13 +982,14 @@ public actor AutonomyLedger {
             try Self.resolveReplacedEntryEvents(db, superseded: superseded, by: entry, now: now)
             try Self.run(db, """
                 INSERT INTO batch_pool (entry_id, project_id, owner_id, source_kind, pinned_head_sha, base_sha, patch_id, shipped_sha, title, needs_manual_live,
-                    verify_hint, integrator_touched, fast_lane, status, batch_id, boot_nonce, attempts, reverted_breaker_key, created_at, updated_at, detail, episode_keys)
-                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                    verify_hint, integrator_touched, fast_lane, status, batch_id, boot_nonce, attempts, reverted_breaker_key, created_at, updated_at, detail, episode_keys, bundle_sha256)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                 """, [.text(entry.entryID.uuidString), .text(entry.projectID.uuidString), .text(entry.ownerID), .text(entry.sourceKind.rawValue),
                       .text(entry.pinnedHeadSHA), .text(entry.baseSHA), .text(entry.patchID), .text(entry.shippedSHA), .text(entry.title),
                       .int(entry.needsManualLive ? 1 : 0), .text(entry.verifyHint), .int(entry.integratorTouched ? 1 : 0), .int(entry.fastLane ? 1 : 0),
                       .text(entry.status.rawValue), .text(entry.batchID), .text(entry.bootNonce), .int(entry.attempts), .text(entry.revertedBreakerKey),
-                      .real(entry.createdAt), .real(entry.updatedAt), .text(entry.detail), .text(try Self.episodeKeysText(entry.episodeKeys))])
+                      .real(entry.createdAt), .real(entry.updatedAt), .text(entry.detail), .text(try Self.episodeKeysText(entry.episodeKeys)),
+                      .text(entry.bundleSHA256)])
             return .parked(entry, superseded: superseded)
         }
     }
@@ -1019,6 +1020,16 @@ public actor AutonomyLedger {
             }
         }
     }
+    /// For entries that go back to the pool: they no longer hold the events that start with `prefix`. `updated_at` stays, as above.
+    public func clearBatchPoolEpisodeKeys(_ entryIDs: [UUID], matchingPrefix prefix: String) throws {
+        try transaction { db in
+            for id in entryIDs {
+                guard let keys = try Self.batchPoolEntries(db, where: "entry_id = ?", [.text(id.uuidString)]).first?.episodeKeys else { continue }
+                let left = keys.filter { !$0.hasPrefix(prefix) }
+                if left != keys { try Self.setEpisodeKeys(db, id, left) }
+            }
+        }
+    }
     private static func setEpisodeKeys(_ db: OpaquePointer, _ id: UUID, _ keys: [String]) throws {
         try run(db, "UPDATE batch_pool SET episode_keys = ? WHERE entry_id = ?", [.text(try episodeKeysText(keys)), .text(id.uuidString)])
     }
@@ -1038,14 +1049,15 @@ public actor AutonomyLedger {
     /// as an attempt, and `reverted` keeps the same commit out from then on. Only `recordBatchPoolShipped` ships an entry.
     @discardableResult
     public func updateBatchPoolStatus(_ id: UUID, from old: BatchPoolStatus, to new: BatchPoolStatus, batchID: String? = nil, bootNonce: String? = nil,
-                                      detail: String? = nil, now: Date = Date()) throws -> Bool {
+                                      bundleSHA256: String? = nil, detail: String? = nil, now: Date = Date()) throws -> Bool {
         guard new != .shipped, !old.isTerminal else { return false }
         return try transaction { db in
             try Self.run(db, """
-                UPDATE batch_pool SET status = ?, batch_id = COALESCE(?, batch_id), boot_nonce = COALESCE(?, boot_nonce), detail = COALESCE(?, detail),
+                UPDATE batch_pool SET status = ?, batch_id = COALESCE(?, batch_id), boot_nonce = COALESCE(?, boot_nonce),
+                    bundle_sha256 = COALESCE(?, bundle_sha256), detail = COALESCE(?, detail),
                     attempts = attempts + ?, reverted_breaker_key = CASE WHEN ? THEN owner_id || '@' || pinned_head_sha ELSE reverted_breaker_key END, updated_at = ?
                 WHERE entry_id = ? AND status = ?
-                """, [.text(new.rawValue), .text(batchID), .text(bootNonce), .text(detail), .int(new == .building ? 1 : 0), .int(new == .reverted ? 1 : 0),
+                """, [.text(new.rawValue), .text(batchID), .text(bootNonce), .text(bundleSHA256), .text(detail), .int(new == .building ? 1 : 0), .int(new == .reverted ? 1 : 0),
                       .real(now), .text(id.uuidString), .text(old.rawValue)])
             return sqlite3_changes(db) > 0
         }
@@ -1117,7 +1129,8 @@ public actor AutonomyLedger {
     private static func batchPoolEntries(_ db: OpaquePointer, where condition: String, _ values: [Value]) throws -> [BatchPoolEntry] {
         let statement = try prepare(db, """
             SELECT entry_id, project_id, owner_id, source_kind, pinned_head_sha, base_sha, patch_id, shipped_sha, title, needs_manual_live, verify_hint,
-                integrator_touched, fast_lane, status, batch_id, boot_nonce, attempts, reverted_breaker_key, created_at, updated_at, detail, integrated_head_sha, episode_keys
+                integrator_touched, fast_lane, status, batch_id, boot_nonce, attempts, reverted_breaker_key, created_at, updated_at, detail, integrated_head_sha, episode_keys,
+                bundle_sha256
             FROM batch_pool WHERE \(condition)
             """, values)
         defer { sqlite3_finalize(statement) }
@@ -1135,7 +1148,7 @@ public actor AutonomyLedger {
                                          patchID: text(6), shippedSHA: text(7), title: text(8) ?? "", needsManualLive: int(9) != 0, verifyHint: text(10),
                                          integratorTouched: int(11) != 0, fastLane: int(12) != 0, status: known(13), batchID: text(14), bootNonce: text(15),
                                          attempts: int(16), revertedBreakerKey: text(17), createdAt: date(18), updatedAt: date(19), detail: text(20), integratedHeadSHA: text(21),
-                                         episodeKeys: text(22).flatMap { try? JSONDecoder().decode([String].self, from: Data($0.utf8)) }))
+                                         episodeKeys: text(22).flatMap { try? JSONDecoder().decode([String].self, from: Data($0.utf8)) }, bundleSHA256: text(23)))
         }
     }
 
@@ -1332,6 +1345,7 @@ public actor AutonomyLedger {
         try Self.addColumn(db, "backlog_work_items", "routed_to_coordinator_at", "REAL")
         try Self.addColumn(db, "batch_pool", "integrated_head_sha", "TEXT")
         try Self.addColumn(db, "batch_pool", "episode_keys", "TEXT")
+        try Self.addColumn(db, "batch_pool", "bundle_sha256", "TEXT")
         connection = opened
         return db
     }

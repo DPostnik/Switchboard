@@ -197,6 +197,72 @@ import Testing
         await fixture.finish()
     }
 
+    @Test(.tags(.critical)) func checkedChangesArePublishedOnlyAfterADirectConfirmation() async throws {
+        let fixture = try await BatchPoolFixture(), model = fixture.model, pool = fixture.pool, session = UUID(), action = DirectDangerousAction.confirmManualLive.rawValue
+        let project = model.state.projects[0].id.uuidString
+        func confirm(_ target: DirectConfirmManualLiveTarget) async -> Result<DirectConfirmResponse, DirectActionError> {
+            await model.confirmDirectDangerousAction(.init(action: action, target: target.target), sessionID: session)
+        }
+        func refusal(_ target: DirectConfirmManualLiveTarget) async -> String? { if case .failure(let error) = await confirm(target) { "\(error.status) \(error.errorCode)" } else { nil } }
+        func execute(_ target: DirectConfirmManualLiveTarget, _ token: String?, session other: UUID? = nil) async -> Result<DirectExecuteActionResponse, DirectActionError> {
+            await model.executeDirectDangerousAction(.init(action: action, target: target.target, confirmationToken: token), sessionID: other ?? session)
+        }
+        func code(_ result: Result<DirectExecuteActionResponse, DirectActionError>) -> String? { if case .failure(let error) = result { error.errorCode } else { nil } }
+        /// The cloud and every plain command are refused, and a token works for its own session only.
+        func expectGated(_ target: DirectConfirmManualLiveTarget) async throws {
+            let command = RemoteCommand(owner: "o", device: "d", project: project, chat: "x", kind: RemoteCommand.controlKind,
+                                        text: String(decoding: try JSONEncoder().encode(RemoteControl(action: action, digest: target.confirmDigest, input: target.target, confirmed: true)), as: UTF8.self))
+            for run in [model.executeRemote, model.executeDirectRemote] { await #expect(throws: RemoteFailure.self) { try await run(command) } }
+            guard case .failure(.supabaseOrigin) = model.directConfirmationGate.consume(token: nil, origin: .supabase, action: action, target: target.target) else { Issue.record("Supabase"); return }
+            #expect(code(await execute(target, nil)) == "confirmation_missing")
+            let confirmed = try await confirm(target).get()
+            #expect(code(await execute(target, confirmed.token, session: UUID())) == "confirmation_mismatch")
+        }
+
+        #expect(await refusal(.init(kind: .awaitingManualLive, confirmDigest: "x")) == "409 manual_live_unavailable")
+        #expect(await refusal(.init(kind: .installedUnpublished, confirmDigest: "x")) == "409 unpublished_unavailable")
+
+        // The build that waits for the look.
+        let checked = try await fixture.park("A", ["Sources/App/A.swift": "let a = 1\n"], manual: true)
+        fixture.later = 31 * 60
+        try await fixture.install(); try await fixture.reach(.awaitingManualLive)
+        let shown = await model.remoteSnapshot(projects: [project]).projects.first?.readyPool
+        let live = DirectConfirmManualLiveTarget(kind: .awaitingManualLive, confirmDigest: try #require(shown?.manualLiveConfirmDigest))
+        #expect(await refusal(.init(kind: .awaitingManualLive, confirmDigest: "x")) == "409 stale_confirm_digest")
+        try await expectGated(live)
+        #expect(pool.release?.phase == .awaitingManualLive)
+        let confirmed = try await confirm(live).get()
+        #expect(confirmed.target == live.target && confirmed.details?.contains { $0.hasSuffix(": A") } == true && confirmed.details?.contains { $0.hasSuffix(": hash") } == true)
+        #expect(try await execute(live, confirmed.token).get().message?.isEmpty == false)
+        #expect(code(await execute(live, confirmed.token)) == "confirmation_reused")
+        try await fixture.reach(nil)
+        #expect(try await fixture.status(checked) == .shipped)
+
+        // Nobody looked in time; the same build still runs.
+        let (late, _) = try await fixture.leaveUnpublished("B")
+        let summary = await model.remoteSnapshot(projects: [project]).projects.first?.readyPool
+        #expect(summary?.unpublishedCount == 1 && summary?.manualLiveConfirmDigest == nil)
+        let unpublished = DirectConfirmManualLiveTarget(kind: .installedUnpublished, confirmDigest: try #require(summary?.unpublishedConfirmDigest))
+        #expect(await refusal(.init(kind: .installedUnpublished, confirmDigest: live.confirmDigest)) == "409 stale_confirm_digest")
+        #expect(await refusal(live) == "409 manual_live_unavailable")
+        try await expectGated(unpublished)
+        #expect(try await fixture.status(late) == .installedUnpublished)
+        let builds = fixture.verifier.count("build"), token = try await confirm(unpublished).get().token
+        #expect(try await execute(unpublished, token).get().message == L10n.text("Проверка принята, изменения публикуются.", "The check is accepted, the changes are being published."))
+        try await fixture.eventually { try await fixture.status(late) == .shipped && pool.isSettled }
+        #expect(fixture.verifier.count("build") == builds)
+
+        // Another build replaced the one with the changes.
+        let (replaced, _) = try await fixture.leaveUnpublished("C")
+        let again = DirectConfirmManualLiveTarget(kind: .installedUnpublished, confirmDigest: try #require(pool.unpublishedActionInfo()?.confirmDigest))
+        let last = try await confirm(again).get()
+        fixture.running = "newer"; fixture.isAway = false
+        let answer = try await execute(again, last.token).get()
+        #expect(answer.ok && answer.message == L10n.text("Уже работает другая сборка. Вернулись в пачку: 1", "Another build runs already. Returned to the batch: 1"))
+        #expect(try await fixture.stored(replaced).detail == "bundle_replaced")
+        await fixture.finish()
+    }
+
     @Test(.tags(.critical)) func loweringWorksOnBothTransportsWithoutAConfirmation() async throws {
         let fixture = try await Fixture(), model = fixture.model
         for run in [model.executeRemote, model.executeDirectRemote] {

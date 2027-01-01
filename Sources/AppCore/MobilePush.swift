@@ -12,13 +12,15 @@ public enum PushSubject: Sendable, Hashable {
     case queueWaiting(reason: QueueWaitReasonCode)
     case hostHealth(crashes: Int, fixture: String?)
     case directRemoteAlert(code: DirectRemoteAlertCode)
+    /// Installed changes of the release pool wait for the user's check.
+    case manualLiveRequired(count: Int)
     case test
     public var kind: PushMarker.Kind {
         switch self {
         case .approval, .question, .accessRequest: .action
         case .turnReady, .turnStopped, .turnFailed: .turn
         case .blocker, .taskProblem, .quotaWait, .queueWaiting: .attention
-        case .hostHealth, .directRemoteAlert: .hostHealth
+        case .hostHealth, .directRemoteAlert, .manualLiveRequired: .hostHealth
         case .test: .test
         }
     }
@@ -41,6 +43,7 @@ public enum PushSubject: Sendable, Hashable {
         case .queueWaiting(let reason): reason.localizedTitle(language: language)
         case .hostHealth(let crashes, _): HostHealthAlert.localizedTitle(crashes: crashes, language: language)
         case .directRemoteAlert(let code): code.localizedTitle(language: language)
+        case .manualLiveRequired: L10n.text("Проверь изменения в новой сборке", "Check the changes in the new build", language: language)
         case .test: L10n.text("Тестовое уведомление Switchboard", "Switchboard test notification", language: language)
         }
     }
@@ -74,7 +77,7 @@ extension DirectRemoteAlertCode {
 public struct PushEvent: Sendable, Equatable, Identifiable {
     public var id: String
     public var subject: PushSubject
-    /// Chat ID; nil only for `test`.
+    /// Chat ID; nil only for `test` and the `hostHealth` kind.
     public var chat: String?
     public var project: String
     public var chatTitle: String?

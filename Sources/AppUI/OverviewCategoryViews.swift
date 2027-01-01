@@ -447,6 +447,9 @@ struct OverviewCategoryRow: View {
     let item: OverviewCategoryItem
     /// Nil on the common page, where a row names its project.
     let projectID: UUID?
+    /// The publication of checked changes that this row started, and what became of it.
+    @State private var isPublishing = false
+    @State private var publishOutcome: String?
 
     var body: some View {
         switch item {
@@ -574,6 +577,9 @@ struct OverviewCategoryRow: View {
                     Text(verbatim: detail).font(.ui(.callout)).foregroundStyle(AppPalette.inkSoft).textSelection(.enabled).lineLimit(4)
                         .frame(maxWidth: .ui(680), alignment: .leading).fixedSize(horizontal: false, vertical: true).help(Text(verbatim: detail))
                 }
+                if let publishOutcome {
+                    Text(verbatim: publishOutcome).font(.ui(.caption)).foregroundStyle(AppPalette.inkSoft).lineLimit(2).help(publishOutcome)
+                }
                 if let planID = event.planID, model.handoffPlanNeedsVideoGuide(forPlanID: planID) {
                 WrapLayout(spacing: .ui(6)) {
                     Button(L10n.text("Записать видеогайд", "Record video guide")) {
@@ -595,8 +601,16 @@ struct OverviewCategoryRow: View {
             }
         } buttons: {
             if model.batchReleases.awaitsManualLive(event) {
-                Button(L10n.text("Проверено, опубликовать", "Checked, publish")) { Task { await model.batchReleases.confirmManualLive() } }
-                    .buttonStyle(AppButtonStyle(kind: .primary, compact: true)).fixedSize()
+                // The digest of the drawn row, so a batch that took its place is refused.
+                let digest = model.batchReleases.manualLiveConfirmDigest()
+                publishButton {
+                    guard let digest else { return ReleasePoolText.outcome(BatchReleaseCoordinator.ManualLiveConfirmResult.unavailable) }
+                    return ReleasePoolText.outcome(await model.batchReleases.confirmManualLive(expectedDigest: digest))
+                }
+            } else if let info = model.batchReleases.unpublishedActionInfo(for: event) {
+                publishButton { ReleasePoolText.outcome(await model.batchReleases.publishUnpublished(info)) }
+                Button(L10n.text("Решено", "Resolved")) { model.resolveAutonomyOverviewEvent(event) }
+                    .buttonStyle(AppButtonStyle(compact: true)).foregroundStyle(AppPalette.ink).fixedSize().disabled(isPublishing)
             } else {
                 Button(event.kind == .deliverables ? L10n.text("Готово", "Done") : L10n.text("Решено", "Resolved")) { model.resolveAutonomyOverviewEvent(event) }
                     .buttonStyle(AppButtonStyle(kind: .primary, compact: true)).fixedSize()
@@ -614,6 +628,15 @@ struct OverviewCategoryRow: View {
         }
         .accessibilityLabel(event.title)
         .overviewChatMenu(chat)
+    }
+
+    private func publishButton(_ action: @escaping () async -> String) -> some View {
+        Button(ReleasePoolText.publishChecked) {
+            guard !isPublishing else { return }
+            isPublishing = true; publishOutcome = nil
+            Task { publishOutcome = await action(); isPublishing = false }
+        }
+        .buttonStyle(AppButtonStyle(kind: .primary, compact: true)).fixedSize().disabled(isPublishing)
     }
 
     private func meta(_ item: AttentionItem) -> String {

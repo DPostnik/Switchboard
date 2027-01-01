@@ -103,6 +103,24 @@ import Testing
         #expect(DirectProjectActionTarget("P") == nil && DirectProjectActionTarget(#"{"path":"/a"}"#) == nil)
     }
 
+    @Test(.tags(.critical)) func aManualLiveCheckIsConfirmedOnceAndOnlyDirectly() {
+        let target = DirectConfirmManualLiveTarget(kind: .installedUnpublished, confirmDigest: "d")
+        #expect(target.target == #"{"confirmDigest":"d","kind":"installed_unpublished"}"#)
+        #expect(DirectConfirmManualLiveTarget(#"{ "kind": "installed_unpublished", "confirmDigest": "d" }"#) == target)
+        #expect(DirectConfirmManualLiveTarget(#"{"kind":"other","confirmDigest":"d"}"#) == nil && DirectConfirmManualLiveTarget(#"{"kind":"awaiting_manual_live"}"#) == nil)
+
+        let gate = DirectConfirmationGate(), session = UUID(), action = DirectDangerousAction.confirmManualLive.rawValue
+        let token = gate.issue(sessionID: session, action: action, target: target.target).token
+        func use(_ origin: DangerousActionOrigin, _ target: DirectConfirmManualLiveTarget) -> DirectConfirmationRefusal? {
+            refusal(gate.consume(token: token, origin: origin, action: action, target: target.target))
+        }
+        #expect(use(.supabase, target) == .supabaseOrigin)
+        #expect(use(.direct(sessionID: session), .init(kind: .awaitingManualLive, confirmDigest: "d")) == .mismatched)
+        #expect(use(.direct(sessionID: session), .init(kind: .installedUnpublished, confirmDigest: "e")) == .mismatched)
+        #expect(use(.direct(sessionID: session), target) == nil)
+        #expect(use(.direct(sessionID: session), target) == .reusedToken)
+    }
+
     // MARK: folders
 
     /// In `/tmp`, because the usual temporary folder is inside `/var`, which is protected.

@@ -355,13 +355,15 @@ public struct BatchPoolEntry: Codable, Hashable, Sendable, Identifiable {
     public var detail: String?
     /// The Overview events that tell the user about this entry, so they can be resolved after its batch is gone.
     public var episodeKeys: [String]?
+    /// The hash of the last signed build that had this entry; nil before the first one and in rows of an older build.
+    public var bundleSHA256: String?
 
     public init(entryID: UUID = UUID(), projectID: UUID, ownerID: String, sourceKind: BatchPoolSourceKind, pinnedHeadSHA: String, baseSHA: String,
                 patchID: String? = nil, shippedSHA: String? = nil, title: String, needsManualLive: Bool, verifyHint: String? = nil,
                 integratorTouched: Bool = false, fastLane: Bool = false, status: BatchPoolStatus = .ready, batchID: String? = nil,
                 bootNonce: String? = nil, attempts: Int = 0, revertedBreakerKey: String? = nil, createdAt: Date = Date(), updatedAt: Date? = nil,
-                detail: String? = nil, integratedHeadSHA: String? = nil, episodeKeys: [String]? = nil) {
-        self.integratedHeadSHA = integratedHeadSHA; self.episodeKeys = episodeKeys
+                detail: String? = nil, integratedHeadSHA: String? = nil, episodeKeys: [String]? = nil, bundleSHA256: String? = nil) {
+        self.integratedHeadSHA = integratedHeadSHA; self.episodeKeys = episodeKeys; self.bundleSHA256 = bundleSHA256
         self.entryID = entryID; self.projectID = projectID; self.ownerID = ownerID; self.sourceKind = sourceKind
         self.pinnedHeadSHA = pinnedHeadSHA; self.baseSHA = baseSHA; self.patchID = patchID; self.shippedSHA = shippedSHA
         self.title = Self.displayText(title, limit: Self.maximumTitleLength); self.needsManualLive = needsManualLive
@@ -486,6 +488,17 @@ public struct BatchRelease: Codable, Equatable, Sendable, Identifiable {
 
     public static func digest(_ entries: [BatchPoolEntry]) -> String {
         AutonomyBacklogKey.lengthPrefixedSHA256(entries.map { $0.entryID.uuidString + "@" + $0.releaseHeadSHA }.sorted())
+    }
+    /// Names the changes of one batch that the user checks in the build with this hash.
+    public static func manualLiveConfirmDigest(releaseID: UUID, manualEntries: [BatchPoolEntry], bundleSHA256: String) -> String {
+        AutonomyBacklogKey.lengthPrefixedSHA256([releaseID.uuidString, bundleSHA256] + confirmParts(manualEntries))
+    }
+    /// Names installed changes whose batch is gone.
+    public static func unpublishedConfirmDigest(entries: [BatchPoolEntry], bundleSHA256: String) -> String {
+        AutonomyBacklogKey.lengthPrefixedSHA256(["installed_unpublished", bundleSHA256] + confirmParts(entries))
+    }
+    private static func confirmParts(_ entries: [BatchPoolEntry]) -> [String] {
+        entries.sorted { $0.entryID.uuidString < $1.entryID.uuidString }.map { $0.entryID.uuidString + "@" + $0.releaseHeadSHA }
     }
 }
 

@@ -179,6 +179,9 @@ public struct WebPushRequest: Sendable, Equatable {
             body = Self.clip(HostHealthAlert.localizedBody(fixture: fixture, language: language), detailLimit)
         } else if case .directRemoteAlert(let code) = event.subject {
             body = Self.clip(code.localizedBody(language: language), detailLimit)
+        } else if case .manualLiveRequired(let count) = event.subject {
+            let project = Self.clip(event.project, 120)
+            body = L10n.text("\(project): ждут проверки и публикации: \(count).", "\(project): changes that wait for your check and publication: \(count).", language: language)
         } else if detail {
             var parts: [String] = []
             if let chatTitle = event.chatTitle?.trimmingCharacters(in: .whitespacesAndNewlines), !chatTitle.isEmpty {

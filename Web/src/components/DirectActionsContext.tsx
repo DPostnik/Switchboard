@@ -31,6 +31,9 @@ function localizedFallback(errorCode: string | undefined): string {
   switch (errorCode) {
     case 'confirmation_expired': return s('directConfirmExpired')
     case 'confirmation_reused': return s('directConfirmReused')
+    case 'stale_confirm_digest': return s('directConfirmStale')
+    case 'manual_live_unavailable': return s('directManualLiveUnavailable')
+    case 'unpublished_unavailable': return s('directUnpublishedUnavailable')
     case 'direct_only': return s('directOnlyAction')
     default: return s('directActionRefused')
   }

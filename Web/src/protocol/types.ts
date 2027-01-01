@@ -290,6 +290,11 @@ export interface RemoteReadyPoolSummary {
   canFlush: boolean
   /** The failure that `dismiss_pool_failure` hides; absent when there is nothing to hide or the Mac is older. */
   failureID?: string | null
+  /** What the user confirms while the new build waits for their check; absent when nothing waits or the Mac is older, as the next two. */
+  manualLiveConfirmDigest?: string | null
+  /** Changes that are installed but not published, and the digest that publishes them. */
+  unpublishedCount?: number | null
+  unpublishedConfirmDigest?: string | null
 }
 
 /** One settled entry of the Mac's "Done" page. */

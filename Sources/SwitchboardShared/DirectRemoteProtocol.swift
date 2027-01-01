@@ -215,6 +215,8 @@ public enum DirectDangerousAction: String, Codable, CaseIterable, Sendable {
     case installWatchdog = "install_watchdog"
     /// A higher autonomy mode of a project; the target is a `DirectProjectActionTarget` with the mode in `value`.
     case raiseProjectAutonomyMode = "raise_project_autonomy_mode"
+    /// The user checked the installed changes, so they may be published; the target is a `DirectConfirmManualLiveTarget`.
+    case confirmManualLive = "confirm_manual_live"
 
     public static let autonomyTarget = "autonomy", watchdogTarget = "watchdog"
 }
@@ -266,6 +268,19 @@ public struct DirectOverviewCardActionTarget: DirectActionTarget, Equatable, Sen
         self.projectID = projectID; self.cardID = cardID; self.actionID = actionID; self.digest = digest
         self.inputText = inputText; self.choiceID = choiceID; self.bodyVisible = bodyVisible
     }
+}
+
+/// The installed changes of the release pool that the user checked.
+public struct DirectConfirmManualLiveTarget: DirectActionTarget, Equatable, Sendable {
+    public enum Kind: String, Codable, Equatable, Sendable {
+        case awaitingManualLive = "awaiting_manual_live"
+        case installedUnpublished = "installed_unpublished"
+    }
+    public var kind: Kind
+    /// Names exactly the branches and the build that the user saw; the Mac refuses any other.
+    public var confirmDigest: String
+
+    public init(kind: Kind, confirmDigest: String) { self.kind = kind; self.confirmDigest = confirmDigest }
 }
 
 public struct DirectConfirmRequest: Codable, Equatable, Sendable {

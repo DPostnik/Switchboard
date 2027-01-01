@@ -6,8 +6,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { setLanguage } from '../i18n'
 import { s } from '../i18n/strings'
 import { PreviewEngine } from '../preview/PreviewEngine'
+import { confirmManualLiveTarget, DirectActionFailure } from '../protocol/directTransport'
 import type { RemoteCommand, RemoteProject, RemoteReadyPoolSummary } from '../protocol/types'
 import { Engine, type EngineState } from '../sync/engine'
+import { DirectActionsProvider, type DirectActionsClient } from './DirectActionsContext'
 import type { ThemeController } from './theme'
 import { reachabilityGrace } from './useReachability'
 import { WorkspaceShell } from './Workspace'
@@ -206,6 +208,121 @@ describe('release pool', () => {
     expect(banner()!.querySelector('strong')!.textContent).toBe('Ready to release: 1')
     expect(button()!.textContent).toBe('Build batch (1)')
     expect(button()!.disabled).toBe(false)
+  })
+
+  const awaiting = { phaseCode: 'awaiting_manual_live', manualLiveConfirmDigest: 'live-1' }
+  const timedOut = { phaseCode: 'failed', errorCode: 'live_check_timed_out', unpublishedCount: 1, unpublishedConfirmDigest: 'left-1' }
+  const installed = { unpublishedCount: 2, unpublishedConfirmDigest: 'left-2' }
+
+  it.each([['awaiting_manual_live', awaiting], ['a check that timed out', timedOut], ['installed changes', installed]])(
+    'only says on the cloud site where %s can be confirmed', (_, pool) => {
+      const perform = vi.spyOn(engine, 'perform')
+      for (const [language, hint] of [['en', 'over Direct Tailscale'], ['ru', 'через прямое подключение Tailscale']] as const) {
+        setLanguage(language)
+        showPool(pool)
+        expect(banner()!.textContent).toContain(s('poolManualLiveDirectHint'))
+        expect(banner()!.textContent).toContain(hint)
+        expect(button()).toBeNull()
+      }
+      expect(perform).not.toHaveBeenCalled()
+    })
+
+  it('names installed changes that nothing else waits with, also during a restart', () => {
+    for (const [language, title] of [['en', 'Changes installed but not published (2)'], ['ru', 'Изменения установлены, но не опубликованы (2)']] as const) {
+      setLanguage(language)
+      showPool(installed)
+      expect(banner()!.querySelector('strong')!.textContent).toBe(title)
+      expect(banner()!.classList.contains('problem')).toBe(true)
+    }
+    showPool({ phaseCode: 'failed', errorCode: 'not_published' })
+    expect(banner()!.textContent).toContain(s('poolErrorNotPublished'))
+    patch({ macs: new Map([[engine.getState().devices[0]!.id.toLowerCase(), 'pending']]) })
+    for (const pool of [installed, { ...installed, phaseCode: 'waiting_for_queue', errorCode: 'restart_pending' }, { ...installed, phaseCode: 'staged_awaiting_restart' }]) {
+      showPool(pool)
+      expect(banner()).not.toBeNull()
+    }
+  })
+
+  describe('over Direct', () => {
+    const confirmAction = vi.fn<DirectActionsClient['confirmDangerousAction']>()
+    const executeAction = vi.fn<DirectActionsClient['executeDangerousAction']>()
+    const press = (target: HTMLButtonElement) => act(async () => target.click())
+    beforeEach(() => {
+      confirmAction.mockReset().mockImplementation(async (action, target) => ({ token: 'token', expiresAt: '', action, target, title: 'Mac title', effect: 'Mac effect', details: ['Mac detail'] }))
+      executeAction.mockReset().mockResolvedValue({ ok: true, message: 'Accepted by the Mac.' })
+      const client: DirectActionsClient = { listFolders: vi.fn(), confirmDangerousAction: confirmAction, executeDangerousAction: executeAction }
+      act(() => root.render(
+        <DirectActionsProvider transport={client}><WorkspaceShell engine={engine} lang="en" theme={theme} onToggleLanguage={noop} onSignOut={noop} /></DirectActionsProvider>,
+      ))
+    })
+
+    it.each([
+      ['awaiting_manual_live', awaiting, 'live-1', 'Checked, publish'],
+      ['installed_unpublished', timedOut, 'left-1', 'Checked, publish'],
+      ['installed_unpublished', installed, 'left-2', 'Checked, publish (2)'],
+    ] as const)('confirms %s once with what the user saw', async (kind, pool, confirmDigest, label) => {
+      const perform = vi.spyOn(engine, 'perform')
+      const target = confirmManualLiveTarget(kind, confirmDigest)
+      showPool(pool)
+      expect(button()!.textContent).toBe(label)
+      expect(banner()!.textContent).not.toContain(s('poolManualLiveDirectHint'))
+      await press(button()!)
+      expect(confirmAction.mock.calls).toEqual([['confirm_manual_live', target]])
+      for (const part of ['Mac title', 'Mac effect', 'Mac detail']) expect(dialog()!.textContent).toContain(part)
+      expect(executeAction).not.toHaveBeenCalled()
+      await press(confirm())
+      expect(executeAction.mock.calls).toEqual([['confirm_manual_live', target, 'token']])
+      expect(dialog()).toBeNull()
+      expect(banner()!.textContent).toContain('Accepted by the Mac.')
+      expect(perform).not.toHaveBeenCalled()
+    })
+
+    it('keeps the answer after the changes went back to the batch, until something new is offered', async () => {
+      const message = 'Another build runs already. Returned to the batch: 1'
+      executeAction.mockResolvedValue({ ok: true, message })
+      showPool(timedOut)
+      await press(button()!)
+      await press(confirm())
+      showPool({ readyCount: 1, poolDigest: digest, canFlush: true })
+      expect(banner()!.textContent).toContain(message)
+      expect(button()!.textContent).toBe('Build batch (1)')
+      showPool(awaiting)
+      expect(banner()!.textContent).not.toContain(message)
+    })
+
+    it('does not call changes published whose publication failed', async () => {
+      showPool(installed)
+      await press(button()!)
+      await press(confirm())
+      showPool({ ...installed, phaseCode: 'failed', errorCode: 'not_published' })
+      expect(banner()!.textContent).toContain(s('poolErrorNotPublished'))
+      expect(banner()!.textContent).not.toContain('Accepted by the Mac.')
+    })
+
+    it('waits while the Mac is offline', () => {
+      for (const pool of [awaiting, installed]) {
+        showPool(pool)
+        patch({ macs: new Map() })
+        expect(button()!.disabled).toBe(true)
+        expect(button()!.title).toBe(s('macOffline'))
+        expect(banner()!.textContent).toContain(s('macOffline'))
+      }
+    })
+
+    it('offers nothing for an older Mac that sends no digest', () => {
+      showPool({ phaseCode: 'awaiting_manual_live' })
+      expect(button()).toBeNull()
+    })
+
+    it('shows a refusal of changes that are different now and does not repeat it', async () => {
+      executeAction.mockRejectedValue(new DirectActionFailure(409, 'stale_confirm_digest'))
+      showPool(awaiting)
+      await press(button()!)
+      await press(confirm())
+      expect(dialog()!.querySelector('[role="alert"]')!.textContent).toBe(s('directConfirmStale'))
+      expect(dialog()!.querySelector('.button.primary')).toBeNull()
+      expect(executeAction).toHaveBeenCalledOnce()
+    })
   })
 })
 

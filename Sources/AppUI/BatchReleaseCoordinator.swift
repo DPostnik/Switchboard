@@ -25,10 +25,15 @@ struct BatchPoolStatusSnapshot: Codable, Equatable, Sendable {
     var canFlush: Bool
     /// Names the failure that `dismissFailure` hides; nil when the phase is no past failure.
     var failureID: String?
+    /// Names what the user checks while `phaseCode` is `awaiting_manual_live`.
+    var manualLiveConfirmDigest: String? = nil
+    /// Installed changes that one click publishes, and the digest that names them.
+    var unpublishedCount: Int? = nil
+    var unpublishedConfirmDigest: String? = nil
 
     static let idle = Self(phaseCode: BatchPoolPhaseCode.idle.rawValue, errorCode: nil, readyCount: 0, poolDigest: nil, blockingChatTitle: nil, canFlush: false)
     /// The Mac and the Web show the pool whenever this is true.
-    var isVisible: Bool { readyCount > 0 || phaseCode != BatchPoolPhaseCode.idle.rawValue }
+    var isVisible: Bool { readyCount > 0 || (unpublishedCount ?? 0) > 0 || phaseCode != BatchPoolPhaseCode.idle.rawValue }
 }
 
 extension BatchPoolEntry {
@@ -63,16 +68,25 @@ extension BatchPoolEntry {
     /// How often an entry that lost the release slot tries again by itself.
     static let maximumSlotDisplacedRetries = 2, slotDisplacedExhaustedCode = "slot_displaced_exhausted"
 
-    private unowned let model: WorkspaceModel
+    unowned let model: WorkspaceModel
     /// The batch under way and the entries of its project, as the ledger has them.
     private(set) var release: BatchRelease? { didSet { noteStatus() } }
     private(set) var entries: [BatchPoolEntry] = [] { didSet { noteStatus() } }
     let statusStore = BatchPoolStatusStore()
     private var isStatusNoted = false
     private var schedule: Task<Void, Never>?, passTask: Task<Void, Never>?, soakTask: Task<Void, Never>?, wakeTask: Task<Void, Never>?
-    private var needsAnotherPass = false, isStopping = false
-    private var isReady = false { didSet { noteStatus() } }
-    private var isBuilding = false { didSet { noteStatus() } }
+    var unpublishedPublishTask: Task<Void, Never>?
+    private var needsAnotherPass = false
+    private(set) var isStopping = false
+    private(set) var isReady = false { didSet { noteStatus() } }
+    /// Also while installed changes are published without a build of the app.
+    var isBuilding = false { didSet { noteStatus() } }
+    /// The time for the user's check is over, so a confirmation comes too late.
+    private(set) var isLiveCheckExpiring = false
+    /// Hashes of builds by boot nonce, for entries that an older build stored without one.
+    private(set) var deploymentBundles: [String: String] = [:]
+    /// Tests see the notification that the system center would show.
+    var onManualLiveNotified: ((UUID, [BatchPoolEntry]) -> Void)?
     private var ownRunner: AutonomyVerificationRunner?
     /// The entries that the user asked to release now and that no staged build has yet.
     private var flushIDs: Set<UUID> = [] { didSet { noteStatus() } }
@@ -86,13 +100,13 @@ extension BatchPoolEntry {
     private var projectIdleSince: Date?, lastIdlePoolSignature: String?
 
     init(model: WorkspaceModel) { self.model = model }
-    deinit { schedule?.cancel(); passTask?.cancel(); soakTask?.cancel(); wakeTask?.cancel(); integration?.task.cancel() }
+    deinit { schedule?.cancel(); passTask?.cancel(); soakTask?.cancel(); wakeTask?.cancel(); unpublishedPublishTask?.cancel(); integration?.task.cancel() }
 
-    private var deployment: AutonomyDeploymentCoordinator { model.autonomyDeployment }
-    private var executor: AutonomyBacklogExecutor { model.autonomyBacklogExecutor }
-    private var intake: AutonomyIncidentIntake { model.autonomyIntake }
+    var deployment: AutonomyDeploymentCoordinator { model.autonomyDeployment }
+    var executor: AutonomyBacklogExecutor { model.autonomyBacklogExecutor }
+    var intake: AutonomyIncidentIntake { model.autonomyIntake }
     private var watchdog: AutonomyWatchdog { model.autonomyWatchdog.watchdog }
-    private var project: Project? { executor.hostProject.flatMap { model.project($0) }.flatMap { $0.isRemoved ? nil : $0 } }
+    var project: Project? { executor.hostProject.flatMap { model.project($0) }.flatMap { $0.isRemoved ? nil : $0 } }
     private var runner: any AutonomyBacklogVerifying {
         if let replaced = executor.verification { return replaced }
         if let ownRunner { return ownRunner }
@@ -155,6 +169,8 @@ extension BatchPoolEntry {
         integration?.task.cancel()
         passTask?.cancel()
         await passTask?.value
+        unpublishedPublishTask?.cancel()
+        await unpublishedPublishTask?.value
     }
     /// Safe to call at any event; one look runs at a time.
     func reconcile() {
@@ -172,14 +188,14 @@ extension BatchPoolEntry {
     /// Called at every change of the work in the app, so it ends at once while nothing waits for a build.
     func projectActivityChanged() {
         if isReady, !isStopping, !pending.isEmpty || statusStore.status.failureID != nil { noteStatus() }
-        guard isReady, !isStopping, !model.shuttingDown, release == nil, flushIDs.isEmpty, !pending.isEmpty, let project else { return }
+        guard isReady, !isStopping, !model.shuttingDown, release == nil, flushIDs.isEmpty, pending.contains(where: { !isHeld($0) }), let project else { return }
         let isActive = hasActiveProjectWork(project)
         guard isActive == (projectIdleSince != nil) else { return }
         if isActive { clearIdle() }
         reconcile()
     }
     /// No look is under way.
-    var isSettled: Bool { isReady && passTask == nil }
+    var isSettled: Bool { isReady && passTask == nil && unpublishedPublishTask == nil }
     private func lookAgain(at date: Date) {
         wakeTask?.cancel()
         let delay = max(date.timeIntervalSince(clock()), 0.05)
@@ -197,19 +213,27 @@ extension BatchPoolEntry {
         let ledger = intake.ledger
         // A parking resolves events inside the ledger.
         if let waiting = try? await ledger.unresolvedAttentionOverviewEvents(), !Set(intake.openOverviewEvents.map(\.id)).isSubset(of: waiting.map(\.id)) { await intake.refresh() }
-        if let stored = try? await ledger.batchPoolEntries(projectID: project.id) { entries = stored }
+        if let stored = try? await ledger.batchPoolEntries(projectID: project.id) {
+            for entry in stored where entry.status == .installedUnpublished && entry.bundleSHA256 == nil {
+                guard let nonce = entry.bootNonce, deploymentBundles[nonce] == nil, let deployment = (try? await ledger.deployment(nonce)) ?? nil else { continue }
+                deploymentBundles[nonce] = deployment.bundleSHA256
+            }
+            entries = stored
+        }
         release = (try? await ledger.batchRelease(projectID: project.id)) ?? nil
     }
-    private func entry(_ id: UUID) -> BatchPoolEntry? { entries.first { $0.entryID == id } }
-    private var members: [BatchPoolEntry] { release?.entryIDs.compactMap(entry) ?? [] }
+    func entry(_ id: UUID) -> BatchPoolEntry? { entries.first { $0.entryID == id } }
+    var members: [BatchPoolEntry] { release?.entryIDs.compactMap(entry) ?? [] }
 
     /// The only way the batch changes. False when it is no longer in the phase that the caller saw, or could not be stored.
-    @discardableResult private func advance(to phase: BatchReleasePhase, from seen: BatchReleasePhase, _ change: (inout BatchRelease) -> Void = { _ in }) async -> Bool {
+    @discardableResult func advance(to phase: BatchReleasePhase, from seen: BatchReleasePhase, _ change: (inout BatchRelease) -> Void = { _ in }) async -> Bool {
         guard var new = release, new.phase == seen else { return false }
         if phase != seen { new.phaseSince = clock(); new.isWaitTold = nil }
         new.phase = phase
         change(&new)
-        return await store(new)
+        guard await store(new) else { return false }
+        if seen == .awaitingManualLive, phase != seen { withdrawManualLiveNotification(releaseID: new.id) }
+        return true
     }
     private func store(_ new: BatchRelease) async -> Bool {
         let old = release
@@ -223,13 +247,14 @@ extension BatchPoolEntry {
         let project = ended.projectID
         soakTask?.cancel(); soakTask = nil
         release = nil
+        withdrawManualLiveNotification(releaseID: ended.id)
         // Also for a batch that an older build stored without its keys.
         intake.resolveOverviewEvents(episodeKeys: Set(ended.episodeKeys ?? []).union([Self.liveEpisodeKey(ended.id), Self.watchdogEpisodeKey(ended.id)]))
         _ = await intake.commit { try await $0.removeBatchRelease(projectID: project) }
     }
-    @discardableResult private func move(_ id: UUID, to status: BatchPoolStatus, batchID: String? = nil, bootNonce: String? = nil, detail: String? = nil) async -> Bool {
+    @discardableResult func move(_ id: UUID, to status: BatchPoolStatus, batchID: String? = nil, bootNonce: String? = nil, bundleSHA256: String? = nil, detail: String? = nil) async -> Bool {
         guard let old = entry(id)?.status, old != status else { return false }
-        let moved = await intake.commit { try await $0.updateBatchPoolStatus(id, from: old, to: status, batchID: batchID, bootNonce: bootNonce, detail: detail) } == true
+        let moved = await intake.commit { try await $0.updateBatchPoolStatus(id, from: old, to: status, batchID: batchID, bootNonce: bootNonce, bundleSHA256: bundleSHA256, detail: detail) } == true
         await refresh(id)
         if moved, let entry = entry(id) {
             if status == .withdrawn { resolveEntryEvents(for: entry) }
@@ -237,7 +262,7 @@ extension BatchPoolEntry {
         }
         return moved
     }
-    private func refresh(_ id: UUID) async {
+    func refresh(_ id: UUID) async {
         guard let index = entries.firstIndex(where: { $0.entryID == id }), let stored = try? await intake.ledger.batchPoolEntry(id) else { return }
         entries[index] = stored
     }
@@ -306,10 +331,10 @@ extension BatchPoolEntry {
             await resolveConflict(project)
         }
         // The user asked for these; what was parked later waits for its own batch.
-        let waiting = flushIDs.isEmpty ? pending : pending.filter { flushIDs.contains($0.entryID) }
+        let chosen = flushIDs.isEmpty ? pending : pending.filter { flushIDs.contains($0.entryID) }, waiting = chosen.filter { !isHeld($0) }
         guard !waiting.isEmpty else {
-            // Every entry of a waiting batch was taken back.
-            if release != nil { await close() }
+            // Every entry of a waiting batch was taken back. One that is only held still waits.
+            if chosen.isEmpty, release != nil { await close() }
             return
         }
         if release == nil, flushIDs.isEmpty {
@@ -323,12 +348,18 @@ extension BatchPoolEntry {
         }
         await build(waiting, project)
     }
-    private func mayRelease(_ project: Project) -> Bool {
+    func mayRelease(_ project: Project) -> Bool {
         model.state.autonomyCircuitBreaker?.isOpen != true && Set(project.accessPresets ?? []).isSuperset(of: ["github", "apple-signing"])
     }
     /// What waits for a build. A change that needs the user's look boards a batch even when no file of the app is in it.
     private var pending: [BatchPoolEntry] { Self.pending(entries) }
     private static func pending(_ entries: [BatchPoolEntry]) -> [BatchPoolEntry] { entries.filter { ($0.status == .ready || $0.status == .waitingForQueue) && !($0.fastLane && !$0.needsManualLive) } }
+    /// A change that needs the user's look stays out of the batches that the app starts by itself while the user is away: the time for the look
+    /// would pass without them. What the user asked to release is never held.
+    private func isHeld(_ entry: BatchPoolEntry) -> Bool {
+        guard entry.needsManualLive, flushIDs.isEmpty, !(release?.skipsIdleWindow == true && release?.entryIDs.contains(entry.entryID) == true) else { return false }
+        return !model.userActivityClock.isUserPresent(at: clock())
+    }
     /// Enough entries, or one that has waited long enough. Nobody has to be away for the build itself.
     private func isDue(_ waiting: [BatchPoolEntry]) -> Bool {
         let timing = model.state.resolvedAutonomyDeploymentTiming
@@ -342,7 +373,7 @@ extension BatchPoolEntry {
         if projectIdleSince == nil || lastIdlePoolSignature != signature { projectIdleSince = clock(); lastIdlePoolSignature = signature }
     }
     /// Something other than the pool has the lane or the verification queue, so no batch can start now.
-    private func isReleaseLaneBusy(_ project: Project) -> Bool {
+    func isReleaseLaneBusy(_ project: Project) -> Bool {
         if deployment.isSeriousRepairPending { return true }
         switch deployment.holder {
         case nil, .batchPool: break
@@ -397,8 +428,8 @@ extension BatchPoolEntry {
     private struct Member { let entry: BatchPoolEntry, candidate: AutonomyCandidate }
 
     /// Compares the pinned commit with the real `main`: any program of the user can move the local copy of `origin/main`, so what was read
-    /// at parking proves nothing. Nil when the entry left the batch.
-    private func review(_ entry: BatchPoolEntry, on tip: String, _ project: Project, batchID: String) async -> Member? {
+    /// at parking proves nothing. Nil when the entry left the batch; with `mayHold` also when it has to wait for the user (`isHeld`).
+    private func review(_ entry: BatchPoolEntry, on tip: String, _ project: Project, batchID: String, mayHold: Bool = false) async -> Member? {
         let path = project.path, id = entry.entryID
         if entry.sourceKind == .backlogAuto, !executor.mayReleasePooled(entry) {
             await move(id, to: .withdrawn, detail: "run_changed")
@@ -421,6 +452,7 @@ extension BatchPoolEntry {
         let patch = found.patchID
         guard await intake.commit({ try await $0.noteBatchPoolReview(id, needsManualLive: needsManualLive, patchID: patch) }) != nil else { return nil }
         await refresh(id)
+        if mayHold, let reviewed = self.entry(id), isHeld(reviewed) { return nil }
         guard let tree = try? await AutonomyGit.rebase(entry.releaseHeadSHA, from: found.baseSHA, onto: tip, in: path), let stored = self.entry(id) else {
             await clash(entry, project, batchID: batchID)
             return nil
@@ -431,9 +463,9 @@ extension BatchPoolEntry {
         try await .inspect(head: entry.releaseHeadSHA, base: BatchPoolCandidate.commit(["merge-base", entry.releaseHeadSHA, tip], in: path), in: path)
     }
     /// The entries that fit on `tip` together, the ones that need the user's look last. A conflict takes only its own entry out.
-    private func compose(_ waiting: [BatchPoolEntry], on tip: String, _ project: Project, batchID: String) async -> [Member] {
+    private func compose(_ waiting: [BatchPoolEntry], on tip: String, _ project: Project, batchID: String, mayHold: Bool = false) async -> [Member] {
         var reviewed: [Member] = []
-        for entry in waiting { if let member = await review(entry, on: tip, project, batchID: batchID) { reviewed.append(member) } }
+        for entry in waiting { if let member = await review(entry, on: tip, project, batchID: batchID, mayHold: mayHold) { reviewed.append(member) } }
         var stack: [Member] = []
         for member in reviewed.filter({ !$0.entry.needsManualLive }) + reviewed.filter(\.entry.needsManualLive) where stack.count < model.hostResources.maxBatchSize {
             if (try? await AutonomyGit.stack((stack + [member]).map(\.candidate), in: project.path)) != nil { stack.append(member) } else {
@@ -613,7 +645,7 @@ extension BatchPoolEntry {
         guard isReady, !isStopping else { return }
         acknowledge(entries.filter { $0.status != .installedUnpublished && $0.failureID != nil && !isAcknowledged($0) && model.isPoolAuthorWorking($0) })
     }
-    private func isAcknowledged(_ entry: BatchPoolEntry) -> Bool {
+    func isAcknowledged(_ entry: BatchPoolEntry) -> Bool {
         entry.failureID.map { model.state.acknowledgedPoolFailures?.contains($0) == true } ?? false
     }
     private func acknowledge(_ failed: [BatchPoolEntry]) {
@@ -665,9 +697,13 @@ extension BatchPoolEntry {
             !isReady ? "starting_up" : model.state.autonomyCircuitBreaker?.isOpen == true ? "autonomy_paused" : "missing_release_access"
         default: nil
         }
+        let unpublished = unpublishedActionInfo()
+        // Changes that wait for a publication can be closed even after something else moved.
+        let failureID = release != nil ? nil : phase == .failed || phase == .reverted ? latest?.failureID : unpublished?.newestFailureID
         return .init(phaseCode: phase.rawValue, errorCode: error, readyCount: waiting.count, poolDigest: chosen.isEmpty ? nil : BatchRelease.digest(chosen),
                      blockingChatTitle: release?.phase == .stagedAwaitingRestart ? model.restartBlockingChatTitle : nil,
-                     canFlush: canFlush, failureID: release == nil && (phase == .failed || phase == .reverted) ? latest?.failureID : nil)
+                     canFlush: canFlush, failureID: failureID, manualLiveConfirmDigest: manualLiveConfirmDigest(),
+                     unpublishedCount: unpublished?.entryIDs.count, unpublishedConfirmDigest: unpublished?.confirmDigest)
     }
 
     // MARK: - Tests and build
@@ -693,8 +729,11 @@ extension BatchPoolEntry {
             let base = try await currentBase(project)
             // The user may have installed a build that has more than `main`; this one would take that away.
             guard let running = executor.runningCommit(), await RunningBuild.isContained(commit: running, in: base, repository: project.path) else { throw AutonomyVerificationFailure.queueBusy }
-            var stack = await compose(waiting, on: base, project, batchID: new.trainID)
-            guard !stack.isEmpty else { return await close() }
+            var stack = await compose(waiting, on: base, project, batchID: new.trainID, mayHold: true)
+            guard !stack.isEmpty else {
+                if !waiting.contains(where: { entry($0.entryID).map(isHeld) == true }) { await close() }
+                return
+            }
             new.baseSHA = base; new.entryIDs = stack.map(\.entry.entryID)
             guard await store(new) else { return }
             for member in stack { await move(member.entry.entryID, to: .building) }
@@ -731,7 +770,7 @@ extension BatchPoolEntry {
                 await discard(staged.bootNonce, staged.batchID, "stopped", project)
                 throw AutonomyVerificationFailure.revoked
             }
-            for id in ids { await move(id, to: .stagedAwaitingRestart, batchID: staged.batchID, bootNonce: staged.bootNonce) }
+            for id in ids { await move(id, to: .stagedAwaitingRestart, batchID: staged.batchID, bootNonce: staged.bootNonce, bundleSHA256: staged.bundleSHA256) }
             // Until the quiet moment comes, the queue belongs to the batches of the user's chats.
             _ = await deployment.slot(.release("awaiting_window"), staged.batchID, base, project)
             needsAnotherPass = true
@@ -839,7 +878,7 @@ extension BatchPoolEntry {
             return await returnToPool("run_changed")
         }
         let isOverdue = clock().timeIntervalSince(release.phaseSince) >= deployment.backlogDrain
-        let new = pending
+        let new = pending.filter { !isHeld($0) }
         // A batch that the user chose keeps its changes.
         if isOverdue, release.skipsIdleWindow != true, isDue(new), BatchRelease.digest(members + new) != release.poolDigest { return await returnToPool("pool_changed") }
         let watchdogKey = Self.watchdogEpisodeKey(release.id)
@@ -954,7 +993,7 @@ extension BatchPoolEntry {
         }
     }
     /// The code of what speaks against the build. Keeps the release slot on the way.
-    private func soakTrouble(isOver: Bool) async -> String? {
+    func soakTrouble(isOver: Bool) async -> String? {
         await intake.settle()
         guard let release, release.phase == .soak || release.phase == .awaitingManualLive, let nonce = release.bootNonce, let healthyAt = release.healthyAt else { return nil }
         let observed = deployment.observed(nonce, healthyAt: healthyAt, host: executor.hostProject, isSoakOver: isOver)
@@ -991,21 +1030,15 @@ extension BatchPoolEntry {
         // The hint is text of an agent: only for display.
         let list = manual.map { "- " + $0.title + ($0.verifyHint.map { ": " + $0 } ?? "") }.joined(separator: "\n")
         await tell(key, kind: .manualLiveRequired, L10n.text("Проверь изменения в новой сборке", "Check the changes in the new build"), list, needsAttention: true)
+        // The user may have confirmed on the page already.
+        if self.release?.id == release.id, self.release?.phase == .awaitingManualLive { notifyManualLiveRequired(releaseID: release.id, entries: manual) }
         lookAgain(at: clock().addingTimeInterval(Self.manualLiveLimit))
-    }
-    /// The user looked at every change that needed it.
-    func confirmManualLive() async {
-        guard release?.phase == .awaitingManualLive else { return }
-        if let trouble = await soakTrouble(isOver: false) { return await rollBack(trouble) }
-        guard await advance(to: .publishing, from: .awaitingManualLive), let release else { return }
-        intake.resolveOverviewEvent(episodeKey: Self.liveEpisodeKey(release.id))
-        reconcile()
     }
 
     // MARK: - Way back
 
     /// The one restart back into the build from before.
-    private func rollBack(_ code: String) async {
+    func rollBack(_ code: String) async {
         soakTask?.cancel()
         guard let release, release.phase == .soak || release.phase == .awaitingManualLive, let nonce = release.bootNonce, let batch = release.batchID else { return }
         AppLog.lifecycle.error("Release pool: the build does not work: \(code, privacy: .public)")
@@ -1132,7 +1165,7 @@ extension BatchPoolEntry {
     private func leaveUnpublished(_ entries: [BatchPoolEntry], _ code: String) async {
         guard let release, let project = model.project(release.projectID) else { return }
         if let batch = release.batchID { _ = await deployment.slot(.release("installedUnpublished"), batch, release.baseSHA, project) }
-        for entry in entries { await move(entry.entryID, to: .installedUnpublished, detail: code) }
+        for entry in entries { await move(entry.entryID, to: .installedUnpublished, bundleSHA256: release.bundleSHA256, detail: code) }
         let key = Self.unpublishedEpisodeKey(release.id)
         await attach(key, to: entries.map(\.entryID))
         await close()
@@ -1142,11 +1175,14 @@ extension BatchPoolEntry {
     }
     /// Nobody confirmed the changes that need the user's look. They are last in the stack, so the ones before them go out without them.
     private func publishWithoutManualTail(_ release: BatchRelease, _ project: Project) async {
+        guard self.release?.phase == .awaitingManualLive else { return }
+        isLiveCheckExpiring = true
+        defer { isLiveCheckExpiring = false }
         if let trouble = await soakTrouble(isOver: true) { return await rollBack(trouble) }
         let manual = members.filter(\.needsManualLive), automatic = members.filter { !$0.needsManualLive }
         intake.resolveOverviewEvent(episodeKey: Self.liveEpisodeKey(release.id))
         guard !automatic.isEmpty else { return await leaveUnpublished(manual, "live_check_timed_out") }
-        for entry in manual { await move(entry.entryID, to: .installedUnpublished, detail: "live_check_timed_out") }
+        for entry in manual { await move(entry.entryID, to: .installedUnpublished, bundleSHA256: release.bundleSHA256, detail: "live_check_timed_out") }
         let key = Self.unpublishedEpisodeKey(release.id)
         await attach(key, to: manual.map(\.entryID))
         await publishAgainOnMovedBase(automatic, project)
@@ -1165,7 +1201,7 @@ extension BatchPoolEntry {
 
     /// Tests the entries together, then publishes one after another, because the queue puts only changes with a live check into one batch.
     /// Returns the ones that did not go out.
-    private func publishInTurn(_ entries: [BatchPoolEntry], _ project: Project) async -> [BatchPoolEntry] {
+    func publishInTurn(_ entries: [BatchPoolEntry], _ project: Project) async -> [BatchPoolEntry] {
         var left = entries
         do {
             let base = try await currentBase(project), batchID = release?.trainID ?? "fast-lane", stack = await compose(entries, on: base, project, batchID: batchID)
