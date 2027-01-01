@@ -332,7 +332,8 @@ struct ColdSessionOffloadTests {
             #expect(await rig.records.states(rig.chat.id) == [.offloading, .verifyingUpload, .verifyingUpload, .cold])
             #expect(!rig.exists(rig.transcript) && !rig.exists(rig.side) && rig.exists(rig.record) && rig.exists(rig.folder.appendingPathComponent("memory/MEMORY.md")))
             #expect(rig.fake.names("Switchboard/sessions") == [String(rig.name.dropFirst("sessions/".count))])
-            #expect(try rig.fake.calls().allSatisfy { !$0.args.contains("--drive-use-trash=false") })
+            // The folder is never listed.
+            #expect(try rig.fake.calls().map { $0.args[0] } == ["copyto", "lsjson"] && rig.fake.calls().last?.args.contains("--stat") == true)
             // The app's own history answers without the archive.
             let calls = try rig.fake.calls().count
             _ = try? await rig.client.summarySource(#require(rig.chat.nativeSession))

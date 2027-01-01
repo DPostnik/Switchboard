@@ -54,7 +54,7 @@ struct FakeRclone {
         elif args[0] == 'lsjson':
             path = home / 'trash' if '--drive-trashed-only' in args else local(args[1])
             if not path.exists(): missing(3)
-            if '--stat' in args: print(json.dumps(entry(path)))
+            if '--stat' in args: print(json.dumps({**entry(path), **({'Size': 1} if (home / 'stat-other').exists() else {})}))
             else: print(json.dumps([entry(file) for file in sorted(path.iterdir()) if file.is_file()]))
         elif args[0] == 'copyto':
             source, target = [local(path) for path in args[2:4]]
@@ -141,7 +141,10 @@ struct RcloneGoogleDriveTransportTests {
             try Data(repeating: 7, count: 3 << 20).write(to: file)
             try fake.add("Switchboard/sessions/a.enc.other")
             try await drive.putFile(file, key: key)
+            let before = try fake.calls().count
             let object = try await drive.verifyFile(key, matches: file)
+            // One object, not the folder.
+            #expect(try fake.calls().dropFirst(before).map { $0.args[0] + ($0.args.contains("--stat") ? " stat" : "") } == ["lsjson stat"])
             #expect(object.key == key && object.size == 3 << 20 && object.id?.isEmpty == false)
             #expect(abs(try #require(object.modTime).timeIntervalSinceNow) < 60)
             #expect(try await drive.listObjects(prefix: key).count == 2)
@@ -165,6 +168,27 @@ struct RcloneGoogleDriveTransportTests {
                 #expect(call.args[flag + 1] == "32M")
             }
         }
+    }
+
+    @Test func aFileIsFoundInTheFolderWhenTheSingleAnswerIsAnother() async throws {
+        try await withFake { root, fake in
+            let drive = try transport(root, fake), key = "sessions/a.enc", file = root.appendingPathComponent("file")
+            try Data("sealed".utf8).write(to: file)
+            try await drive.putFile(file, key: key)
+            // Of two objects with the name, `--stat` finds the older one.
+            try fake.set("stat-other")
+            let before = try fake.calls().count
+            let object = try await drive.verifyFile(key, matches: file)
+            #expect(object.key == key && object.size == 6)
+            #expect(try fake.calls().dropFirst(before).map { $0.args.contains("--stat") } == [true, false])
+        }
+    }
+
+    @Test func theLogGetsOnlyFixedWords() {
+        let cases = [("md5 hashes differ", "checksum"), ("userRateLimitExceeded", "rate_limit"), ("storageQuotaExceeded", "quota"), ("i/o timeout", "timeout"),
+                     ("dial tcp: lookup: no such host", "dns"), ("connection reset by peer", "connection"), ("unexpected EOF", "eof"), ("invalid_grant", "auth"),
+                     ("secret /Users/someone", "other")]
+        for (message, tag) in cases { #expect(RcloneGoogleDriveTransport.diagnosticTag(message) == tag, "\(message)") }
     }
 
     @Test func aTransferEndsWhenNoByteMoves() async throws {
@@ -232,6 +256,8 @@ struct RcloneGoogleDriveTransportTests {
                 ("1 couldn't fetch token: invalid_grant: maybe token expired?", .remote(.authRequired)),
                 ("1 couldn't fetch token: Post \"https://oauth2.googleapis.com/token\": dial tcp: lookup: no such host", .remote(.network)),
                 ("1 googleapi: Error 403: The user's Drive storage quota has been exceeded., storageQuotaExceeded", .remote(.quotaExceeded)),
+                ("1 googleapi: Error 403: Rate Limit Exceeded", .remote(.quotaExceeded)),
+                ("1 googleapi: got HTTP response code 429: Too Many Requests", .remote(.quotaExceeded)),
                 ("1 Failed to copyto: corrupted on transfer: md5 hashes differ", .remote(.checksumMismatch)),
                 ("5 something temporary", .remote(.network)),
                 ("1 secret /Users/someone", .rclone(1)),

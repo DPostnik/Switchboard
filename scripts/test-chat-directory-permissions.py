@@ -15,9 +15,9 @@ from pathlib import Path
 SERVER = Path(__file__).resolve().parent.parent / "ChatDirectoryRuntime/server.py"
 CROSS_CHAT = ["list_chats", "read_chat", "search_chats", "chat_outline", "read_messages", "inspect_chat"]
 
-# Every tool with all flags on, and the compact UTF-8 JSON size of their `tools/list` (measured 2026-12-31).
-TOOL_COUNT = 49
-TOOL_LIST_BYTES = 38_100
+# Every tool with all flags on, and the compact UTF-8 JSON size of their `tools/list` (measured 2027-01-02).
+TOOL_COUNT = 50
+TOOL_LIST_BYTES = 38_800
 # The coordinator alone also gets the card and plan tools.
 COORDINATOR_PLAN_TOOLS = {"launch_handoff", "launch_plan", "pause_plan", "resume_plan", "set_plan_auto_advance", "append_plan_step",
                           "update_plan_step", "advance_plan_step", "queue_plan", "dequeue_plan"}
@@ -204,7 +204,7 @@ class ScheduledToolGateTests(unittest.TestCase):
         root = Path(self.host[3])
         flags = {"--snapshot": "snapshot.json", "--index": "index.sqlite", "--root": "", "--handoff-inbox": "inbox", "--handoff-plans": "plans",
                  "--cross-review-inbox": "cross-review", "--plan-review": "plan-review", "--backlog-project": "", "--schedule-control": "schedule",
-                 "--coding-worker": "worker", "--chat-archive": "archive", "--auto-archive-control": "auto-archive", "--chat-control": "control",
+                 "--coding-worker": "worker", "--chat-archive": "archive", "--auto-archive-control": "auto-archive", "--cold-offload-control": "cold-offload", "--chat-control": "control",
                  "--chat-control-token-file": "control/.token", "--autonomy-self-check": "self-check", "--batch-pool": "batch-pool"}
         arguments = self.host + ["--app-state", "--backlog-allow-writes"] + [
             value for flag, name in flags.items() for value in (flag, str(root / name))]

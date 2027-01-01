@@ -131,6 +131,8 @@ private actor ColdAgent: AgentIntegration {
         let key = SQLiteBackupCrypto.generateKey(), stored = key.withUnsafeBytes { Data($0) }
         let keychain = SQLiteBackupKeychain(storage: .init(read: { $0 == .encryptionKey ? stored : nil }, write: { _, _ in }, exists: { $0 == .encryptionKey }))
         model.coldSessionManager = ColdSessionOffloadManager(dataRoot: root, keychain: keychain, rcloneExecutables: [executable])
+        model.coldOffloadTransportBackoff = .zero
+        model.coldOffloadControlDirectory = root.appendingPathComponent("cold-offload-control", isDirectory: true)
         model.coldRestoreRetryDelays = Array(repeating: .milliseconds(20), count: 3)
         let project = Project(path: work.path)
         model.state.projects = [project]
@@ -422,6 +424,78 @@ private actor ColdAgent: AgentIntegration {
             try await model.resetSkippedColdSessions()
             #expect(model.coldOffloadStatus.skippedCount == 0 && model.coldOffloadCandidates.map(\.id) == [fixture.id, "old-3", "old-4"])
             #expect(try await model.store.load().chats.first?.coldSessionRef?.failureCount == 0)
+
+            try await model.resetSkippedColdSessions(includePendingRetries: true)
+            #expect(model.state.chats.allSatisfy { ($0.coldSessionRef?.failureCount ?? 0) == 0 && $0.coldSessionRef?.nextRetryAt == nil })
+            #expect(model.coldOffloadCandidates.count == 5)
+        }
+    }
+
+    @Test func onlyTheNightlyRunHasACap() async throws {
+        try await ColdFixture.with { fixture in
+            let model = fixture.model
+            try fixture.addOldChats(55)
+            model.state.sqliteBackup?.coldOffloadEnabled = true
+            // The run has its total before its first upload.
+            try fixture.set("hold")
+            for (manual, total) in [(false, 50), (true, 56)] {
+                let run = Task { await model.runColdOffloadBatch(manual: manual) }
+                try await fixture.wait("not started") { model.coldOffloadBatch != nil }
+                #expect(model.coldOffloadProgress.total == total)
+                await model.cancelColdOffloadBatch()
+                await run.value
+            }
+        }
+    }
+
+    @Test func anAgentControlsTheOffload() async throws {
+        try await ColdFixture.with { fixture in
+            let model = fixture.model, folder = model.coldOffloadControlDirectory
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            var agent = Chat(session: .init(connection: model.state.chats[0].nativeSession!.connection, nativeID: "agent"), projectID: fixture.project.id, title: "Agent", model: "m")
+            agent.id = "agent-chat"; agent.roleID = AgentRoleID.developer
+            model.state.chats.append(agent)
+            /// The answer, or nil when the request was dropped. The request file is gone in both cases.
+            @MainActor func ask(_ action: ColdOffloadControlRequest.Action, pending: Bool? = nil, from source: String = "agent-chat", expiresIn seconds: TimeInterval = 60) async throws -> ColdOffloadControlReply? {
+                let id = UUID().uuidString, request = folder.appendingPathComponent(id + ".request.json"), answer = folder.appendingPathComponent(id + ".response.json")
+                try JSONEncoder().encode(ColdOffloadControlRequest(id: id, sourceChatID: source, action: action, includePendingRetries: pending,
+                                                                   expiresAt: Date().timeIntervalSince1970 + seconds)).write(to: request)
+                await model.processColdOffloadControlRequests()
+                #expect(!FileManager.default.fileExists(atPath: request.path))
+                guard let data = try? Data(contentsOf: answer) else { return nil }
+                #expect(try FileManager.default.attributesOfItem(atPath: answer.path)[.posixPermissions] as? Int == 0o600)
+                return try JSONDecoder().decode(ColdOffloadControlReply.self, from: data)
+            }
+            let status = try #require(try await ask(.status))
+            #expect(status.status == .unchanged && status.coldOffload == model.coldOffloadStatus && status.coldOffload.candidateCount == 1)
+            #expect(try await ask(.cancel)?.status == .unchanged)
+            #expect(try await ask(.run, from: "missing")?.status == .refused)
+            #expect(try await ask(.run, expiresIn: -1) == nil)
+            model.state.chats[1].roleID = AgentRoleID.editor
+            #expect(try await ask(.run)?.status == .refused)
+            #expect(try await ask(.status)?.status == .refused)
+            model.state.chats[1].roleID = AgentRoleID.developer
+            model.sqliteBackupStatus?.keyExportConfirmed = false
+            #expect(try await ask(.run)?.status == .refused && model.coldOffloadBatch == nil)
+            model.sqliteBackupStatus?.keyExportConfirmed = true
+
+            try fixture.set("hold")
+            let started = try #require(try await ask(.run))
+            #expect(started.status == .done && started.coldOffload.running && started.coldOffload.total == 1)
+            #expect(try await ask(.run)?.status == .unchanged)
+            #expect(try await ask(.resetSkipped)?.status == .refused)
+            try await fixture.waitUntilHeld()
+            let cancelled = try #require(try await ask(.cancel))
+            #expect(cancelled.status == .done && !cancelled.coldOffload.running && fixture.isLocal && model.coldOffloadBatch == nil)
+            try fixture.clear("hold")
+
+            model.state.chats[0].coldSessionRef?.failureCount = 1
+            model.state.chats[0].coldSessionRef?.nextRetryAt = Date().addingTimeInterval(3600)
+            #expect(try await ask(.resetSkipped)?.coldOffload.candidateCount == 0)
+            let reset = try #require(try await ask(.resetSkipped, pending: true))
+            #expect(reset.status == .done && reset.coldOffload.candidateCount == 1)
+            #expect(try await ask(.run)?.status == .done)
+            try await fixture.wait("not offloaded") { fixture.state == .cold && model.coldOffloadBatch == nil }
         }
     }
 

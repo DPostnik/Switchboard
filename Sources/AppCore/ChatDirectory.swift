@@ -217,6 +217,7 @@ public enum ChatDirectory {
         public static let codingWorker = "--coding-worker"
         public static let chatArchive = "--chat-archive"
         public static let autoArchiveControl = "--auto-archive-control"
+        public static let coldOffloadControl = "--cold-offload-control"
         public static let chatControl = "--chat-control"
         public static let chatControlToken = "--chat-control-token-file"
         public static let maxObservationBytes = "--max-observation-bytes"
@@ -314,6 +315,8 @@ public enum ChatDirectory {
         public var chatArchive: Bool
         /// `configure_auto_archive`.
         public var autoArchiveControl: Bool
+        /// `cold_offload`.
+        public var coldOffloadControl: Bool
         /// `send_chat_message`, `stop_chat`, `continue_chat`, `set_chat_model`, `list_pending_access_requests`, `decide_access_request` and the eight card and plan tools of `CoordinatorPlanControlHandling`.
         public var chatControl: Bool
         /// The Overview coordinator chat: it gets `CoordinatorNote.systemPrompt`.
@@ -330,7 +333,7 @@ public enum ChatDirectory {
                     backlogRead: Bool = false, backlogWrite: Bool = false,
                     appState: Bool = false, scheduleWrite: Bool = false,
                     codingWorker: Bool = false, chatArchive: Bool = false, chatControl: Bool = false,
-                    coordinator: Bool = false, autonomySelfCheck: Bool = false, autoArchiveControl: Bool = false,
+                    coordinator: Bool = false, autonomySelfCheck: Bool = false, autoArchiveControl: Bool = false, coldOffloadControl: Bool = false,
                     batchPool: Bool = false) {
             self.coreChats = coreChats
             self.search = search
@@ -349,6 +352,7 @@ public enum ChatDirectory {
             self.codingWorker = codingWorker
             self.chatArchive = chatArchive
             self.autoArchiveControl = autoArchiveControl
+            self.coldOffloadControl = coldOffloadControl
             self.chatControl = chatControl
             self.coordinator = coordinator
             self.autonomySelfCheck = autonomySelfCheck
@@ -361,11 +365,11 @@ public enum ChatDirectory {
                                              planReview: true,
                                              backlogRead: true, backlogWrite: true,
                                              appState: true, scheduleWrite: true,
-                                             codingWorker: true, chatArchive: true, chatControl: true, autonomySelfCheck: true, autoArchiveControl: true,
+                                             codingWorker: true, chatArchive: true, chatControl: true, autonomySelfCheck: true, autoArchiveControl: true, coldOffloadControl: true,
                                              batchPool: true)
 
         public var isEmpty: Bool {
-            !(coreChats || search || inspect || diagnostics || hostLog || hostRestart || handoff || handoffPlan || crossReviewStart || planReview || backlogRead || backlogWrite || appState || scheduleWrite || codingWorker || chatArchive || autoArchiveControl || chatControl || autonomySelfCheck || batchPool)
+            !(coreChats || search || inspect || diagnostics || hostLog || hostRestart || handoff || handoffPlan || crossReviewStart || planReview || backlogRead || backlogWrite || appState || scheduleWrite || codingWorker || chatArchive || autoArchiveControl || coldOffloadControl || chatControl || autonomySelfCheck || batchPool)
         }
 
         /// Derives enabled capabilities from `ChatDirectoryRuntime/server.py` argv (including `--plan-review`).
@@ -393,6 +397,7 @@ public enum ChatDirectory {
             let hasCodingWorker = value(after: Flag.codingWorker) != nil && hasChat
             let hasChatArchive = value(after: Flag.chatArchive) != nil && hasChat
             let hasAutoArchiveControl = hasAppState && value(after: Flag.autoArchiveControl) != nil && hasChat
+            let hasColdOffloadControl = hasAppState && value(after: Flag.coldOffloadControl) != nil && hasChat
             let hasChatControl = value(after: Flag.chatControl) != nil && value(after: Flag.chatControlToken) != nil && hasChat
             let hasAutonomySelfCheck = hasHost && !args.contains(Flag.noRestart) && !hasReferences && !args.contains(Flag.coordinator)
                 && value(after: Flag.autonomySelfCheck) != nil
@@ -414,6 +419,7 @@ public enum ChatDirectory {
                                 coordinator: args.contains(Flag.coordinator),
                                 autonomySelfCheck: hasAutonomySelfCheck,
                                 autoArchiveControl: hasAutoArchiveControl,
+                                coldOffloadControl: hasColdOffloadControl,
                                 batchPool: hasBatchPool)
         }
     }
@@ -423,6 +429,7 @@ public enum ChatDirectory {
     /// (the app's data folder) adds `inspect_chat`, limited to the chats in `references` when that file is given;
     /// `handoffInbox` adds `list_projects` and `prepare_handoff` (confirmation card only, never auto-launches);
     /// `autoArchiveControlDir` adds `configure_auto_archive` next to the `appState` tools, never without them;
+    /// `coldOffloadControlDir` adds `cold_offload` under the same condition;
     /// `chatArchiveDir` adds `archive_chat` and `unarchive_chat` and is given only to the Overview coordinator;
     /// `chatControl` adds the coordinator's tools that act on other chats: their request folder and the file with its token;
     /// `noRestart` keeps the host's `app_log` without `request_app_restart` (scheduled runs);
@@ -439,6 +446,7 @@ public enum ChatDirectory {
                                        codingWorkerDir: String? = nil,
                                        chatArchiveDir: String? = nil,
                                        autoArchiveControlDir: String? = nil,
+                                       coldOffloadControlDir: String? = nil,
                                        chatControl: (directory: String, tokenFile: String)? = nil,
                                        coordinator: Bool = false,
                                        autonomySelfCheckDir: String? = nil,
@@ -463,6 +471,7 @@ public enum ChatDirectory {
             + (codingWorkerDir.map { [Flag.codingWorker, $0] } ?? [])
             + (chatArchiveDir.map { [Flag.chatArchive, $0] } ?? [])
             + (includeAppState ? autoArchiveControlDir.map { [Flag.autoArchiveControl, $0] } ?? [] : [])
+            + (includeAppState ? coldOffloadControlDir.map { [Flag.coldOffloadControl, $0] } ?? [] : [])
             + (chatControl.map { [Flag.chatControl, $0.directory, Flag.chatControlToken, $0.tokenFile] } ?? [])
             + (coordinator ? [Flag.coordinator] : [])
             + (includeSelfCheck ? autonomySelfCheckDir.map { [Flag.autonomySelfCheck, $0] } ?? [] : [])

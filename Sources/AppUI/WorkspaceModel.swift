@@ -184,6 +184,9 @@ struct ChatRunState: Equatable {
     /// Owner-only inbox for `configure_auto_archive` requests; tests point it at a temp folder.
     var autoArchiveControlDirectory = AutoArchiveControlInbox.directory
     var autoArchiveControlWatcher: DispatchSourceFileSystemObject?
+    /// Owner-only inbox for `cold_offload` requests; tests point it at a temp folder.
+    var coldOffloadControlDirectory = ColdOffloadControlInbox.directory
+    var coldOffloadControlWatcher: DispatchSourceFileSystemObject?
     /// Owner-only inbox for `park_branch` requests; tests point it at a temp folder.
     var batchPoolDirectory = BatchPoolInbox.directory
     var batchPoolWatcher: DispatchSourceFileSystemObject?
@@ -569,6 +572,8 @@ struct ChatRunState: Equatable {
     /// The nightly or manual run over all old chats, and the progress of the current or last one.
     var coldOffloadBatch: Task<Void, Never>?
     @Published var coldOffloadProgress = ColdOffloadProgress()
+    /// The wait of a run after a transport failure, times the failures in a row; tests turn it off.
+    var coldOffloadTransportBackoff: Duration = .seconds(5)
     /// Old chats that turned out to have no session files on this Mac.
     var chatsWithoutSessionFiles: Set<String> = []
     /// Why the last restore of a chat's session failed, until the next attempt.
@@ -1202,6 +1207,7 @@ struct ChatRunState: Equatable {
             userActivityClock.start()
             startChatArchiveWatcher()
             startAutoArchiveControlWatcher()
+            startColdOffloadControlWatcher()
             startBatchPoolWatcher()
             startChatControlWatcher()
             startAccountLimitsSharing()
@@ -3389,6 +3395,7 @@ struct ChatRunState: Equatable {
         chromePolicyReadyTask?.cancel(); chromePolicyReadyTask = nil
         photoCleanupTask?.cancel(); photoCleanupTask = nil
         accountLimitsSharing.stop()
+        coldOffloadControlWatcher?.cancel(); coldOffloadControlWatcher = nil
         step("cold sessions"); await stopColdSessionOffload()
         step("database backup"); await stopSQLiteBackups()
         step("mobile remote"); await mobileRemote.disable()

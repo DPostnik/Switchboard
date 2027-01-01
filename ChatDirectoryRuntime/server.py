@@ -180,8 +180,8 @@ def load(path):
         return None
 
 
-ALLOWED_MODULES = ("_common", "chats", "jobs", "projects", "usage", "ledger", "host_tools", "handoff", "backlog", "archive", "chat_control", "limits", "ui_actions", "host_resources", "host_locks", "self_check", "auto_archive", "batch_pool")
-STANDALONE_MODULES = ("_common", "host_tools", "handoff", "backlog", "archive", "chat_control", "host_resources", "host_locks", "self_check", "auto_archive", "batch_pool")
+ALLOWED_MODULES = ("_common", "chats", "jobs", "projects", "usage", "ledger", "host_tools", "handoff", "backlog", "archive", "chat_control", "limits", "ui_actions", "host_resources", "host_locks", "self_check", "auto_archive", "cold_offload", "batch_pool")
+STANDALONE_MODULES = ("_common", "host_tools", "handoff", "backlog", "archive", "chat_control", "host_resources", "host_locks", "self_check", "auto_archive", "cold_offload", "batch_pool")
 _SIBLING_CACHE = {}
 
 
@@ -1046,6 +1046,12 @@ def auto_archive_control_available(options):
                 and options.chat and CHAT_ID.fullmatch(options.chat))
 
 
+def cold_offload_control_available(options):
+    """Beside the app-state tools only, so never in scheduled runs or with `--references`."""
+    return bool(getattr(options, "cold_offload_control", None) and app_state_available(options)
+                and options.chat and CHAT_ID.fullmatch(options.chat))
+
+
 def batch_pool_available(options):
     return bool(getattr(options, "batch_pool", None) and not getattr(options, "references", None) and not getattr(options, "coordinator", False)
                 and options.chat and CHAT_ID.fullmatch(options.chat))
@@ -1423,6 +1429,7 @@ def handle(request, options):
                 + ([CODING_WORKER_TOOL] if coding_worker_available(options) else [])
                 + (ARCHIVE_TOOLS if chat_archive_available(options) else [])
                 + ([load_sibling("auto_archive").TOOL] if auto_archive_control_available(options) else [])
+                + ([load_sibling("cold_offload").TOOL] if cold_offload_control_available(options) else [])
                 + ([load_sibling("batch_pool").TOOL] if batch_pool_available(options) else [])
                 + (CHAT_CONTROL_TOOLS if chat_control_available(options) else [])}
     if method == "tools/call":
@@ -1449,6 +1456,10 @@ def handle(request, options):
                 if not auto_archive_control_available(options):
                     raise ValueError("Unknown tool")
                 result = load_sibling("auto_archive").call(options, arguments, load_sibling("archive").exchange)
+            elif name == "cold_offload":
+                if not cold_offload_control_available(options):
+                    raise ValueError("Unknown tool")
+                result = load_sibling("cold_offload").call(options, arguments, load_sibling("archive").exchange)
             elif name == "park_branch":
                 if not batch_pool_available(options):
                     raise ValueError("Unknown tool")
@@ -1630,6 +1641,8 @@ def main():
     parser.add_argument("--chat-archive", help="owner-only folder for archive_chat and unarchive_chat (Overview coordinator only)")
     parser.add_argument("--auto-archive-control",
                         help="owner-only folder for configure_auto_archive (requires --app-state)")
+    parser.add_argument("--cold-offload-control",
+                        help="owner-only folder for cold_offload (requires --app-state)")
     parser.add_argument("--chat-control", help="owner-only folder for the chat-control tools (current Overview coordinator only)")
     parser.add_argument("--chat-control-token-file", help="file with the token that authenticates chat-control requests")
     parser.add_argument("--autonomy-self-check", help="owner-only folder for run_autonomy_self_check (interactive Developer/Operator, own project)")

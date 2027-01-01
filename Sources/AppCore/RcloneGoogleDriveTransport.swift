@@ -1,6 +1,7 @@
 import CryptoKit
 import Darwin
 import Foundation
+import os
 
 /// Google Drive through the `rclone` of Homebrew. It runs in the host app, outside every agent sandbox, and uses only the
 /// app-owned `<dataRoot>/rclone.conf`: the user's own rclone settings are never read or changed.
@@ -9,6 +10,7 @@ public struct RcloneGoogleDriveTransport: BackupRemoteTransport {
     public static let homebrewPaths = ["/opt/homebrew/bin/rclone", "/usr/local/bin/rclone"].map { URL(fileURLWithPath: $0) }
     /// `rclone` exit codes for a missing folder and a missing file.
     private static let notFound: Set<Int32> = [3, 4]
+    private static let log = Logger(subsystem: AppIdentity.logSubsystem, category: "sqlite-backup")
 
     private let executable: URL, configFile: URL, root: String
     private let metadataTimeout: TimeInterval, transferTimeout: TimeInterval, noProgressTimeout: TimeInterval?
@@ -150,6 +152,11 @@ public struct RcloneGoogleDriveTransport: BackupRemoteTransport {
         var md5 = Insecure.MD5(), size: Int64 = 0
         try SQLiteBackupArchive.chunks(of: input) { md5.update(data: $0); size += Int64($0.count) }
         let digest = hex(md5.finalize())
+        // One object answers faster than its folder. Of several with the name it may be the wrong one, so a mismatch asks the folder.
+        if let output = try await run(["lsjson", remotePath(key), "--hash", "--files-only", "--stat"], timeout: metadataTimeout, missingAllowed: true),
+           let entry = try? Self.decode(Entry.self, output), !entry.isDirectory, entry.size == size, entry.md5 == digest {
+            return BackupRemoteObject(key: key, size: entry.size, md5: entry.md5, id: entry.id, modTime: entry.modified)
+        }
         let same = try await listObjects(prefix: key).filter { $0.key == key && $0.size == size && $0.md5 == digest }
         guard let newest = same.max(by: { ($0.modTime ?? .distantPast) < ($1.modTime ?? .distantPast) }) else { throw SQLiteBackupError.remote(.checksumMismatch) }
         return newest
@@ -176,6 +183,7 @@ public struct RcloneGoogleDriveTransport: BackupRemoteTransport {
                             missingAllowed: Bool = false) async throws -> Data? {
         try Task.checkCancellation()
         try openConfigFile(configFile).close()
+        let subcommand = arguments.first ?? "rclone"
         return try await withScratch { folder in
             // Files instead of pipes: a full pipe would block rclone.
             let files = ["out", "err"].map { folder.appendingPathComponent($0) }
@@ -201,9 +209,16 @@ public struct RcloneGoogleDriveTransport: BackupRemoteTransport {
                     let bytes = transferredBytes(files[1])
                     if bytes != transferred { transferred = bytes; progressed = clock.now }
                 }
-                guard !Task.isCancelled, clock.now < deadline, noProgress.map({ clock.now - progressed < .seconds($0) }) ?? true else {
+                let isLate = clock.now >= deadline
+                guard !Task.isCancelled, !isLate, noProgress.map({ clock.now - progressed < .seconds($0) }) ?? true else {
                     await stop(child)
                     try Task.checkCancellation()
+                    if isLate {
+                        log.error("rclone \(subcommand, privacy: .public) timed out after \(Int(timeout), privacy: .public)s")
+                    } else {
+                        let bytes = transferred ?? -1
+                        log.error("rclone \(subcommand, privacy: .public) stalled without progress for \(Int(noProgress ?? 0), privacy: .public)s (bytes=\(bytes, privacy: .public))")
+                    }
                     throw SQLiteBackupError.remote(.network)
                 }
                 try? await Task.sleep(for: .milliseconds(25))
@@ -211,9 +226,13 @@ public struct RcloneGoogleDriveTransport: BackupRemoteTransport {
             let status = child.terminationStatus
             guard status != 0 else { return try Data(contentsOf: files[0]) }
             let message = String(decoding: try Data(contentsOf: files[1]).suffix(64 * 1024), as: UTF8.self)
-            if let code = errorCode(status: status, message: message) { throw SQLiteBackupError.remote(code) }
-            if missingAllowed, notFound.contains(status) { return nil }
-            // Only the exit code: the message may hold paths or account names.
+            let code = errorCode(status: status, message: message), isMissing = missingAllowed && notFound.contains(status)
+            // Only codes and fixed tags: the message may hold paths or account names.
+            if !isMissing {
+                log.error("rclone \(subcommand, privacy: .public) exited \(status, privacy: .public) (code=\(code?.rawValue ?? "rclone", privacy: .public), detail=\(diagnosticTag(message), privacy: .public))")
+            }
+            if let code { throw SQLiteBackupError.remote(code) }
+            if isMissing { return nil }
             throw SQLiteBackupError.rclone(status)
         }
     }
@@ -265,11 +284,29 @@ public struct RcloneGoogleDriveTransport: BackupRemoteTransport {
         let text = message.lowercased()
         func has(_ parts: String...) -> Bool { parts.contains { text.contains($0) } }
         if has("corrupted on transfer", "hashes differ", "hash differ", "sizes differ") { return .checksumMismatch }
-        if has("quotaexceeded", "quota exceeded", "ratelimitexceeded", "uploadlimitexceeded", "dailylimitexceeded") { return .quotaExceeded }
+        if has("quotaexceeded", "quota exceeded", "ratelimitexceeded", "uploadlimitexceeded", "dailylimitexceeded",
+               "rate limit exceeded", "too many requests") { return .quotaExceeded }
         if has("no such host", "dial tcp", "i/o timeout", "connection refused", "connection reset", "network is unreachable",
                "tls handshake timeout", "deadline exceeded", "unexpected eof") { return .network }
         if has("didn't find section in config file", "invalid_grant", "invalid_client", "unauthorized_client", "deleted_client", "fetch token", "token expired", "empty token",
                "failed to configure token", "error 401", "autherror", "invalid credentials", "insufficientpermissions") { return .authRequired }
         return status == 5 ? .network : nil
+    }
+
+    /// A fixed word for the log in place of the message of rclone.
+    static func diagnosticTag(_ message: String) -> String {
+        let text = message.lowercased()
+        let tags: [(tag: String, parts: [String])] = [
+            ("checksum", ["corrupted on transfer", "hashes differ", "hash differ", "sizes differ"]),
+            ("rate_limit", ["ratelimitexceeded", "rate limit exceeded", "too many requests"]),
+            ("quota", ["quotaexceeded", "quota exceeded", "uploadlimitexceeded", "dailylimitexceeded"]),
+            ("timeout", ["timeout", "deadline exceeded", "timed out"]),
+            ("dns", ["no such host"]),
+            ("connection", ["dial tcp", "connection refused", "connection reset", "network is unreachable"]),
+            ("eof", ["unexpected eof"]),
+            ("auth", ["didn't find section in config file", "invalid_grant", "invalid_client", "unauthorized_client", "deleted_client", "fetch token", "token expired",
+                      "empty token", "failed to configure token", "error 401", "autherror", "invalid credentials", "insufficientpermissions"]),
+        ]
+        return tags.first { $0.parts.contains { text.contains($0) } }?.tag ?? "other"
     }
 }

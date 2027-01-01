@@ -100,23 +100,35 @@ enum ColdSessionNotice: Equatable {
         config.remoteProvider == .googleDrive && sqliteBackupStatus?.googleDriveConfigured == true && sqliteBackupStatus?.keyExportConfirmed == true
     }
     /// Offloads the oldest chats one after another and returns at the end. `maxDuration` limits the start of the next chat.
-    func runColdOffloadBatch(manual: Bool, maxChats: Int = 50, maxDuration: Duration = .seconds(1200)) async {
-        guard coldOffloadBatch == nil, !shuttingDown, !restartRequested, canOffloadColdSessions, manual || currentBackupConfig.coldOffloadEnabled else { return }
-        let task = Task { await offloadOldChats(maxChats: maxChats, maxDuration: maxDuration) }
+    /// Without limits of the caller only the nightly run has them.
+    func runColdOffloadBatch(manual: Bool, maxChats: Int? = nil, maxDuration: Duration? = nil) async {
+        await startColdOffloadBatch(manual: manual, maxChats: maxChats, maxDuration: maxDuration)?.value
+    }
+    /// The new run, already visible in `coldOffloadStatus`; nil when none may start.
+    private func startColdOffloadBatch(manual: Bool, maxChats: Int? = nil, maxDuration: Duration? = nil) -> Task<Void, Never>? {
+        guard coldOffloadBatch == nil, !shuttingDown, !restartRequested, canOffloadColdSessions, manual || currentBackupConfig.coldOffloadEnabled else { return nil }
+        let chatLimit = maxChats ?? (manual ? Int.max : 50), durationLimit = maxDuration ?? (manual ? nil : .seconds(1200))
+        let candidates = coldOffloadCandidates
+        coldOffloadProgress = ColdOffloadProgress(running: true, total: min(candidates.count, chatLimit))
+        let task = Task {
+            await offloadOldChats(candidates, maxChats: chatLimit, maxDuration: durationLimit)
+            coldOffloadBatch = nil
+            logColdOffloadEnd()
+        }
         coldOffloadBatch = task
-        await task.value
-        coldOffloadBatch = nil
+        return task
+    }
+    private func logColdOffloadEnd() {
         AppLog.lifecycle.notice("Cold offload finished: \(self.coldOffloadProgress.completed, privacy: .public) of \(self.coldOffloadProgress.total, privacy: .public), error \(self.coldOffloadProgress.lastErrorCode?.rawValue ?? "-", privacy: .public)")
     }
-    private func offloadOldChats(maxChats: Int, maxDuration: Duration) async {
+    private func offloadOldChats(_ candidates: [Chat], maxChats: Int, maxDuration: Duration?) async {
         let start = ContinuousClock.now
-        var waiting = coldOffloadCandidates[...], attempts = 0, transportFailures = 0
-        coldOffloadProgress = ColdOffloadProgress(running: true, total: min(waiting.count, maxChats))
+        var waiting = candidates[...], attempts = 0, transportFailures = 0
         defer { coldOffloadProgress.running = false }
         for agent in Set(waiting.compactMap { $0.nativeSession?.connection }) where !agentState(agent).connected { await connect(agent) }
         while attempts < maxChats, let chat = waiting.popFirst() {
             if anyChatRunsOrSends { try? await Task.sleep(for: activityCleanupBusyPause) }
-            guard !Task.isCancelled, !shuttingDown, !restartRequested, ContinuousClock.now - start < maxDuration else { return }
+            guard !Task.isCancelled, !shuttingDown, !restartRequested, maxDuration.map({ ContinuousClock.now - start < $0 }) ?? true else { return }
             do {
                 // It refuses a chat that is in use by now.
                 try await offloadSession(forChat: chat.id)
@@ -138,6 +150,9 @@ enum ColdSessionNotice: Equatable {
                 case .authRequired, .network, .quotaExceeded, .rcloneNotInstalled, .keychainUnavailable:
                     transportFailures += 1
                     if transportFailures == Self.coldOffloadTransportFailureLimit { return }
+                    if coldOffloadTransportBackoff > .zero, attempts < maxChats, !waiting.isEmpty {
+                        try? await Task.sleep(for: coldOffloadTransportBackoff * transportFailures)
+                    }
                 default: break
                 }
             }
@@ -155,10 +170,12 @@ enum ColdSessionNotice: Equatable {
         await cancelAllOffloads()
         await batch.value
     }
-    /// The next run tries the chats again that the engine gave up on.
-    func resetSkippedColdSessions() async throws {
+    /// The next run tries the chats again that the engine gave up on, and with `includePendingRetries` those that wait for a retry.
+    func resetSkippedColdSessions(includePendingRetries: Bool = false) async throws {
         chatsWithoutSessionFiles = []
-        for index in state.chats.indices where state.chats[index].coldSessionRef?.skippedReason != nil {
+        for index in state.chats.indices {
+            guard let ref = state.chats[index].coldSessionRef,
+                  ref.skippedReason != nil || includePendingRetries && ref.state == .hot && (ref.failureCount > 0 || ref.nextRetryAt != nil) else { continue }
             state.chats[index].coldSessionRef?.skippedReason = nil
             state.chats[index].coldSessionRef?.failureCount = 0
             state.chats[index].coldSessionRef?.nextRetryAt = nil
@@ -175,6 +192,61 @@ enum ColdSessionNotice: Equatable {
             if ref.skippedReason != nil { status.skippedCount += 1 }
         }
         return status
+    }
+
+    // MARK: tool
+
+    func startColdOffloadControlWatcher() {
+        coldOffloadControlWatcher?.cancel()
+        coldOffloadControlWatcher = Self.watchWrites(to: coldOffloadControlDirectory) { [weak self] in
+            Task { @MainActor [weak self] in await self?.processColdOffloadControlRequests() }
+        }
+    }
+
+    func processColdOffloadControlRequests() async {
+        guard !shuttingDown else { return }
+        let directory = coldOffloadControlDirectory
+        for request in ColdOffloadControlInbox.take(directory: directory) {
+            let reply = await answerColdOffloadControl(request)
+            AppLog.lifecycle.notice("Cold offload \(request.action.rawValue, privacy: .public) asked by \(request.sourceChatID, privacy: .public): \(reply.status.rawValue, privacy: .public)")
+            do { try ColdOffloadControlInbox.answer(reply, directory: directory) }
+            catch { AppLog.lifecycle.error("Cold offload answer not saved: \(error.localizedDescription, privacy: .public)") }
+        }
+    }
+
+    /// `cold_offload`: the same actions as in the backup settings, for the chats that have the app-state tools.
+    func answerColdOffloadControl(_ request: ColdOffloadControlRequest) async -> ColdOffloadControlReply {
+        func reply(_ status: ColdOffloadControlReply.Status, _ message: String) -> ColdOffloadControlReply {
+            ColdOffloadControlReply(id: request.id, status: status, message: message, coldOffload: coldOffloadStatus)
+        }
+        guard !shuttingDown, let source = chat(request.sourceChatID), mayUseAppStateControls(source) else {
+            return reply(.refused, L10n.text("Этот чат не может управлять выгрузкой старых сессий.", "This chat cannot control the offload of old sessions."))
+        }
+        if request.action != .status, source.isCoordinator, coordinator.activeTurn?.trigger != .user { return reply(.refused, Self.coordinatorTriggerRefusal) }
+        switch request.action {
+        case .status:
+            return reply(.unchanged, L10n.text("Текущее состояние выгрузки.", "The current state of the offload."))
+        case .run:
+            guard coldOffloadBatch == nil else { return reply(.unchanged, L10n.text("Выгрузка уже идёт.", "The offload already runs.")) }
+            guard canOffloadColdSessions else {
+                return reply(.refused, L10n.text("Сначала подключи Google Drive и экспортируй ключ восстановления в настройках бэкапов.",
+                                                 "Connect Google Drive and export the recovery key in the backup settings first."))
+            }
+            guard startColdOffloadBatch(manual: true) != nil else {
+                return reply(.refused, L10n.text("Приложение ждёт перезапуска.", "The app waits for a restart."))
+            }
+            return reply(.done, L10n.text("Выгрузка запущена.", "The offload started."))
+        case .cancel:
+            guard coldOffloadBatch != nil else { return reply(.unchanged, L10n.text("Выгрузка не идёт.", "No offload runs.")) }
+            await cancelColdOffloadBatch()
+            return reply(.done, L10n.text("Выгрузка остановлена.", "The offload stopped."))
+        case .resetSkipped:
+            guard coldOffloadBatch == nil else { return reply(.refused, L10n.text("Сначала останови выгрузку.", "Stop the offload first.")) }
+            do { try await resetSkippedColdSessions(includePendingRetries: request.includePendingRetries ?? false) } catch {
+                return reply(.refused, L10n.text("Не удалось сохранить сброс.", "Could not save the reset."))
+            }
+            return reply(.done, L10n.text("Следующая выгрузка снова попробует эти чаты.", "The next offload tries these chats again."))
+        }
     }
 
     // MARK: restore

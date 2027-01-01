@@ -73,7 +73,7 @@ public actor ColdSessionOffloadManager {
 
     /// `dataRoot` is on the volume of the engine homes. Tests replace the rest.
     public init(dataRoot: URL, keychain: SQLiteBackupKeychain = .live, rcloneExecutables: [URL] = RcloneGoogleDriveTransport.homebrewPaths,
-                noProgressTimeout: TimeInterval = 30, lookupTimeout: TimeInterval = 10) {
+                noProgressTimeout: TimeInterval = 120, lookupTimeout: TimeInterval = 10) {
         self.dataRoot = dataRoot; self.keychain = keychain; self.rcloneExecutables = rcloneExecutables
         self.noProgressTimeout = noProgressTimeout; self.lookupTimeout = lookupTimeout
     }
@@ -152,8 +152,6 @@ public actor ColdSessionOffloadManager {
                 let summary = try await Self.work { checkpoint in
                     try SessionArchive.create(at: archive, files: files, chatID: chat.id, nativeSessionID: session.nativeID, key: key, checkpoint: checkpoint)
                 }
-                // rclone replaces one object with the name. The local files are complete, so any of several may stay.
-                for _ in try await drive.listObjects(prefix: name).dropFirst() { try await drive.trashObject(name) }
                 try await drive.putFile(archive, key: name)
                 ref.state = .verifyingUpload; ref.keyID = SQLiteBackupCrypto.keyID(for: key); ref.sha256 = summary.sha256
                 ref.compressedBytes = summary.compressedBytes; ref.originalBytes = summary.originalBytes
@@ -408,7 +406,7 @@ public actor ColdSessionOffloadManager {
 
     // MARK: helpers
 
-    private func transport(_ config: SQLiteBackupConfig, metadataTimeout: TimeInterval = 60) throws -> RcloneGoogleDriveTransport {
+    private func transport(_ config: SQLiteBackupConfig, metadataTimeout: TimeInterval = 120) throws -> RcloneGoogleDriveTransport {
         try RcloneGoogleDriveTransport(config: config, dataRoot: dataRoot, executables: rcloneExecutables, metadataTimeout: metadataTimeout,
                                        transferTimeout: 900, noProgressTimeout: noProgressTimeout)
     }

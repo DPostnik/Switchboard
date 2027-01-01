@@ -48,7 +48,7 @@ extension WorkspaceModel {
         func reply(_ status: AutoArchiveControlReply.Status, _ message: String) -> AutoArchiveControlReply {
             AutoArchiveControlReply(id: request.id, status: status, message: message, enabled: state.isAutoArchiveEnabled, timeout: state.resolvedAutoArchiveTimeout)
         }
-        guard !shuttingDown, let source = chat(request.sourceChatID), mayConfigureAutoArchive(source) else {
+        guard !shuttingDown, let source = chat(request.sourceChatID), mayUseAppStateControls(source) else {
             return reply(.refused, L10n.text("Этот чат не может менять автоархивирование.", "This chat cannot change auto-archiving."))
         }
         if source.isCoordinator, coordinator.activeTurn?.trigger != .user { return reply(.refused, Self.coordinatorTriggerRefusal) }
@@ -64,8 +64,8 @@ extension WorkspaceModel {
             : reply(.done, L10n.text("Настройка изменена.", "The setting is changed."))
     }
 
-    /// The gate of `--auto-archive-control`, checked again when the request arrives: the role may have changed since the launch.
-    private func mayConfigureAutoArchive(_ chat: Chat) -> Bool {
+    /// The gate of `--auto-archive-control` and `--cold-offload-control`, checked again when the request arrives: the role may have changed since the launch.
+    func mayUseAppStateControls(_ chat: Chat) -> Bool {
         guard !chat.isArchived, !chat.isScheduledRecord, chat.chatSearch != true, chat.autonomyBacklogItemKey == nil, !chat.isBatchIntegrator,
               !jobLedger.runs.contains(where: { $0.threadID == chat.id && $0.status.active }),
               !chat.isCoordinator || chat.id == coordinator.chat?.id, let project = project(chat.projectID) else { return false }

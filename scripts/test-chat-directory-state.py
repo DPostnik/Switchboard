@@ -1983,6 +1983,42 @@ class AutoArchiveToolTests(unittest.TestCase):
             self.call({"enabled": True}, status="refused", message="not allowed")
 
 
+class ColdOffloadToolTests(unittest.TestCase):
+    """The app's checks have Swift tests; the mailbox itself is tested with `archive.py`."""
+
+    def call(self, arguments, **reply):
+        sent = []
+
+        def exchange(folder, payload, timeout, poll_interval):
+            sent.append((folder, payload))
+            return {"message": "", "coldOffload": {"running": False}, **reply}
+        module = load_module("_test_cold_offload", RUNTIME_DIR / "cold_offload.py")
+        return module.call(SimpleNamespace(chat="c1", cold_offload_control="/inbox"), arguments, exchange), sent
+
+    def test_the_tool_needs_the_app_state_flags(self):
+        with tempfile.TemporaryDirectory() as root:
+            def call(*extra):
+                replies, _ = run_mcp(RUNTIME_DIR / "server.py", ["--chat", "c1", "--root", root, "--cold-offload-control", root, *extra], [
+                    {"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
+                    {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "cold_offload", "arguments": {"action": "delete"}}}])
+                return "cold_offload" in [tool["name"] for tool in replies[1]["result"]["tools"]], replies[2]["result"]["content"][0]["text"]
+            self.assertEqual(call(), (False, "Unknown tool"))
+            self.assertEqual(call("--app-state", "--references", root + "/refs.json"), (False, "Unknown tool"))
+            self.assertEqual(call("--app-state"), (True, "action must be one of: status, run, cancel, reset_skipped"))
+
+    def test_arguments_and_answers(self):
+        result, sent = self.call({}, status="unchanged")
+        self.assertEqual(sent, [("/inbox", {"sourceChatID": "c1", "action": "status"})])
+        self.assertEqual(result, {"status": "unchanged", "message": "", "cold_offload": {"running": False}})
+        _, sent = self.call({"action": "reset_skipped", "include_pending_retries": True}, status="done")
+        self.assertEqual(sent[0][1], {"sourceChatID": "c1", "action": "reset_skipped", "includePendingRetries": True})
+        for arguments in ({"action": None}, {"action": ["run"]}, {"include_pending_retries": 1}, {"chat_id": "c2"}):
+            with self.assertRaises(ValueError):
+                self.call(arguments, status="done")
+        with self.assertRaisesRegex(ValueError, "not allowed"):
+            self.call({"action": "run"}, status="refused", message="not allowed")
+
+
 class CodingWorkerRequestSizeTests(unittest.TestCase):
     """The encoded request is limited in UTF-8 bytes, the same limit as `CodingWorkerRequest.maxRequestBytes`."""
 

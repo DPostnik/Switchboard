@@ -258,6 +258,13 @@ public enum AntigravityToolGuidance {
                 shape: #"configure_auto_archive: {"enabled":true,"timeout_minutes":20|60|240|1440|4320}"#
             ))
         }
+        if capabilities.coldOffloadControl {
+            specs.append(ToolSpec(
+                tool: "cold_offload",
+                enums: ["action": ["status", "run", "cancel", "reset_skipped"]],
+                shape: #"cold_offload: {"action":"status|run|cancel|reset_skipped","include_pending_retries":false}"#
+            ))
+        }
         if capabilities.batchPool {
             specs.append(ToolSpec(
                 tool: "park_branch",

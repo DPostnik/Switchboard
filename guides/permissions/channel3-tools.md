@@ -43,6 +43,7 @@ All channel 3 servers run outside the external boundary behind the MCP relay (`S
 | `--coding-worker` | Interactive Antigravity built-in `Developer`/`Operator` (`codingWorkerAllowed`, enabled in settings, `useSubagents != false`, never coordinator) | `run_coding_worker` (per-chat `coding-workers/<chatID>/` outside sandbox) |
 | `--chat-archive` | Current interactive Overview coordinator only (`id == coordinator.chat?.id`) | `archive_chat`, `unarchive_chat` (`chat-archive-requests/` outside sandbox) |
 | `--auto-archive-control` | Same as `--app-state`: interactive built-in `Developer` and `Operator`, and the Overview coordinator (`appStateAllowed(roleID:coordinator:)`); never without `--app-state`, never with `--references` | `configure_auto_archive` (`auto-archive-control-requests/` outside sandbox) |
+| `--cold-offload-control` | Same as `--auto-archive-control`: never without `--app-state`, never with `--references` | `cold_offload` (`cold-offload-control-requests/` outside sandbox) |
 | `--chat-control` | Current interactive Overview coordinator only (`id == coordinator.chat?.id`), with `--chat-control-token-file` | `send_chat_message`, `stop_chat`, `continue_chat`, `set_chat_model`, `list_pending_access_requests`, `decide_access_request`, `launch_handoff`, `launch_plan`, `pause_plan`, `resume_plan`, `set_plan_auto_advance`, `append_plan_step`, `update_plan_step`, `advance_plan_step` (`coordinator-chat-control-requests/` outside sandbox) |
 | `--chat-control-token-file` | Paired with `--chat-control` | `0600` file with the token of this launch and coordinator chat; read by the server at each call |
 | `--coordinator` | Overview coordinator chat | Short defaults in `list_backlog` and `inspect_chat` (`12 000` B ceiling) |
@@ -236,6 +237,12 @@ Transport and formatting flags (excluded from functional gate checks): `--chat`,
   (invariant 13), then checks the calling chat again: role by `appStateAllowed`, not archived, no active
   scheduled run, no autonomous backlog item. The coordinator needs a turn of the user. Reversible; nothing
   is archived by the call itself.
+- **Offload of old sessions (`cold_offload`, `cold_offload.py`, 2027-01-02):** `status`, `run`, `cancel` and
+  `reset_skipped` (optional `include_pending_retries`), the same actions as in the backup settings; no chat, path
+  or remote is an argument. The app removes the request (`0600` in `0700`, no symlinks) before acting
+  (invariant 13) and checks the calling chat again like `configure_auto_archive`. The coordinator needs a turn of
+  the user for every action except `status`. `run` is refused without a connected Google Drive and an exported
+  recovery key; local files go only after a verified upload, and the next message restores the session.
 - **Release pool (`park_branch`, `batch_pool.py`, `BatchPoolHandling.swift`, 2026-12-31):** the agent gives
   only `title`, `needs_manual_live` and `verify_hint`; a commit, folder or branch is refused as an argument.
   The app removes the request (`0600` in `0700`, no symlinks) before acting (invariant 13), checks the

@@ -4,6 +4,12 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Make Google Drive session offload more reliable: check one uploaded file instead of its whole folder, allow slower transfers, pause after transport failures, and log safe rclone diagnostics.
+
+- Remove the 50-chat / 20-minute cap from manual offload runs; the nightly run keeps it.
+
+- Add the `cold_offload` tool in `switchboard_chats`, so agents can check the offload, run or cancel it, and reset skipped or waiting chats.
+
 - The cloud copy of the Mac snapshot now carries the model and role lists once instead of in every project and chat, so each cloud update is smaller. Switchboard Web shows the same models and roles; reload a page that was open during the update.
 
 - Capture bounded, redacted stderr in `ExternalSandboxHost.start` and log/surface timeout vs EOF, exit status or signal, and a stderr snippet when the MCP server host fails to start.
