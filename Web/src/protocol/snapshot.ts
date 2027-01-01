@@ -1,9 +1,31 @@
 // Snapshot synchronization, mirroring RemoteSnapshotDelta.applying(to:) and MobileModel.synchronize().
 import { isDirectMode } from '../direct'
 import { chatKey } from './receipts'
-import type { RemoteAddOnOption, RemoteAttentionItem, RemoteChat, RemoteChatSettings, RemoteDevice, RemoteModelOption, RemoteProject, RemoteRoleOption, RemoteSidebarChat, RemoteSnapshotDelta } from './types'
+import type { RemoteAddOnOption, RemoteAttentionItem, RemoteChat, RemoteChatSettings, RemoteDevice, RemoteModelOption, RemoteProject, RemoteRoleOption, RemoteSidebarChat, RemoteSnapshot, RemoteSnapshotDelta } from './types'
 
 const revision = (device: RemoteDevice | undefined | null): number => device?.revision ?? 0
+
+/** `list` itself when `change` left every item as it was. */
+function mapChanged<T>(list: T[], change: (item: T) => T): T[] {
+  const next = list.map(change)
+  return next.some((item, index) => item !== list[index]) ? next : list
+}
+
+/** Fills in the model and role lists that the cloud copy carries only on the first project (`RemoteSnapshot.sharingCatalogs`
+ *  on the Mac). It runs on every update, because chats that did not change must follow a changed list, and keeps the
+ *  identity of everything that already has the current lists. */
+function withSharedCatalogs(snapshot: RemoteSnapshot): RemoteSnapshot {
+  const first = snapshot.projects[0]
+  if (!first) return snapshot
+  const roles = first.settings?.roles
+  const rolesText = JSON.stringify(roles)
+  const withRoles = <T extends { settings?: RemoteChatSettings | null }>(item: T): T =>
+    item.settings?.sharesRoles !== true || JSON.stringify(item.settings.roles) === rolesText ? item : { ...item, settings: { ...item.settings, roles } }
+  const { models, newChatModels } = first
+  const projects = mapChanged(snapshot.projects, (project) =>
+    withRoles(project.sharesModels !== true || (project.models === models && project.newChatModels === newChatModels) ? project : { ...project, models, newChatModels }))
+  return { ...snapshot, projects, chats: mapChanged(snapshot.chats, withRoles) }
+}
 
 /** Applies one delta to the device's previous state. An older revision never replaces a newer one.
  *  Chats come from the previous state overlaid with the delta's changed chats, in the delta's order. */
@@ -17,7 +39,7 @@ export function applyDelta(delta: RemoteSnapshotDelta, previous: RemoteDevice | 
     return chat ? [chat] : []
   })
   const projects = delta.device.snapshot.projects ?? previous?.snapshot.projects ?? []
-  return { ...delta.device, snapshot: { ...delta.device.snapshot, projects, chats } }
+  return { ...delta.device, snapshot: withSharedCatalogs({ ...delta.device.snapshot, projects, chats }) }
 }
 
 /** Replaces devices with a full fetch, keeping a newer revision already applied from a delta.
@@ -27,7 +49,7 @@ export function mergeFetched(current: RemoteDevice[], fetched: RemoteDevice[]): 
     .filter((device) => device.snapshot?.version === 1)
     .map((device) => {
       const previous = current.find((value) => value.id === device.id)
-      return previous && revision(previous) > revision(device) ? previous : device
+      return previous && revision(previous) > revision(device) ? previous : { ...device, snapshot: withSharedCatalogs(device.snapshot) }
     })
 }
 

@@ -101,6 +101,51 @@ private func bytes(_ overview: RemoteOverview) throws -> Int { try JSONEncoder()
     #expect(try body(next, baseline, true)["project_list"] is [Any])
 }
 
+@Test func cloudPatchCarriesTheModelAndRoleListsOnce() throws {
+    func snapshot(role: String = "Developer") -> RemoteSnapshot {
+        let roles = [RemoteRoleOption(id: "reader", name: "Reader"), RemoteRoleOption(id: "developer", name: role)]
+        func settings(_ roles: [RemoteRoleOption]) -> RemoteChatSettings {
+            RemoteChatSettings(options: RemoteChatOptions(model: "m"), projectAccess: .standard, canEdit: true, projectRole: "developer", roles: roles)
+        }
+        let projects = (0..<20).map { index in
+            var project = RemoteProject(id: "p\(index)", name: "Project")
+            project.models = (0..<8).map { RemoteModelOption(id: "m\($0)", name: "Model \($0)", efforts: ["low", "medium", "high"], defaultEffort: "medium") }
+            project.newChatModels = project.models?.map { RemoteModelOption(id: $0.id, name: $0.name, agent: "codex", efforts: $0.efforts, defaultEffort: $0.defaultEffort) }
+            project.settings = settings(roles)
+            return project
+        }
+        let chats = (0..<60).map { index in
+            var chat = RemoteChat(id: "c\(index)", project: "p1", title: "Chat", running: false, messages: [], approvals: [])
+            chat.settings = settings(index == 0 ? [roles[0]] : roles)
+            return chat
+        }
+        return RemoteSnapshot(projects: projects, chats: chats)
+    }
+    func patch(_ next: RemoteSnapshot, _ previous: RemoteSnapshot? = nil) -> RemoteSnapshotPatch {
+        RemoteSnapshotPatch(device: RemoteDevice(id: "d", owner: "o", snapshot: next), previous: previous, keepsProjects: true)
+    }
+    let full = snapshot(), first = patch(full)
+    let projects = try #require(first.project_list)
+    #expect(projects[0] == full.projects[0])
+    #expect(projects.dropFirst().allSatisfy { $0.sharesModels == true && $0.models == nil && $0.newChatModels == nil && $0.settings?.sharesRoles == true && $0.settings?.roles == nil })
+    // The fixed role of a strict Reader is not the shared list.
+    #expect(first.changed_chats[0] == full.chats[0])
+    #expect(first.changed_chats.dropFirst().allSatisfy { $0.settings?.sharesRoles == true && $0.settings?.roles == nil })
+    #expect(try JSONEncoder().encode(first).count * 2 < JSONEncoder().encode(full).count)
+
+    // A changed list goes out once, on the project list: the chats in the cloud only refer to it.
+    let renamed = patch(snapshot(role: "Coder"), full)
+    #expect(renamed.project_list?.first?.settings?.roles?.last?.name == "Coder")
+    #expect(renamed.changed_chats.isEmpty)
+    #expect(patch(full, full).project_list == nil)
+
+    // A project with other models keeps its own.
+    var other = full
+    other.projects[1].newChatModels = []
+    let own = try #require(patch(other).project_list)[1]
+    #expect(own.sharesModels == nil && own.models == full.projects[1].models && own.newChatModels == [])
+}
+
 @Test func controlCommandCarriesOneActionAndNothingElse() throws {
     let job = UUID().uuidString, project = UUID().uuidString
     let command = try RemoteCommand.runJob(owner: "o", device: "d", project: project, job: job)

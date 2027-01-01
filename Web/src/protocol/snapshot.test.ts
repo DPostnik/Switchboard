@@ -91,6 +91,39 @@ describe('snapshot delta merge', () => {
     expect(mergeFetched(current, [{ ...device(8, []), snapshot: { version: 2, projects: [], chats: [] } }])).toEqual([])
   })
 
+  it('fills in the lists that the cloud carries only on the first project', () => {
+    const roles = (name: string) => [{ id: 'reader', name: 'Reader' }, { id: 'developer', name }]
+    const settings = (extra: object) => ({ options: { model: 'a' }, projectAccess: 'standard' as const, canEdit: true, ...extra })
+    const projects = (name: string, model: string) => [
+      { id: 'p', name: 'First', models: [{ id: 'a', name: model }], newChatModels: [{ id: 'b', name: model, agent: 'claude' }], settings: settings({ roles: roles(name) }) },
+      { id: 'q', name: 'Second', sharesModels: true, settings: settings({ sharesRoles: true }) },
+      { id: 'r', name: 'Older host' },
+    ]
+    const own = [{ id: 'reader', name: 'Strict' }]
+    const fetched = device(5, [chat('a', { project: 'q', settings: settings({ sharesRoles: true }) }), chat('b', { settings: settings({ roles: own }) })])
+    fetched.snapshot.projects = projects('Developer', 'One')
+    const [full] = mergeFetched([], [fetched])
+    expect(newChatModels(full.snapshot.projects[1]).map((model) => model.name)).toEqual(['One'])
+    expect(full.snapshot.projects[1].models).toEqual(full.snapshot.projects[0].models)
+    expect(full.snapshot.projects[1].settings?.roles).toEqual(roles('Developer'))
+    expect(full.snapshot.projects[2].models).toBeUndefined()
+    expect(full.snapshot.chats.map((value) => value.settings?.roles)).toEqual([roles('Developer'), own])
+
+    const kept = delta(6, [], ['a', 'b'])
+    delete kept.device.snapshot.projects
+    const same = applyDelta(kept, full)
+    expect(same.snapshot.projects).toBe(full.snapshot.projects)
+    expect(same.snapshot.chats[0]).toBe(full.snapshot.chats[0])
+
+    // The Mac sends only the project list when a list changes: the chats did not change in the cloud.
+    const renamed = delta(7, [], ['a', 'b'])
+    renamed.device.snapshot.projects = projects('Coder', 'Two')
+    const next = applyDelta(renamed, same)
+    expect(newChatModels(next.snapshot.projects[1]).map((model) => model.name)).toEqual(['Two'])
+    expect(next.snapshot.chats.map((value) => value.settings?.roles)).toEqual([roles('Coder'), own])
+    expect(next.snapshot.chats[1]).toBe(same.snapshot.chats[1])
+  })
+
   it('reports changed chats and skips identical references', () => {
     const unchanged = chat('a')
     const before = device(1, [unchanged, chat('b')])

@@ -97,6 +97,8 @@ public struct RemoteChatSettings: Codable, Sendable, Equatable {
     /// Additive for v2 phones: the project's default role and the roles the phone may pick (never above it).
     public var projectRole: String?
     public var roles: [RemoteRoleOption]?
+    /// Only in the cloud copy (`RemoteSnapshot.sharingCatalogs`): `roles` is left out and equals the list in the first project's settings.
+    public var sharesRoles: Bool?
     /// Add-ons the phone may turn on or off here: those within the project's default plus the ones already on.
     /// Absent on older hosts (no add-on choice). `options.addOns` holds the current ones.
     public var addOns: [RemoteAddOnOption]?
@@ -209,6 +211,8 @@ public struct RemoteProject: Codable, Identifiable, Sendable, Equatable {
     public var models: [RemoteModelOption]?
     /// Models a new chat can start with, from every ready agent; the chosen model selects the agent. Absent on older hosts: use `models`.
     public var newChatModels: [RemoteModelOption]?
+    /// Only in the cloud copy (`RemoteSnapshot.sharingCatalogs`): `models` and `newChatModels` are left out and equal those of the first project.
+    public var sharesModels: Bool?
     public var settings: RemoteChatSettings?
     /// 1: audio and images; 2: any file up to 128 MB. Absent on older hosts and when the cloud schema has no attachments table.
     public var attachmentVersion: Int?
@@ -3331,6 +3335,25 @@ public struct RemoteSnapshot: Codable, Sendable, Equatable {
     public static let currentCapabilities: Set<String> = ["backlog_cards_v1", "confirm_manual_live_v1"]
     public init(projects: [RemoteProject], chats: [RemoteChat], remoteCapabilities: Set<String>? = nil) {
         self.projects = projects; self.chats = chats; self.remoteCapabilities = remoteCapabilities
+    }
+    /// The copy for the cloud, which stores the whole snapshot again on every write: the model and role lists stay only on the
+    /// first project, and the other projects and the chats with equal lists refer to it. The web client fills them in again.
+    public func sharingCatalogs() -> RemoteSnapshot {
+        guard let first = projects.first else { return self }
+        func shareRoles(_ settings: inout RemoteChatSettings?) {
+            guard let roles = first.settings?.roles, settings?.roles == roles else { return }
+            settings?.roles = nil; settings?.sharesRoles = true
+        }
+        var result = self
+        for index in result.projects.indices.dropFirst() {
+            if result.projects[index].models == first.models, result.projects[index].newChatModels == first.newChatModels {
+                result.projects[index].models = nil; result.projects[index].newChatModels = nil
+                result.projects[index].sharesModels = true
+            }
+            shareRoles(&result.projects[index].settings)
+        }
+        for index in result.chats.indices { shareRoles(&result.chats[index].settings) }
+        return result
     }
 }
 public struct RemoteDevice: Codable, Identifiable, Sendable {

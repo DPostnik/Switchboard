@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- The cloud copy of the Mac snapshot now carries the model and role lists once instead of in every project and chat, so each cloud update is smaller. Switchboard Web shows the same models and roles; reload a page that was open during the update.
+
 - Capture bounded, redacted stderr in `ExternalSandboxHost.start` and log/surface timeout vs EOF, exit status or signal, and a stderr snippet when the MCP server host fails to start.
 
 - My Chrome: automatically wake a closed or windowless paired Chrome profile when an agent calls a `switchboard_user_chrome` tool (`--profile-directory` resolved from Chrome `Local State` profile names, 30-second cooldown, skipped on `status`) and wait up to 12 seconds for the extension to reconnect.

@@ -41,6 +41,8 @@ export interface RemoteChatSettings {
   canEdit: boolean
   projectRole?: string | null
   roles?: RemoteRoleOption[] | null
+  /** The cloud copy left `roles` out: they are those of the first project's settings. `snapshot.ts` fills them in. */
+  sharesRoles?: boolean | null
   addOns?: RemoteAddOnOption[] | null
   projectAddOns?: string[] | null
 }
@@ -88,6 +90,8 @@ export interface RemoteProject {
   canCreateChat?: boolean | null
   models?: RemoteModelOption[] | null
   newChatModels?: RemoteModelOption[] | null
+  /** The cloud copy left `models` and `newChatModels` out: they are those of the first project. `snapshot.ts` fills them in. */
+  sharesModels?: boolean | null
   settings?: RemoteChatSettings | null
   /** 1: audio and images; 2: any file up to 128 MB. Absent when the Mac takes no originals. */
   attachmentVersion?: number | null

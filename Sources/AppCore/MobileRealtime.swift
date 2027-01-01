@@ -9,12 +9,15 @@ public struct RemoteSnapshotPatch: Encodable, Sendable {
     public let chat_order: [String]
     public let changed_chats: [RemoteChat]
     private enum CodingKeys: String, CodingKey { case device_id, device_name, project_list, chat_order, changed_chats }
+    /// Both snapshots are complete; the patch carries and compares their `sharingCatalogs` copies, so a changed model or role
+    /// list does not send every chat again.
     /// `keepsProjects` leaves out a list equal to `previous`; only a schema with `remote_overview_version` accepts that.
     public init(device: RemoteDevice, previous: RemoteSnapshot?, keepsProjects: Bool = false) {
         device_id = device.id; device_name = device.name
-        project_list = keepsProjects && previous?.projects == device.snapshot.projects ? nil : device.snapshot.projects
-        chat_order = device.snapshot.chats.map(\.id)
-        changed_chats = device.snapshot.chats.filter { chat in
+        let snapshot = device.snapshot.sharingCatalogs(), previous = previous?.sharingCatalogs()
+        project_list = keepsProjects && previous?.projects == snapshot.projects ? nil : snapshot.projects
+        chat_order = snapshot.chats.map(\.id)
+        changed_chats = snapshot.chats.filter { chat in
             previous?.chats.first(where: { $0.id == chat.id }) != chat
         }
     }
