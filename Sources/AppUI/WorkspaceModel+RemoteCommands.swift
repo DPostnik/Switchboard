@@ -173,6 +173,8 @@ extension RemoteCommand {
             return "submitted"
         case RemoteControl.backlogAction:
             return try await runRemoteBacklogAction(command, control)
+        case RemoteControl.backlogCardAction:
+            return try await runRemoteBacklogCardAction(command, control)
         case RemoteControl.dismissAutonomyEvent:
             guard let eventID = control.eventID, command.chat == RemoteControl.autonomyEventChatPrefix + eventID,
                   state.remoteProjectIDs.contains(command.project),

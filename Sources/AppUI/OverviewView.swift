@@ -27,6 +27,7 @@ struct OverviewView: View {
             VStack(spacing: 0) {
                 VStack(spacing: 0) {
                     if case .category(let category) = tab { OverviewCategoryHeader(model: model, category: category, project: project) }
+                    else if tab == .backlog { OverviewBackHeader(model: model, title: L10n.text("Бэклог", "Backlog"), project: project) }
                 }
                 .fixedSize(horizontal: false, vertical: true)
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { topChromeHeight = $0 }
@@ -41,6 +42,7 @@ struct OverviewView: View {
                         if category == .done { clearDeliverables(project) }
                         OverviewCategoryPage(model: model, category: category, projectID: project?.id)
                     }
+                    else if tab == .backlog { BacklogCardsView(model: model, projectID: project?.id) }
                     else if let project { projectPage(project) }
                     else {
                         OverviewModuleNotices(notices: model.overviewModuleNotices(nil))

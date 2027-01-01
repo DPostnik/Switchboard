@@ -270,4 +270,87 @@ import Testing
         // What the ledger knows is about other content.
         #expect(store.cards[2].effectiveStatus == .needsDecision && store.cards[2].summary == "new text" && store.cards[2].effortCode == "heavy" && store.cards[2].originCode == nil)
     }
+
+    private func card(_ title: String, tag: String? = nil, status: AutonomyBacklogStatus? = nil, added: String? = nil, zone: String? = nil, effort: String? = nil, phase: String? = nil,
+                      hub: Bool = false, pending: Bool = false, project: UUID = UUID(), summary: String? = nil, needsAnswer: Bool = false) -> BacklogCard {
+        BacklogCard(id: title, projectID: project, projectName: "Shop", item: .init(source: hub ? "hub" : "local", title: title, readiness: tag, file: "BACKLOG.md", itemKey: title, contentHash: "h"),
+                    effectiveStatus: status, added: added, zoneCode: zone, effortCode: effort, executionPhase: phase, originCode: nil, pendingInbox: pending, summary: summary, needsAnswer: needsAnswer)
+    }
+
+    @Test func theFiltersSearchAndSort() {
+        let project = UUID()
+        let cards = [card("Later", status: .deferred, added: "2026-12-31"), card("Plain", added: "2026-12-01", zone: "green", summary: "Needle"), card("Raw", status: .raw, effort: "light", hub: true),
+                     card("Go", status: .ready, added: "2026-12-30", zone: "red", project: project), card("Ask", status: .needsDecision, effort: "heavy"), card("Ask 2", status: .needsDecision)]
+        func titles(_ change: (inout BacklogCardsFilter) -> Void) -> [String] {
+            var filter = BacklogCardsFilter()
+            change(&filter)
+            return filter.apply(cards).map(\.item.title)
+        }
+        #expect(titles { _ in } == ["Ask", "Ask 2", "Go", "Raw", "Plain"])
+        #expect(titles { $0.status = .all; $0.sort = .file } == cards.map(\.item.title))
+        #expect(titles { $0.status = .all; $0.sort = .addedDesc } == ["Later", "Go", "Plain", "Raw", "Ask", "Ask 2"])
+        #expect(titles { $0.status = .deferred } == ["Later"] && titles { $0.status = .untagged } == ["Plain"] && titles { $0.status = .needsDecision } == ["Ask", "Ask 2"])
+        #expect(titles { $0.zone = .red } == ["Go"] && titles { $0.effort = .heavy } == ["Ask"] && titles { $0.projectID = project } == ["Go"])
+        #expect(titles { $0.origin = .hub } == ["Raw"] && !titles { $0.origin = .local }.contains("Raw"))
+        #expect(titles { $0.query = " needle " } == ["Plain"] && titles { $0.query = "shop" }.count == 5 && titles { $0.query = "nothing" }.isEmpty)
+    }
+
+    @Test func aCardOffersOnlyWhatFitsIt() {
+        #expect(card("A", status: .raw).actions == [.approveReady, .defer, .waitingExternal, .closeDuplicate, .askCoordinator])
+        #expect(card("A", status: .ready).actions == [.defer, .waitingExternal, .closeDuplicate, .askCoordinator])
+        #expect(card("A", status: .deferred, zone: "red").actions == [.waitingExternal, .closeDuplicate, .askCoordinator])
+        #expect(!card("A", status: .needsDecision, needsAnswer: true).actions.contains(.approveReady))
+        for held in [card("A", phase: "running"), card("A", phase: "waiting_for_queue"), card("A", pending: true)] { #expect(held.actions == [.askCoordinator]) }
+        #expect(card("A", phase: "dismissed").actions.contains(.approveReady))
+    }
+
+    @Test func aHubChangeWaitsForTheHubAtOnce() async throws {
+        let fixture = try Fixture(), store = fixture.store, model = fixture.model, project = fixture.project
+        defer { fixture.finish() }
+        model.autonomyBacklogGrooming.script = Fixture.script
+        let text = "# Hub\n\n### Shop\n\n- [ ] **Later** [raw] — text\n- [ ] **Twin** [needs_decision] — text\n"
+        let hub = try fixture.createHub(text), inbox = hub.appendingPathComponent("inbox/hub")
+        await store.refreshAll(model: model)
+        func shown(_ title: String) throws -> BacklogCard { try #require(store.cards.first { $0.item.title == title }) }
+        #expect(store.cards.map(\.pendingInbox) == [false, false])
+        let old = try shown("Later")
+        try await model.performBacklogCardAction(projectID: project.id, cardID: old.id, contentHash: old.item.contentHash, .defer)
+        let twin = try shown("Twin")
+        try await model.performBacklogCardAction(projectID: project.id, cardID: twin.id, contentHash: twin.item.contentHash, .closeDuplicate)
+        #expect(store.cards.map(\.pendingInbox) == [true, true] && store.acting.isEmpty)
+        #expect(try shown("Later").actions == [.askCoordinator])
+        // A second click has nothing to do, and only notes were written.
+        await #expect(throws: ClientFailure.self) { try await model.performBacklogCardAction(projectID: project.id, cardID: old.id, contentHash: old.item.contentHash, .defer) }
+        #expect(try String(contentsOf: hub.appendingPathComponent("wiki/backlog.md"), encoding: .utf8) == text)
+        let notes = try FileManager.default.contentsOfDirectory(at: inbox, includingPropertiesForKeys: nil)
+        let bodies = try notes.map { try String(contentsOf: $0, encoding: .utf8) }
+        #expect(notes.count == 2 && bodies.contains { $0.contains("Duplicate") } && !bodies.contains { $0.contains("[ready]") })
+        // It survives a read, and ends with the notes.
+        await store.refreshAll(model: model)
+        #expect(store.cards.map(\.pendingInbox) == [true, true])
+        for note in notes { try FileManager.default.removeItem(at: note) }
+        await store.refreshAll(model: model)
+        #expect(store.cards.map(\.pendingInbox) == [false, false])
+    }
+
+    @Test func theWebActsOnWhatItSees() async throws {
+        let fixture = try Fixture(), store = fixture.store, model = fixture.model, project = fixture.project
+        defer { fixture.finish() }
+        model.autonomyBacklogGrooming.script = Fixture.script
+        try fixture.write("- [ ] **Go** [raw] — text\n- [ ] **Twin** [raw] — text\n- [ ] **Wait** [raw] — text\n")
+        await store.refreshAll(model: model)
+        func click(_ title: String, _ action: RemoteBacklogCardEntry.Action, digest: String? = nil, in owner: UUID? = nil) async throws -> String {
+            let card = try #require(store.cards.first { $0.item.title == title })
+            return try await model.executeRemote(.backlogCardAction(owner: "o", device: "d", project: (owner ?? project.id).uuidString, card: card.id, action: action, digest: digest ?? card.item.contentHash))
+        }
+        await #expect(throws: RemoteFailure.self) { try await click("Go", .approveReady, in: UUID()) }
+        await #expect(throws: RemoteFailure.self) { try await click("Go", .approveReady, digest: "old") }
+        #expect(try await click("Go", .approveReady) == "submitted")
+        #expect(try await click("Twin", .closeDuplicate) == "submitted")
+        #expect(try await click("Wait", .waitingExternal) == "submitted")
+        let text = try String(contentsOf: fixture.folder.appendingPathComponent("BACKLOG.md"), encoding: .utf8)
+        #expect(text.contains("- [ ] **Go** [ready]") && text.contains("- [x] **Twin** [raw]") && text.contains("Duplicate") && text.contains("- [ ] **Wait** [waiting_external]"))
+        #expect(store.cards.map(\.effectiveStatus) == [.ready, .waitingExternal] && store.cards.allSatisfy { !$0.pendingInbox })
+        #expect(model.autonomyBacklogExecutor.runs.isEmpty)
+    }
 }

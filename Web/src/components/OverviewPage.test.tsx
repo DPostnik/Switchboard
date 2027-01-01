@@ -1287,4 +1287,30 @@ describe('structured backlog item cards on Overview', () => {
     expect(container.textContent).toContain('Backlog task #9')
     expect(container.textContent).toContain('Backlog task #10')
   })
+
+  it('opens the backlog page of a Mac that has it, whichever list names the capability', async () => {
+    const summary = { total: 5, raw: 1, needsDecision: 2, waitingExternal: 0, ready: 1, deferred: 1, untagged: 0, pendingInbox: 0 }
+    const device = (capabilities: { remoteCapabilities?: string[] }, ofProject: { remoteCapabilities?: string[] }): RemoteDevice => ({
+      id: deviceID, owner, name: 'Mac', seen: '', revision: 1, projects: [project],
+      snapshot: {
+        version: 1, chats: [], ...capabilities,
+        projects: [{ id: project, name: 'Switchboard', ...ofProject, backlogSummary: summary, backlogItemsOmitted: 2, backlogItems: [{ id: 'b1', title: 'Old card', source: 'local' }] }],
+      },
+    })
+    const capability = { remoteCapabilities: ['backlog_cards_v1'] }
+    for (const value of [device(capability, {}), device({}, capability)]) {
+      await render(value)
+      expect(container.querySelector('.backlog-tile')?.textContent).toBe('4Backlogneed a decision: 2')
+      expect(container.querySelector('.backlog-item-card')).toBeNull()
+      expect(container.textContent).not.toContain('More backlog items are on the Mac')
+    }
+    await act(async () => container.querySelector<HTMLButtonElement>('.backlog-tile')!.click())
+    expect(container.querySelector('.backlog-page input[type=search]')).not.toBeNull()
+    await act(async () => container.querySelector<HTMLButtonElement>('.overview-back')!.click())
+    expect(container.querySelector('.backlog-tile')).not.toBeNull()
+
+    await render(device({}, {}))
+    expect(container.querySelector('.backlog-tile')).toBeNull()
+    expect(container.querySelector('.backlog-item-card')?.textContent).toContain('Old card')
+  })
 })

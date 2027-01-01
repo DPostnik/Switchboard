@@ -239,6 +239,11 @@ public struct RemoteProject: Codable, Identifiable, Sendable, Equatable {
     public var backlogItems: [RemoteBacklogItem]?
     /// How many open backlog items did not fit into `backlogItems`; nil when all did.
     public var backlogItemsOmitted: Int?
+    /// Counts of the open backlog items; nil when there are none or on older hosts.
+    public var backlogSummary: RemoteBacklogSummary?
+    /// `RemoteSnapshot.remoteCapabilities` in order, on the first shared project only: `patch_remote_snapshot` carries only
+    /// projects and chats. Absent on older hosts.
+    public var remoteCapabilities: [String]?
     /// The Overview module of a visible project that has it on. The host publishes it only to a cloud schema with
     /// `remote_overview_version`, so its presence also means that the Mac accepts `RemoteCommand.controlKind`.
     public var overview: RemoteOverview?
@@ -1053,6 +1058,102 @@ public struct RemoteBacklogItem: Codable, Identifiable, Sendable, Equatable {
         self.effort = trimmed(effort, limit: Self.metaLimit)
         self.file = trimmed(file, limit: Self.metaLimit)
         self.pendingClose = pendingClose == true ? true : nil
+    }
+}
+/// How many open backlog items a project has; the cards themselves come on demand (`RemoteBacklogCardsPage`).
+public struct RemoteBacklogSummary: Codable, Sendable, Equatable {
+    public var total = 0
+    /// By the status that counts on the Mac, not by the tag in the file.
+    public var raw = 0, needsDecision = 0, waitingExternal = 0, ready = 0, deferred = 0, untagged = 0
+    /// Items with an inbox note that the hub has not applied yet.
+    public var pendingInbox = 0
+    public init() {}
+}
+/// One open backlog item in `RemoteBacklogCardsPage`. `RemoteBacklogCard` is something else: a decision or a run of the autonomy.
+public struct RemoteBacklogCardEntry: Codable, Identifiable, Sendable, Equatable {
+    public static let textLimit = RemoteBacklogItem.textLimit
+    public static let metaLimit = RemoteBacklogItem.metaLimit
+    /// What `RemoteControl.backlogCardAction` may do. The Mac checks it again when the click arrives.
+    public enum Action: String, Codable, Sendable, CaseIterable {
+        case approveReady = "approve_ready"
+        case `defer`
+        case waitingExternal = "waiting_external"
+        /// Closes the item; it never starts work.
+        case closeDuplicate = "close_duplicate"
+        /// Sends a question about the item; it changes nothing by itself.
+        case askCoordinator = "ask_coordinator"
+    }
+    /// Unique in its project.
+    public var id: String
+    public var project: String
+    public var title: String
+    public var summary: String?
+    public var section: String?
+    /// `local` or `hub`.
+    public var source: String
+    public var file: String?
+    /// `AutonomyBacklogStatus` that counts on the Mac; nil for an item without one.
+    public var status: String?
+    /// `light`, `medium` or `heavy`.
+    public var effort: String?
+    /// `AutonomyPathZone`; nil when no files are predicted.
+    public var zone: String?
+    /// `yyyy-MM-dd`.
+    public var added: String?
+    /// `BatchPoolStatus` or `AutonomyBacklogExecutionState` of the latest run.
+    public var phase: String?
+    /// `AutonomyBacklogProvenance` of the status.
+    public var provenance: String?
+    /// True while an inbox note waits for the hub.
+    public var pendingInbox: Bool?
+    /// True when the item has questions with options: it is approved in Decisions, with an answer.
+    public var needsAnswer: Bool?
+    /// The content the user sees. An action names it, and the Mac refuses an older one.
+    public var digest: String
+    /// `Action` raw values that the Mac accepts now.
+    public var actions: [String]
+    public init(id: String, project: String, title: String, summary: String? = nil, section: String? = nil, source: String, file: String? = nil, status: String? = nil,
+                effort: String? = nil, zone: String? = nil, added: String? = nil, phase: String? = nil, provenance: String? = nil, pendingInbox: Bool = false,
+                needsAnswer: Bool = false, digest: String, actions: [Action] = []) {
+        func meta(_ value: String?) -> String? { value.map { String($0.prefix(Self.metaLimit)) } }
+        self.id = id; self.project = project; self.title = String(title.prefix(Self.textLimit)); self.summary = summary.map { String($0.prefix(Self.textLimit)) }
+        self.section = meta(section); self.source = source; self.file = meta(file); self.status = status; self.effort = meta(effort); self.zone = zone
+        self.added = meta(added); self.phase = phase; self.provenance = provenance; self.pendingInbox = pendingInbox ? true : nil
+        self.needsAnswer = needsAnswer ? true : nil; self.digest = digest; self.actions = actions.map(\.rawValue)
+    }
+}
+/// On-demand page of open backlog items (`kind: "backlog_cards"`). It never goes to the cloud database.
+public struct RemoteBacklogCardsPage: Codable, Sendable, Equatable {
+    public static let pageSize = 20
+    public static let queryLimit = 200
+    public static let maxEncodedBytes = 32 * 1024
+    public var cards: [RemoteBacklogCardEntry]
+    /// Position of the first card of this page among all matching cards.
+    public var offset: Int
+    /// All matching cards.
+    public var total: Int
+    /// `offset` of the next page; nil on the last one.
+    public var nextOffset: Int?
+    public init(cards: [RemoteBacklogCardEntry], offset: Int, total: Int) {
+        self.cards = cards; self.offset = offset; self.total = total
+        updateNextOffset()
+    }
+    private mutating func updateNextOffset() {
+        let end = offset + cards.count
+        nextOffset = end < total && !cards.isEmpty ? end : nil
+    }
+    /// Moves cards from the end to the next page until this one fits one live packet.
+    public func encodedJSON() -> String {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .withoutEscapingSlashes
+        var page = self
+        while let data = try? encoder.encode(page) {
+            if data.count <= Self.maxEncodedBytes { return String(decoding: data, as: UTF8.self) }
+            guard !page.cards.isEmpty else { break }
+            page.cards.removeLast()
+            page.updateNextOffset()
+        }
+        return #"{"cards":[],"offset":0,"total":0}"#
     }
 }
 /// A parked browser tab, a pull request alert, an open autonomy event or an unread completion on the Mac's Overview page.
@@ -3222,7 +3323,14 @@ public struct RemoteSnapshot: Codable, Sendable, Equatable {
     public var version = 1
     public var projects: [RemoteProject]
     public var chats: [RemoteChat]
-    public init(projects: [RemoteProject], chats: [RemoteChat]) { self.projects = projects; self.chats = chats }
+    /// What this Mac supports beyond `version`; nil on older hosts.
+    public var remoteCapabilities: Set<String>?
+    /// `backlog_cards_v1`: `RemoteBacklogCardsPage` and `RemoteControl.backlogCardAction`.
+    /// `confirm_manual_live_v1`: `DirectDangerousAction.confirmManualLive`.
+    public static let currentCapabilities: Set<String> = ["backlog_cards_v1", "confirm_manual_live_v1"]
+    public init(projects: [RemoteProject], chats: [RemoteChat], remoteCapabilities: Set<String>? = nil) {
+        self.projects = projects; self.chats = chats; self.remoteCapabilities = remoteCapabilities
+    }
 }
 public struct RemoteDevice: Codable, Identifiable, Sendable {
     public var id: String
@@ -3684,6 +3792,12 @@ public struct RemoteCommand: Codable, Identifiable, Sendable {
         return Self(owner: owner, device: device, project: project, chat: RemoteControl.backlogChatPrefix + card, kind: controlKind,
                     text: String(decoding: try JSONEncoder().encode(control), as: UTF8.self))
     }
+    /// A click on a card of `RemoteBacklogCardsPage`. `input` is the user's question for `ask_coordinator`.
+    public static func backlogCardAction(owner: String, device: String, project: String, card: String, action: RemoteBacklogCardEntry.Action, digest: String,
+                                         input: String? = nil) throws -> Self {
+        try control(RemoteControl(action: RemoteControl.backlogCardAction, card: card, cardAction: action.rawValue, digest: digest, input: input),
+                    column: RemoteControl.backlogCardPrefix + card, owner: owner, device: device, project: project)
+    }
     /// Dismisses one deliverables event of the page, or all of them with `RemoteControl.allDeliverables`.
     public static func dismissAutonomyEvent(owner: String, device: String, project: String, eventID: String) throws -> Self {
         let control = RemoteControl(action: RemoteControl.dismissAutonomyEvent, eventID: eventID)
@@ -4026,6 +4140,10 @@ public struct RemoteCommand: Codable, Identifiable, Sendable {
             case RemoteControl.handOffAutonomousTasks:
                 guard let scope = control.scope?.lowercased(), scope == RemoteControl.allProjectsScope || scope == project.lowercased(),
                       chat == RemoteControl.handOffAutonomousTasksPrefix + scope else { throw RemoteFailure.invalidCommand }
+            case RemoteControl.backlogCardAction:
+                guard let card = control.card, !card.isEmpty, chat == RemoteControl.backlogCardPrefix + card,
+                      control.cardAction.flatMap(RemoteBacklogCardEntry.Action.init) != nil, control.digest?.isEmpty == false,
+                      (control.input?.count ?? 0) <= RemoteBacklogCard.answerLimit else { throw RemoteFailure.invalidCommand }
             case RemoteControl.narrowProjectAccess:
                 guard chat == RemoteControl.narrowProjectAccessPrefix + project.lowercased(),
                       let operation = control.cardAction, RemoteControl.narrowingOperations.contains(operation),
@@ -4231,6 +4349,10 @@ public struct RemoteControl: Codable, Sendable, Equatable {
     public static let backlogAction = "backlog_action"
     /// Followed by the card's ID.
     public static let backlogChatPrefix = "backlog-card:"
+    /// A click on a `RemoteBacklogCardEntry`: `card`, `cardAction`, `digest`, and for `ask_coordinator` an optional `input`.
+    public static let backlogCardAction = "backlog_card_action"
+    /// Synthetic chat column prefix, followed by the entry's ID.
+    public static let backlogCardPrefix = "backlog-item:"
     /// Removes a deliverables event from Overview.
     public static let dismissAutonomyEvent = "dismiss_autonomy_event"
     /// Resolves an open autonomy event of any kind, as the Mac's "Resolved".

@@ -13,6 +13,84 @@ extension WorkspaceModel {
                               readiness: card.item.readiness, effort: card.effortCode, file: card.item.file, pendingClose: card.item.pendingClose ? true : nil)
         }
     }
+    func remoteBacklogSummary(projectID: UUID) -> RemoteBacklogSummary? {
+        var summary = RemoteBacklogSummary()
+        for card in backlogStore.cards where card.projectID == projectID {
+            summary.total += 1
+            if card.pendingInbox { summary.pendingInbox += 1 }
+            switch card.effectiveStatus {
+            case .raw: summary.raw += 1
+            case .needsDecision: summary.needsDecision += 1
+            case .waitingExternal: summary.waitingExternal += 1
+            case .ready: summary.ready += 1
+            case .deferred: summary.deferred += 1
+            case nil: summary.untagged += 1
+            }
+        }
+        return summary.total == 0 ? nil : summary
+    }
+    /// One page of the shared projects' backlog cards, for the web client that asks.
+    func remoteBacklogCardsPage(_ filter: BacklogCardsFilter, projects: Set<String>, offset: Int) -> RemoteBacklogCardsPage {
+        let matching = filter.apply(backlogStore.cards.filter { projects.contains($0.projectID.uuidString) })
+        let start = min(max(0, offset), matching.count)
+        return RemoteBacklogCardsPage(cards: matching[start...].prefix(RemoteBacklogCardsPage.pageSize).map { card in
+            RemoteBacklogCardEntry(id: card.id, project: card.projectID.uuidString, title: card.item.title, summary: card.summary, section: card.item.section,
+                                   source: card.isHub ? "hub" : "local", file: card.item.file, status: card.effectiveStatus?.rawValue, effort: card.effortCode, zone: card.zoneCode,
+                                   added: card.added, phase: card.executionPhase, provenance: card.originCode, pendingInbox: card.pendingInbox, needsAnswer: card.needsAnswer,
+                                   digest: card.item.contentHash, actions: card.actions)
+        }, offset: start, total: matching.count)
+    }
+
+    /// The user's click on a backlog card, on the Mac or on the web. `contentHash` is the content that the user saw.
+    func performBacklogCardAction(projectID: UUID, cardID: String, contentHash: String, _ action: RemoteBacklogCardEntry.Action, input: String? = nil) async throws {
+        guard let card = backlogStore.cards.first(where: { $0.projectID == projectID && $0.id == cardID }), card.item.contentHash == contentHash,
+              card.actions.contains(action) else {
+            throw ClientFailure(L10n.text("Задача изменилась, и это действие к ней уже не подходит. Обнови список.", "The item changed, and this action no longer fits it. Refresh the list."))
+        }
+        guard backlogStore.beginAction(card) else {
+            throw ClientFailure(L10n.text("Предыдущее действие с этой задачей ещё выполняется.", "The previous action on this item is still running."))
+        }
+        defer { backlogStore.endAction(card) }
+        func set(_ status: AutonomyBacklogStatus) async throws {
+            let result = try await updateBacklogItem(.init(projectID: projectID, item: card.item.title, status: status, expectedContentHash: contentHash, source: card.isHub ? "hub" : "local"),
+                                                     origin: .userUI, script: autonomyBacklogGrooming.script)
+            if result.mode == "inbox" { backlogStore.markPendingInbox(card, noteFile: result.noteFile, model: self) }
+        }
+        switch action {
+        case .approveReady: try await set(.ready)
+        case .defer: try await set(.deferred)
+        case .waitingExternal: try await set(.waitingExternal)
+        case .closeDuplicate:
+            let entry = AutonomyBacklogDecisionEntry(projectID: projectID, projectName: card.projectName, item: card.item, spec: nil, isUnconfirmedReady: false)
+            let result = try await closeBacklogItem(entry, resolution: "Duplicate")
+            if result.mode == "inbox" { backlogStore.markPendingInbox(card, noteFile: result.noteFile, model: self) }
+        case .askCoordinator:
+            let language = AutonomyBacklogGroomer.decisionLanguage, own = (input ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let question = own.isEmpty ? L10n.text("Что посоветуешь сделать с этой задачей бэклога? Пока ничего не меняй и не запускай.",
+                                                   "What do you recommend for this backlog item? Do not change or start anything yet.", language: language) : own
+            let context = [[card.item.section, card.item.file].compactMap(\.self).joined(separator: " · "), card.summary ?? ""]
+            guard await coordinator.sendDecisionQuestion(question, subject: card.item.title, projectName: card.projectName, context: context, language: language) != nil else {
+                throw ClientFailure(L10n.text("Вопрос не отправлен: координатор сейчас недоступен.", "The question was not sent: the coordinator is unavailable now."))
+            }
+        }
+    }
+
+    func runRemoteBacklogCardAction(_ command: RemoteCommand, _ control: RemoteControl) async throws -> String {
+        guard !shuttingDown, let id = control.card, !id.isEmpty, command.chat == RemoteControl.backlogCardPrefix + id, let digest = control.digest,
+              let action = control.cardAction.flatMap(RemoteBacklogCardEntry.Action.init), (control.input?.count ?? 0) <= RemoteBacklogCard.answerLimit,
+              state.remoteProjectIDs.contains(command.project),
+              let project = state.projects.first(where: { $0.id.uuidString == command.project && !$0.isRemoved }) else { throw RemoteFailure.invalidCommand }
+        AppLog.remote.notice("Remote client acts on a backlog item: \(action.rawValue, privacy: .public)")
+        do {
+            try await performBacklogCardAction(projectID: project.id, cardID: id, contentHash: digest, action, input: control.input)
+        } catch {
+            AppLog.remote.notice("Backlog item action failed: \(error.localizedDescription, privacy: .private)")
+            throw RemoteFailure.invalidCommand
+        }
+        mobileRemote.requestPublication(immediate: true)
+        return "submitted"
+    }
+
     func remoteBacklogCards(projectID: UUID) -> [RemoteBacklogCard] {
         let runtime = autonomyBacklogGrooming, language = L10n.language, other: AppLanguage = language == .russian ? .english : .russian
         let decisions = autonomyDecisionItems(projectID: projectID)

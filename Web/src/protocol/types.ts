@@ -117,6 +117,10 @@ export interface RemoteProject {
   backlogItems?: RemoteBacklogItem[] | null
   /** How many open backlog items did not fit. */
   backlogItemsOmitted?: number | null
+  /** Counts of the open backlog items; absent when there are none or on older hosts. */
+  backlogSummary?: RemoteBacklogSummary | null
+  /** `RemoteSnapshot.remoteCapabilities`, on the first shared project only: the cloud's partial update carries only projects and chats. */
+  remoteCapabilities?: string[] | null
   /** The coordinator lives in this project and the Mac can start a new conversation with it; absent otherwise and on older hosts. */
   canStartCoordinator?: boolean | null
   /** The Overview module. Its presence also means that the Mac and the cloud accept `control` commands. */
@@ -541,6 +545,84 @@ export interface RemoteBacklogItem {
   file?: string | null
   /** True when an inbox note already asks the hub to close this item. */
   pendingClose?: boolean | null
+}
+
+/** How many open backlog items a project has; the cards themselves come on demand (`RemoteBacklogCardsPage`). */
+export interface RemoteBacklogSummary {
+  total: number
+  /** By the status that counts on the Mac, not by the tag in the file. */
+  raw: number
+  needsDecision: number
+  waitingExternal: number
+  ready: number
+  deferred: number
+  untagged: number
+  /** Items with an inbox note that the hub has not applied yet. */
+  pendingInbox: number
+}
+
+export type RemoteBacklogCardEntryAction =
+  | 'approve_ready' | 'defer' | 'waiting_external'
+  /** Closes the item; it never starts work. */
+  | 'close_duplicate'
+  /** Sends a question about the item; it changes nothing by itself. */
+  | 'ask_coordinator'
+
+/** One open backlog item in `RemoteBacklogCardsPage`. `RemoteBacklogCard` is something else: a decision or a run of the autonomy. */
+export interface RemoteBacklogCardEntry {
+  /** Unique in its project. */
+  id: string
+  project: string
+  title: string
+  summary?: string | null
+  section?: string | null
+  /** `local` or `hub`. */
+  source: string
+  file?: string | null
+  /** `raw`, `needs_decision`, `waiting_external`, `ready` or `deferred`; absent for an item without a status. */
+  status?: string | null
+  /** `light`, `medium` or `heavy`. */
+  effort?: string | null
+  /** `green`, `yellow` or `red`; absent when no files are predicted. */
+  zone?: string | null
+  /** `yyyy-MM-dd`. */
+  added?: string | null
+  /** State of the latest run, or of its branch in the release pool. */
+  phase?: string | null
+  /** Where the status comes from. */
+  provenance?: string | null
+  /** True while an inbox note waits for the hub. */
+  pendingInbox?: boolean | null
+  /** True when the item has questions with options: it is approved in Decisions, with an answer. */
+  needsAnswer?: boolean | null
+  /** The content the user sees. An action names it, and the Mac refuses an older one. */
+  digest: string
+  /** `RemoteBacklogCardEntryAction`s that the Mac accepts now; an unknown one gets no button. */
+  actions: string[]
+}
+
+/** One page of open backlog items, loaded from the Mac on demand (`backlog_cards`). */
+export interface RemoteBacklogCardsPage {
+  cards: RemoteBacklogCardEntry[]
+  /** Position of the first card of this page among all matching cards. */
+  offset: number
+  /** All matching cards. */
+  total: number
+  /** `offset` of the next page; absent on the last one. A page with long cards holds fewer than 20. */
+  nextOffset?: number | null
+}
+
+/** What a `backlog_cards` request asks for. The Mac uses its default for an absent field and gives no answer to an unknown value. */
+export interface RemoteBacklogCardsFilter {
+  /** Absent or empty for every shared project. */
+  project?: string
+  /** `active` is everything but deferred items. */
+  status?: 'active' | 'all' | 'raw' | 'needs_decision' | 'waiting_external' | 'ready' | 'deferred' | 'untagged'
+  zone?: 'all' | 'green' | 'yellow' | 'red'
+  effort?: 'all' | 'light' | 'medium' | 'heavy'
+  origin?: 'all' | 'hub' | 'local'
+  query?: string
+  sort?: 'priority' | 'added_desc' | 'file'
 }
 
 /** One rollout-safe auto-ready light backlog item shown in the Overview Auto-ready section. */
@@ -1580,6 +1662,8 @@ export interface RemoteSnapshot {
   version: number
   projects: RemoteProject[]
   chats: RemoteChat[]
+  /** What the Mac supports beyond `version`; absent on older hosts. Read it with `hasRemoteCapability`. */
+  remoteCapabilities?: string[] | null
 }
 
 export interface RemoteDevice {

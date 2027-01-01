@@ -1058,6 +1058,10 @@ import UniformTypeIdentifiers
             receiveArchiveRequest(packet)
             return
         }
+        if packet["kind"] == "backlog_cards" {
+            receiveBacklogCardsRequest(packet)
+            return
+        }
         if packet["kind"] == "chat_history" || packet["kind"] == "turn_detail" {
             receiveHistoryRequest(packet)
             return
@@ -1237,6 +1241,37 @@ import UniformTypeIdentifiers
                                                             offset: packet["offset"].flatMap(Int.init) ?? 0,
                                                             scope: "remote-archive-" + phone.lowercased()) else { return nil }
         return ["project": packet["project"] ?? "", "data": list.encodedJSON()]
+    }
+    /// Sends a page of backlog cards to the web client that shows them. It is not stored in the cloud.
+    private func receiveBacklogCardsRequest(_ packet: [String: String]) {
+        guard realtime?.canSendPackets == true, packet["device"]?.lowercased() == device.lowercased(),
+              let phone = packet["phone"], UUID(uuidString: phone) != nil,
+              let req = packet["req"], !req.isEmpty, req.count <= 64,
+              let model, let answer = Self.backlogCardsAnswer(packet, model: model, projects: projects) else { return }
+        let reply = ["kind": "backlog_cards", "device": device, "phone": phone, "req": req].merging(answer) { own, _ in own }
+        Task { [weak self] in
+            guard let self, self.enabled, !self.sleeping, let realtime = self.realtime, realtime.canSendPackets else { return }
+            try? await realtime.sendLive(reply)
+        }
+    }
+    /// The request's `project` and `data`; nil for a project that is not shared and for an unknown filter.
+    static func backlogCardsAnswer(_ packet: [String: String], model: WorkspaceModel, projects: Set<String>) -> [String: String]? {
+        func value(_ key: String) -> String? { packet[key].flatMap { $0.isEmpty ? nil : $0 } }
+        /// Absent means the default; a value that this version does not know refuses the request.
+        func choice<Choice: RawRepresentable>(_ key: String, _ standard: Choice) -> Choice? where Choice.RawValue == String {
+            value(key).map(Choice.init(rawValue:)) ?? standard
+        }
+        var filter = BacklogCardsFilter()
+        if let requested = value("project") {
+            guard let id = UUID(uuidString: requested), projects.contains(id.uuidString) else { return nil }
+            filter.projectID = id
+        }
+        guard let status = choice("status", filter.status), let zone = choice("zone", filter.zone), let effort = choice("effort", filter.effort),
+              let origin = choice("origin", filter.origin), let sort = choice("sort", filter.sort) else { return nil }
+        filter.status = status; filter.zone = zone; filter.effort = effort; filter.origin = origin; filter.sort = sort
+        filter.query = String((packet["query"] ?? "").prefix(RemoteBacklogCardsPage.queryLimit))
+        let page = model.remoteBacklogCardsPage(filter, projects: projects, offset: packet["offset"].flatMap(Int.init) ?? 0)
+        return ["project": packet["project"] ?? "", "data": page.encodedJSON()]
     }
     /// Sends older messages of a chat, or what the agent did in one turn, to the web client that shows the chat. Neither is stored in the cloud.
     private func receiveHistoryRequest(_ packet: [String: String]) {

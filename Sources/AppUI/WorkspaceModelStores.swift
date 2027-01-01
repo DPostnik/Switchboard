@@ -77,8 +77,8 @@ import AppCore
     }
 }
 
-/// What the common Overview page or a project's page shows: its tiles, or the page of one category.
-enum OverviewTab: Hashable { case home, category(OverviewCategory) }
+/// What the common Overview page or a project's page shows: its tiles, the page of one category, or the backlog.
+enum OverviewTab: Hashable { case home, category(OverviewCategory), backlog }
 
 /// UI attention state (important messages ledger, notices, unread response anchors, the window's mode and the Overview page).
 /// Distinct from `AppCore.AttentionStore` (the disk persistence actor).

@@ -4,11 +4,12 @@ import { s, type StringKey } from '../i18n/strings'
 import { APP_NAME } from '../identity'
 import { allDeliverables, allProjectsScope, attentionChatPrefix, autonomyEventChatPrefix, autonomyHandoffPrefix, autoReadyChatPrefix, backlogChatPrefix, cardChatPrefix, chatAnswerPrefix, chatWaitingPrefix, commands, jobChatPrefix, webChatID } from '../protocol/commands'
 import { uiActions, UIElementID } from '../telemetry/uiActions'
-import { activePlans, autonomyEvents, autoReadyItems, backlogCards, backlogItems, doneChats, entryCategory, isDoneEvent, isHandoffCard, isRunBannerCard, isStale, needsUser, overviewCategories, planNeedsAttention, progressChats, recentDoneItems, waitingEntries, type ActivePlanEntry, type OverviewCategory, type WaitingEntry } from '../protocol/overview'
+import { activePlans, autonomyEvents, autoReadyItems, backlogCards, backlogItems, doneChats, entryCategory, hasRemoteCapability, isDoneEvent, isHandoffCard, isRunBannerCard, isStale, needsUser, overviewCategories, planNeedsAttention, progressChats, recentDoneItems, waitingEntries, type ActivePlanEntry, type OverviewCategory, type WaitingEntry } from '../protocol/overview'
 import { chatKey } from '../protocol/receipts'
 import { findCoordinatorHome, isChatUnread } from '../protocol/snapshot'
 import type { RemoteAttentionItem, RemoteAutonomyEvent, RemoteAutoReadyItem, RemoteBacklogActionID, RemoteBacklogCard, RemoteChat, RemoteChatState, RemoteCommand, RemoteDevice, RemoteOverview, RemoteOverviewCard, RemoteOverviewEvent, RemoteOverviewRoutine, RemoteProject, RemoteRecentDoneItem } from '../protocol/types'
 import type { EngineState } from '../sync/engine'
+import { BacklogCardsView } from './BacklogCardsView'
 import { ChatView } from './ChatView'
 import { ChoiceMenu } from './ComposerMenus'
 import { DecisionsModal } from './DecisionsModal'
@@ -57,6 +58,7 @@ type ChatEntry = { chat: RemoteChat; state: RemoteChatState; project: RemoteProj
 export function OverviewPage({ engine, state, device, covered = false, onOpen, onNewChat, onRoutines }: Props) {
   const [selectedID, setSelectedID] = useState(() => stored(projectKey))
   const [page, setPage] = useState<{ category: OverviewCategory; project?: string } | null>(null)
+  const [backlogOpen, setBacklogOpen] = useState(false)
   const [listPage, setListPage] = useState(0)
   const [backlogFilter, setBacklogFilter] = useState<string>('all')
   const [backlogPage, setBacklogPage] = useState(0)
@@ -84,7 +86,11 @@ export function OverviewPage({ engine, state, device, covered = false, onOpen, o
   const projectID = project?.id
   const everything = useMemo(() => waitingEntries(device, now), [device, now])
   const allBacklog = useMemo(() => backlogCards(device), [device])
-  const scopedBacklogItems = useMemo(() => backlogItems(device, projectID), [device, projectID])
+  const hasBacklogCards = hasRemoteCapability(device, 'backlog_cards_v1')
+  const showsBacklog = backlogOpen && hasBacklogCards
+  const backlogCounts = projects.flatMap((value) => (hasBacklogCards && value.backlogSummary && (projectID === undefined || value.id === projectID) ? [value.backlogSummary] : []))
+  // A Mac without the cards publishes the first items in the snapshot.
+  const scopedBacklogItems = useMemo(() => (hasBacklogCards ? [] : backlogItems(device, projectID)), [device, projectID, hasBacklogCards])
   const backlogStatuses = useMemo(() => {
     const order = ['ready', 'needs_decision', 'raw', 'waiting_external', 'deferred', 'untagged']
     const counts = new Map<string, number>()
@@ -113,10 +119,10 @@ export function OverviewPage({ engine, state, device, covered = false, onOpen, o
     () => projects.filter((value) => projectID === undefined || value.id === projectID).flatMap((value) => {
       const texts = value.overview ? overviewNotices(value.overview, now) : []
       if (value.backlogCardsOmitted) texts.push(t(`Не поместилось задач бэклога, смотри на Mac: ${value.backlogCardsOmitted}.`, `Backlog items that did not fit here, see the Mac: ${value.backlogCardsOmitted}.`))
-      if (value.backlogItemsOmitted) texts.push(t(`Не поместилось карточек бэклога, смотри на Mac: ${value.backlogItemsOmitted}.`, `More backlog items are on the Mac: ${value.backlogItemsOmitted}.`))
+      if (value.backlogItemsOmitted && !hasBacklogCards) texts.push(t(`Не поместилось карточек бэклога, смотри на Mac: ${value.backlogItemsOmitted}.`, `More backlog items are on the Mac: ${value.backlogItemsOmitted}.`))
       return texts.map((text) => (projectID !== undefined ? text : `${value.name}: ${text}`))
     }),
-    [projects, projectID, now, lang],
+    [projects, projectID, now, lang, hasBacklogCards],
   )
 
   const chatsByID = useMemo(() => new Map(device.snapshot.chats.map((chat) => [chat.id, chat])), [device])
@@ -149,6 +155,15 @@ export function OverviewPage({ engine, state, device, covered = false, onOpen, o
     })
     setPage({ category, project: owner })
     setListPage(0)
+  }
+  const openBacklog = () => {
+    uiActions.record({ element: UIElementID.overviewCategoryOpen, action: 'open', category: 'navigation', project: projectID, target: 'backlog' })
+    setBacklogOpen(true)
+  }
+  const showCoordinator = () => {
+    setBesideID(null)
+    if (narrow) setTab('coordinator')
+    else if (coordinatorHidden) hideCoordinator(false)
   }
   const select = (id: string) => {
     uiActions.record({ element: UIElementID.navOverviewProject, action: 'click', category: 'navigation', project: id || undefined, outcome: id ? 'project' : 'all' })
@@ -476,11 +491,22 @@ export function OverviewPage({ engine, state, device, covered = false, onOpen, o
   const needed = items.filter((item) => needsUser(item.category)).length
 
   const tiles = (user: boolean) => overviewCategories.filter((category) => needsUser(category) === user).map((category) => ({ category, listed: itemsOf(category) })).filter(({ listed }) => listed.length > 0)
+  const backlogDecisions = backlogCounts.reduce((sum, value) => sum + value.needsDecision, 0)
   const tileGrid = (user: boolean) => (
     <div className="overview-tiles">
       {tiles(user).map(({ category, listed }) => (
         <CategoryTile key={category} category={category} count={listed.length} detail={breakdown(shares(listed))} onOpen={() => openPage(category)} />
       ))}
+      {!user && backlogCounts.length > 0 && (
+        <button type="button" className="overview-tile quiet backlog-tile" onClick={openBacklog}>
+          <span className="overview-tile-head">
+            <span className="overview-tile-count">{backlogCounts.reduce((sum, value) => sum + value.total - value.deferred, 0)}</span>
+            <Icon name="chevronRight" size={14} className="overview-tile-chevron" />
+          </span>
+          <span className="overview-tile-title">{s('backlogSection')}</span>
+          {backlogDecisions > 0 && <span className="overview-tile-detail">{t(`ждут решения: ${backlogDecisions}`, `need a decision: ${backlogDecisions}`)}</span>}
+        </button>
+      )}
     </div>
   )
   const card = (item: OverviewItem, inGroup = false) => <ItemCard key={item.key} item={item} projectName={project || inGroup ? null : item.project?.name ?? null} now={now} />
@@ -660,8 +686,15 @@ export function OverviewPage({ engine, state, device, covered = false, onOpen, o
     <section className="page overview-page">
       <div className="overview-main">
         <div className="overview-content" inert={(!narrow && review !== null) || undefined}>
-          <Toolbar title={pageTitle ? `${pageTitle} · ${pageItems.length}` : s('overview')} subtitle={page ? null : device.name}
-            leading={page && (
+          <Toolbar title={showsBacklog ? [s('backlogSection'), project?.name].filter(Boolean).join(' · ') : pageTitle ? `${pageTitle} · ${pageItems.length}` : s('overview')} subtitle={page || showsBacklog ? null : device.name}
+            leading={showsBacklog ? (
+              <button type="button" className="button small overview-back" onClick={() => {
+                uiActions.recordBackNavigation({ project: projectID, target: 'backlog', outcome: 'to_overview' })
+                setBacklogOpen(false)
+              }}>
+                <Icon name="chevronRight" size={12} className="flipped" />{s('overview')}
+              </button>
+            ) : page && (
               <button type="button" className="button small overview-back" onClick={() => {
                 uiActions.recordBackNavigation({ project: page.project ?? projectID, target: page.category, outcome: page.project === undefined ? 'to_overview' : 'to_category' })
                 if (page.project === undefined) {
@@ -674,7 +707,7 @@ export function OverviewPage({ engine, state, device, covered = false, onOpen, o
                 <Icon name="chevronRight" size={12} className="flipped" />{page.project === undefined ? s('overview') : s(categoryTitles[page.category])}
               </button>
             )}>
-            {!page && (
+            {!page && !showsBacklog && (
               <ChoiceMenu label={s('project')} value={project?.id ?? ''} onChange={select} direction="down" triggerClassName="select-trigger"
                 options={[{ id: '', label: projectLabel(s('allProjects'), waitingCounts.total) },
                   ...projects.map((value) => ({ id: value.id, label: projectLabel(value.name, waitingCounts.counts.get(value.id) ?? 0) }))]} />
@@ -705,7 +738,9 @@ export function OverviewPage({ engine, state, device, covered = false, onOpen, o
           )}
           {showsSummary ? <div className="page-body">
             <div className="attention-page">
-              {page ? (
+              {showsBacklog ? (
+                <BacklogCardsView engine={engine} state={state} device={device} projectID={projectID} onAsked={showCoordinator} />
+              ) : page ? (
                 <>
                   {(page.category === 'merge' || page.category === 'attention') && handoffBar(page.project ?? projectID)}
                   {categoryPage(page.category)}
@@ -724,7 +759,7 @@ export function OverviewPage({ engine, state, device, covered = false, onOpen, o
                   {shownPlans.length > 0 && (
                     <Section title={s(project ? 'activePlans' : 'plansToCheck')} count={shownPlans.length}><div className="overview-plans">{shownPlans.map(planCard)}</div></Section>
                   )}
-                  {needed < items.length && <Section title={s('rightNow')}>{tileGrid(false)}</Section>}
+                  {(needed < items.length || backlogCounts.length > 0) && <Section title={s('rightNow')}>{tileGrid(false)}</Section>}
                   {scopedBacklogItems.length > 0 && (
                     <Section title={s('backlogSection')} count={visibleBacklogItems.length}>
                       {backlogStatuses.length > 1 && (

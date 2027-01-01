@@ -495,6 +495,7 @@ struct RemoteRoleRefusalsKey: Equatable {
             project.canSearchChats = canStartChatSearch ? true : nil
             project.appVersion = appVersion
             if index == 0 {
+                project.remoteCapabilities = RemoteSnapshot.currentCapabilities.sorted()
                 project.accountLimits = accountLimits; project.backupStatus = remoteBackupStatus()
                 project.turnProgressAutoSummary = TurnProgress.isAutoSummaryEnabled
                 project.accessPresetCatalog = AccessPresetCatalog.all.map { RemoteAccessPresetOption(id: $0.id, name: $0.title) }
@@ -528,6 +529,7 @@ struct RemoteRoleRefusalsKey: Equatable {
             let backlogItems = remoteBacklogItems(projectID: selectedProject.id)
             if !backlogItems.isEmpty { project.backlogItems = Array(backlogItems.prefix(RemoteBacklogItem.projectLimit)) }
             if backlogItems.count > RemoteBacklogItem.projectLimit { project.backlogItemsOmitted = backlogItems.count - RemoteBacklogItem.projectLimit }
+            project.backlogSummary = remoteBacklogSummary(projectID: selectedProject.id)
             if selectedProject.hasOverviewModule, !selectedProject.isHidden { project.overview = remoteOverview(selectedProject, runIndex) }
             project.routines = remoteRoutines(selectedProject.id, runIndex, shared: projects)
             if selectedProject.isHidden { project.hidden = true }
@@ -546,7 +548,7 @@ struct RemoteRoleRefusalsKey: Equatable {
             if projectFolderMissing(selectedProject) { project.folderMissing = true }
             project.chatCount = activeChatsByProject[selectedProject.id]?.count ?? 0
             return project
-        }, chats: chats)
+        }, chats: chats, remoteCapabilities: RemoteSnapshot.currentCapabilities)
     }
     func remoteCoordinatorAgentTag(_ id: AgentConnectionID) -> String {
         profile(id)?.remoteAgent ?? AccountLimitsSnapshot.providerKind(id.agent)

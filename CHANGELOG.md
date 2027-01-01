@@ -4,6 +4,12 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Overview on the Mac has a Backlog page with cards of every open item: filters by status, project, zone, effort and origin, instant search, sorting, and 20 cards per page.
+
+- A backlog card can be approved, deferred, marked as waiting for others, closed as a duplicate, or sent to the coordinator as a question. A change that waits in the hub inbox is marked at once.
+
+- The web app has the same Backlog page, on the phone and on the desktop. It loads the cards from the Mac on demand; with an older Mac, Overview still shows the short list.
+
 - Structured notes in the hub inbox (add, update, close) are now applied to the hub backlog file automatically, without a model, a few seconds after they arrive. Applied notes move to the `done` folder.
 
 - A note can never make an item `ready`, change an item that waits for an external event, or change another project's section. If the hub's own check fails, the backlog file is restored.

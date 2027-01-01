@@ -2192,6 +2192,28 @@ describe('Engine archive requests', () => {
   })
 })
 
+describe('Engine backlog cards', () => {
+  it('sends only the filters that are set, as text, and resolves with the page', async () => {
+    const engine = new Engine({} as SupabaseClient, OWNER)
+    const requests: Record<string, string>[] = []
+    Object.assign(engine, {
+      voiceSubscribed: true,
+      api: { sendLive: async (payload: Record<string, string>) => { requests.push(payload) } },
+      state: { ...engine.getState(), macs: new Map([[DEVICE, null]]) },
+    })
+    const first = engine.fetchBacklogCards(DEVICE, { project: '', status: 'active', query: '', offset: 0 })
+    const next = engine.fetchBacklogCards(DEVICE, { project: PROJECT, zone: 'red', sort: 'added_desc', offset: 20 })
+    expect(requests[0]).toEqual({ kind: 'backlog_cards', status: 'active', device: DEVICE, phone: expect.any(String), req: expect.any(String) })
+    expect(requests[1]).toMatchObject({ kind: 'backlog_cards', project: PROJECT, zone: 'red', sort: 'added_desc', offset: '20' })
+    const receive = (request: Record<string, string>, detail: object) => (engine as unknown as { receiveLive(payload: unknown): void })
+      .receiveLive({ ...request, data: JSON.stringify(detail) })
+    receive(requests[1]!, { cards: [], offset: 20, total: 20 })
+    receive(requests[0]!, { cards: [], offset: 0, total: 3 })
+    expect((await first).total).toBe(3)
+    expect((await next).total).toBe(20)
+  })
+})
+
 describe('Engine chat history and turn details', () => {
   const setUp = (online = true) => {
     const engine = new Engine({} as SupabaseClient, OWNER)

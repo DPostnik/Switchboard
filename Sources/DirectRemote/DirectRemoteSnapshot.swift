@@ -77,7 +77,7 @@ public struct DirectSnapshotHistory: Sendable {
     /// Nil when it has the latest revision, or one this server never gave: then it needs the full snapshot.
     public func delta(since: Int64, device id: String, owner: String) -> DirectSnapshotDelta? {
         guard let snapshot, since < revision else { return nil }
-        var device = RemoteDevice(id: id, owner: owner, snapshot: RemoteSnapshot(projects: snapshot.projects, chats: []))
+        var device = RemoteDevice(id: id, owner: owner, snapshot: RemoteSnapshot(projects: snapshot.projects, chats: [], remoteCapabilities: snapshot.remoteCapabilities))
         device.revision = revision
         return DirectSnapshotDelta(device: device, chats: snapshot.chats.filter { (chatRevisions[$0.id] ?? revision) > since }, order: snapshot.chats.map(\.id),
                                    projects: projectsRevision > since ? projects : nil)

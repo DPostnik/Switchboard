@@ -1002,6 +1002,7 @@ enum DirectRemoteSystemEvent: Equatable, Sendable {
         case let kind where MobileRemoteHost.chatDetailKinds.contains(kind): MobileRemoteHost.chatDetailAnswer(packet, model: model, projects: projects)
         case "skills_list": await skills(packet, model)
         case "archive_list", "archive_chat": await MobileRemoteHost.archiveAnswer(packet, phone: phone, model: model, projects: projects)
+        case "backlog_cards": MobileRemoteHost.backlogCardsAnswer(packet, model: model, projects: projects)
         case "chat_history": await MobileRemoteHost.chatHistoryAnswer(packet, model: model, projects: projects)
         case "turn_detail": await MobileRemoteHost.turnDetailAnswer(packet, model: model, projects: projects)
         case "project_chats": MobileRemoteHost.projectChatsAnswer(packet, model: model, projects: projects)

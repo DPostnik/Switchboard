@@ -146,6 +146,10 @@ import AppTranscript
     #expect(model.overviewBack == .project(fixture.first))
     model.goBackInOverview()
     #expect(model.overviewProject == fixture.first && model.attentionState.overviewTab == .home && model.overviewBack == .overview)
+    model.attentionState.overviewTab = .backlog
+    #expect(model.currentLocation == .overviewProject(fixture.first.id, .backlog) && model.overviewBack == .project(fixture.first))
+    model.goBackInOverview()
+    #expect(model.overviewProject == fixture.first && model.attentionState.overviewTab == .home)
     // Neither another project nor the common page takes the category over.
     model.attentionState.overviewTab = .category(.done)
     model.openOverviewProject(fixture.first.id)

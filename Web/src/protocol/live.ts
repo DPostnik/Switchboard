@@ -3,7 +3,7 @@
 // the text (`at`, in UTF-16 units) and its `run`; a newer run repeats a message from the start or begins the next one.
 import { isUUID } from './commands'
 import type { TranscriptMessage } from './messages'
-import type { RemoteApprovalDetail, RemoteArchiveChat, RemoteArchiveChatDetail, RemoteArchiveList, RemoteBackgroundTask, RemoteBacklogDetail, RemoteChat, RemoteChatHistoryPage, RemoteCodingWorker, RemoteCompactionMarker, RemoteInteractionDetail, RemoteMessage, RemoteOverviewCardBody, RemoteProjectChatsPage, RemoteQueuedMessage, RemoteQueuedMessageDetail, RemoteQueueList, RemoteRoutineDetail, RemoteRoutineRun, RemoteSidebarChat, RemoteSkillItem, RemoteSkillsList, RemoteSubagent, RemoteTurnActionStep, RemoteTurnDetail, RemoteTurnDetailSection, RemoteTurnSummary, RemoteWorkDetail, RemoteWorkDetailTarget, WebMessage } from './types'
+import type { RemoteApprovalDetail, RemoteArchiveChat, RemoteArchiveChatDetail, RemoteArchiveList, RemoteBackgroundTask, RemoteBacklogCardEntry, RemoteBacklogCardsPage, RemoteBacklogDetail, RemoteChat, RemoteChatHistoryPage, RemoteCodingWorker, RemoteCompactionMarker, RemoteInteractionDetail, RemoteMessage, RemoteOverviewCardBody, RemoteProjectChatsPage, RemoteQueuedMessage, RemoteQueuedMessageDetail, RemoteQueueList, RemoteRoutineDetail, RemoteRoutineRun, RemoteSidebarChat, RemoteSkillItem, RemoteSkillsList, RemoteSubagent, RemoteTurnActionStep, RemoteTurnDetail, RemoteTurnDetailSection, RemoteTurnSummary, RemoteWorkDetail, RemoteWorkDetailTarget, WebMessage } from './types'
 
 interface LivePart {
   at: number
@@ -116,6 +116,16 @@ export interface LiveProjectChatsPacket {
   detail: RemoteProjectChatsPage
 }
 
+export interface LiveBacklogCardsPacket {
+  kind: 'backlog_cards'
+  device: string
+  /** The requested project; empty for all projects. */
+  project: string
+  phone: string
+  req: string
+  detail: RemoteBacklogCardsPage
+}
+
 export interface LiveBacklogDetailPacket {
   kind: 'backlog_detail'
   device: string
@@ -187,6 +197,7 @@ export type LivePacket =
   | LiveArchiveListPacket
   | LiveArchiveChatPacket
   | LiveProjectChatsPacket
+  | LiveBacklogCardsPacket
   | LiveBacklogDetailPacket
   | LiveOverviewCardBodyPacket
   | LiveRoutineDetailPacket
@@ -289,6 +300,38 @@ function parseArchive(kind: 'archive_list' | 'archive_chat', payload: Record<str
         ...(value.notFound === true ? { notFound: true } : {}),
         ...(value.unavailable === true ? { unavailable: true } : {}),
       },
+    }
+  } catch {
+    return null
+  }
+}
+
+function parseBacklogCard(value: unknown): RemoteBacklogCardEntry | null {
+  const row = value as Partial<RemoteBacklogCardEntry> | null
+  // An action names the ID, the project and the digest.
+  if (![row?.id, row?.project, row?.title, row?.source, row?.digest].every((field) => typeof field === 'string' && field !== '')) return null
+  const { id, project, title, source, digest, actions, pendingInbox, needsAnswer } = row as RemoteBacklogCardEntry
+  const texts = (['summary', 'section', 'file', 'status', 'effort', 'zone', 'added', 'phase', 'provenance'] as const)
+    .flatMap((key) => (typeof row![key] === 'string' && row![key] ? [[key, row![key]]] : []))
+  return {
+    id, project, title, source, digest, ...Object.fromEntries(texts),
+    ...(pendingInbox === true ? { pendingInbox } : {}), ...(needsAnswer === true ? { needsAnswer } : {}),
+    actions: Array.isArray(actions) ? actions.filter((action) => typeof action === 'string') : [],
+  }
+}
+
+function parseBacklogCards(payload: Record<string, unknown>): LiveBacklogCardsPacket | null {
+  const { device, project, phone, req, data } = payload
+  if (typeof device !== 'string' || !isUUID(device) || typeof phone !== 'string' || !isUUID(phone)) return null
+  if (typeof req !== 'string' || !req || req.length > 64) return null
+  if (typeof data !== 'string' || data.length > maxLiveJSONBytes) return null
+  try {
+    const { cards, offset, total, nextOffset } = (JSON.parse(data) as Record<string, unknown> | null) ?? {}
+    if (!Array.isArray(cards) || !isCount(offset) || !isCount(total)) return null
+    return {
+      kind: 'backlog_cards', device: device.toLowerCase(), project: typeof project === 'string' ? project : '', phone: phone.toLowerCase(), req,
+      // A next page at or before this one would show the same cards for ever.
+      detail: { cards: cards.flatMap((row) => parseBacklogCard(row) ?? []), offset, total, ...(isCount(nextOffset) && nextOffset > offset ? { nextOffset } : {}) },
     }
   } catch {
     return null
@@ -492,6 +535,7 @@ export function parseLivePacket(payload: unknown): LivePacket | null {
   if (fields.kind === 'skills_list') return parseSkills(fields)
   if (fields.kind === 'project_chats') return parseProjectChats(fields)
   if (fields.kind === 'archive_list' || fields.kind === 'archive_chat') return parseArchive(fields.kind, fields)
+  if (fields.kind === 'backlog_cards') return parseBacklogCards(fields)
   if (fields.kind === 'backlog_detail' || fields.kind === 'overview_card_body') return parseOverviewDetail(fields.kind, fields)
   if (fields.kind === 'routine_detail') return parseRoutineDetail(fields)
   if (fields.kind === 'chat_history' || fields.kind === 'turn_detail') return parseHistory(fields.kind, fields)

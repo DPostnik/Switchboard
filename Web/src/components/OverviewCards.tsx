@@ -228,7 +228,7 @@ export function backlogEffortText(effort: string | null | undefined): string | n
   return key ? s(key) : effort!.trim()
 }
 
-function backlogReadinessChipClass(readiness: string | null | undefined): string {
+export function backlogReadinessChipClass(readiness: string | null | undefined): string {
   switch (backlogReadinessKey(readiness)) {
     case 'ready': return 'item-chip ready'
     case 'needs_decision': return 'item-chip warning'

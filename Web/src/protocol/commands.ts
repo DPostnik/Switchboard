@@ -3,7 +3,7 @@
 import type { Language } from '../i18n'
 import type { LimitResumeChoice,
   ProjectAutonomyMode,
-  RemoteBacklogActionID,
+  RemoteBacklogActionID, RemoteBacklogCardEntryAction,
   RemoteBackupConfig,
   RemoteChatOptions,
   RemoteChatSettings,
@@ -137,6 +137,8 @@ export const cardChatPrefix = 'card:'
 export const autoReadyChatPrefix = 'auto-ready:'
 /** Synthetic chat column of a `control` command about a backlog card, followed by the card's ID. */
 export const backlogChatPrefix = 'backlog-card:'
+/** Synthetic chat column of a `control` command about a `RemoteBacklogCardEntry`, followed by its ID. */
+export const backlogCardPrefix = 'backlog-item:'
 /** Synthetic chat column of a `control` command dismissing a deliverables event, followed by its ID or `allDeliverables`. */
 export const autonomyEventChatPrefix = 'autonomy-event:'
 /** Stands for every deliverables event of the Mac's shared projects. */
@@ -533,6 +535,12 @@ export const commands = {
   backlogAction(base: Base, card: { id: string; digest: string }, action: RemoteBacklogActionID, answers?: number[], input?: string): RemoteCommand {
     return make(base, backlogChatPrefix + card.id, 'control', {
       text: JSON.stringify({ action: 'backlog_action', card: card.id, cardAction: action, digest: card.digest, ...(answers?.length ? { answers } : {}), ...(input ? { input } : {}) }),
+    })
+  },
+  /** A click on an open backlog item of `RemoteBacklogCardsPage`; `input` is the user's question for `ask_coordinator`. */
+  backlogCardAction(base: Base, card: { id: string; digest: string }, action: RemoteBacklogCardEntryAction, input?: string): RemoteCommand {
+    return make(base, backlogCardPrefix + card.id, 'control', {
+      text: JSON.stringify({ action: 'backlog_card_action', card: card.id, cardAction: action, digest: card.digest, ...(input ? { input } : {}) }),
     })
   },
   /** Removes one deliverables event from Overview, or all of them with `allDeliverables`. */

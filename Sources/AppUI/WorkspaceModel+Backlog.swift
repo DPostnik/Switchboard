@@ -341,7 +341,8 @@ extension WorkspaceModel {
     }
 
     /// Closes the item of a decision in its file, or asks the hub to. It never gets a status, so nothing can start it.
-    func closeBacklogItem(_ entry: AutonomyBacklogDecisionEntry, resolution: String? = nil) async throws {
+    @discardableResult
+    func closeBacklogItem(_ entry: AutonomyBacklogDecisionEntry, resolution: String? = nil) async throws -> BacklogCloseResult {
         guard let project = project(entry.projectID), !project.isRemoved else {
             throw ClientFailure(L10n.text("Проект не найден.", "The project was not found."))
         }
@@ -351,6 +352,7 @@ extension WorkspaceModel {
         await recordBacklogDecision(projectID: project.id, action: "close", title: result.title, origin: .userUI, allowed: true)
         await refreshBacklog(project.id, script: script)
         await backlogStore.refresh(projectID: project.id, model: self, script: script)
+        return result
     }
 
     /// The status that counts for an item of a backlog file. A ledger that cannot be read confirms nothing.

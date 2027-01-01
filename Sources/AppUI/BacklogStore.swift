@@ -22,8 +22,86 @@ struct BacklogCard: Identifiable, Equatable, Sendable {
     /// `AutonomyBacklogProvenance` of the status; nil when the ledger knows nothing about this content.
     let originCode: String?
     /// An inbox note waits for the hub: it closes the item or applies the user's decision.
-    let pendingInbox: Bool
+    var pendingInbox: Bool
     let summary: String?
+    /// The groomer has questions with options, and nobody has answered them: the item is approved in Decisions.
+    var needsAnswer = false
+
+    var isHub: Bool { item.source == "hub" }
+    /// What a click may do now, the main action first.
+    var actions: [RemoteBacklogCardEntry.Action] {
+        // The writer cannot tell items with the same title apart, and a run or a note that waits already decides about this one.
+        let isHeld = executionPhase.map { AutonomyBacklogExecutionState(rawValue: $0)?.releasesItem != true } ?? false
+        guard !pendingInbox, !item.duplicateTitle, !isHeld else { return [.askCoordinator] }
+        var actions: [RemoteBacklogCardEntry.Action] = []
+        // The autonomous queue never runs an item with red files.
+        if effectiveStatus != .ready, zoneCode != AutonomyPathZone.red.rawValue, !needsAnswer { actions.append(.approveReady) }
+        if effectiveStatus != .deferred { actions.append(.defer) }
+        if effectiveStatus != .waitingExternal { actions.append(.waitingExternal) }
+        return actions + [.closeDuplicate, .askCoordinator]
+    }
+}
+
+/// The filters of the Backlog page, on the Mac and on the web. The raw values are what the web sends.
+struct BacklogCardsFilter: Equatable, Sendable {
+    enum Status: String, CaseIterable, Sendable {
+        /// Everything but deferred items.
+        case active
+        case all, raw, needsDecision = "needs_decision", waitingExternal = "waiting_external", ready, deferred, untagged
+    }
+    enum Zone: String, CaseIterable, Sendable { case all, green, yellow, red }
+    enum Effort: String, CaseIterable, Sendable { case all, light, medium, heavy }
+    enum Origin: String, CaseIterable, Sendable { case all, hub, local }
+    enum Sort: String, CaseIterable, Sendable {
+        /// What the user can move on first: decisions, then work that can start, then the rest.
+        case priority
+        case addedDesc = "added_desc"
+        /// The order of the projects and of their files.
+        case file
+    }
+    var status = Status.active
+    /// Nil: every project.
+    var projectID: UUID?
+    var zone = Zone.all
+    var effort = Effort.all
+    var origin = Origin.all
+    var query = ""
+    var sort = Sort.priority
+
+    func apply(_ cards: [BacklogCard]) -> [BacklogCard] {
+        let query = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let matching = cards.filter { card in
+            let hasStatus = switch status {
+            case .all: true
+            case .active: card.effectiveStatus != .deferred
+            case .untagged: card.effectiveStatus == nil
+            case .raw, .needsDecision, .waitingExternal, .ready, .deferred: card.effectiveStatus?.rawValue == status.rawValue
+            }
+            return hasStatus && (projectID == nil || card.projectID == projectID) && (zone == .all || card.zoneCode == zone.rawValue)
+                && (effort == .all || card.effortCode == effort.rawValue) && (origin == .all || card.isHub == (origin == .hub))
+                && (query.isEmpty || [card.item.title, card.summary, card.item.section, card.item.file, card.projectName].contains { $0?.localizedCaseInsensitiveContains(query) == true })
+        }
+        func ordered<Key: Comparable>(_ key: (BacklogCard) -> Key, _ precedes: (Key, Key) -> Bool) -> [BacklogCard] {
+            // Equal cards stay in the order of the files.
+            matching.enumerated().map { (key($0.element), $0.offset, $0.element) }
+                .sorted { $0.0 == $1.0 ? $0.1 < $1.1 : precedes($0.0, $1.0) }.map(\.2)
+        }
+        switch sort {
+        case .file: return matching
+        case .addedDesc: return ordered({ $0.added ?? "" }, >)
+        case .priority: return ordered(Self.rank, <)
+        }
+    }
+    private static func rank(_ card: BacklogCard) -> Int {
+        switch card.effectiveStatus {
+        case .needsDecision: 0
+        case .ready: 1
+        case .raw: 2
+        case nil: 3
+        case .waitingExternal: 4
+        case .deferred: 5
+        }
+    }
 }
 
 /// The answer of `backlog_inbox_reconciler.py`. It applied what it could; every other note still lies in the inbox.
@@ -103,6 +181,9 @@ private struct BacklogInboxReconciler {
     /// The last answer about the hub inbox; nil before the first one.
     @Published private(set) var inboxReconcileReport: BacklogInboxReconcileReport?
 
+    /// Cards whose action runs now.
+    @Published private(set) var acting: Set<String> = []
+
     /// Changes within this time after the first one are read together.
     var debounceInterval: Duration = .seconds(2)
     var fallbackPollInterval: Duration = .seconds(60)
@@ -114,6 +195,10 @@ private struct BacklogInboxReconciler {
     var inboxDebounceInterval: Duration = .seconds(5)
     var reconcilerScript = Bundle.main.resourceURL?.appendingPathComponent("ChatDirectoryRuntime/backlog_inbox_reconciler.py")
     var reconcileOverride: (@MainActor (BacklogHubConfig) async throws -> BacklogInboxReconcileReport)?
+
+    /// The user's change of a hub item that lies in the inbox as a note. It counts while the note is there and the item is as it was.
+    private struct InboxMark { var contentHash: String; var readiness: String?; var note: URL? }
+    private var inboxMarks: [String: InboxMark] = [:]
 
     private enum Target: Hashable { case project(UUID), hub, inbox }
     /// The hub file as the reconciler left it.
@@ -434,6 +519,31 @@ private struct BacklogInboxReconciler {
 
     // MARK: Cards
 
+    /// False while another action on this card runs.
+    func beginAction(_ card: BacklogCard) -> Bool { acting.insert(card.item.itemKey).inserted }
+    func endAction(_ card: BacklogCard) { acting.remove(card.item.itemKey) }
+
+    /// Shows at once that a note waits for the hub: the ledger does not know it for every kind of change, and the files are read later.
+    func markPendingInbox(_ card: BacklogCard, noteFile: String?, model: WorkspaceModel) {
+        let note = noteFile.flatMap { file in model.backlogHub.map { URL(fileURLWithPath: $0.hubPath).appendingPathComponent(file) } }
+        inboxMarks[card.item.itemKey] = InboxMark(contentHash: card.item.contentHash, readiness: card.item.readiness, note: note)
+        guard let cards = cardsByProject[card.projectID] else { return }
+        cardsByProject[card.projectID] = cards.map { known in
+            var known = known
+            if known.item.itemKey == card.item.itemKey, isMarked(known.item) { known.pendingInbox = true }
+            return known
+        }
+        publishCards(model)
+    }
+    private func isMarked(_ item: BacklogHostItem) -> Bool {
+        guard let mark = inboxMarks[item.itemKey] else { return false }
+        guard mark.contentHash == item.contentHash, mark.readiness == item.readiness, mark.note.map({ FileManager.default.fileExists(atPath: $0.path) }) ?? true else {
+            inboxMarks[item.itemKey] = nil
+            return false
+        }
+        return true
+    }
+
     private func join(_ projectID: UUID, _ model: WorkspaceModel) async {
         let join = UUID()
         joins[projectID] = join
@@ -461,8 +571,9 @@ private struct BacklogInboxReconciler {
                 zoneCode: predicted.isEmpty ? nil : protectedPaths.map { AutonomyPathZonePolicy.classify(predicted, protectedPaths: $0).highestZone.rawValue },
                 effortCode: item.effort ?? row?.spec?.effort, executionPhase: parked?.status.rawValue ?? run?.state.rawValue,
                 originCode: row?.statusProvenance.rawValue,
-                pendingInbox: item.pendingClose || row?.userDecision?.pendingAppliedContentHash.map { $0 != item.contentHash } == true,
-                summary: row?.spec?.summary ?? item.details
+                pendingInbox: item.pendingClose || row?.userDecision?.pendingAppliedContentHash.map { $0 != item.contentHash } == true || isMarked(item),
+                summary: row?.spec?.summary ?? item.details,
+                needsAnswer: row?.userDecision?.status != .ready && row?.spec?.decisionQuestions.contains { !$0.options.isEmpty } == true
             )
         }
         publishCards(model)

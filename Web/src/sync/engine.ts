@@ -31,7 +31,7 @@ import { parseInvalidation, type MacRestart } from '../protocol/realtime'
 import { changedChats, mergeFetched, pruneReadCompletions, replaceDevice } from '../protocol/snapshot'
 import { SupabaseTransport } from '../protocol/supabaseTransport'
 import type { LinkFailure, RemoteTransport } from '../protocol/transport'
-import type { LoadedInteraction, RemoteApprovalDetail, RemoteArchiveChatDetail, RemoteArchiveList, RemoteBacklogDetail, RemoteChat, RemoteChatHistoryPage, RemoteCommand, RemoteDevice, RemoteInteraction, RemoteInteractionDetail, RemoteOverviewCardBody, RemoteProjectChatsPage, RemoteQueuedMessageDetail, RemoteQueueList, RemoteRoutineDetail, RemoteSkillsList, RemoteTurnDetail, RemoteTurnDetailSection, RemoteWorkDetail, RemoteWorkDetailTarget, WebMessage } from '../protocol/types'
+import type { LoadedInteraction, RemoteApprovalDetail, RemoteArchiveChatDetail, RemoteArchiveList, RemoteBacklogCardsFilter, RemoteBacklogCardsPage, RemoteBacklogDetail, RemoteChat, RemoteChatHistoryPage, RemoteCommand, RemoteDevice, RemoteInteraction, RemoteInteractionDetail, RemoteOverviewCardBody, RemoteProjectChatsPage, RemoteQueuedMessageDetail, RemoteQueueList, RemoteRoutineDetail, RemoteSkillsList, RemoteTurnDetail, RemoteTurnDetailSection, RemoteWorkDetail, RemoteWorkDetailTarget, WebMessage } from '../protocol/types'
 import { isDirectMode } from '../direct'
 import { dismissChatTurnNotifications } from '../pwa'
 import { DictationCapture, DictationCaptureError } from './dictationCapture'
@@ -359,6 +359,7 @@ export class Engine {
   private archiveListWaiters = new Map<string, DetailWaiter<RemoteArchiveList>>()
   private archiveChatWaiters = new Map<string, DetailWaiter<RemoteArchiveChatDetail>>()
   private projectChatsWaiters = new Map<string, DetailWaiter<RemoteProjectChatsPage>>()
+  private backlogCardsWaiters = new Map<string, DetailWaiter<RemoteBacklogCardsPage>>()
   private backlogDetailWaiters = new Map<string, DetailWaiter<RemoteBacklogDetail>>()
   private cardBodyWaiters = new Map<string, DetailWaiter<RemoteOverviewCardBody>>()
   private routineDetailWaiters = new Map<string, DetailWaiter<RemoteRoutineDetail>>()
@@ -1236,7 +1237,7 @@ export class Engine {
 
   private rejectDetailWaiters(reason: string): void {
     this.skillsCache.clear()
-    for (const waiters of [this.workDetailWaiters, this.queueDetailWaiters, this.approvalDetailWaiters, this.interactionDetailWaiters, this.queueListWaiters, this.skillsWaiters, this.archiveListWaiters, this.archiveChatWaiters, this.projectChatsWaiters, this.backlogDetailWaiters, this.cardBodyWaiters, this.routineDetailWaiters, this.chatHistoryWaiters, this.turnDetailWaiters]) {
+    for (const waiters of [this.workDetailWaiters, this.queueDetailWaiters, this.approvalDetailWaiters, this.interactionDetailWaiters, this.queueListWaiters, this.skillsWaiters, this.archiveListWaiters, this.archiveChatWaiters, this.projectChatsWaiters, this.backlogCardsWaiters, this.backlogDetailWaiters, this.cardBodyWaiters, this.routineDetailWaiters, this.chatHistoryWaiters, this.turnDetailWaiters]) {
       for (const waiter of waiters.values()) {
         clearTimeout(waiter.timer)
         waiter.reject(new Error(reason))
@@ -1330,6 +1331,12 @@ export class Engine {
     return this.requestDetail(this.projectChatsWaiters, device, { kind: 'project_chats', project, ...(offset ? { offset: String(offset) } : {}) })
   }
 
+  /** Requests one page of open backlog items; only a Mac with `backlog_cards_v1` answers. */
+  fetchBacklogCards(device: string, { offset, ...filter }: RemoteBacklogCardsFilter & { offset?: number } = {}): Promise<RemoteBacklogCardsPage> {
+    const fields = Object.entries(filter).filter((entry): entry is [string, string] => Boolean(entry[1]))
+    return this.requestDetail(this.backlogCardsWaiters, device, { kind: 'backlog_cards', ...Object.fromEntries(fields), ...(offset ? { offset: String(offset) } : {}) })
+  }
+
   /** Requests the source text and files of one backlog decision; `item` is the card's ID. */
   fetchBacklogDetail(device: string, project: string, item: string): Promise<RemoteBacklogDetail> {
     return this.requestDetail(this.backlogDetailWaiters, device, { kind: 'backlog_detail', project, item })
@@ -1398,6 +1405,7 @@ export class Engine {
     if (packet.kind === 'archive_list') return this.settleDetail(this.archiveListWaiters, packet)
     if (packet.kind === 'archive_chat') return this.settleDetail(this.archiveChatWaiters, packet)
     if (packet.kind === 'project_chats') return this.settleDetail(this.projectChatsWaiters, packet)
+    if (packet.kind === 'backlog_cards') return this.settleDetail(this.backlogCardsWaiters, packet)
     if (packet.kind === 'backlog_detail') return this.settleDetail(this.backlogDetailWaiters, packet)
     if (packet.kind === 'overview_card_body') return this.settleDetail(this.cardBodyWaiters, packet)
     if (packet.kind === 'routine_detail') return this.settleDetail(this.routineDetailWaiters, packet)

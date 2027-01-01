@@ -140,6 +140,12 @@ export function backlogCards(device: RemoteDevice, projectID?: string): Array<{ 
     })))
 }
 
+/** Whether the Mac supports a feature such as `backlog_cards_v1`. A partial update of the cloud renews only the first project's list. */
+export function hasRemoteCapability(device: RemoteDevice, capability: string): boolean {
+  const { remoteCapabilities, projects } = device.snapshot
+  return [remoteCapabilities, projects[0]?.remoteCapabilities].some((list) => list?.includes(capability) === true)
+}
+
 /** Open structured backlog items outside hidden projects; `projectID` keeps those of one project. */
 export function backlogItems(device: RemoteDevice, projectID?: string): Array<{ item: RemoteBacklogItem; project: RemoteProject }> {
   return device.snapshot.projects

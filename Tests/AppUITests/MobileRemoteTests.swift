@@ -4,6 +4,7 @@ import Foundation
 import Testing
 import TestSupport
 import AppCore
+import DirectRemote
 @testable import AppUI
 
 @Test @MainActor func remoteHostReusesAuthenticationAcrossDisableAndReenable() async throws {
@@ -3499,4 +3500,58 @@ extension RemoteChatMenuFixture {
     }
     #expect(items.map(\.id) == (0..<70).map { "q\($0)" } && items.allSatisfy { $0.truncated == true })
     await model.shutdown()
+}
+
+@Test @MainActor func theWebPagesThroughTheBacklogOfSharedProjects() async throws {
+    let bench = try RemotePlanBench(), model = bench.model, main = bench.main.id.uuidString
+    defer { bench.remove() }
+    model.backlogStore.listOverride = { project in
+        BacklogHostSnapshot(items: (0..<(project.id == bench.main.id ? 45 : 1)).map {
+            BacklogHostItem(source: "local", title: "\(project.name) \($0)", readiness: $0 == 0 ? "deferred" : "raw", itemKey: "\(project.id) \($0)", contentHash: "h")
+        })
+    }
+    await model.backlogStore.refreshAll(model: model)
+    func load(_ fields: [String: String]) throws -> RemoteBacklogCardsPage? {
+        guard let answer = MobileRemoteHost.backlogCardsAnswer(fields, model: model, projects: bench.shared) else { return nil }
+        return try JSONDecoder().decode(RemoteBacklogCardsPage.self, from: Data(try #require(answer["data"]).utf8))
+    }
+    let first = try #require(try load(["project": main]))
+    #expect(first.cards.count == 20 && first.total == 44 && first.nextOffset == 20 && first.cards[0].status == "raw" && first.cards[0].actions.first == "approve_ready")
+    let last = try #require(try load(["project": main, "offset": "40", "sort": "file"]))
+    #expect(last.cards.count == 4 && last.nextOffset == nil)
+    #expect(try load(["project": main, "status": "deferred"])?.total == 1 && load(["project": main, "offset": "-5"])?.offset == 0)
+    // Without a project, only the shared ones are listed.
+    #expect(try load(["status": "all"])?.total == 44 + bench.shared.count)
+    #expect(try load(["project": bench.hidden.id.uuidString]) == nil && load(["project": "x"]) == nil && load(["status": "future"]) == nil)
+
+    let snapshot = await model.remoteSnapshot(projects: bench.shared)
+    #expect(snapshot.remoteCapabilities == ["backlog_cards_v1", "confirm_manual_live_v1"])
+    #expect(snapshot.projects.map(\.remoteCapabilities) == [["backlog_cards_v1", "confirm_manual_live_v1"]] + Array(repeating: nil, count: snapshot.projects.count - 1))
+    let project = try #require(snapshot.projects.first { $0.id == main }), summary = try #require(project.backlogSummary)
+    #expect(summary.total == 45 && summary.deferred == 1 && summary.raw == 44 && summary.pendingInbox == 0)
+    #expect(try JSONEncoder().encode(summary).count < 1024)
+    #expect(project.backlogItems?.count == 45)
+
+    var history = DirectSnapshotHistory(start: 1)
+    _ = history.record(snapshot)
+    #expect(history.delta(since: 1, device: "d", owner: "o")?.device.snapshot.remoteCapabilities == RemoteSnapshot.currentCapabilities)
+}
+
+@Test func aBacklogCardsPageFitsOnePacketAndItsCommandIsChecked() throws {
+    let entries = (0..<20).map { RemoteBacklogCardEntry(id: "\($0)", project: "p", title: String(repeating: "\u{1}", count: 900), summary: String(repeating: "\u{1}", count: 900), source: "hub", digest: "h") }
+    let page = try JSONDecoder().decode(RemoteBacklogCardsPage.self, from: Data(RemoteBacklogCardsPage(cards: entries, offset: 20, total: 40).encodedJSON().utf8))
+    #expect((1..<20).contains(page.cards.count) && page.nextOffset == 20 + page.cards.count && page.total == 40)
+    #expect(page.cards[0].title.count == RemoteBacklogCardEntry.textLimit)
+
+    let project = UUID().uuidString
+    func command(card: String = "k", digest: String = "h", input: String? = nil) throws -> RemoteCommand {
+        try .backlogCardAction(owner: "o", device: "d", project: project, card: card, action: .closeDuplicate, digest: digest, input: input)
+    }
+    try command().validate()
+    #expect(try command().control().cardAction == "close_duplicate" && command().chat == "backlog-item:k")
+    var unknown = try command()
+    unknown.text = unknown.text.replacingOccurrences(of: "close_duplicate", with: "start_now")
+    for bad in [try command(card: ""), try command(digest: ""), try command(input: String(repeating: "x", count: 1_001)), unknown] {
+        #expect(throws: RemoteFailure.self) { try bad.validate() }
+    }
 }

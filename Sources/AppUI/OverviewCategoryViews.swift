@@ -9,25 +9,30 @@ struct OverviewHomeTiles: View {
     @ObservedObject private var model: WorkspaceModel
     @ObservedObject private var grooming: AutonomyBacklogGroomingRuntime
     @ObservedObject private var executor: AutonomyBacklogExecutor
+    @ObservedObject private var backlog: BacklogStore
     private let projectID: UUID?
     @State private var reviewing = false
 
     init(model: WorkspaceModel, projectID: UUID? = nil) {
-        self.model = model; grooming = model.autonomyBacklogGrooming; executor = model.autonomyBacklogExecutor; self.projectID = projectID
+        self.model = model; backlog = model.backlogStore; grooming = model.autonomyBacklogGrooming; executor = model.autonomyBacklogExecutor; self.projectID = projectID
     }
 
     var body: some View {
         // What is done leaves by the clock.
         TimelineView(.everyMinute) { _ in
             let categories = model.overviewCategories(projectID: projectID), waiting = categories.shown(needsUser: true), quiet = categories.shown(needsUser: false)
+            let backlogCards = backlog.cards.filter { projectID == nil || $0.projectID == projectID }
             VStack(alignment: .leading, spacing: .ui(20)) {
                 if waiting.isEmpty { calm } else {
                     OverviewTileGrid(minimum: 220) { ForEach(waiting, id: \.self) { tile($0, categories) } }
                 }
-                if !quiet.isEmpty {
+                if !quiet.isEmpty || !backlogCards.isEmpty {
                     VStack(alignment: .leading, spacing: .ui(8)) {
                         OverviewPageHeader(title: L10n.text("Сейчас", "Now"))
-                        OverviewTileGrid(minimum: 180) { ForEach(quiet, id: \.self) { tile($0, categories) } }
+                        OverviewTileGrid(minimum: 180) {
+                            ForEach(quiet, id: \.self) { tile($0, categories) }
+                            if !backlogCards.isEmpty { backlogTile(backlogCards) }
+                        }
                     }
                 }
             }.frame(maxWidth: .infinity, alignment: .leading)
@@ -42,6 +47,15 @@ struct OverviewHomeTiles: View {
         return OverviewCategoryTile(count: categories.count(category), title: category.title(), subtitle: subtitle, muted: !category.needsUser,
                                     help: category == .decisions ? AutonomyDecisionsView.triggerTitle(categories.count(category)) : nil) {
             if category == .decisions { reviewing = true } else { model.attentionState.overviewTab = .category(category) }
+        }
+    }
+
+    private func backlogTile(_ cards: [BacklogCard]) -> some View {
+        let decisions = cards.count { $0.effectiveStatus == .needsDecision }
+        return OverviewCategoryTile(count: BacklogCardsFilter().apply(cards).count, title: L10n.text("Бэклог", "Backlog"),
+                                    subtitle: decisions > 0 ? L10n.text("ждут решения: \(decisions)", "need a decision: \(decisions)") : "", muted: true,
+                                    help: L10n.text("Открытые задачи бэклога, кроме отложенных", "Open backlog items, without deferred ones")) {
+            model.attentionState.overviewTab = .backlog
         }
     }
 
@@ -118,20 +132,31 @@ struct OverviewCategoryHeader: View {
 
     var body: some View {
         TimelineView(.everyMinute) { _ in
-            let count = model.overviewCategories(projectID: project?.id).count(category), back = project?.name ?? L10n.text("Обзор", "Overview")
-            HStack(spacing: .ui(10)) {
-                Button { model.goBackInOverview() } label: {
-                    HStack(spacing: .ui(4)) {
-                        Image(systemName: "chevron.left").font(.ui(size: 10, weight: .semibold)).accessibilityHidden(true)
-                        Text(verbatim: back).lineLimit(1)
-                    }
+            OverviewBackHeader(model: model, title: "\(category.title()) · \(model.overviewCategories(projectID: project?.id).count(category))", project: project)
+        }
+    }
+}
+
+/// The way back to the tiles and the name of the page.
+struct OverviewBackHeader: View {
+    let model: WorkspaceModel
+    let title: String
+    let project: Project?
+
+    var body: some View {
+        let back = project?.name ?? L10n.text("Обзор", "Overview")
+        HStack(spacing: .ui(10)) {
+            Button { model.goBackInOverview() } label: {
+                HStack(spacing: .ui(4)) {
+                    Image(systemName: "chevron.left").font(.ui(size: 10, weight: .semibold)).accessibilityHidden(true)
+                    Text(verbatim: back).lineLimit(1)
                 }
-                .buttonStyle(AppButtonStyle(kind: .text, compact: true)).padding(.leading, .ui(-6))
-                .accessibilityLabel(L10n.text("Назад: \(back)", "Back: \(back)"))
-                Text(verbatim: "\(category.title()) · \(count)").font(.ui(.title3).weight(.semibold)).monospacedDigit().foregroundStyle(AppPalette.ink).lineLimit(1)
-                    .accessibilityAddTraits(.isHeader)
-                Spacer(minLength: 0)
             }
+            .buttonStyle(AppButtonStyle(kind: .text, compact: true)).padding(.leading, .ui(-6))
+            .accessibilityLabel(L10n.text("Назад: \(back)", "Back: \(back)"))
+            Text(verbatim: title).font(.ui(.title3).weight(.semibold)).monospacedDigit().foregroundStyle(AppPalette.ink).lineLimit(1)
+                .accessibilityAddTraits(.isHeader)
+            Spacer(minLength: 0)
         }
         .frame(maxWidth: OverviewView.contentWidth, alignment: .leading).padding(.horizontal, .ui(24)).padding(.top, .ui(10))
         .frame(maxWidth: .infinity, alignment: .leading)
