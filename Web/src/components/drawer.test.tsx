@@ -105,6 +105,37 @@ it('lands on Overview without a hash, and opens Settings from the drawer', async
   expect(host.querySelector('.settings-page')).not.toBeNull()
 })
 
+it('marks the button of a hidden sidebar when the Mac needs the user', async () => {
+  const button = () => host.querySelector<HTMLElement>('.toolbar .sidebar-toggle')
+  const notice = (hostNotices?: { error?: string; warning?: string }) => {
+    const devices = engine.getState().devices.map((device) => ({ ...device, snapshot: { ...device.snapshot, projects: device.snapshot.projects.map((project, index) => (index === 0 ? { ...project, hostNotices } : project)) } }))
+    act(() => (engine as unknown as { set(patch: Partial<EngineState>): void }).set({ devices }))
+  }
+  const dot = () => button()!.querySelector('.sidebar-toggle-dot')
+  expect(dot()).toBeNull()
+  notice({ warning: 'Old CLI' })
+  expect(dot()!.classList.contains('attention')).toBe(true)
+  notice({ error: 'Disk full' })
+  expect(dot()!.classList.contains('bad')).toBe(true)
+  expect(button()!.getAttribute('aria-label')).toBe(`${s('toggleSidebar')} · ${s('hostAlertsProblemLabel')}`)
+  await toggle()
+  expect(dot()).toBeNull()
+  expect(button()!.getAttribute('aria-label')).toBe(s('toggleSidebar'))
+
+  // happy-dom misses the first change of a query that matched from the start, so the wide window starts fresh.
+  act(() => root.unmount())
+  happyDOM.setViewport({ width: 1280, height: 800 })
+  root = createRoot(host)
+  act(() => root.render(<WorkspaceShell engine={engine} lang="en" theme={theme} onToggleLanguage={noop} onSignOut={noop} />))
+  await settle()
+  expect(host.querySelector('.app')!.classList.contains('wide')).toBe(true)
+  expect(host.querySelector('.sidebar-toggle-dot')).toBeNull()
+  await tap('.sidebar-head .sidebar-toggle')
+  expect(dot()!.classList.contains('bad')).toBe(true)
+  notice()
+  expect(dot()).toBeNull()
+})
+
 it('keeps signing out within reach before the first sync', async () => {
   act(() => (engine as unknown as { set(patch: Partial<EngineState>): void }).set({ synced: false, devices: [] }))
   await toggle()

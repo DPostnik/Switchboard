@@ -452,6 +452,9 @@ button:disabled { cursor: default; }
 .icon-button:active:not(:disabled) { background: var(--selection); transform: scale(0.94); }
 .icon-button.small { width: 26px; height: 24px; border-radius: 7px; color: var(--muted-icon); }
 
+.sidebar-toggle { position: relative; }
+.sidebar-toggle-dot { position: absolute; top: 4px; right: 4px; box-shadow: 0 0 0 2px var(--canvas); }
+
 /* Fields */
 .field { display: flex; flex-direction: column; gap: 6px; margin: 12px 0; }
 .field > span { font-size: var(--fs-caption); color: var(--muted); font-weight: 600; }
@@ -485,6 +488,18 @@ button:disabled { cursor: default; }
 .pool-banner { flex-wrap: wrap; }
 .pool-banner > .banner-body { flex: 1 1 200px; }
 .pool-banner > .banner-actions { margin-left: auto; }
+/* Overview shows them again on every return from a chat, so they do not slide in. */
+.attention-page .banner { animation: none; }
+.host-alerts-fold { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.host-alerts-toggle, .pool-other-project {
+  display: flex; align-items: center; gap: 8px; width: 100%; min-width: 0; min-height: 38px; padding: 8px 12px;
+  border: 1px solid var(--border); border-radius: 12px; background: var(--subtle); color: var(--ink-soft);
+  font-size: var(--fs-ui); line-height: 1.4; text-align: left; transition: background-color 0.12s;
+}
+.host-alerts-toggle:hover, .pool-other-project:hover { background: var(--row-hover); }
+.host-alerts-toggle > strong { flex: none; color: var(--ink); font-weight: 600; }
+.host-alerts-toggle > .chevron, .pool-other-project > .chevron { flex: none; margin-left: auto; }
+.host-alerts-body { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
 .main > .banner {
   margin: 8px max(12px, env(safe-area-inset-right)) 0 max(12px, env(safe-area-inset-left));
 }
@@ -622,6 +637,8 @@ button:disabled { cursor: default; }
   display: flex; align-items: center; gap: 8px; width: 100%; padding: 7px 10px; border: none; border-radius: 9px;
   background: transparent; color: var(--ink); font-weight: 500; text-align: left; transition: background-color 0.08s;
 }
+.nav-trailing { margin-left: auto; display: inline-flex; align-items: center; gap: 6px; flex: none; }
+.nav-trailing .nav-badge { margin-left: 0; }
 .nav-row .icon { color: var(--ink-soft); width: 18px; }
 .nav-row:hover:not(:disabled) { background: var(--row-hover); }
 .nav-row.selected, .nav-row:active:not(:disabled) { background: var(--selection); }

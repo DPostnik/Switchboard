@@ -21,6 +21,7 @@ let root: Root
 let engine: PreviewEngine
 
 const banners = () => [...host.querySelectorAll('.main > .banner')].map((element) => element.textContent)
+const pendingBanner = () => host.querySelector('.attention-page > .overview-restart-banner')?.textContent ?? null
 const patch = (value: Partial<EngineState>) => act(() => (engine as unknown as { set(patch: Partial<EngineState>): void }).set(value))
 /** The Mac as Presence shows it: with its announced restart, or `away`. */
 const mac = (value: MacRestart | null | 'away') =>
@@ -46,9 +47,11 @@ afterEach(() => {
 it('shows a pending restart, the restart while the Mac is away, and nothing once it is back', () => {
   expect(banners()).toEqual([])
   mac('pending')
-  expect(banners()).toEqual([pending])
+  expect(banners()).toEqual([])
+  expect(pendingBanner()).toBe(pending)
   mac('restarting')
   expect(banners()).toEqual([restarting])
+  expect(pendingBanner()).toBeNull()
   mac('away')
   wait(reachabilityGrace * 2)
   expect(banners()).toEqual([restarting])
@@ -63,15 +66,18 @@ it('drops the status of a cancelled request', () => {
   mac('pending')
   mac(null)
   expect(banners()).toEqual([])
+  expect(pendingBanner()).toBeNull()
   mac('restarting')
   mac('pending')
-  expect(banners()).toEqual([pending])
+  expect(banners()).toEqual([])
+  expect(pendingBanner()).toBe(pending)
 })
 
 it('drops a pending restart when the Mac is lost, and reports the Mac instead', () => {
   mac('pending')
   mac('away')
   expect(banners()).toEqual([])
+  expect(pendingBanner()).toBeNull()
   wait(reachabilityGrace)
   expect(banners()).toHaveLength(1)
   expect(banners()[0]).toContain('Cannot reach the Mac')
@@ -91,6 +97,7 @@ it('forgets the restart when this client loses the server', () => {
   mac('pending')
   patch({ connection: 'offline' })
   expect(banners()).toEqual([])
+  expect(pendingBanner()).toBeNull()
   mac('restarting')
   patch({ connection: 'connected' })
   mac('away')

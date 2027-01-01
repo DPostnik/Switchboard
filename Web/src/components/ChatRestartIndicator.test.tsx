@@ -44,10 +44,12 @@ it('says what a restart under way means for a waiting, a running and an idle cha
   expect(text({}, 'restarting')).toBe(`${APP_NAME} is restarting… Waiting for the Mac to reconnect.`)
 })
 
-it('puts a waiting chat before a pending restart, and that before an interruption', () => {
+it('shows a pending restart only to a chat that waits for it', () => {
   expect(text({ restartWaiting: true }, 'pending')).toBe('Waiting for the app restart')
   expect(text({ state: { section: 'progress', reason: 'restart' } })).toBe('Waiting for the app restart')
-  expect(text({ restartInterruptedAt: at }, 'pending')).toBe('Restart soon: waiting for chats to finish')
+  expect(text({}, 'pending')).toBeNull()
+  expect(text({ running: true }, 'pending')).toBeNull()
+  expect(text({ restartInterruptedAt: at }, 'pending')).toBe(`Interrupted by a ${APP_NAME} restart · ${formatClockTime(at)}`)
   expect(text({})).toBeNull()
 })
 
@@ -64,7 +66,6 @@ it('speaks Russian', () => {
   expect(text({ running: true }, 'restarting')).toBe(`${APP_NAME} перезапускается… Чат на паузе до восстановления связи с Mac.`)
   expect(text({}, 'restarting')).toBe(`${APP_NAME} перезапускается… Ждём восстановления связи с Mac.`)
   expect(text({ restartWaiting: true })).toBe('Ждёт перезапуска приложения')
-  expect(text({}, 'pending')).toBe('Скоро перезапуск: ждём завершения чатов')
   expect(text({ restartInterruptedAt: at })).toBe(`Работу прервал перезапуск ${APP_NAME} · ${formatClockTime(at)}`)
 })
 
@@ -77,7 +78,7 @@ it('follows the engine in an open chat that gets neither the state nor the resta
   act(() => root.render(<ChatView engine={engine} device={device} chatID={chat.id} onOpen={() => {}} />))
   expect(bar()).toBeNull()
   mac('pending')
-  expect(bar()?.textContent).toBe('Restart soon: waiting for chats to finish')
+  expect(bar()).toBeNull()
   mac('restarting')
   mac('away')
   expect(bar()?.textContent).toContain('Waiting for the Mac to reconnect.')

@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Web: moved release pool, pending restart, and host alert banners out of global chat/settings screens into Overview, with a collapsible Host notifications section and quiet indicator dots on the Overview nav item and hidden sidebar toggle.
+
 - Plan cross-review can now run a single round: use `/cross-review --rounds=1` or ask the agent for one review round. The default stays 2.
 
 - Handoff cards and handoff plan steps now default to the target project's or app's default provider, model, and effort for all chats instead of inheriting the source chat's model or `xhigh` effort.

@@ -192,6 +192,7 @@ export const UIElementID = {
   settingsBackupSave: 'settings.backup.save',
   settingsAutoSummaryToggle: 'settings.auto_summary.toggle',
   settingsAutonomyToggle: 'settings.autonomy.toggle',
+  hostAlertsToggle: 'host_alerts.toggle',
   hostNoticeDismiss: 'host_notice.dismiss',
   releasePoolFlush: 'release_pool.flush',
   releasePoolDismiss: 'release_pool.dismiss',

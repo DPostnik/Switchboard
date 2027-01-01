@@ -6,6 +6,7 @@ import { allDeliverables, allProjectsScope, attentionChatPrefix, autonomyEventCh
 import { uiActions, UIElementID } from '../telemetry/uiActions'
 import type { LiveHostLoad } from '../protocol/live'
 import { activePlans, autonomyEvents, autoReadyItems, backlogCards, backlogItems, doneChats, entryCategory, hasRemoteCapability, isDoneEvent, isHandoffCard, isRunBannerCard, isStale, needsUser, overviewCategories, planNeedsAttention, progressChats, recentDoneItems, waitingEntries, type ActivePlanEntry, type OverviewCategory, type WaitingEntry } from '../protocol/overview'
+import type { MacRestart } from '../protocol/realtime'
 import { chatKey } from '../protocol/receipts'
 import { findCoordinatorHome, isChatUnread } from '../protocol/snapshot'
 import type { RemoteAttentionItem, RemoteAutonomyEvent, RemoteAutoReadyItem, RemoteBacklogActionID, RemoteBacklogCard, RemoteChat, RemoteChatState, RemoteCommand, RemoteDevice, RemoteOverview, RemoteOverviewCard, RemoteOverviewEvent, RemoteOverviewRoutine, RemoteProject, RemoteRecentDoneItem } from '../protocol/types'
@@ -19,6 +20,7 @@ import { EmptyState } from './EmptyState'
 import type { EngineLike } from './engineLike'
 import { HandoffCard, useOpenLaunchedChat } from './HandoffCard'
 import { HandoffPlanCard } from './HandoffPlanCard'
+import { HostAlertsSection, OverviewReleasePool } from './HostBanners'
 import { Icon } from './Icon'
 import { blockerTexts, deviceRoutines, routineTone, runStatusTexts } from './RoutinesPage'
 import { AutonomyBanners, autoReadyStateTexts, BacklogActions, BacklogItemCard, backlogMeta, backlogReadinessKey, backlogReadinessText, categoryTitles, CategoryTile, dateText, formatMeta, ItemCard, kindTitle, ProjectCardForm, reasonText, recommendationText, recommendedAnswers, SiteLink, toneText, VerificationTrainStrip, waitingItemText, type AutonomyBannerEntry, type CardProps, type OverviewItem, type Progress } from './OverviewCards'
@@ -33,6 +35,8 @@ interface Props {
   engine: EngineLike
   state: EngineState
   device: RemoteDevice
+  /** The app restart as the workspace knows it. */
+  restart?: MacRestart | null
   /** The drawer covers the page, so nobody reads the coordinator's chat. */
   covered?: boolean
   onOpen: (chatID: string) => void
@@ -56,7 +60,7 @@ type ChatEntry = { chat: RemoteChat; state: RemoteChatState; project: RemoteProj
 
 /** The landing page: tiles, then the cards of one tile, then a review one card at a time. Beside it is the Overview coordinator's
  *  chat, or the chat of the card the user is at; in a narrow window the coordinator is behind a switch and chats open in full. */
-export function OverviewPage({ engine, state, device, covered = false, onOpen, onNewChat, onRoutines }: Props) {
+export function OverviewPage({ engine, state, device, restart = null, covered = false, onOpen, onNewChat, onRoutines }: Props) {
   const [selectedID, setSelectedID] = useState(() => stored(projectKey))
   const [page, setPage] = useState<{ category: OverviewCategory; project?: string } | null>(null)
   const [backlogOpen, setBacklogOpen] = useState(false)
@@ -755,6 +759,9 @@ export function OverviewPage({ engine, state, device, covered = false, onOpen, o
                       {notices.map((notice) => <li key={notice}><Icon name="warning" size={14} /><span>{notice}</span></li>)}
                     </ul>
                   )}
+                  {restart === 'pending' && <div className="banner neutral overview-restart-banner" role="status"><Icon name="refresh" /><span>{s('appRestartPending')}</span></div>}
+                  <OverviewReleasePool engine={engine} device={device} projectID={projectID} restart={restart} onSelectProject={select} />
+                  <HostAlertsSection engine={engine} device={device} />
                   <AutonomyBanners banners={homeBanners} />
                   {projectID !== undefined && handoffBar(projectID)}
                   <VerificationTrainStrip entries={trainEntries} />

@@ -16,7 +16,7 @@ import { DirectActionsProvider } from './DirectActionsContext'
 import { DirectBridgeProvider } from './DirectBridgeContext'
 import type { EngineLike } from './engineLike'
 import { EmptyState } from './EmptyState'
-import { HostBanners } from './HostBanners'
+import { overviewHostIndicator } from './HostBanners'
 import { Icon } from './Icon'
 import { LimitsPage } from './LimitsPage'
 import { OverviewPage } from './OverviewPage'
@@ -357,14 +357,17 @@ export function WorkspaceShell({ engine, lang, theme, onToggleLanguage, onSignOu
   else if (view.kind === 'archive') main = <WithEngineState key="archive" engine={engine} isEqual={samePageState}>{(full) => <ArchivePage key={device.id} engine={engine} state={full} device={device} chatID={view.id} onOpen={openChat} onShow={(id) => setView({ kind: 'archive', id })} />}</WithEngineState>
   else if (view.kind === 'routines') main = <WithEngineState key="routines" engine={engine} isEqual={samePageState}>{(full) => <RoutinesPage key={device.id} engine={engine} state={full} device={device} routineID={view.id} onOpen={openChat} onShow={openRoutines} />}</WithEngineState>
   else if (view.kind === 'chat') main = <ChatView key={device.id + '|' + view.id} engine={engine} device={device} chatID={view.id} restart={restart} covered={narrow && drawerOpen} onOpen={openChat} onNewChat={openNewChat} />
-  else main = <WithEngineState key="overview" engine={engine} isEqual={sameOverviewState}>{(full) => <OverviewPage key={device.id} engine={engine} state={full} device={device} covered={narrow && drawerOpen} onOpen={openChat} onNewChat={openNewChat} onRoutines={openRoutines} />}</WithEngineState>
+  else main = <WithEngineState key="overview" engine={engine} isEqual={sameOverviewState}>{(full) => <OverviewPage key={device.id} engine={engine} state={full} device={device} restart={restart} covered={narrow && drawerOpen} onOpen={openChat} onNewChat={openNewChat} onRoutines={openRoutines} />}</WithEngineState>
 
   const canBack = stack !== null && stack.current > stack.first
   const canForward = stack !== null && stack.current < stack.top
+  // The label follows the language.
+  const hostAlert = useMemo(() => overviewHostIndicator(device), [device, lang])
+  const sidebarAlert = hostAlert?.tone ?? null, sidebarAlertLabel = hostAlert?.label
   const shell = useMemo(() => ({
-    sidebarVisible, toggleSidebar,
+    sidebarVisible, toggleSidebar, sidebarAlert, sidebarAlertLabel,
     ...(narrow ? {} : { history: { canBack, canForward, back: () => history.back(), forward: () => history.forward() } }),
-  }), [sidebarVisible, toggleSidebar, narrow, canBack, canForward])
+  }), [sidebarVisible, toggleSidebar, sidebarAlert, sidebarAlertLabel, narrow, canBack, canForward])
   const className = ['app', narrow ? 'narrow' : 'wide', sidebarVisible ? 'sidebar-shown' : 'sidebar-hidden'].join(' ')
   return (
     <ShellContext.Provider value={shell}>
@@ -417,10 +420,10 @@ export function WorkspaceShell({ engine, lang, theme, onToggleLanguage, onSignOu
               </div>
             </div>
           )}
-          {restart && (
+          {restart === 'restarting' && (
             <div className="banner neutral" role="status">
-              {restart === 'restarting' ? <span className="spinner small" aria-hidden="true" /> : <Icon name="refresh" />}
-              <span>{s(restart === 'restarting' ? 'appRestarting' : 'appRestartPending')}</span>
+              <span className="spinner small" aria-hidden="true" />
+              <span>{s('appRestarting')}</span>
             </div>
           )}
           {reach === 'checking' && !restart && (
@@ -449,7 +452,6 @@ export function WorkspaceShell({ engine, lang, theme, onToggleLanguage, onSignOu
               </div>
             </div>
           )}
-          {state.synced && device && <HostBanners engine={engine} device={device} restart={restart} />}
           {main}
         </main>
       </div>

@@ -8,6 +8,9 @@ import { Icon } from './Icon'
 export interface Shell {
   sidebarVisible: boolean
   toggleSidebar: () => void
+  /** What the Mac reports on Overview; the button of a hidden sidebar shows it. */
+  sidebarAlert?: 'bad' | 'attention' | null
+  sidebarAlertLabel?: string
   /** Back and Forward of a wide window; absent in a narrow one, where the system gesture goes back. */
   history?: { canBack: boolean; canForward: boolean; back: () => void; forward: () => void }
 }
@@ -28,10 +31,13 @@ export function SidebarToggle() {
     const buttons = [...document.querySelectorAll<HTMLElement>('[aria-controls="sidebar"]')]
     buttons.find((button) => !button.closest('[inert]'))?.focus()
   }
+  const alert = shell.sidebarVisible ? null : shell.sidebarAlert
+  const label = alert && shell.sidebarAlertLabel ? `${s('toggleSidebar')} · ${shell.sidebarAlertLabel}` : s('toggleSidebar')
   return (
-    <button type="button" className="icon-button" onClick={toggle} aria-label={s('toggleSidebar')} title={s('toggleSidebar')}
+    <button type="button" className="icon-button sidebar-toggle" onClick={toggle} aria-label={label} title={label}
       aria-expanded={shell.sidebarVisible} aria-controls="sidebar">
       <Icon name="sidebar" size={18} />
+      {alert && <span className={'sidebar-toggle-dot dot ' + alert} aria-hidden="true" />}
     </button>
   )
 }

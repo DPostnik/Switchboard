@@ -18,6 +18,7 @@ import { AddProjectDialog, DirectConfirmDialog } from './DirectActionsContext'
 import type { EngineLike } from './engineLike'
 import { DeliveryNotice } from './Dock'
 import { commandStatusText, formatClockTime, formatDate, formatFullDateTime, formatRelative } from './format'
+import { overviewHostIndicator } from './HostBanners'
 import { Icon, type IconName } from './Icon'
 import { reasonText } from './OverviewCards'
 import { ProviderIcon, providerOf } from './ProviderIcon'
@@ -166,6 +167,9 @@ export const Sidebar = memo(function Sidebar({ engine, state: stateProp, device,
   const searching = query.trim() !== ''
   const found = useMemo(() => findChats(device, query), [device, query])
   const waiting = useMemo(() => needsYouCount(device), [device])
+  const lang = language()
+  // The label follows the language.
+  const hostIndicator = useMemo(() => overviewHostIndicator(device), [device, lang])
   const chatTarget = menuTarget && 'chat' in menuTarget ? menuTarget : null
   // A chat that was loaded on demand is not in the snapshot.
   const menuChat = chatTarget ? device?.snapshot.chats.find((chat) => chat.id === chatTarget.chat.id) ?? (chatTarget.paged ? chatTarget.chat : undefined) : undefined
@@ -273,7 +277,10 @@ export const Sidebar = memo(function Sidebar({ engine, state: stateProp, device,
           aria-current={onOverview ? 'page' : undefined} onClick={() => { uiActions.record({ element: UIElementID.navOverview, action: 'click', category: 'navigation' }); onView({ kind: 'overview' }) }}>
           <Icon name="home" />
           <span>{s('overview')}</span>
-          {waiting > 0 && <span className="nav-badge" aria-label={t(`Ждёт тебя: ${waiting}`, `Waiting for you: ${waiting}`)}>{waiting}</span>}
+          <span className="nav-trailing">
+            {hostIndicator && <span className={'dot ' + hostIndicator.tone} role="img" aria-label={hostIndicator.label} title={hostIndicator.label} />}
+            {waiting > 0 && <span className="nav-badge" aria-label={t(`Ждёт тебя: ${waiting}`, `Waiting for you: ${waiting}`)}>{waiting}</span>}
+          </span>
         </button>
         {narrow ? (
           <button type="button" className="icon-button" onClick={onCloseDrawer} aria-label={s('closeSidebar')} title={s('closeSidebar')}>

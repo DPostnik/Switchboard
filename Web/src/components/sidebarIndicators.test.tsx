@@ -4,6 +4,7 @@ import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { setLanguage } from '../i18n'
+import { s } from '../i18n/strings'
 import { APP_NAME } from '../identity'
 import type { MacRestart } from '../protocol/realtime'
 import { Receipts } from '../protocol/receipts'
@@ -132,6 +133,30 @@ describe('Sidebar indicators on a phone', () => {
     act(() => { field.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })) })
     expect(host.querySelector('.sidebar-search')).toBeNull()
     narrow = true
+  })
+
+  it('marks Overview when the Mac needs the user, beside the count of waiting chats', () => {
+    const waiting = chat({ state: { section: 'waiting', reason: 'approval' } })
+    const dot = () => host.querySelector('.sidebar-head .nav-trailing > .dot')
+    const badge = () => host.querySelector('.sidebar-head .nav-trailing > .nav-badge')?.textContent
+    show(deviceWith(waiting))
+    const count = badge()
+    expect(count).toBeDefined()
+    expect(dot()).toBeNull()
+    show(withProject(deviceWith(waiting), { hostNotices: { warning: 'Old CLI' } }))
+    expect(dot()!.className).toBe('dot attention')
+    expect(dot()!.getAttribute('aria-label')).toBe(s('hostAlertsAttentionLabel'))
+    show(withProject(deviceWith(waiting), { hostNotices: { error: 'Disk full' } }))
+    expect(dot()!.className).toBe('dot bad')
+    expect(dot()!.getAttribute('aria-label')).toBe(s('hostAlertsProblemLabel'))
+    expect(badge()).toBe(count)
+    for (const phaseCode of ['building', 'soak']) {
+      show(withProject(deviceWith(waiting), { readyPool: { phaseCode, readyCount: 1, canFlush: false } }))
+      expect(dot()).toBeNull()
+    }
+    state = { ...state, macs: new Map([[deviceID, 'pending']]) }
+    act(() => { for (const listener of listeners) listener() })
+    expect(dot()).toBeNull()
   })
 
   it('follows a chat that starts, leaves work in the background and finishes', () => {

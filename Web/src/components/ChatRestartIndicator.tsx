@@ -8,7 +8,7 @@ export function waitsForRestart(chat: RemoteChat): boolean {
   return chat.restartWaiting === true || chat.state?.reason === 'restart'
 }
 
-/** What an app restart means for this chat: it is under way, it is expected, or it interrupted the chat's work. */
+/** What an app restart means for this chat: it is under way, the chat waits for it, or it interrupted the chat's work. */
 export function ChatRestartIndicator({ chat, restart }: { chat: RemoteChat; restart: MacRestart | null }) {
   if (restart === 'restarting') {
     const detail: StringKey = waitsForRestart(chat) ? 'chatRestartContinues' : chat.running ? 'chatRestartPaused' : 'chatRestartReconnect'
@@ -19,12 +19,11 @@ export function ChatRestartIndicator({ chat, restart }: { chat: RemoteChat; rest
       </div>
     )
   }
-  const waits = waitsForRestart(chat)
-  if (waits || restart === 'pending') {
+  if (waitsForRestart(chat)) {
     return (
       <div className="chat-restart-indicator" role="status">
         <Icon name="refresh" size={14} />
-        <span className="chat-restart-text">{s(waits ? 'waitingForRestart' : 'appRestartPending')}</span>
+        <span className="chat-restart-text">{s('waitingForRestart')}</span>
       </div>
     )
   }
