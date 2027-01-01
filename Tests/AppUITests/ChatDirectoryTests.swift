@@ -1666,6 +1666,12 @@ private actor HandoffTestAgent: AgentIntegration {
         keychainService: "corp-proxy-svc",
         envVar: "HTTPS_PROXY"
     )]
+    project.sshTargets = [AgentPermissionProfile.SSHTarget(
+        host: "build.example.com",
+        user: "deploy",
+        keyName: "secret_deploy_ed25519",
+        port: 2222
+    )]
     project.grantOrigins = [
         "preset:swift": GrantOrigin(addedAt: now, source: "proposal", chatID: nil, reason: "Build"),
     ]
@@ -1754,9 +1760,9 @@ private actor HandoffTestAgent: AgentIntegration {
         ["jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": ["name": "usage_summary", "arguments": ["chat_id": chat.id]]],
     ], arguments: ["--root", root.path, "--chat", "own", "--app-state"])
 
-    // 1. get_project_settings decodes Swift Project/SavedState cleanly, strips proxy userinfo, excludes mailAccount.
+    // 1. get_project_settings decodes Swift Project/SavedState cleanly, strips proxy userinfo, excludes mailAccount and SSH keyName.
     let rawSettingsText = ((replies[1]?["result"] as? [String: Any])?["content"] as? [[String: Any]])?.first?["text"] as? String ?? ""
-    #expect(!rawSettingsText.contains("mailAccount") && !rawSettingsText.contains("secret-mail@example.com") && !rawSettingsText.contains("s3cr3tpass"))
+    #expect(!rawSettingsText.contains("mailAccount") && !rawSettingsText.contains("secret-mail@example.com") && !rawSettingsText.contains("s3cr3tpass") && !rawSettingsText.contains("secret_deploy_ed25519"))
     let settings = text(replies[1])
     let projObj = try #require((settings["projects"] as? [[String: Any]])?.first)
     #expect(projObj["project_id"] as? String == project.id.uuidString)
@@ -1768,6 +1774,11 @@ private actor HandoffTestAgent: AgentIntegration {
     let proxyCreds = try #require(projObj["proxy_credentials"] as? [[String: Any]])
     #expect(proxyCreds.first?["upstream"] as? String == "https://proxy.example.com:8443/api")
     #expect(proxyCreds.first?["env_var"] as? String == "HTTPS_PROXY")
+    let sshTargets = try #require(projObj["ssh_targets"] as? [[String: Any]])
+    #expect(sshTargets.first?["user"] as? String == "deploy")
+    #expect(sshTargets.first?["host"] as? String == "build.example.com")
+    #expect(sshTargets.first?["port"] as? Int == 2222)
+    #expect(sshTargets.first?["keyName"] == nil && sshTargets.first?["key_name"] == nil)
 
     // 2. get_scheduled_job decodes Swift JobLedger, clamps role identically to Swift, preserves browserSessionImport and threadID.
     let jobResp = text(replies[2])

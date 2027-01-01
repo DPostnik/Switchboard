@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Include non-secret `ssh_targets` (`user`, `host`, optional `port`, omitting `keyName`) in `get_project_settings` so agents see configured project SSH destinations.
+
 - Bind Google Drive `rclone` transfers to IPv4 (`--bind 0.0.0.0`) so uploads and session offloads do not stall on broken IPv6 routes.
 
 - Retry nightly cloud backups when the local archive succeeded but the cloud upload failed or was interrupted, and hold planned restarts while a database backup is running.

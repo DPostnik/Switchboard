@@ -1834,6 +1834,7 @@ class SavedStateFixtureTests(unittest.TestCase):
             "coding_worker": settings["coding_worker"],
             "keychain_items": [{"service": "sample-service", "account": "sample-account"}],
             "proxy_credentials": [{"name": "sample-proxy", "upstream": "https://proxy.example.com", "env_var": "SAMPLE_PROXY"}],
+            "ssh_targets": [],
             "grant_origins": {"preset:swift": {"source": "proposal", "chat_id": custom_role, "reason": "Sample build"}},
         })
         self.assertTrue(legacy_settings["hidden"])

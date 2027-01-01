@@ -113,6 +113,26 @@ def _proxy_credentials_view(raw):
     return out
 
 
+def _ssh_targets_view(raw):
+    # Non-secret metadata only (`user`, `host`, optional `port`); never expose `keyName`.
+    if not isinstance(raw, list):
+        return []
+    out = []
+    for item in raw:
+        if not isinstance(item, dict):
+            continue
+        host = item.get("host")
+        user = item.get("user")
+        if not isinstance(host, str) or not host or not isinstance(user, str) or not user:
+            continue
+        entry = {"user": user, "host": host}
+        port = item.get("port")
+        if type(port) is int and 1 <= port <= 65535 and port != 22:
+            entry["port"] = port
+        out.append(entry)
+    return out
+
+
 def _grant_origins_view(raw):
     common = _common()
     if not isinstance(raw, dict):
@@ -194,6 +214,7 @@ def _project_view(entry, catalog, coding_worker, include_origins=False):
         "coding_worker": _project_coding_worker(entry.get("codingWorker"), coding_worker),
         "keychain_items": _keychain_items_view(entry.get("keychainItems")),
         "proxy_credentials": _proxy_credentials_view(entry.get("proxyCredentials")),
+        "ssh_targets": _ssh_targets_view(entry.get("sshTargets")),
     }
     if include_origins:
         out["grant_origins"] = _grant_origins_view(entry.get("grantOrigins"))
