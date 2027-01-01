@@ -93,17 +93,18 @@ import AppCore
     /// Keeps every publication running until it is cleared or the publication is cancelled.
     var holds = false
 
+    /// The host holds its callbacks weakly here: its last publication can outlive the bench.
     init(recordsModes: Bool = true, realtime: RemoteRealtime? = nil) throws {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         model = WorkspaceModel(store: AppStore(file: folder.appendingPathComponent("metadata.sqlite")), summaryResources: nil)
         host = MobileRemoteHost(setupFile: folder.appendingPathComponent("setup.json"), configFile: folder.appendingPathComponent("remote.json"))
         let api = try pushAPI(recorder, host: hostName)
-        let record: @MainActor (MobileRemoteHost.PublishMode) async throws -> Void = { [unowned self] mode in
-            self.modes.append(mode)
-            while self.holds { try await Task.sleep(for: .milliseconds(5)) }
+        let record: @MainActor (MobileRemoteHost.PublishMode) async throws -> Void = { [weak self] mode in
+            self?.modes.append(mode)
+            while self?.holds == true { try await Task.sleep(for: .milliseconds(5)) }
         }
         host.attachForTesting(model: model, api: api, realtime: realtime, connectionState: .connected,
-                              now: { [unowned self] in self.clock }, publishOverride: recordsModes ? record : nil)
+                              now: { [weak self] in self?.clock ?? Date() }, publishOverride: recordsModes ? record : nil)
     }
     func close() {
         PushURLProtocol.registry.set(hostName, nil)
