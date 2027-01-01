@@ -96,13 +96,13 @@ import AppTranscript
         normalizeInterruptedCodingWorkers(inboxRoot: inboxRoot)
     }
 
-    func normalizeInterruptedCodingWorkers(inboxRoot: URL? = nil) {
+    func normalizeInterruptedCodingWorkers(inboxRoot: URL? = nil, now: Date = Date()) {
         CodingWorkerInbox.removeStaleArtifacts(root: inboxRoot ?? codingWorkerInboxRoot)
         var changed = false
         for index in state.chats.indices {
             func normalized(_ worker: CodingWorkerState) -> CodingWorkerState {
                 var worker = worker
-                worker.markInterruptedForRestart()
+                worker.markInterruptedForRestart(now: now)
                 // Older builds counted every content block as a turn.
                 worker.currentTurn = min(worker.currentTurn, worker.maxTurns)
                 return worker
@@ -112,6 +112,9 @@ import AppTranscript
             guard worker != chat.codingWorker || history != chat.codingWorkerHistory else { continue }
             state.chats[index].codingWorker = worker
             state.chats[index].codingWorkerHistory = history
+            if worker?.interruptedByRestart == true, chat.codingWorker?.interruptedByRestart != true {
+                state.chats[index].restartInterruptedAt = worker?.finishedAt ?? now
+            }
             changed = true
         }
         if changed { persist() }
@@ -441,6 +444,10 @@ import AppTranscript
                     state.chats[index].codingWorker?.updateProgress(turn: progress.turn, activity: progress.activity)
                 }
                 state.chats[index].codingWorker?.markInterruptedForRestart()
+                // The next launch finds this worker already marked, so its time is recorded here.
+                if let worker = state.chats[index].codingWorker, worker.interruptedByRestart == true {
+                    state.chats[index].restartInterruptedAt = worker.finishedAt
+                }
             }
             activity.setCodingWorkerProgress(nil, for: chatID)
         }

@@ -1506,6 +1506,12 @@ button.turn-action-row:hover { color: var(--ink); }
 .stopped-chat-actions { display: flex; align-items: center; gap: 4px; margin-left: auto; }
 .stopped-chat-actions .button { display: inline-flex; align-items: center; gap: 6px; min-height: 28px; padding: 4px 12px; font-size: var(--fs-caption); }
 
+.chat-restart-indicator { display: flex; align-items: center; gap: 8px; padding: 0 2px; font-size: var(--fs-caption); color: var(--muted); }
+.chat-restart-indicator > .icon, .chat-restart-indicator > .spinner { flex: none; }
+.chat-restart-indicator.interrupted { color: var(--attention-ink); }
+.chat-restart-text { min-width: 0; overflow-wrap: anywhere; }
+.chat-restart-text time { white-space: nowrap; }
+
 .cold-session { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; padding: 0 2px; font-size: var(--fs-caption); color: var(--muted); }
 .cold-session > .icon { flex: none; }
 /* One line, two for an error; the title has the whole text. */

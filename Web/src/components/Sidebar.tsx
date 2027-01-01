@@ -6,16 +6,18 @@ import { archiveChatPrefix, chatWaitingPrefix, commands, deleteChatPrefix, proje
 import { chatLinkID, chatReferenceLink } from '../protocol/links'
 import { chatState, needsYouCount } from '../protocol/overview'
 import { displayPastedTexts } from '../protocol/pastedText'
+import type { MacRestart } from '../protocol/realtime'
 import { chatKey } from '../protocol/receipts'
 import { compareSidebarChats, expiryDate, favoriteChats, findProject, isChatUnread, listedChats, mergeProjectChats } from '../protocol/snapshot'
 import type { RemoteChat, RemoteCommand, RemoteDevice, RemoteGitStatus, RemoteProject, RemoteSidebarChat } from '../protocol/types'
 import type { EngineState } from '../sync/engine'
 import { uiActions, UIElementID } from '../telemetry/uiActions'
+import { waitsForRestart } from './ChatRestartIndicator'
 import { ChoiceMenu } from './ComposerMenus'
 import { AddProjectDialog, DirectConfirmDialog } from './DirectActionsContext'
 import type { EngineLike } from './engineLike'
 import { DeliveryNotice } from './Dock'
-import { commandStatusText, formatClockTime, formatDate, formatRelative } from './format'
+import { commandStatusText, formatClockTime, formatDate, formatFullDateTime, formatRelative } from './format'
 import { Icon, type IconName } from './Icon'
 import { reasonText } from './OverviewCards'
 import { ProviderIcon, providerOf } from './ProviderIcon'
@@ -23,6 +25,7 @@ import { latestOwnCommand, pendingCreations } from './selectors'
 import { SheetModal } from './SheetModal'
 import { useEngineSelector } from './useEngineSelector'
 import { useMediaQuery } from './useMediaQuery'
+import { useRestart } from './useReachability'
 import type { View } from './Workspace'
 import { store, stored } from './storage'
 import { ShellContext, SidebarToggle } from './Toolbar'
@@ -31,6 +34,8 @@ interface Props {
   engine: EngineLike
   state?: EngineState
   device: RemoteDevice | undefined
+  /** The app restart as the page knows it; without it the sidebar follows the engine itself. */
+  restart?: MacRestart | null
   selectedProject: string
   onSelectProject: (id: string) => void
   view: View
@@ -44,6 +49,8 @@ function sameSidebarState(a: EngineState, b: EngineState): boolean {
   return (
     a === b || (
       a.synced === b.synced &&
+      a.macs === b.macs &&
+      a.connection === b.connection &&
       a.devices === b.devices &&
       a.commands === b.commands &&
       a.own === b.own &&
@@ -114,9 +121,11 @@ function focusField(field: HTMLInputElement | null): void {
 }
 
 /** The Mac app's sidebar: Overview, search, New chat, projects with their chats, and the other pages. */
-export const Sidebar = memo(function Sidebar({ engine, state: stateProp, device, selectedProject, onSelectProject, view, onView, narrow, onCloseDrawer, hidden }: Props) {
+export const Sidebar = memo(function Sidebar({ engine, state: stateProp, device, restart: restartProp, selectedProject, onSelectProject, view, onView, narrow, onCloseDrawer, hidden }: Props) {
   const selectedState = useEngineSelector(engine, (s) => s, sameSidebarState)
   const state = stateProp ?? selectedState
+  const ownRestart = useRestart(state, device)
+  const restart = restartProp === undefined ? ownRestart : restartProp
   const [expansion, setExpansion] = useState(readExpansion)
   const [menuTarget, setMenuTarget] = useState<({ x: number; y: number } & ({ chat: RemoteChat; paged: boolean } | { projectID: string })) | null>(null)
   const projects = device?.snapshot.projects ?? noProjects
@@ -249,7 +258,7 @@ export const Sidebar = memo(function Sidebar({ engine, state: stateProp, device,
         || !device.snapshot.chats.some((chat) => chat.id === selectedChat))
     const selected = selectedProject === project.id
     return (
-      <ProjectGroup key={device.id + '|' + project.id} engine={engine} deviceID={device.id} project={project} chats={chats} creations={creations} open={open}
+      <ProjectGroup key={device.id + '|' + project.id} engine={engine} restart={restart} deviceID={device.id} project={project} chats={chats} creations={creations} open={open}
         selected={selected} highlighted={selected && !selectedChat} selectedChat={hasSelected ? selectedChat : null}
         lastActive={lastActive} readCompletions={state.readCompletions} lang={language()}
         onToggleProject={toggleProject} onNewChatInProject={newChatInProject}
@@ -302,7 +311,7 @@ export const Sidebar = memo(function Sidebar({ engine, state: stateProp, device,
       {searching ? (
         <div className="sidebar-scroll" role="region" aria-label={s('searchResults')}>
           {found.slice(0, searchLimit).map((chat) => (
-            <ChatRow key={chat.id} chat={chat} detail={findProject(device!, chat.project)?.name} unread={isChatUnread(chat, state.readCompletions[chatKey(device!.id, chat.id)])}
+            <ChatRow key={chat.id} chat={chat} restart={restart} detail={findProject(device!, chat.project)?.name} unread={isChatUnread(chat, state.readCompletions[chatKey(device!.id, chat.id)])}
               selected={selectedChat === chat.id} active={lastActive[chat.id] ?? chat.updated ?? undefined} onView={openFound} onOpenMenu={openChatMenu} />
           ))}
           <p className="sidebar-search-note" role="status">
@@ -315,7 +324,7 @@ export const Sidebar = memo(function Sidebar({ engine, state: stateProp, device,
             <div className="section-header">{s('favorites')}</div>
             <div className="favorites-list">
               {pinnedChats.map((chat) => (
-                <ChatRow key={'fav-' + chat.id} chat={chat} unread={isChatUnread(chat, state.readCompletions[chatKey(device.id, chat.id)])} selected={selectedChat === chat.id}
+                <ChatRow key={'fav-' + chat.id} chat={chat} restart={restart} unread={isChatUnread(chat, state.readCompletions[chatKey(device.id, chat.id)])} selected={selectedChat === chat.id}
                   active={lastActive[chat.id] ?? chat.updated ?? undefined} onView={onView} onOpenMenu={openChatMenu} />
               ))}
             </div>
@@ -497,6 +506,7 @@ function useProjectPages(engine: EngineLike, deviceID: string, project: RemotePr
 interface GroupProps {
   engine: EngineLike
   deviceID: string
+  restart: MacRestart | null
   project: RemoteProject
   chats: RemoteChat[]
   creations: RemoteCommand[]
@@ -517,7 +527,7 @@ interface GroupProps {
   onOpenProjectMenu: (projectID: string, point: { x: number; y: number }) => void
 }
 
-const ProjectGroup = memo(function ProjectGroup({ engine, deviceID, project, chats, creations, open, selected, highlighted, selectedChat, lastActive, readCompletions, onToggleProject, onNewChatInProject, onView, onOpenMenu, onOpenProjectMenu }: GroupProps) {
+const ProjectGroup = memo(function ProjectGroup({ engine, restart, deviceID, project, chats, creations, open, selected, highlighted, selectedChat, lastActive, readCompletions, onToggleProject, onNewChatInProject, onView, onOpenMenu, onOpenProjectMenu }: GroupProps) {
   const status = groupStatus([project], chats, creations, deviceID, readCompletions)
   const pages = useProjectPages(engine, deviceID, project, chats)
   const rows = pages.chats.filter(inSidebar)
@@ -575,7 +585,7 @@ const ProjectGroup = memo(function ProjectGroup({ engine, deviceID, project, cha
             </button>
           ))}
           {rows.map((chat) => (
-            <ChatRow key={chat.id} chat={chat} unread={isChatUnread(chat, readCompletions[chatKey(deviceID, chat.id)])} selected={selectedChat === chat.id}
+            <ChatRow key={chat.id} chat={chat} restart={restart} unread={isChatUnread(chat, readCompletions[chatKey(deviceID, chat.id)])} selected={selectedChat === chat.id}
               active={lastActive[chat.id] ?? chat.updated ?? undefined} onView={live.has(chat.id) ? onView : openPaged} onOpenMenu={onOpenMenu} />
           ))}
           {pages.hasMore && (
@@ -652,8 +662,9 @@ function useContextPress(onOpen: (point: { x: number; y: number }) => void) {
   }
 }
 
-const ChatRow = memo(function ChatRow({ chat, detail, unread, selected, active, onView, onOpenMenu }: {
+const ChatRow = memo(function ChatRow({ chat, restart, detail, unread, selected, active, onView, onOpenMenu }: {
   chat: RemoteChat
+  restart: MacRestart | null
   /** Shown after the title, e.g. the project of a found chat. */
   detail?: string
   unread: boolean
@@ -678,7 +689,7 @@ const ChatRow = memo(function ChatRow({ chat, detail, unread, selected, active, 
   }
 
   const title = chat.title || s('newChat')
-  const status = chatStatus(chat)
+  const status = chatStatus(chat, restart)
   const tooltipKey = title + '\0' + (active ?? '')
   const [tooltip, setTooltip] = useState<{ key: string; text: string } | null>(null)
   const refreshTooltip = () => {
@@ -1062,7 +1073,7 @@ const waitingIcons: Record<string, IconName> = {
 interface ChatStatus { icon: IconName; label: string; tone?: 'attention' | 'problem'; time?: string }
 
 /** The one status of a chat row, in the Mac's order (`ChatState.of`); null for a chat with nothing going on. */
-function chatStatus(chat: RemoteChat): ChatStatus | 'running' | null {
+function chatStatus(chat: RemoteChat, restart: MacRestart | null): ChatStatus | 'running' | null {
   const { section, reason, summary } = chatState(chat)
   if (section === 'waiting') {
     return {
@@ -1070,12 +1081,18 @@ function chatStatus(chat: RemoteChat): ChatStatus | 'running' | null {
       label: reasonText(reason) + (summary ? '\n' + summary : ''),
     }
   }
+  // Nothing runs while the app is away.
+  if (restart === 'restarting' && (chat.running || waitsForRestart(chat))) return { icon: 'refresh', tone: 'attention', label: s('appRestarting') }
   if (chat.running) return 'running'
   if (chat.limitContinueAt || reason === 'limit') {
     const time = formatClockTime(chat.limitContinueAt) ?? undefined
     return { icon: 'clock', time, label: time ? t(`Продолжит после сброса лимита: ${time}`, `Continues after the limit resets: ${time}`) : s('waitingForLimit') }
   }
-  if (chat.restartWaiting === true || reason === 'restart') return { icon: 'refresh', tone: 'attention', label: s('waitingForRestart') }
+  if (waitsForRestart(chat)) return { icon: 'refresh', tone: 'attention', label: s('waitingForRestart') }
+  if (chat.restartInterruptedAt) {
+    const time = formatFullDateTime(chat.restartInterruptedAt)
+    return { icon: 'warning', tone: 'attention', label: s('chatRestartInterrupted') + (time ? ': ' + time : '') }
+  }
   if (reason === 'queued') return { icon: 'hourglass', label: s('chatQueued') }
   return hasBackground(chat) ? { icon: 'terminal', label: s('waitingForBackground') } : null
 }

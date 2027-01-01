@@ -12,6 +12,7 @@ import { mergeTranscript, type TranscriptMessage } from '../protocol/messages'
 import { canRetry, deliveryPhase, outgoingKey, withOutgoing, type Outgoing } from '../protocol/outgoing'
 import { displayPastedTexts } from '../protocol/pastedText'
 import { chatKey, creationKey } from '../protocol/receipts'
+import type { MacRestart } from '../protocol/realtime'
 import type { FilePlace } from '../protocol/remoteEditors'
 import { agentTitle, expiryDate, findCoordinatorHome, findProject, isChatUnread } from '../protocol/snapshot'
 import type { RemoteChat, RemoteCommand, RemoteCompactionMarker, RemoteCrossReview, RemoteCrossReviewStage, RemoteDevice, RemoteMessage, RemoteTurnProgress, RemoteTurnSummary } from '../protocol/types'
@@ -62,6 +63,7 @@ import { TurnDetails } from './TurnDetails'
 import { useEngineSelector } from './useEngineSelector'
 import { useMediaQuery } from './useMediaQuery'
 import { useNow } from './useNow'
+import { useRestart } from './useReachability'
 
 function jobStage(stage: string): string {
   switch (stage) {
@@ -83,6 +85,8 @@ interface Props {
   state?: EngineState
   device: RemoteDevice
   chatID: string
+  /** The app restart as the page around the chat knows it; without it the chat follows the engine itself. */
+  restart?: MacRestart | null
   covered?: boolean
   onOpen: (id: string) => void
   /** Opens the new chat form for a project. */
@@ -115,10 +119,12 @@ function sameChatViewState(key: string) {
     )
 }
 
-export function ChatView({ engine, state: stateProp, device, chatID, covered = false, onOpen, onNewChat, onNewCoordinator }: Props) {
+export function ChatView({ engine, state: stateProp, device, chatID, restart: restartProp, covered = false, onOpen, onNewChat, onNewCoordinator }: Props) {
   const key = chatKey(device.id, chatID)
   const selectedState = useEngineSelector(engine, (s) => s, sameChatViewState(key))
   const state = stateProp ?? selectedState
+  const ownRestart = useRestart(state, device)
+  const restart = restartProp === undefined ? ownRestart : restartProp
   const published = device.snapshot.chats.find((value) => value.id === chatID)
   const live = state.live[key]
   const activity = live?.activity
@@ -190,7 +196,7 @@ export function ChatView({ engine, state: stateProp, device, chatID, covered = f
     )
   }
   const newCoordinator = coordinator && (onNewCoordinator ?? (findCoordinatorHome(device) ? start.open : undefined))
-  return <OpenChat engine={engine} state={state} device={device} chat={chat} covered={covered} onOpen={onOpen} onNewChat={onNewChat} onNewCoordinator={newCoordinator} />
+  return <OpenChat engine={engine} state={state} device={device} chat={chat} restart={restart} covered={covered} onOpen={onOpen} onNewChat={onNewChat} onNewCoordinator={newCoordinator} />
 }
 
 /** The agent's display name and provider mark from the chat's model, as the author line of the Mac transcript. */
@@ -365,7 +371,7 @@ function useChatHistory(engine: EngineLike, deviceID: string, chat: RemoteChat, 
   return { history, load }
 }
 
-function OpenChat({ engine, state, device, chat, covered, onOpen, onNewChat, onNewCoordinator }: { engine: EngineLike; state: EngineState; device: RemoteDevice; chat: RemoteChat; covered: boolean; onOpen: (id: string) => void; onNewChat?: (project: string) => void; onNewCoordinator?: () => void }) {
+function OpenChat({ engine, state, device, chat, restart, covered, onOpen, onNewChat, onNewCoordinator }: { engine: EngineLike; state: EngineState; device: RemoteDevice; chat: RemoteChat; restart?: MacRestart | null; covered: boolean; onOpen: (id: string) => void; onNewChat?: (project: string) => void; onNewCoordinator?: () => void }) {
   // Only a published chat: the Mac does not answer for any other.
   useEffect(() => {
     engine.watch(device.id, chat.id)
@@ -1111,7 +1117,7 @@ function OpenChat({ engine, state, device, chat, covered, onOpen, onNewChat, onN
           <Icon name="arrowDown" />
         </button>
       </div>
-      <ChatDock engine={engine} state={state} device={device} chat={chat} lang={currentLang} onOpen={onOpen} onNewChat={onNewChat} />
+      <ChatDock engine={engine} state={state} device={device} chat={chat} restart={restart} lang={currentLang} onOpen={onOpen} onNewChat={onNewChat} />
       {lightbox && lightboxImages && (
         <ChatImageLightbox
           images={lightboxImages}
@@ -1159,7 +1165,7 @@ export function DiagramLightbox({ text, onClose }: { text: string; onClose: () =
   )
 }
 
-interface DockProps { engine: EngineLike; state: EngineState; device: RemoteDevice; chat: RemoteChat; lang: string; onOpen: (id: string) => void; onNewChat?: (project: string) => void }
+interface DockProps { engine: EngineLike; state: EngineState; device: RemoteDevice; chat: RemoteChat; restart?: MacRestart | null; lang: string; onOpen: (id: string) => void; onNewChat?: (project: string) => void }
 
 function sameDockProps(
   prev: DockProps,
@@ -1169,6 +1175,7 @@ function sameDockProps(
     prev.engine === next.engine &&
     prev.device === next.device &&
     prev.chat === next.chat &&
+    prev.restart === next.restart &&
     prev.lang === next.lang &&
     prev.onOpen === next.onOpen &&
     prev.onNewChat === next.onNewChat &&
@@ -1184,9 +1191,9 @@ function sameDockProps(
   )
 }
 
-const ChatDock = memo(function ChatDock({ engine, state, device, chat, onOpen, onNewChat }: DockProps) {
+const ChatDock = memo(function ChatDock({ engine, state, device, chat, restart, onOpen, onNewChat }: DockProps) {
   return (
-    <Dock engine={engine} state={state} device={device} chat={chat} onOpen={onOpen} onNewChat={onNewChat}>
+    <Dock engine={engine} state={state} device={device} chat={chat} restart={restart} onOpen={onOpen} onNewChat={onNewChat}>
       <Composer engine={engine} state={state} device={device} chat={chat} onOpen={onOpen} onNewChat={onNewChat} />
     </Dock>
   )

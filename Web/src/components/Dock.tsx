@@ -9,6 +9,7 @@ import { chatKey, creationKey } from '../protocol/receipts'
 import { newChatProjects } from '../protocol/snapshot'
 import { deliveryPhase, waitsInQueue } from '../protocol/outgoing'
 import { displayPastedTexts } from '../protocol/pastedText'
+import type { MacRestart } from '../protocol/realtime'
 import type { LimitResumeChoice, LoadedInteraction, QueueWaitReasonCode, RemoteApproval, RemoteChat, RemoteColdSession, RemoteCommand, RemoteDevice, RemoteInteraction, RemoteLimitResume, RemoteQuestion, RemoteQueuedMessage, RemoteQueuedMessageDetail } from '../protocol/types'
 import { describeError } from '../sync/errors'
 import type { Engine, EngineState } from '../sync/engine'
@@ -17,6 +18,7 @@ import { coldSessionErrorText } from './backupErrors'
 import { commandStatusText, formatClockTime, statusTone } from './format'
 import { HandoffCard, useOpenLaunchedChat } from './HandoffCard'
 import { HandoffPlanCard } from './HandoffPlanCard'
+import { ChatRestartIndicator } from './ChatRestartIndicator'
 import { ChatWorkBar } from './ChatWorkBar'
 import { ControlNotice, useControlCommand } from './ControlNotice'
 import { Icon } from './Icon'
@@ -105,8 +107,8 @@ function WaitingCards({ cards }: { cards: WaitingCard[] }) {
 
 /** Everything under a chat's transcript, in the composer's column: delivery notice, the requests waiting for an answer
  *  (approvals, then questions, then handoffs), the active handoff plan, the desktop queue, then the composer. The working row sits at the end of the transcript. */
-export function Dock({ engine, state, device, chat, onOpen, onNewChat, children }: {
-  engine: DockEngine; state: EngineState; device: RemoteDevice; chat: RemoteChat; onOpen?: (chatID: string) => void
+export function Dock({ engine, state, device, chat, restart, onOpen, onNewChat, children }: {
+  engine: DockEngine; state: EngineState; device: RemoteDevice; chat: RemoteChat; restart?: MacRestart | null; onOpen?: (chatID: string) => void
   /** Opens the new chat form for a project. */
   onNewChat?: (project: string) => void
   children: ReactNode
@@ -142,6 +144,7 @@ export function Dock({ engine, state, device, chat, onOpen, onNewChat, children 
           locked={engine.isBlocked(key)} sentCommands={state.commands} lang={language()} />
       )}
       <ChatWorkBar engine={engine} state={state} device={device} chat={chat} />
+      <ChatRestartIndicator chat={chat} restart={restart ?? null} />
       {chat.coldSession && <ColdSessionBanner key={'cold|' + chat.id} engine={engine} device={device} chat={chat} session={chat.coldSession} onNewChat={onNewChat} />}
       {chat.limitResume && !chat.running && !chat.readOnly && <LimitResumeBar key={chat.id} engine={engine} device={device} chat={chat} resume={chat.limitResume} />}
       {canContinueStoppedChat(chat) && <StoppedChatBar key={'stopped|' + chat.id} engine={engine} state={state} device={device} chat={chat} />}

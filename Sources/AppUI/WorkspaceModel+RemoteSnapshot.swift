@@ -65,6 +65,7 @@ struct RemoteChatCacheKey: Equatable {
     var canDelete: Bool?
     var limitContinueAt: String?
     var restartWaiting: Bool?
+    var restartInterruptedAt: String?
     var handoffParent: RemoteHandoffLink?
     var handoffChildren: [RemoteHandoffLink]?
     var handoffProposalID: String?
@@ -331,6 +332,7 @@ struct RemoteRoleRefusalsKey: Equatable {
                 canDelete: chat.isCoordinator || chat.isWakeupAudit ? nil : canRemoteDeleteChat(chat),
                 limitContinueAt: chat.limitResume?.continueAt.map { Self.remoteTimestampFormatter.string(from: $0) },
                 restartWaiting: stateContext.signals.restart.contains(chat.id) ? true : nil,
+                restartInterruptedAt: remoteRestartInterruptedAt(chat, running: running),
                 handoffParent: remoteChatID(chat.handoffParentChatID, shared: projects).flatMap(self.chat).map(Self.remoteHandoffLink),
                 handoffChildren: handoffChildren[chat.id].map { $0.suffix(RemoteHandoffLink.chatLimit).map(Self.remoteHandoffLink) },
                 handoffProposalID: handoffProposalIDByChat[chat.id],
@@ -412,6 +414,7 @@ struct RemoteRoleRefusalsKey: Equatable {
             remote.canDelete = cacheKey.canDelete
             remote.limitContinueAt = cacheKey.limitContinueAt
             remote.restartWaiting = cacheKey.restartWaiting
+            remote.restartInterruptedAt = cacheKey.restartInterruptedAt
             remote.handoffParentChatID = cacheKey.handoffParent?.id
             remote.handoffParentChatTitle = cacheKey.handoffParent?.title
             remote.handoffChildren = cacheKey.handoffChildren
@@ -896,6 +899,10 @@ struct RemoteRoleRefusalsKey: Equatable {
         return RemoteProjectChatsPage(chats: listed[start...].prefix(RemoteProjectChatsPage.pageSize).map { remoteSidebarChat($0, context) },
                                       offset: start, total: listed.count)
     }
+    private func remoteRestartInterruptedAt(_ chat: Chat, running: Bool) -> String? {
+        guard !running, !isSending(threadID: chat.id) else { return nil }
+        return chat.restartInterruptedAt.map { Self.remoteTimestampFormatter.string(from: $0) }
+    }
     private func remoteSidebarChat(_ chat: Chat, _ context: ChatStateContext) -> RemoteSidebarChat {
         var remote = RemoteSidebarChat(id: chat.id, project: chat.projectID.uuidString, title: chat.title,
                                        updated: Self.remoteTimestampFormatter.string(from: chat.updated), running: isChatWorking(chat.id))
@@ -909,6 +916,7 @@ struct RemoteRoleRefusalsKey: Equatable {
         remote.state = remoteState(chat, context)
         remote.limitContinueAt = chat.limitResume?.continueAt.map { Self.remoteTimestampFormatter.string(from: $0) }
         if context.signals.restart.contains(chat.id) { remote.restartWaiting = true }
+        remote.restartInterruptedAt = remoteRestartInterruptedAt(chat, running: remote.running)
         remote.canArchive = canRemoteArchiveChat(chat, worktreeMissing: isWorktreeMissing(forChat: chat.id))
         if remote.canArchive == false { remote.archiveBlockReason = archiveBlockReason(chat.id) }
         remote.canDelete = canRemoteDeleteChat(chat)

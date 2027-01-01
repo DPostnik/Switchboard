@@ -2653,6 +2653,70 @@ private func isUncertain(_ error: any Error) -> Bool { if case RemoteFailure.unc
     #expect(try page([:], projects: shared) == nil)
 }
 
+@Test @MainActor func remoteSnapshotPublishesRestartInterruptedTimestamp() async throws {
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let model = WorkspaceModel(store: AppStore(file: folder.appendingPathComponent("state.sqlite")))
+    let project = Project(path: folder.path)
+    let now = Date(), restartedAt = now.addingTimeInterval(-120), workerNow = now.addingTimeInterval(-30)
+    func chat(_ id: String) -> Chat {
+        var chat = Chat(id: id, projectID: project.id, title: id, model: "")
+        chat.updated = now.addingTimeInterval(-3600)
+        return chat
+    }
+    var turn = chat("turn"), marked = chat("marked"), archived = chat("archived"), worker = chat("worker"), stopped = chat("stopped")
+    turn.turnInFlightID = "t1"; archived.turnInFlightID = "t2"; archived.archived = true
+    marked.turnInFlightID = "t3"; marked.restartInterruptedAt = now.addingTimeInterval(-9000)
+    func workerState() -> CodingWorkerState {
+        CodingWorkerState(id: "cw-" + UUID().uuidString.lowercased(), goal: "Refactor", model: "claude-opus-5-6", effort: "medium",
+                          maxTurns: 25, timeoutSeconds: 1200, activity: "Starting")
+    }
+    worker.codingWorker = workerState(); stopped.codingWorker = workerState()
+    stopped.codingWorker?.markStoppedByUser()
+    model.state.projects = [project]
+    model.state.chats = [turn, marked, archived, worker, stopped, chat("idle")]
+
+    let intentURL = folder.appendingPathComponent("intent.json")
+    try PlannedRestartIntent(kind: .plannedRestart, recordedAt: restartedAt, activeAutoAdvancePlanIDs: []).save(to: intentURL)
+    model.recoverHandoffPlansForBoot(continuationURL: folder.appendingPathComponent("none.json"), intentURL: intentURL, now: now)
+    model.normalizeInterruptedCodingWorkers(inboxRoot: folder.appendingPathComponent("inbox"), now: workerNow)
+    // A later launch finds both marks and keeps their times.
+    model.recoverRestartInterruptedTurnsOnLaunch(now: now.addingTimeInterval(60))
+    model.normalizeInterruptedCodingWorkers(inboxRoot: folder.appendingPathComponent("inbox"), now: now.addingTimeInterval(60))
+    #expect(model.chat("turn")?.restartInterruptedAt == restartedAt && model.chat("worker")?.restartInterruptedAt == workerNow)
+    #expect(model.chat("marked")?.restartInterruptedAt == marked.restartInterruptedAt)
+    #expect(["archived", "stopped", "idle"].allSatisfy { model.chat($0)?.restartInterruptedAt == nil })
+
+    // The cache stays on, so each change must reach the published chat.
+    func published(_ id: String) async -> String? {
+        await model.remoteSnapshot(projects: [project.id.uuidString]).chats.first { $0.id == id }?.restartInterruptedAt
+    }
+    func listed(_ id: String) -> String? {
+        model.remoteProjectChats(projectID: project.id, offset: 0, projects: [project.id.uuidString]).chats.first { $0.id == id }?.restartInterruptedAt
+    }
+    let turnTime = WorkspaceModel.remoteTimestampFormatter.string(from: restartedAt), workerTime = WorkspaceModel.remoteTimestampFormatter.string(from: workerNow)
+    #expect(await published("turn") == turnTime && listed("turn") == turnTime)
+    #expect(await published("worker") == workerTime && listed("worker") == workerTime)
+    model.runs["turn", default: ChatRunState()].sending = true
+    #expect(await published("turn") == nil && listed("turn") == nil)
+    model.runs["turn", default: ChatRunState()].sending = false
+    #expect(await published("turn") == turnTime)
+
+    for id in ["turn", "worker"] {
+        model.runs[id, default: ChatRunState()].running = true
+        model.runs[id, default: ChatRunState()].turnID = "next"
+        #expect(await published(id) == nil && listed(id) == nil)
+        model.finishActiveTurn(threadID: id, turnID: "next", status: .completed, hasError: false)
+        #expect(await published(id) == nil && listed(id) == nil)
+        #expect(model.chat(id)?.restartInterruptedAt == nil && model.chat(id)?.codingWorker?.interruptedByRestart == nil)
+    }
+    // Without an intent the app crashed: the launch is the closest known time.
+    model.state.chats[0].turnInFlightID = "t4"
+    model.recoverRestartInterruptedTurnsOnLaunch(now: now)
+    #expect(model.chat("turn")?.restartInterruptedAt == now)
+}
+
 @Test @MainActor func remoteProjectHiddenTogglesTheSidebarAndLeavesTheHiddenProject() async throws {
     let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)

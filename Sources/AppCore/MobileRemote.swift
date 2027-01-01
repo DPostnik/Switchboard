@@ -1432,6 +1432,9 @@ public struct RemoteChat: Codable, Identifiable, Sendable, Equatable {
     public var limitContinueAt: String?
     /// True when the chat waits for the app restart; nil otherwise.
     public var restartWaiting: Bool?
+    /// ISO 8601 time of the app restart that interrupted the chat's work. Nil while the chat runs or sends, once a later turn
+    /// finishes, and on older hosts.
+    public var restartInterruptedAt: String?
     /// The chat whose handoff card started this one; nil when there is none, it is not shared, and on older hosts.
     public var handoffParentChatID: String?
     public var handoffParentChatTitle: String?
@@ -3146,6 +3149,7 @@ public struct RemoteSidebarChat: Codable, Sendable, Equatable, Identifiable {
     public var state: RemoteChatState?
     public var limitContinueAt: String?
     public var restartWaiting: Bool?
+    public var restartInterruptedAt: String?
     public var canArchive: Bool?
     public var archiveBlockReason: String?
     public var canDelete: Bool?

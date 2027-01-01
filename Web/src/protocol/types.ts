@@ -1018,6 +1018,7 @@ export interface RemoteSidebarChat {
   state?: RemoteChatState | null
   limitContinueAt?: string | null
   restartWaiting?: boolean | null
+  restartInterruptedAt?: string | null
   canArchive?: boolean | null
   archiveBlockReason?: string | null
   canDelete?: boolean | null
@@ -1616,6 +1617,8 @@ export interface RemoteChat {
   limitContinueAt?: string | null
   /** True when the chat waits for the app restart. */
   restartWaiting?: boolean | null
+  /** ISO 8601 time of the app restart that interrupted the chat's work; absent while it runs, once a later turn finishes, and on older hosts. */
+  restartInterruptedAt?: string | null
 }
 
 /** Context use of a chat with the Mac's own percentages and thresholds. A flag is true or absent. */

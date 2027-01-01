@@ -243,6 +243,7 @@ private actor SlowWorker: CodingWorkerExecuting {
     let interrupted = try #require(fixture.chat.codingWorker)
     #expect(interrupted.interruptedByRestart == true && !interrupted.wakeDelivered && interrupted.currentTurn == 9)
     #expect(!model.hasActiveCodingWorker)
+    #expect(interrupted.finishedAt != nil && fixture.chat.restartInterruptedAt == interrupted.finishedAt)
     // The process reports while the app quits; the interruption stands.
     fixture.finish(.cancelled)
     #expect(fixture.chat.codingWorker == interrupted)

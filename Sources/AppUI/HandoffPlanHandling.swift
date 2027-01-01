@@ -190,10 +190,23 @@ enum HandoffModelValidationOutcome: Equatable {
         let isRolledBack = intent.flatMap { intent in
             autonomyWatchdog.watchdog.report().map { TimeInterval($0.timestamp) >= intent.recordedAt.timeIntervalSince1970.rounded(.down) }
         } ?? false
+        recoverRestartInterruptedTurnsOnLaunch(restartIntent: intent, now: now)
         pendingPlannedRestartAutoAdvancePlans = recoverHandoffPlanLaunchStatesOnLaunch(
             plannedRestartChatIDs: Set(continuations), restartIntent: intent, isRolledBack: isRolledBack, now: now
         )
         return continuations
+    }
+
+    /// Marks the chats whose turn was in flight when the app ended. A chat that is already marked keeps its first restart.
+    func recoverRestartInterruptedTurnsOnLaunch(restartIntent: PlannedRestartIntent? = nil, now: Date = Date()) {
+        var changed = false
+        for index in state.chats.indices {
+            let chat = state.chats[index]
+            guard !chat.isArchived, chat.turnInFlightID != nil, chat.restartInterruptedAt == nil else { continue }
+            state.chats[index].restartInterruptedAt = restartIntent?.recordedAt ?? now
+            changed = true
+        }
+        if changed { persist() }
     }
 
     /// Pauses any surviving planned-restart plans whose requester chat was not positively queued by `continueAfterRestart`.

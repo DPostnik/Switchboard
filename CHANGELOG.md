@@ -8,6 +8,10 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 - Separated handoff `model` and `effort` rules in skills, instructions, and tool descriptions: keep `model` empty unless user-named or required by a routing rule, while allowing per-step `effort` selection by task complexity (`low`/`medium`/`high`, with `xhigh` only when requested).
 
+- Show in the Web chat and sidebar when Switchboard is about to restart, is restarting, or waits to continue the chat.
+
+- Mark chats whose turn or coding worker a Switchboard restart interrupted, with the time of that restart, until a later turn finishes.
+
 - Overview on the Mac has a Backlog page with cards of every open item: filters by status, project, zone, effort and origin, instant search, sorting, and 20 cards per page.
 
 - A backlog card can be approved, deferred, marked as waiting for others, closed as a duplicate, or sent to the coordinator as a question. A change that waits in the hub inbox is marked at once.

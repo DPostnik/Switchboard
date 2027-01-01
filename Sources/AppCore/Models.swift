@@ -447,6 +447,9 @@ public struct Chat: Identifiable, Codable, Hashable, Sendable {
     /// The turn that was sent and has not finished: its turn ID, or the message's local ID until the engine names the turn.
     /// After a restart a value left here means that the turn's outcome is unknown.
     public var turnInFlightID: String?
+    /// When the Switchboard restart that interrupted this chat's in-flight turn or coding worker happened; cleared when a later
+    /// turn finishes.
+    public var restartInterruptedAt: Date?
     /// How the latest turn ended; nil is unknown.
     public var lastTurnOutcome: AgentExecutionOutcome?
     public var updated: Date

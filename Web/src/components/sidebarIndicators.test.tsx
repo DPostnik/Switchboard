@@ -4,11 +4,14 @@ import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { setLanguage } from '../i18n'
+import { APP_NAME } from '../identity'
+import type { MacRestart } from '../protocol/realtime'
 import { Receipts } from '../protocol/receipts'
 import { replaceDevice } from '../protocol/snapshot'
 import type { RemoteChat, RemoteCommand, RemoteDevice, RemoteProject, RemoteProjectChatsPage, RemoteSidebarChat } from '../protocol/types'
 import { idleVoice, type EngineState } from '../sync/engine'
 import type { EngineLike } from './engineLike'
+import { formatFullDateTime } from './format'
 import { Sidebar } from './Sidebar'
 import { ShellContext } from './Toolbar'
 
@@ -198,6 +201,44 @@ describe('Sidebar indicators on a phone', () => {
     expect(label({ limitContinueAt: at.toISOString() })[0]).toContain('Continues after the limit resets')
     expect(host.querySelector('.chat-row-time')!.textContent).toContain(time)
     expect(host.querySelector('.chat-row .provider-icon')).not.toBeNull()
+  })
+
+  it('marks a chat that a restart interrupted, until it runs again', () => {
+    const at = '2026-12-20T10:15:30Z'
+    show(deviceWith(chat({ restartInterruptedAt: at })))
+    const label = `Interrupted by a ${APP_NAME} restart: ${formatFullDateTime(at)}`
+    expect(marks('.chat-row')).toEqual([label])
+    expect(host.querySelector('.chat-row .row-mark')!.getAttribute('title')).toBe(label)
+    receive({ ...running, restartInterruptedAt: at })
+    expect(marks('.chat-row')).toEqual([])
+    expect(spinner('.chat-row')).not.toBeNull()
+  })
+
+  it('follows the restart of the Mac from the engine alone', () => {
+    const mac = (value: MacRestart | null) => {
+      state = { ...state, macs: new Map([[deviceID, value]]) }
+      act(() => { for (const listener of listeners) listener() })
+    }
+    show(deviceWith(running))
+    mac('restarting')
+    expect(marks('.chat-row')).toEqual([`${APP_NAME} is restarting…`])
+    expect(spinner('.chat-row')).toBeNull()
+    mac(null)
+    expect(spinner('.chat-row')).not.toBeNull()
+    receive(chat({ restartWaiting: true }))
+    expect(marks('.chat-row')).toEqual(['Waiting for the app restart'])
+    mac('restarting')
+    expect(marks('.chat-row')).toEqual([`${APP_NAME} is restarting…`])
+    receive(done)
+    expect(marks('.chat-row')).toEqual([])
+  })
+
+  it('leaves a project folded when its old chat was interrupted by a restart', () => {
+    const old = { ...done, project: 'quiet', id: 'quiet-chat', updated: '2020-01-01T00:00:00Z', restartInterruptedAt: '2020-01-01T00:00:00Z' }
+    const device = deviceWith(background)
+    device.snapshot = { ...device.snapshot, projects: [...device.snapshot.projects, { id: 'quiet', name: 'Quiet one', canUseWeb: true }], chats: [...device.snapshot.chats, old] }
+    show(device)
+    expect(host.textContent).not.toContain('Quiet one')
   })
 
   it('shows the branch and a missing folder, and hides the project', async () => {

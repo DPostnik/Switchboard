@@ -356,7 +356,7 @@ export function WorkspaceShell({ engine, lang, theme, onToggleLanguage, onSignOu
   else if (view.kind === 'project-settings') main = <ProjectSettingsPage key={device.id} engine={engine} device={device} projectID={view.id} online={state.macs.has(device.id.toLowerCase())} onOpenProject={openProjectSettings} />
   else if (view.kind === 'archive') main = <WithEngineState key="archive" engine={engine} isEqual={samePageState}>{(full) => <ArchivePage key={device.id} engine={engine} state={full} device={device} chatID={view.id} onOpen={openChat} onShow={(id) => setView({ kind: 'archive', id })} />}</WithEngineState>
   else if (view.kind === 'routines') main = <WithEngineState key="routines" engine={engine} isEqual={samePageState}>{(full) => <RoutinesPage key={device.id} engine={engine} state={full} device={device} routineID={view.id} onOpen={openChat} onShow={openRoutines} />}</WithEngineState>
-  else if (view.kind === 'chat') main = <ChatView key={device.id + '|' + view.id} engine={engine} device={device} chatID={view.id} covered={narrow && drawerOpen} onOpen={openChat} onNewChat={openNewChat} />
+  else if (view.kind === 'chat') main = <ChatView key={device.id + '|' + view.id} engine={engine} device={device} chatID={view.id} restart={restart} covered={narrow && drawerOpen} onOpen={openChat} onNewChat={openNewChat} />
   else main = <WithEngineState key="overview" engine={engine} isEqual={sameOverviewState}>{(full) => <OverviewPage key={device.id} engine={engine} state={full} device={device} covered={narrow && drawerOpen} onOpen={openChat} onNewChat={openNewChat} onRoutines={openRoutines} />}</WithEngineState>
 
   const canBack = stack !== null && stack.current > stack.first
@@ -369,7 +369,7 @@ export function WorkspaceShell({ engine, lang, theme, onToggleLanguage, onSignOu
   return (
     <ShellContext.Provider value={shell}>
       <div className={className} data-lang={lang}>
-        <Sidebar engine={engine} device={device} selectedProject={view.kind === 'new' ? draftProject?.id ?? '' : selectedProject} onSelectProject={selectSidebarProject} view={view} onView={setView}
+        <Sidebar engine={engine} device={device} restart={restart} selectedProject={view.kind === 'new' ? draftProject?.id ?? '' : selectedProject} onSelectProject={selectSidebarProject} view={view} onView={setView}
           narrow={narrow} onCloseDrawer={closeDrawer} hidden={!sidebarVisible} />
         {narrow && <div className="scrim" onClick={closeDrawer} aria-hidden="true" />}
         <main className="main">

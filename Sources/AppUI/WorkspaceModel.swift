@@ -3187,6 +3187,8 @@ struct ChatRunState: Equatable {
         if let i = chatIndex(threadID) {
             state.chats[i].updated = Date()
             state.chats[i].turnInFlightID = nil
+            state.chats[i].restartInterruptedAt = nil
+            state.chats[i].codingWorker?.interruptedByRestart = nil
             state.chats[i].lastTurnOutcome = status
             persist()
         }
