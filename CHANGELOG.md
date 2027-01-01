@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- My Chrome: automatically wake a closed or windowless paired Chrome profile when an agent calls a `switchboard_user_chrome` tool (`--profile-directory` resolved from Chrome `Local State` profile names, 30-second cooldown, skipped on `status`) and wait up to 12 seconds for the extension to reconnect.
+
 - My Chrome: automatically sync bundled `UserChromeRuntime` and `UserChromeExtension` on Switchboard launch when already installed and out of date.
 
 - My Chrome extension (`1.5.12`): report `extensionVersion` in `hello`, read coordinator `welcome.extensionVersion`, and automatically call `chrome.runtime.reload()` once per newer version while idle (`leases == 0`, `pending == 0`).

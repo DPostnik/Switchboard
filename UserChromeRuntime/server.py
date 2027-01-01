@@ -21,6 +21,7 @@ import socket
 import sqlite3
 import stat
 import struct
+import subprocess
 import sys
 import threading
 import time
@@ -48,6 +49,12 @@ DEFAULT_MAX_OBSERVATION_BYTES = 24000
 RECONNECT_SECONDS = 40
 # Past that window, still lets a handshake that is already in flight finish.
 BRIEF_RECONNECT_SECONDS = 0.4
+# When a paired profile is disconnected (e.g. Chrome closed or last macOS window closed), briefly let
+# an in-flight reconnect settle before waking that Chrome profile and waiting for it to connect.
+WAKE_INITIAL_WAIT_SECONDS = 2.0
+WAKE_WAIT_SECONDS = 12.0
+WAKE_COOLDOWN_SECONDS = 30.0
+CHROME_PROFILE_DIR_RE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9 _.-]{0,63}$')
 RESPONSE_SECONDS = 45
 # Covers both waits and stays below the agents' 90-second tool timeout. A chunked upload has one more
 # response wait per chunk; the coordinator reports each staged chunk, which restarts this deadline.
@@ -206,8 +213,67 @@ class Link:
             write_frame(self.stream, value)
 
 
+def resolve_chrome_profile_directory(profile_name, chrome_user_data=None):
+    """Maps a paired profile display name to its Chrome --profile-directory key via Local State metadata only."""
+    if not isinstance(profile_name, str) or not profile_name.strip():
+        return None
+    target = profile_name.strip().casefold()
+    base = Path(chrome_user_data) if chrome_user_data is not None else (Path.home() / 'Library/Application Support/Google/Chrome')
+    try:
+        local_state = json.loads((base / 'Local State').read_text('utf-8'))
+    except (OSError, ValueError):
+        return None
+    cache = local_state.get('profile', {}).get('info_cache') if isinstance(local_state, dict) else None
+    if not isinstance(cache, dict):
+        return None
+    exact, email_prefix = [], []
+    for key, entry in cache.items():
+        if not isinstance(key, str) or not CHROME_PROFILE_DIR_RE.fullmatch(key) or not isinstance(entry, dict):
+            continue
+        names = [key]
+        for field in ('name', 'shortcut_name', 'user_name', 'gaia_name'):
+            val = entry.get(field)
+            if isinstance(val, str) and val.strip():
+                names.append(val.strip())
+        if any(n.casefold() == target for n in names):
+            exact.append(key)
+            continue
+        user_name = entry.get('user_name')
+        if isinstance(user_name, str) and '@' in user_name and user_name.split('@', 1)[0].strip().casefold() == target:
+            email_prefix.append(key)
+    if len(exact) == 1:
+        return exact[0]
+    if not exact and len(email_prefix) == 1:
+        return email_prefix[0]
+    return None
+
+
+def wake_chrome_profile(profile_id, profile_name, chrome_user_data=None, chrome_bin=None):
+    """Wakes a closed or windowless macOS Chrome profile so its paired extension reconnects."""
+    del profile_id
+    if sys.platform != 'darwin':
+        return {'launched': False, 'method': 'unsupported_platform', 'profileDirectory': None}
+    base = Path(chrome_user_data) if chrome_user_data is not None else (Path.home() / 'Library/Application Support/Google/Chrome')
+    binary = Path(chrome_bin) if chrome_bin is not None else Path('/Applications/Google Chrome.app/Contents/MacOS/Google Chrome')
+    profile_dir = resolve_chrome_profile_directory(profile_name, base)
+    singleton = base / 'SingletonSocket'
+    if (singleton.exists() or singleton.is_symlink()) and profile_dir and binary.is_file():
+        cmd = [str(binary), f'--profile-directory={profile_dir}']
+        method = 'chrome_ipc'
+    else:
+        cmd = ['/usr/bin/open', '-g', '-a', 'Google Chrome']
+        if profile_dir:
+            cmd.extend(['--args', f'--profile-directory={profile_dir}'])
+        method = 'open_app'
+    try:
+        subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        return {'launched': True, 'method': method, 'profileDirectory': profile_dir}
+    except OSError:
+        return {'launched': False, 'method': method, 'profileDirectory': profile_dir}
+
+
 class Coordinator:
-    def __init__(self, root, extension_id, exclusive=False):
+    def __init__(self, root, extension_id, exclusive=False, wake_profile=None):
         self.root = safe_root(root)
         self.server_lock = None
         if exclusive:
@@ -225,6 +291,8 @@ class Coordinator:
         self.started_at = time.monotonic()
         self.disconnected_at = {}
         self.last_disconnect_reason = {}
+        self.last_wake_at = {}
+        self.wake_profile = wake_profile
         self.log_stream = sys.stderr
         self.pending = {}
         self.shutting_down = False
@@ -575,6 +643,7 @@ class Coordinator:
         profile = self.authorize(request)['profileId']
         started = time.monotonic()
         deadline = self.disconnected_at.get(profile, self.started_at) + RECONNECT_SECONDS
+        operation = request.get('operation')
 
         def settled():
             try:
@@ -584,7 +653,21 @@ class Coordinator:
             return profile in self.links
         if settled():
             return
-        self.linked.wait_for(settled, max(BRIEF_RECONNECT_SECONDS, deadline - started))
+        can_wake = (self.wake_profile is not None and operation != 'status'
+                    and (started - self.last_wake_at.get(profile, -WAKE_COOLDOWN_SECONDS)) >= WAKE_COOLDOWN_SECONDS)
+        initial_wait = max(BRIEF_RECONNECT_SECONDS, deadline - started)
+        if can_wake:
+            initial_wait = min(initial_wait, WAKE_INITIAL_WAIT_SECONDS)
+        self.linked.wait_for(settled, initial_wait)
+        if not settled() and can_wake:
+            self.last_wake_at[profile] = time.monotonic()
+            profile_name = self.state['profiles'].get(profile, {}).get('name')
+            outcome = self.wake_profile(profile, profile_name) or {}
+            self.log_event('profile_wake_attempted', profileId=profile, profileName=profile_name,
+                           method=outcome.get('method'), profileDirectory=outcome.get('profileDirectory'),
+                           launched=bool(outcome.get('launched')))
+            if outcome.get('launched'):
+                self.linked.wait_for(settled, WAKE_WAIT_SECONDS)
         self.log_event('reconnect_wait', profileId=profile, profileName=self.state['profiles'].get(profile, {}).get('name'),
                        waitedMs=round((time.monotonic() - started) * 1000), connected=profile in self.links)
 
@@ -1545,7 +1628,7 @@ def main():
     args = parser.parse_intermixed_args()
     if args.command == 'serve':
         require(args.extension_id and len(args.extension_id) == 32 and all(c in 'abcdefghijklmnop' for c in args.extension_id), 'invalid_extension_id')
-        Coordinator(args.state_dir, args.extension_id, exclusive=True).serve()
+        Coordinator(args.state_dir, args.extension_id, exclusive=True, wake_profile=wake_chrome_profile).serve()
     elif args.command == 'native':
         native(args)
     elif args.command == 'mcp':

@@ -801,6 +801,71 @@ class Transport(unittest.TestCase):
         self.assertEqual(self.events('profile_connected')[-1].get('extensionVersion'), '1.5.11')
         stream.close()
 
+    def test_resolve_chrome_profile_directory_matches_display_name_and_email_prefix(self):
+        chrome_dir = self.coordinator.root / 'fake-chrome'
+        chrome_dir.mkdir(parents=True, exist_ok=True)
+        (chrome_dir / 'Local State').write_text(json.dumps({
+            'profile': {'info_cache': {
+                'Default': {'name': 'Personal', 'user_name': 'other@example.com'},
+                'Profile 2': {'name': 'Work', 'user_name': 'd.postnik@gmail.com'},
+                '--bad-flag': {'name': 'Evil'},
+            }}
+        }), encoding='utf-8')
+        self.assertEqual(server.resolve_chrome_profile_directory('Work', chrome_dir), 'Profile 2')
+        self.assertEqual(server.resolve_chrome_profile_directory('d.postnik', chrome_dir), 'Profile 2')
+        self.assertEqual(server.resolve_chrome_profile_directory('Default', chrome_dir), 'Default')
+        self.assertIsNone(server.resolve_chrome_profile_directory('Evil', chrome_dir))
+        self.assertIsNone(server.resolve_chrome_profile_directory('unknown', chrome_dir))
+
+    def test_await_link_wakes_disconnected_profile_respects_cooldown_and_skips_status(self):
+        self.disconnect()
+        self.coordinator.disconnected_at['profile'] -= server.RECONNECT_SECONDS
+        calls = []
+        reconnected = []
+
+        def fake_wake(profile_id, profile_name):
+            calls.append((profile_id, profile_name))
+            def connect_soon():
+                time.sleep(0.02)
+                stream, _ = self.reconnect()
+                reconnected.append(stream)
+            threading.Thread(target=connect_soon, daemon=True).start()
+            return {'launched': True, 'method': 'chrome_ipc', 'profileDirectory': 'Profile 2'}
+
+        self.coordinator.wake_profile = fake_wake
+        with unittest.mock.patch.object(server, 'BRIEF_RECONNECT_SECONDS', 0.01), \
+             unittest.mock.patch.object(server, 'WAKE_INITIAL_WAIT_SECONDS', 0.02), \
+             unittest.mock.patch.object(server, 'WAKE_WAIT_SECONDS', 1.0):
+            # status never wakes Chrome.
+            self.coordinator.execute(self.request('status', 'status-1'))
+            self.assertEqual(calls, [])
+            # list wakes Chrome and succeeds once the profile reconnects.
+            worker_out = {}
+            def run_list():
+                worker_out['res'] = self.coordinator.execute(self.request('list', 'list-1'))
+            t = threading.Thread(target=run_list, daemon=True)
+            t.start()
+            deadline = time.monotonic() + 2
+            while not reconnected and time.monotonic() < deadline:
+                time.sleep(0.01)
+            self.assertTrue(reconnected)
+            wire = server.read_frame(reconnected[0])
+            server.write_frame(reconnected[0], {'type': 'response', 'id': wire['id'], 'result': {'tabs': []}})
+            t.join(2)
+            self.assertEqual(worker_out.get('res'), {'tabs': []})
+            self.assertEqual(len(calls), 1)
+            self.assertEqual(self.events('profile_wake_attempted')[-1]['profileDirectory'], 'Profile 2')
+
+            # Immediate disconnect + list inside cooldown does not wake a second time.
+            reconnected[0].close()
+            deadline = time.monotonic() + 1
+            while 'profile' in self.coordinator.links and time.monotonic() < deadline:
+                time.sleep(0.01)
+            self.coordinator.disconnected_at['profile'] -= server.RECONNECT_SECONDS
+            with self.assertRaises(server.Rejected):
+                self.coordinator.execute(self.request('list', 'list-2'))
+            self.assertEqual(len(calls), 1)
+
     def test_disconnect_reasons_reach_the_log_and_the_error_message(self):
         output = {}
         def run():

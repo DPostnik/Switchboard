@@ -313,6 +313,7 @@ public actor UserChromeControl {
     nonisolated static func coordinatorLogMessage(_ line: Data) -> String? {
         if let object = try? JSONSerialization.jsonObject(with: line) as? [String: Any], let event = object["event"] as? String {
             let fields = ["profileId", "profileName", "paired", "revision", "extensionVersion", "reason", "lastDisconnectReason",
+                          "method", "profileDirectory", "launched",
                           "droppedLeases", "waitedMs", "connected"]
             return ([event] + fields.compactMap { key in
                 guard let value = object[key] else { return nil }

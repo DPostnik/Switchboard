@@ -497,7 +497,11 @@ Transport and formatting flags (excluded from functional gate checks): `--chat`,
   Switchboard auto-syncs bundled `UserChromeRuntime` and `UserChromeExtension` when already installed
   and changed; the coordinator reports the installed `extensionVersion` in `welcome`, and an idle
   extension (`leases == 0`, `pending == 0`) calls `chrome.runtime.reload()` at most once per newer
-  version (`lastAutoReloadedVersion` loop guard) without opening `chrome://extensions`. Shared RU/EN
+  version (`lastAutoReloadedVersion` loop guard) without opening `chrome://extensions`. When a paired
+  profile is disconnected on a non-`status` call (e.g. Chrome quit or all profile windows closed on
+  macOS), the host coordinator may wake that Chrome profile (resolving `--profile-directory` from
+  `Local State` `profile.info_cache` metadata only, 30 s cooldown, before journaling/dispatch) and wait
+  up to 12 s for reconnect. Shared RU/EN
   guidance in `BrowserGuidance.userChrome` + `BrowserGuidance.browserPriorityRule`.
 - **`switchboard_mail` (`MailRuntime/server.py`):** `Switchboard.Mail.v1` in Keychain, owner-only
   `0600` socket + per-chat capability file; silent reads; `mail_draft`/`mail_send` (`--allow-writes`)
