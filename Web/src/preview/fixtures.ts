@@ -221,12 +221,12 @@ const searchAnswer = `Found three chats about the deploy:
 The first one is already open in the browser.`
 
 const backlog: RemoteBacklogCard[] = [
-  { id: 'b-1', category: 'decisions', tag: 'Нужно решение', title: 'Звуки уведомлений', detail: 'Сейчас в коде 9 типов уведомлений. Чем меньше звуков, тем быстрее их запомнить на слух.', chips: ['Средняя'], digest: '1', actions: ['approve', 'postpone'], batch: true,
+  { id: 'b-1', category: 'decisions', tag: 'Нужно решение', title: 'Звуки уведомлений', detail: 'Сейчас в коде 9 типов уведомлений. Чем меньше звуков, тем быстрее их запомнить на слух.', chips: ['Средняя'], digest: '1', actions: ['approve', 'postpone', 'close'], batch: true,
     chatID: 'web:55555555-5555-4555-8555-555555555555',
     questions: [{ question: 'Какие типы уведомлений получают свой звук?', options: ['4 звука: вопрос, готово, ошибка, доступ', 'Свой звук для каждого из 9 типов', 'Один общий звук'], recommended: 0 }] },
-  { id: 'b-2', category: 'decisions', tag: 'Нужно решение', title: 'Change the sandbox profile for scheduled runs', detail: 'The task changes a protected file.', chips: ['Защищённые файлы', 'Большая'], digest: '2', actions: ['coordinator', 'postpone'], questions: [] },
+  { id: 'b-2', category: 'decisions', tag: 'Нужно решение', title: 'Change the sandbox profile for scheduled runs', detail: 'The task changes a protected file.', chips: ['Защищённые файлы', 'Большая'], digest: '2', actions: ['coordinator', 'postpone', 'close'], questions: [] },
   ...Array.from({ length: 7 }, (_, index): RemoteBacklogCard => ({
-    id: `b-1${index}`, category: 'decisions', tag: 'Нужно решение', title: `Задача бэклога ${index + 3}`, detail: 'Короткое описание задачи.', chips: [], digest: '3', actions: ['approve', 'postpone'], batch: index < 4 || null,
+    id: `b-1${index}`, category: 'decisions', tag: 'Нужно решение', title: `Задача бэклога ${index + 3}`, detail: 'Короткое описание задачи.', chips: [], digest: '3', actions: ['approve', 'postpone', 'close'], batch: index < 4 || null,
     questions: [{ question: 'Какой вариант выбрать?', options: ['Простой', 'Полный'], recommended: index < 4 ? 0 : null }] })),
   { id: 'run-ready:m-1', category: 'merge', tag: 'Проверено', title: 'Tidy the button padding', detail: 'Код написан и проверен. Ветка сольётся и опубликуется автоматически.\nНезависимая проверка: the change is small and matches the task.', chips: ['Опубликуется сама', 'autonomy/tidy-button-padding', 'Основная ветка ушла вперёд'], digest: '4', actions: ['deliver'], secondaryActions: ['discard'], questions: [],
     confirmation: { title: 'Собрать и опубликовать?', message: 'Соберёт и проверит ветку в очереди, затем опубликует её в main и закроет задачу.', button: 'Собрать и опубликовать' } },

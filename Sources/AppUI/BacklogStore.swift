@@ -1,0 +1,293 @@
+import AppCore
+import Combine
+import Foundation
+
+/// One open backlog item with everything the app knows about it: its file, the ledger, its latest run and its place in the release pool.
+struct BacklogCard: Identifiable, Equatable, Sendable {
+    /// The item's key; a repeated key gets `#2`, `#3` and so on.
+    let id: String
+    let projectID: UUID
+    let projectName: String
+    let item: BacklogHostItem
+    /// `AutonomyBacklogWorkItem.effectiveStatus`; nil for an item without a status.
+    let effectiveStatus: AutonomyBacklogStatus?
+    /// `yyyy-MM-dd` from the file.
+    let added: String?
+    /// `AutonomyPathZone` of the predicted files; nil when nothing is predicted.
+    let zoneCode: String?
+    let effortCode: String?
+    /// `BatchPoolStatus` while the branch is in the release pool, else `AutonomyBacklogExecutionState` of the latest run.
+    let executionPhase: String?
+    /// `AutonomyBacklogProvenance` of the status; nil when the ledger knows nothing about this content.
+    let originCode: String?
+    /// An inbox note waits for the hub: it closes the item or applies the user's decision.
+    let pendingInbox: Bool
+    let summary: String?
+}
+
+/// Open backlog items of every project, also of those without autonomy. It follows the files and polls only what it cannot follow.
+/// A cache for the interface: whoever starts or publishes work reads the files again (`AutonomyBacklogExecutor`).
+@MainActor final class BacklogStore: ObservableObject {
+    @Published private(set) var snapshots: [UUID: BacklogHostSnapshot] = [:]
+    @Published private(set) var cards: [BacklogCard] = []
+    /// Every project and the hub are followed, so nothing is polled.
+    @Published private(set) var watcherActive = false
+
+    /// Changes within this time after the first one are read together.
+    var debounceInterval: Duration = .seconds(2)
+    var fallbackPollInterval: Duration = .seconds(60)
+    var script = Bundle.main.resourceURL?.appendingPathComponent("ChatDirectoryRuntime/backlog.py")
+    var listOverride: (@MainActor (Project) async throws -> BacklogHostSnapshot)?
+
+    private enum Target: Hashable { case project(UUID), hub }
+    /// What is followed; a difference means that a project or the hub changed in the settings.
+    private struct Scope: Equatable { var projects: [UUID: String] = [:]; var hub: BacklogHubConfig? }
+
+    private var pollTask: Task<Void, Never>?
+    private var debounceTask: Task<Void, Never>?
+    private var joinedChanges: AnyCancellable?
+    private var watchers: [DispatchSourceFileSystemObject] = []
+    private var scope = Scope()
+    private var dirty: Set<Target> = []
+    private var unwatched: Set<UUID> = []
+    /// Their last read failed, and no file may report a change that would repeat it.
+    private var failed: Set<UUID> = []
+    /// What the files of a target looked like when they were last read: a folder also reports changes of its other files.
+    private var fingerprints: [Target: [String]] = [:]
+    private var readings: [UUID: UUID] = [:]
+    private var joins: [UUID: UUID] = [:]
+    private var cardsByProject: [UUID: [BacklogCard]] = [:]
+
+    func start(model: WorkspaceModel) {
+        guard pollTask == nil else { return }
+        attach(model)
+        joinedChanges = model.autonomyBacklogGrooming.objectWillChange.merge(with: model.autonomyBacklogExecutor.objectWillChange)
+            .debounce(for: .seconds(1), scheduler: DispatchQueue.main)
+            .sink { [weak self, weak model] _ in
+                MainActor.assumeIsolated {
+                    guard let self, let model else { return }
+                    Task { for id in self.snapshots.keys { await self.join(id, model) } }
+                }
+            }
+        pollTask = Task { [weak self, weak model] in
+            if let model { await self?.refreshAll(model: model) }
+            while !Task.isCancelled, let interval = self?.fallbackPollInterval {
+                do { try await Task.sleep(for: interval) } catch { return }
+                guard let self, let model else { return }
+                await self.poll(model)
+            }
+        }
+    }
+
+    func stop() {
+        pollTask?.cancel(); pollTask = nil
+        debounceTask?.cancel(); debounceTask = nil
+        joinedChanges = nil
+        detach()
+        scope = Scope(); dirty = []; unwatched = []; failed = []; fingerprints = [:]
+        watcherActive = false
+    }
+
+    func refreshAll(model: WorkspaceModel) async {
+        let active = Self.projects(model), ids = Set(active.map(\.id))
+        let pruned = snapshots.filter { ids.contains($0.key) }
+        if pruned != snapshots { snapshots = pruned }
+        if cardsByProject.keys.contains(where: { !ids.contains($0) }) {
+            cardsByProject = cardsByProject.filter { ids.contains($0.key) }
+            publishCards(model)
+        }
+        for project in active {
+            await refresh(projectID: project.id, model: model)
+            guard !Task.isCancelled else { return }
+        }
+    }
+
+    func refresh(projectID: UUID, model: WorkspaceModel, script overrideScript: URL? = nil) async {
+        guard let project = model.project(projectID), !project.isRemoved else {
+            snapshots[projectID] = nil; cardsByProject[projectID] = nil
+            return publishCards(model)
+        }
+        let reading = UUID()
+        readings[projectID] = reading
+        do {
+            let snapshot: BacklogHostSnapshot
+            if let listOverride {
+                snapshot = try await listOverride(project)
+            } else if let script = overrideScript ?? script {
+                snapshot = try await BacklogHostReader(script: script).list(project: project, hub: model.backlogHub)
+            } else {
+                return
+            }
+            guard !Task.isCancelled, readings[projectID] == reading, model.project(projectID)?.isRemoved == false else { return }
+            failed.remove(projectID)
+            if snapshots[projectID]?.hash != snapshot.hash { snapshots[projectID] = snapshot }
+            await join(projectID, model)
+        } catch {
+            if !Task.isCancelled { failed.insert(projectID) }
+            AppLog.remote.debug("Backlog read skipped for \(project.name, privacy: .private): \(error.localizedDescription, privacy: .private)")
+        }
+    }
+
+    // MARK: Following the files
+
+    private static func projects(_ model: WorkspaceModel) -> [Project] { model.state.projects.filter { !$0.isRemoved } }
+    private static func currentScope(_ model: WorkspaceModel) -> Scope {
+        Scope(projects: Dictionary(projects(model).map { ($0.id, $0.path) }) { first, _ in first }, hub: model.backlogHub)
+    }
+
+    /// Reads what nothing reports, and follows a project or a hub that is new or back again.
+    private func poll(_ model: WorkspaceModel) async {
+        let isNewScope = scope != Self.currentScope(model), missed = unwatched.union(failed)
+        guard isNewScope || !missed.isEmpty else { return }
+        attach(model)
+        if isNewScope { await refreshAll(model: model) } else { await refreshChanged(missed.union(unwatched), model) }
+    }
+
+    private func refreshChanged(_ ids: Set<UUID>, _ model: WorkspaceModel) async {
+        var isChanged = false
+        for project in Self.projects(model) where ids.contains(project.id) {
+            let known = snapshots[project.id]?.hash
+            await refresh(projectID: project.id, model: model)
+            guard !Task.isCancelled else { return }
+            if snapshots[project.id]?.hash != known, project.resolvedAutonomyMode != .off { isChanged = true }
+        }
+        // Grooming reads for itself, and only projects with autonomy.
+        if isChanged { model.reconcileAutonomyBacklogGrooming() }
+    }
+
+    private func detach() {
+        for watcher in watchers { watcher.cancel() }
+        watchers = []
+    }
+
+    /// Opens every file and folder again: a replaced file is another file for the system.
+    private func attach(_ model: WorkspaceModel) {
+        detach()
+        scope = Self.currentScope(model)
+        unwatched = []
+        for (id, path) in scope.projects {
+            let root = URL(fileURLWithPath: path)
+            if !watch(root, .project(id), model) { unwatched.insert(id) }
+            watch(root.appendingPathComponent("docs"), .project(id), model)
+            for file in Self.files(in: root) { watch(file, .project(id), model) }
+        }
+        if let hub = scope.hub {
+            let file = Self.hubFile(hub)
+            watch(file.deletingLastPathComponent(), .hub, model)
+            for folder in Self.inboxFolders(hub) { watch(folder, .hub, model) }
+            if !watch(file, .hub, model) { unwatched = Set(scope.projects.keys) }
+        }
+        for target in targets where fingerprints[target] == nil { fingerprints[target] = fingerprint(target) }
+        if watcherActive != unwatched.isEmpty { watcherActive = unwatched.isEmpty }
+    }
+
+    private var targets: [Target] { scope.projects.keys.map(Target.project) + (scope.hub == nil ? [] : [.hub]) }
+    private static func files(in root: URL) -> [URL] { BacklogHub.localCandidates.map(root.appendingPathComponent) }
+    private static func hubFile(_ hub: BacklogHubConfig) -> URL { URL(fileURLWithPath: hub.hubPath).appendingPathComponent(hub.backlogFile) }
+    /// `backlog.py` writes its notes into a folder with the hub's own name.
+    private static func inboxFolders(_ hub: BacklogHubConfig) -> [URL] {
+        let root = URL(fileURLWithPath: hub.hubPath)
+        return hub.inboxFolder.map { [root.appendingPathComponent($0), root.appendingPathComponent($0).appendingPathComponent(root.lastPathComponent)] } ?? []
+    }
+
+    private func fingerprint(_ target: Target) -> [String] {
+        let urls: [URL] = switch target {
+        case .project(let id): scope.projects[id].map { Self.files(in: URL(fileURLWithPath: $0)) } ?? []
+        case .hub: scope.hub.map { [Self.hubFile($0)] + Self.inboxFolders($0) } ?? []
+        }
+        return urls.map {
+            var info = stat()
+            guard stat($0.path, &info) == 0 else { return "" }
+            return "\(info.st_ino) \(info.st_size) \(info.st_mtimespec.tv_sec).\(info.st_mtimespec.tv_nsec)"
+        }
+    }
+
+    @discardableResult private func watch(_ url: URL, _ target: Target, _ model: WorkspaceModel) -> Bool {
+        let descriptor = open(url.path, O_EVTONLY)
+        guard descriptor >= 0 else { return false }
+        let source = DispatchSource.makeFileSystemObjectSource(fileDescriptor: descriptor, eventMask: [.write, .extend, .rename, .delete, .revoke], queue: .main)
+        source.setCancelHandler { close(descriptor) }
+        source.setEventHandler { [weak self, weak model] in
+            MainActor.assumeIsolated {
+                guard let self, let model else { return }
+                self.noteChange(target, model)
+            }
+        }
+        source.resume()
+        watchers.append(source)
+        return true
+    }
+
+    private func noteChange(_ target: Target, _ model: WorkspaceModel) {
+        guard pollTask != nil else { return }
+        dirty.insert(target)
+        // The first event sets the time, so a folder that changes all the time cannot hold the read back.
+        guard debounceTask == nil else { return }
+        debounceTask = Task { [weak self, weak model] in
+            guard let interval = self?.debounceInterval else { return }
+            do { try await Task.sleep(for: interval) } catch { return }
+            guard let self, let model else { return }
+            self.debounceTask = nil
+            await self.readDirty(model)
+        }
+    }
+
+    private func readDirty(_ model: WorkspaceModel) async {
+        let reported = dirty
+        dirty = []
+        // Followed again before the read, so a change during the read is reported too.
+        attach(model)
+        var ids: Set<UUID> = []
+        for target in reported {
+            let current = fingerprint(target)
+            guard fingerprints[target] != current else { continue }
+            fingerprints[target] = current
+            switch target {
+            case .project(let id): ids.insert(id)
+            case .hub: ids.formUnion(scope.projects.keys)
+            }
+        }
+        await refreshChanged(ids, model)
+    }
+
+    // MARK: Cards
+
+    private func join(_ projectID: UUID, _ model: WorkspaceModel) async {
+        let join = UUID()
+        joins[projectID] = join
+        guard let project = model.project(projectID), !project.isRemoved else { return }
+        let ledger = model.autonomyIntake.ledger
+        let rows = Dictionary(((try? await ledger.backlogWorkItems(projectID: projectID)) ?? []).map { ($0.itemKey, $0) }) { first, _ in first }
+        let pool = ((try? await ledger.batchPoolEntries(projectID: projectID)) ?? []).filter { !$0.status.isTerminal }
+        let hasFiles = rows.values.contains { $0.spec?.predictedFiles.isEmpty == false }
+        let protectedPaths = hasFiles ? await model.backlogProtectedPaths(project) : nil
+        guard joins[projectID] == join, let items = snapshots[projectID]?.items else { return }
+        let runs = Dictionary(grouping: model.autonomyBacklogExecutor.runs.filter { $0.projectID == projectID && !$0.source.isIncident }, by: \.itemKey)
+            .compactMapValues { $0.max { $0.updatedAt < $1.updatedAt } }
+        var seen: [String: Int] = [:]
+        cardsByProject[projectID] = items.map { item in
+            let count = (seen[item.itemKey] ?? 0) + 1
+            seen[item.itemKey] = count
+            let row = rows[item.itemKey].flatMap { $0.covers(item.contentHash) ? $0 : nil }
+            let run = runs[item.itemKey]
+            let parked = run.flatMap { run in pool.last { SlotOwnerID.backlogRunID(of: $0.ownerID) == run.runID } }
+            let predicted = row?.spec?.predictedFiles ?? []
+            return BacklogCard(
+                id: count == 1 ? item.itemKey : "\(item.itemKey)#\(count)", projectID: projectID, projectName: project.name, item: item,
+                effectiveStatus: AutonomyBacklogWorkItem.effectiveStatus(fileTag: item.fileTag, fileChecked: false, currentContentHash: item.contentHash, ledgerItem: row),
+                added: item.added,
+                zoneCode: predicted.isEmpty ? nil : protectedPaths.map { AutonomyPathZonePolicy.classify(predicted, protectedPaths: $0).highestZone.rawValue },
+                effortCode: item.effort ?? row?.spec?.effort, executionPhase: parked?.status.rawValue ?? run?.state.rawValue,
+                originCode: row?.statusProvenance.rawValue,
+                pendingInbox: item.pendingClose || row?.userDecision?.pendingAppliedContentHash.map { $0 != item.contentHash } == true,
+                summary: row?.spec?.summary ?? item.details
+            )
+        }
+        publishCards(model)
+    }
+
+    private func publishCards(_ model: WorkspaceModel) {
+        let joined = model.state.projects.flatMap { cardsByProject[$0.id] ?? [] }
+        if joined != cards { cards = joined }
+    }
+}

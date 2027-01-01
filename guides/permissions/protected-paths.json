@@ -82,6 +82,7 @@
     "**/WorkspaceModel+Remote*.swift",
     "**/MobileRemoteHost.swift",
     "**/VerificationQueue*.swift",
+    "**/BacklogStore*.swift",
     "**/GitRunner*.swift",
     "**/Coordinator*.swift",
     "**/HandoffPlan*.swift",

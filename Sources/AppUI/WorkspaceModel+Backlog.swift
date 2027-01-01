@@ -78,6 +78,8 @@ struct BacklogHostItem: Decodable, Hashable, Sendable {
     var details: String?
     var readiness: String?
     var effort: String?
+    /// `yyyy-MM-dd` when the item was written down; nil when the file does not say.
+    var added: String? = nil
     var section: String?
     var file: String?
     var itemKey: String
@@ -89,12 +91,12 @@ struct BacklogHostItem: Decodable, Hashable, Sendable {
     var fileTag: AutonomyBacklogStatus? { readiness.flatMap(AutonomyBacklogStatus.init(rawValue:)) }
 
     init(source: String, title: String, details: String? = nil, readiness: String?, effort: String? = nil, section: String? = nil, file: String? = nil,
-         itemKey: String, contentHash: String, duplicateTitle: Bool = false) {
+         itemKey: String, contentHash: String, duplicateTitle: Bool = false, added: String? = nil) {
         self.source = source; self.title = title; self.details = details; self.readiness = readiness; self.effort = effort; self.section = section
-        self.file = file; self.itemKey = itemKey; self.contentHash = contentHash; self.duplicateTitle = duplicateTitle
+        self.file = file; self.itemKey = itemKey; self.contentHash = contentHash; self.duplicateTitle = duplicateTitle; self.added = added
     }
     private enum CodingKeys: String, CodingKey {
-        case title, details, readiness, effort, section, file, itemKey = "item_key", contentHash = "content_hash"
+        case title, details, readiness, effort, added, section, file, itemKey = "item_key", contentHash = "content_hash"
         case duplicateTitle = "duplicate_title", pendingClose = "pending_close"
     }
     init(from decoder: any Decoder) throws {
@@ -103,6 +105,7 @@ struct BacklogHostItem: Decodable, Hashable, Sendable {
         details = try values.decodeIfPresent(String.self, forKey: .details)
         readiness = try values.decodeIfPresent(String.self, forKey: .readiness)
         effort = try values.decodeIfPresent(String.self, forKey: .effort)
+        added = try values.decodeIfPresent(String.self, forKey: .added)
         section = try values.decodeIfPresent(String.self, forKey: .section)
         file = try values.decodeIfPresent(String.self, forKey: .file)
         itemKey = try values.decode(String.self, forKey: .itemKey)
@@ -119,7 +122,7 @@ struct BacklogHostSnapshot: Equatable, Sendable {
     /// Changes with any item, its status or its place.
     var hash: String {
         AutonomyBacklogKey.lengthPrefixedSHA256(sources.sorted() + items.flatMap {
-            [$0.source, $0.itemKey, $0.contentHash, $0.title, $0.readiness ?? "", $0.effort ?? "", $0.file ?? "", "\($0.duplicateTitle) \($0.pendingClose)"]
+            [$0.source, $0.itemKey, $0.contentHash, $0.title, $0.readiness ?? "", $0.effort ?? "", $0.added ?? "", $0.file ?? "", "\($0.duplicateTitle) \($0.pendingClose)"]
         })
     }
 }
@@ -312,7 +315,7 @@ extension WorkspaceModel {
             throw ClientFailure(L10n.text("Проект не найден.", "The project was not found."))
         }
         guard request.status != .ready || provenance.isUserConfirmed else {
-            await recordBacklogDecision(request, title: request.item, origin: origin, allowed: false)
+            await recordBacklogDecision(projectID: request.projectID, action: request.status?.rawValue, title: request.item, origin: origin, allowed: false)
             throw BacklogHostWriter.promotionRefused
         }
         guard let script else { throw ClientFailure(L10n.text("В приложении нет модуля бэклога.", "The backlog module is missing from the app.")) }
@@ -320,7 +323,7 @@ extension WorkspaceModel {
         let target = request.targetProject.map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
         let owner = target.flatMap { name in state.projects.first { !$0.isRemoved && $0.name.lowercased() == name } } ?? project
         let result = try await BacklogHostWriter(script: script).update(request, project: project, ownerID: owner.id, hub: backlogHub, allowPromotion: provenance.isUserConfirmed)
-        await recordBacklogDecision(request, title: result.title, origin: origin, allowed: true)
+        await recordBacklogDecision(projectID: request.projectID, action: request.status?.rawValue, title: result.title, origin: origin, allowed: true)
         guard let key = result.itemKey else { return result }
         let stored: Bool? = await autonomyIntake.commit { ledger in
             let item = result.workItem(existing: try await ledger.backlogWorkItem(key: key), projectID: owner.id, newStatus: request.status, note: request.detailsAppend,
@@ -333,8 +336,21 @@ extension WorkspaceModel {
                                           "The backlog was changed, but the decision was not stored, so the item still waits for one."))
         }
         await refreshBacklog(owner.id, script: script)
-        await backlogOverview.refresh(projectID: owner.id, model: self, script: script)
+        await backlogStore.refresh(projectID: owner.id, model: self, script: script)
         return result
+    }
+
+    /// Closes the item of a decision in its file, or asks the hub to. It never gets a status, so nothing can start it.
+    func closeBacklogItem(_ entry: AutonomyBacklogDecisionEntry, resolution: String? = nil) async throws {
+        guard let project = project(entry.projectID), !project.isRemoved else {
+            throw ClientFailure(L10n.text("Проект не найден.", "The project was not found."))
+        }
+        guard let script = autonomyBacklogGrooming.script else { throw ClientFailure(L10n.text("В приложении нет модуля бэклога.", "The backlog module is missing from the app.")) }
+        let request = BacklogCloseRequest(item: entry.item.title, resolution: resolution, expectedContentHash: entry.item.contentHash, source: entry.item.source.isEmpty ? "auto" : entry.item.source)
+        let result = try await BacklogHostCloser(script: script).close(request, project: project, ownerID: project.id, hub: backlogHub)
+        await recordBacklogDecision(projectID: project.id, action: "close", title: result.title, origin: .userUI, allowed: true)
+        await refreshBacklog(project.id, script: script)
+        await backlogStore.refresh(projectID: project.id, model: self, script: script)
     }
 
     /// The status that counts for an item of a backlog file. A ledger that cannot be read confirms nothing.
@@ -345,13 +361,13 @@ extension WorkspaceModel {
         return AutonomyBacklogWorkItem.effectiveStatus(fileTag: fileTag, fileChecked: fileChecked, currentContentHash: currentContentHash, ledgerItem: item)
     }
 
-    private func recordBacklogDecision(_ request: BacklogUpdateRequest, title: String, origin: BacklogStatusUpdateOrigin, allowed: Bool) async {
+    private func recordBacklogDecision(projectID: UUID, action: String?, title: String, origin: BacklogStatusUpdateOrigin, allowed: Bool) async {
         let chatID: String? = if case .userCoordinatorTurn(let chatID, _) = origin { chatID } else { nil }
-        let target = [request.status?.rawValue, CodingWorkerRedaction.redact(String(title.prefix(160)))].compactMap { $0 }.joined(separator: " ")
+        let target = [action, CodingWorkerRedaction.redact(String(title.prefix(160)))].compactMap { $0 }.joined(separator: " ")
         let record = AgentCapabilityRecord(tool: BacklogHostWriter.tool, capability: .writeInProject, target: target, decision: allowed ? .allowed : .denied,
                                            requestID: UUID().uuidString, source: "autonomy", stage: allowed ? .completed : .requested, outcome: allowed ? .succeeded : nil,
                                            reason: allowed ? AgentCapabilityRecord.Reason.autonomyBacklogStatusUpdated : AgentCapabilityRecord.Reason.autonomyBacklogPromotionRefused)
-        await capabilityLedger.record(CapabilityDecision(chatID: chatID, runID: nil, projectID: request.projectID, roleID: AgentRoleID.reader,
+        await capabilityLedger.record(CapabilityDecision(chatID: chatID, runID: nil, projectID: projectID, roleID: AgentRoleID.reader,
                                                          agent: "switchboard", record: record, audit: false))
     }
 }

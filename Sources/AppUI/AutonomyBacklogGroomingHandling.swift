@@ -19,6 +19,50 @@ struct AutonomyBacklogDecisionEntry: Identifiable, Equatable, Sendable {
     var id: String { item.itemKey }
 }
 
+/// What the user's answer does with the item.
+enum AutonomyDecisionOutcome: Equatable, Sendable {
+    case ready, close(resolution: String?), deferItem, waitingExternal
+
+    /// An option settles the item only when it speaks about the item itself: "Close", "Close as duplicate" or "Defer: later", but not
+    /// "Close the panel on Escape", which describes work.
+    init(option: String, resolution: String? = nil) {
+        let text = option.lowercased().replacing(/[*_`"«»“”]/, with: "").trimmingCharacters(in: .whitespacesAndNewlines)
+        // After the verb: the end, punctuation, or words that can only mean the item.
+        let end = #"(?=\s*(?:$|[.,;:!(→—–]|-\s))"#
+        let item = #"(?:\s+(?:the|this|эту|этот|данную))?\s+(?:backlog\s+item|item|task|задачу|пункт)"#
+        func says(_ pattern: String) -> Bool { text.range(of: "^(?:" + pattern + ")", options: .regularExpression) != nil }
+        let close = "(?:close|закрыть|закрой)"
+        if says(close + end) || says(close + item + #"(?:\s+(?:as|как)\b|"# + end + ")") || says(close + #"(?:\s+(?:it|this|её|ее|его))?\s+(?:as|как)\s+(?:an?\s+)?(?:duplicate|done|completed|obsolete|outdated|resolved|fixed|not\s+planned|won.?t\s*(?:do|fix)|дубл|выполнен|сделан|готов|решён|решен|устарев|неактуальн|ненужн)"#)
+            || says("(?:duplicate|дубликат|дубль)" + end) {
+            self = .close(resolution: resolution)
+        } else if says("(?:defer|postpone|отложить|отложи)(?:" + item + #")?(?:\s+(?:it|её|ее|его))?(?:\s+(?:for\s+(?:now|later)|until|till|на\s+потом|на\s+будущее|пока|до)\b|"# + end + ")") {
+            self = .deferItem
+        } else if says(#"(?:waiting\s+external|wait\s+for\s+others|ждёт\s+других|ждет\s+других|ждать\s+других)"# + end) {
+            self = .waitingExternal
+        } else {
+            self = .ready
+        }
+    }
+
+    /// Closing wins over the other answers, and any stop wins over starting. `note` becomes the resolution of a closed item.
+    init(_ questions: [AutonomyDecisionQuestion], answers: [Int: Int], note: String?) {
+        let outcomes = questions.enumerated().compactMap { index, question in
+            AutonomyDecisionsModalView.selectedOption(question, answer: answers[index]).map { AutonomyDecisionOutcome(option: question.options[$0], resolution: note) }
+        }
+        self = outcomes.first { if case .close = $0 { true } else { false } } ?? outcomes.first { $0 != .ready } ?? .ready
+    }
+
+    /// For the web, which names its button after it.
+    var code: String {
+        switch self {
+        case .ready: "ready"
+        case .close: "close"
+        case .deferItem: "defer"
+        case .waitingExternal: "waiting"
+        }
+    }
+}
+
 /// Open items that share a title, so neither can be told apart.
 struct AutonomyBacklogDuplicateWarning: Identifiable, Equatable, Sendable {
     let projectID: UUID
@@ -428,7 +472,7 @@ struct AutonomyAutoReadyEntry: Identifiable, Equatable, Sendable {
     }
 
     /// The list that applies to the project; nil when it cannot be read.
-    private func backlogProtectedPaths(_ project: Project) async -> AutonomyProtectedPaths? {
+    func backlogProtectedPaths(_ project: Project) async -> AutonomyProtectedPaths? {
         let isHost = autonomyBacklogExecutor.isSwitchboard(project), extra = project.autonomyProtectedPaths ?? []
         let load = autonomyBacklogGrooming.protectedPathsOverride ?? { isHost ? try AutonomyProtectedPaths() : try AutonomyProtectedPaths.universal(extraPatterns: extra) }
         return await Task.detached(priority: .utility) { try? load() }.value
@@ -543,6 +587,16 @@ struct AutonomyAutoReadyEntry: Identifiable, Equatable, Sendable {
     func decideBacklogItem(_ entry: AutonomyBacklogDecisionEntry, _ status: AutonomyBacklogStatus, detailsAppend: String? = nil) async throws {
         try await updateBacklogItem(.init(projectID: entry.projectID, item: entry.item.title, status: status, detailsAppend: status == .ready ? detailsAppend : nil, expectedContentHash: entry.item.contentHash, source: entry.item.source),
                                     origin: .userUI, script: autonomyBacklogGrooming.script)
+    }
+
+    /// Carries out what the chosen options mean; only `ready` lets work start.
+    func applyBacklogDecision(_ entry: AutonomyBacklogDecisionEntry, _ outcome: AutonomyDecisionOutcome, detailsAppend: String? = nil) async throws {
+        switch outcome {
+        case .ready: try await decideBacklogItem(entry, .ready, detailsAppend: detailsAppend)
+        case .close(let resolution): try await closeBacklogItem(entry, resolution: resolution)
+        case .deferItem: try await decideBacklogItem(entry, .deferred)
+        case .waitingExternal: try await decideBacklogItem(entry, .waitingExternal)
+        }
     }
 
     /// The click on "Run via Coordinator". The item is marked first, so neither a second click nor the executor starts it as well.

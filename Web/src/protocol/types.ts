@@ -465,6 +465,8 @@ export type RemoteBacklogActionID =
   | 'retry' | 'fixMerge' | 'resume' | 'stop' | 'closePending' | 'discard'
   /** Hides an incident. */
   | 'dismiss'
+  /** Closes the backlog item of a decision without starting it. */
+  | 'close'
 
 export interface RemoteBacklogQuestion {
   question: string
@@ -473,6 +475,8 @@ export interface RemoteBacklogQuestion {
   recommended?: number | null
   /** The recommendation when it names none of the options. */
   recommendation?: string | null
+  /** What each option does: `close`, `defer`, `waiting` or `ready`. Absent when every option is `ready`, and from an older Mac. */
+  outcomes?: string[] | null
 }
 
 export interface RemoteBacklogTexts {

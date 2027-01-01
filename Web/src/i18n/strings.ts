@@ -982,6 +982,8 @@ export const strings = {
   backlogApprove: ['Одобрить', 'Approve'],
   backlogCoordinator: ['Запустить через координатора', 'Run via Coordinator'],
   backlogPostpone: ['Отложить', 'Postpone'],
+  backlogClose: ['Закрыть задачу', 'Close item'],
+  backlogWaitingExternal: ['Ждёт других', 'Waiting external'],
   backlogConfirm: ['Подтвердить', 'Confirm'],
   backlogRetry: ['Повторить', 'Retry'],
   backlogFixMerge: ['Починить и слить агентом', 'Fix & merge with agent'],

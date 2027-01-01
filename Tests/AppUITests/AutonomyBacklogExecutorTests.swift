@@ -279,6 +279,35 @@ private typealias Failure = AutonomyBacklogExecutor.ActionFailure
         await fixture.finish()
     }
 
+    @Test(arguments: ["- [ ] **Fix** [deferred] — text\n", "- [x] **Fix** [ready] — text\n"]) func aStaleBacklogStoreStartsNothing(_ backlog: String) async throws {
+        let fixture = try await Fixture(), store = fixture.model.backlogStore
+        try await fixture.confirm()
+        store.listOverride = { [weak fixture] _ in try await #require(fixture).list() }
+        await store.refreshAll(model: fixture.model)
+        #expect(store.cards.map(\.effectiveStatus) == [.ready])
+        // The user stops the item, and the store has not seen it yet.
+        try fixture.write("BACKLOG.md", backlog)
+        try await fixture.start()
+        try await fixture.look()
+        #expect(store.cards.map(\.effectiveStatus) == [.ready] && fixture.lists > 0)
+        #expect(fixture.executor.runs.isEmpty && fixture.worked.isEmpty)
+        await fixture.finish()
+    }
+
+    @Test func aRunIsSupersededFromTheFileAndNotFromTheBacklogStore() async throws {
+        let fixture = try await Fixture(), store = fixture.model.backlogStore
+        try await fixture.confirm()
+        store.listOverride = { [weak fixture] _ in try await #require(fixture).list() }
+        try await fixture.start()
+        let run = try await fixture.reach(.branchReadyUnverified)
+        await store.refreshAll(model: fixture.model)
+        #expect(store.cards.first?.executionPhase == State.branchReadyUnverified.rawValue)
+        try fixture.write("BACKLOG.md", Fixture.backlog(["Fix"], details: "something else"))
+        try await fixture.look()
+        #expect(store.cards.first?.item.contentHash == run.contentHash && fixture.executor.run(run.runID)?.isSupersededContent == true)
+        await fixture.finish()
+    }
+
     @Test func anItemThatTheHubUpdatedAsDecidedStarts() async throws {
         let fixture = try await Fixture()
         var row = try await fixture.confirm(hash: String(repeating: "0", count: 64))

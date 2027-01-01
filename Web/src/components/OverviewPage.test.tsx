@@ -461,6 +461,23 @@ describe('decisions and the coordinator', () => {
     expect(button(dialog(), s('backlogApprove')).disabled).toBe(false)
   })
 
+  it('names the button after an answer that settles the item, and closes an item without an answer', async () => {
+    const questions = [{ question: 'What now?', options: ['Do it', 'Close as duplicate', 'Defer', 'Waiting external'], recommended: 0, outcomes: ['ready', 'close', 'defer', 'waiting'] }]
+    await renderBacklog(decision('one', { questions, actions: ['approve', 'postpone', 'close'] }))
+    await openTile(container, 'decisions')
+    await act(async () => button(container, s('answerCard')).click())
+    const main = () => dialog().querySelector<HTMLButtonElement>('[data-answer]')!
+    const pick = (index: number) => act(async () => dialog().querySelectorAll<HTMLInputElement>('input[type="radio"]')[index]!.click())
+    expect(main().textContent).toBe(s('backlogApprove'))
+    for (const [index, label] of [[1, 'backlogClose'], [2, 'backlogPostpone'], [3, 'backlogWaitingExternal']] as const) {
+      await pick(index)
+      expect(main().textContent).toBe(s(label))
+    }
+    await pick(0)
+    await act(async () => button(dialog(), s('backlogClose')).click())
+    expect(controls()).toEqual([{ action: 'backlog_action', card: 'one', cardAction: 'close', digest: 'v1' }])
+  })
+
   it('dismisses an incident card, with or without a plan to resume', async () => {
     const incident = decision('incident:1', { questions: [], batch: null, digest: 'detected', actions: ['resume', 'dismiss'] })
     await renderBacklog(incident)

@@ -65,10 +65,10 @@ struct RemoteBacklogItemsTests {
             duplicateTitle: true
         )
 
-        model.backlogOverview.listOverride = { _ in
+        model.backlogStore.listOverride = { _ in
             BacklogHostSnapshot(items: [first, second, duplicate], sources: ["local", "hub"])
         }
-        await model.backlogOverview.refreshAll(model: model)
+        await model.backlogStore.refreshAll(model: model)
 
         let published = model.remoteBacklogItems(projectID: project.id)
         #expect(published.count == 3)
@@ -115,10 +115,10 @@ struct RemoteBacklogItemsTests {
                 contentHash: "hash-\(index)"
             )
         }
-        model.backlogOverview.listOverride = { _ in
+        model.backlogStore.listOverride = { _ in
             BacklogHostSnapshot(items: hostItems, sources: ["local"])
         }
-        await model.backlogOverview.refreshAll(model: model)
+        await model.backlogStore.refreshAll(model: model)
 
         let snapshot = await model.remoteSnapshot(projects: [project.id.uuidString], useCache: false)
         let remoteProject = try #require(snapshot.projects.first { $0.id == project.id.uuidString })
@@ -132,16 +132,16 @@ struct RemoteBacklogItemsTests {
         defer { try? FileManager.default.removeItem(at: folder) }
 
         let (model, project) = Self.makeModel(folder: folder)
-        model.backlogOverview.listOverride = { _ in
+        model.backlogStore.listOverride = { _ in
             BacklogHostSnapshot(items: [
                 BacklogHostItem(source: "local", title: "Keep", readiness: "raw", itemKey: "k1", contentHash: "h1"),
             ], sources: ["local"])
         }
-        await model.backlogOverview.refreshAll(model: model)
+        await model.backlogStore.refreshAll(model: model)
         #expect(model.remoteBacklogItems(projectID: project.id).count == 1)
 
         model.state.projects[0].removed = true
-        await model.backlogOverview.refreshAll(model: model)
+        await model.backlogStore.refreshAll(model: model)
         #expect(model.remoteBacklogItems(projectID: project.id).isEmpty)
     }
 }

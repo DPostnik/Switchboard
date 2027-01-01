@@ -628,7 +628,7 @@ enum DirectRemoteSystemEvent: Equatable, Sendable {
         log = (try? Data(contentsOf: logFile)).flatMap { try? JSONDecoder().decode([RemoteCommand].self, from: $0) } ?? []
         // The app ended while they ran. They are never run again.
         for index in log.indices where log[index].status == "pending" { log[index].status = "uncertain" }
-        let backlog = model.autonomyBacklogGrooming.objectWillChange.merge(with: model.autonomyBacklogExecutor.objectWillChange, model.backlogOverview.objectWillChange)
+        let backlog = model.autonomyBacklogGrooming.objectWillChange.merge(with: model.autonomyBacklogExecutor.objectWillChange, model.backlogStore.objectWillChange)
         modelChanges = model.changes.merge(with: model.transcript.objectWillChange.map { _ in () }, model.overviewChanges, backlog.map { _ in () },
                                            model.verificationObserver.$snapshots.dropFirst().removeDuplicates().map { _ in () })
             .sink { [weak self] in self?.modelChanged() }

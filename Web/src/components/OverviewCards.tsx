@@ -313,11 +313,20 @@ const backlogActionTexts: Record<RemoteBacklogActionID, StringKey> = {
   closePending: 'backlogClosePending',
   discard: 'backlogDiscard',
   dismiss: 'backlogDismiss',
+  close: 'backlogClose',
 }
 
 function backlogActionLabel(card: RemoteBacklogCard, action: RemoteBacklogActionID): string {
   if (action === 'discard' && card.id.startsWith('run-ready:')) return s('backlogDiscardBranch')
   return s(backlogActionTexts[action])
+}
+
+const outcomeTexts = new Map<string, StringKey>([['close', 'backlogClose'], ['defer', 'backlogPostpone'], ['waiting', 'backlogWaitingExternal']])
+/** The button of an answer that settles the item instead of starting it. Closing wins, as on the Mac. */
+function outcomeLabel(card: RemoteBacklogCard, answers: number[]): string | null {
+  const outcomes = card.questions.map((question, index) => question.outcomes?.[answers[index] ?? -1]).filter((code) => code !== undefined && outcomeTexts.has(code))
+  const key = outcomeTexts.get(outcomes.find((code) => code === 'close') ?? outcomes[0] ?? '')
+  return key ? s(key) : null
 }
 
 /** The buttons of a backlog card. A decision with questions is answered in the review, where its options are.
@@ -398,7 +407,7 @@ export function BacklogActions({ card, review, unavailable, send, onAction, onRe
             {actions.map((action, index) => (
               <button key={action} type="button" className={'button small' + (index === 0 && action !== 'dismiss' ? ' primary' : '')} data-answer={(action === 'approve' && review) || undefined}
                 disabled={disabled || (decides(action) && !answered)} onClick={() => press(action)}>
-                {backlogActionLabel(card, action)}
+                {(decides(action) && outcomeLabel(card, answers)) || backlogActionLabel(card, action)}
               </button>
             ))}
             {children}

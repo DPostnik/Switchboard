@@ -10,7 +10,7 @@ import { idleVoice, settledOutgoing, type EngineState } from '../sync/engine'
 import { compareSidebarChats } from '../protocol/snapshot'
 import { previewArchive, previewBacklogDetails, previewCardBody, previewHistory, previewHistoryChat, previewOwner, previewQueueTexts, previewSkills, previewState, previewTurnDetail, previewTurnSummary, previewUnlistedChats } from './fixtures'
 
-/** Backlog actions that start work on the Mac; the others settle the card. */
+/** Backlog actions that start work on the Mac; the others, such as `close`, settle the card. */
 const startingActions = new Set(['retry', 'fixMerge', 'resume'])
 
 /** The card after the Mac took the action, or nothing when the action settles it. */

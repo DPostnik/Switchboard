@@ -586,6 +586,71 @@ private let everyStatus = """
         await fixture.remove()
     }
 
+    @Test func onlyAnOptionAboutTheItemSettlesIt() {
+        for option in ["Close as duplicate", "**Close** as duplicate of X", "Закрыть как дубликат", "Close", "Закрыть.", "Close - already done", "Закрыть (уже сделано)", "Close this item", "Закрыть задачу как дубликат",
+                       "Close it as obsolete", "Дубликат"] {
+            #expect(AutonomyDecisionOutcome(option: option) == .close(resolution: nil), "\(option)")
+        }
+        for option in ["Defer", "Отложить", "Defer: after the release", "Отложить до релиза", "Postpone this task", "Отложить на потом"] { #expect(AutonomyDecisionOutcome(option: option) == .deferItem, "\(option)") }
+        #expect(AutonomyDecisionOutcome(option: "Ждёт других") == .waitingExternal)
+        for option in ["Close the panel on Escape", "Закрыть доступ по умолчанию", "Закрытый список", "Don't close", "Не закрывать", "Closed captions", "Close as the user types", "Defer loading of images", "Отложить загрузку картинок",
+                       "Duplicate the row", "A", ""] {
+            #expect(AutonomyDecisionOutcome(option: option) == .ready, "\(option)")
+        }
+        let questions = [AutonomyDecisionQuestion(question: "How?", options: ["Do it", "Defer"], recommendation: "Do it"), .init(question: "Same?", options: ["Keep", "Close as duplicate"], recommendation: nil)]
+        #expect(AutonomyDecisionOutcome(questions, answers: [:], note: "n") == .ready)
+        #expect(AutonomyDecisionOutcome(questions, answers: [0: 1], note: "n") == .deferItem)
+        #expect(AutonomyDecisionOutcome(questions, answers: [0: 1, 1: 1], note: "n") == .close(resolution: "n"))
+        for outcome in [AutonomyDecisionOutcome.close(resolution: nil), .deferItem, .waitingExternal] {
+            #expect(AutonomyDecisionsModalView.outcomeTitle(outcome, language: .english) != AutonomyDecisionsModalView.outcomeTitle(.ready, language: .english))
+            #expect(AutonomyDecisionsModalView.outcomeTitle(outcome, language: .russian) != AutonomyDecisionsModalView.outcomeTitle(outcome, language: .english))
+        }
+    }
+
+    enum CloseWay: CaseIterable { case mac, webApprove, webClose }
+
+    @Test(arguments: CloseWay.allCases) func closeAsDuplicateNeverStartsTheItem(_ way: CloseWay) async throws {
+        let fixture = try await Fixture("- [ ] **Decide** [needs_decision] — text\n- [ ] **Later** [needs_decision] — text\n"), model = fixture.model, project = fixture.base.project.id
+        // With an executor that would take a `ready` item.
+        model.state.projects[0].autonomyMode = .branchOnly
+        try await fixture.pass()
+        for title in ["Decide", "Later"] {
+            var row = try #require(try await fixture.row(title))
+            row.spec = .init(summary: "S", decisionQuestions: [.init(question: "What now?", options: ["Do it", "Close as duplicate", "Defer"], recommendation: "Do it")])
+            try await fixture.ledger.upsertBacklogWorkItem(row)
+        }
+        await model.refreshBacklogDecisions()
+        func entry(_ title: String) throws -> AutonomyBacklogDecisionEntry { try #require(fixture.runtime.decisions.first { $0.item.title == title }) }
+        func click(_ title: String, _ action: RemoteBacklogCard.Action, _ answers: [Int]? = nil) async throws {
+            let card = try #require(model.remoteBacklogCards(projectID: project).first { $0.title == title })
+            #expect(card.questions.first?.outcomes == ["ready", "close", "defer"])
+            _ = try await model.executeRemote(.backlogAction(owner: "o", device: "d", project: project.uuidString, card: card.id, action: action, digest: card.digest, answers: answers))
+        }
+        let decide = try entry("Decide"), later = try entry("Later"), questions = try #require(decide.spec?.decisionQuestions)
+        switch way {
+        case .mac:
+            let note = AutonomyDecisionsModalView.decisionNote(questions, answers: [0: 1], language: .english)
+            try await model.applyBacklogDecision(decide, .init(questions, answers: [0: 1], note: note), detailsAppend: note)
+            try await model.applyBacklogDecision(later, .init(questions, answers: [0: 2], note: nil))
+        case .webApprove: try await click("Decide", .approve, [1]); try await click("Later", .approve, [2])
+        case .webClose: try await click("Decide", .close); try await click("Later", .postpone)
+        }
+        let text = try fixture.text()
+        #expect(text.contains("- [x] **Decide** [needs_decision] — text") && text.contains("- [ ] **Later** [deferred] — text\n") && !text.contains("[ready]"))
+        #expect(text.contains("What now? → Close as duplicate") == (way != .webClose))
+        #expect(try await fixture.row("Decide")?.backlogStatus != .ready)
+        try await fixture.settle()
+        #expect(fixture.runtime.decisions.isEmpty && model.autonomyBacklogExecutor.runs.isEmpty)
+        #expect(try await fixture.ledger.activeBacklogRuns().isEmpty)
+        await model.capabilityLedger.flush()
+        let records = try await model.capabilityLedger.recent(days: 1).filter { $0.tool == BacklogHostWriter.tool }
+        #expect(records.contains { $0.target == "close Decide" && $0.decision == .allowed } && !records.contains { $0.target?.hasPrefix("ready") == true })
+
+        // The item is closed, so the old card closes nothing more.
+        await #expect(throws: ClientFailure.self) { try await model.closeBacklogItem(decide) }
+        await fixture.remove()
+    }
+
     @Test func theWebDecidesOnlyWhatItSees() async throws {
         let fixture = try await Fixture("- [ ] **Decide** [needs_decision] — text\n- [ ] **Other** [needs_decision] — text\n"), model = fixture.model
         let project = fixture.base.project.id
@@ -595,7 +660,7 @@ private let everyStatus = """
             try await model.executeRemote(.backlogAction(owner: "o", device: "d", project: (owner ?? project).uuidString, card: card.id, action: action, digest: digest ?? card.digest, input: input))
         }
         let decide = try card("Decide")
-        #expect(decide.category == "decisions" && decide.actions == ["approve", "postpone"] && decide.batch == nil)
+        #expect(decide.category == "decisions" && decide.actions == ["approve", "postpone", "close"] && decide.batch == nil)
         let other: AppLanguage = L10n.language == .russian ? .english : .russian
         let texts = try #require(decide.texts?[other.rawValue])
         #expect(texts.tag == L10n.text("Нужно решение", "Needs a decision", language: other) && texts.title == nil && texts.detail == nil)

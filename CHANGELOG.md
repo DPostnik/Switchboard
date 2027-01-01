@@ -4,6 +4,12 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Picking "Close as duplicate" or another close option in Decisions now closes the backlog item instead of marking it `ready` and starting an agent; defer options defer it. The main button names what will happen on Mac and Web.
+
+- Decisions has an explicit "Close item" action on Mac and Web.
+
+- Backlog cards follow the backlog files and the hub inbox and update within seconds instead of every 5 minutes, with a 60-second poll only for folders that cannot be watched.
+
 - Manual live release checks now bind confirmation to a `confirmDigest` over the release, manual entries, and running bundle SHA-256, and send desktop and mobile push notifications when a new build awaits verification.
 
 - Installed changes that missed the 30-minute manual live window can now be published in one click without rebuilding while the same bundle is still running, or are automatically re-parked into the release pool when a newer build has replaced it.

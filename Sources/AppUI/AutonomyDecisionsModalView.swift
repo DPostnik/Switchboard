@@ -392,8 +392,10 @@ struct AutonomyDecisionsModalView: View {
                     .buttonStyle(AppButtonStyle(kind: .text, compact: true))
                 switch item {
                 case .backlog(let entry, _):
-                    Button(L10n.text("Отложить", "Defer")) { decide(entry, .deferred, item) }.buttonStyle(AppButtonStyle(kind: .text, compact: true))
-                    Button(L10n.text("Ждёт других", "Waiting external")) { decide(entry, .waitingExternal, item) }.buttonStyle(AppButtonStyle(kind: .text, compact: true))
+                    Button(L10n.text("Закрыть задачу", "Close item")) { apply(.close(resolution: nil), to: entry, item) }.buttonStyle(AppButtonStyle(kind: .text, compact: true))
+                        .help(L10n.text("Задача закроется в бэклоге и не запустится.", "The item is closed in the backlog and does not start."))
+                    Button(L10n.text("Отложить", "Defer")) { apply(.deferItem, to: entry, item) }.buttonStyle(AppButtonStyle(kind: .text, compact: true))
+                    Button(L10n.text("Ждёт других", "Waiting external")) { apply(.waitingExternal, to: entry, item) }.buttonStyle(AppButtonStyle(kind: .text, compact: true))
                         .help(L10n.text("Задача ждёт не тебя. Здесь она больше не появится.", "The item waits for someone else and leaves this list."))
                 case .incident(let incident):
                     Button(L10n.text("Скрыть", "Dismiss")) { intake.dismiss(incident.id); queue.pass(item.id, live: live) }
@@ -411,12 +413,15 @@ struct AutonomyDecisionsModalView: View {
 
     @ViewBuilder private func primaryActions(_ item: AutonomyDecisionItem) -> some View {
         switch item {
+        case .backlog(let entry, _) where outcome(entry) != .ready:
+            primary(Self.outcomeTitle(outcome(entry))) { apply(outcome(entry), to: entry, item) }
+                .help(L10n.text("Выполнит выбранный вариант. Задача не запустится.", "Does what you picked. The item does not start."))
         case .backlog(let entry, _) where entry.protection == .confirmedProtected:
             primary(L10n.text("Запустить через координатора", "Run via Coordinator")) { runViaCoordinator(entry, item) }
                 .help(L10n.text("Задача меняет защищённые файлы, поэтому сама она не запустится. Координатор получит её и подготовит запуск.",
                                 "The item changes protected files, so it does not start by itself. The coordinator gets it and prepares the launch."))
         case .backlog(let entry, _):
-            primary(L10n.text("Одобрить и дальше →", "Approve & Next →")) { decide(entry, .ready, item) }
+            primary(Self.outcomeTitle(.ready)) { apply(.ready, to: entry, item) }
                 .help(AutonomyDecisionsView.readyHelp(model.project(entry.projectID)?.resolvedAutonomyMode ?? .off))
         case .incident(let incident):
             if incident.state == .installedUnpublished, let repair = model.autonomyBacklogExecutor.repairRun(incident.id) {
@@ -448,11 +453,26 @@ struct AutonomyDecisionsModalView: View {
             : L10n.text("Задача передана координатору.", "The item was handed to the coordinator.", language: language)
     }
 
-    private func decide(_ entry: AutonomyBacklogDecisionEntry, _ status: AutonomyBacklogStatus, _ item: AutonomyDecisionItem) {
-        // Keep the wiki/backlog.md decision marker in English.
-        let note = status == .ready ? Self.decisionNote(entry.spec?.decisionQuestions ?? [], answers: answers[Self.answerKey(entry)] ?? [:], language: .english) : nil
+    /// What the picked options do. Keep the wiki/backlog.md decision marker in English.
+    private func note(_ entry: AutonomyBacklogDecisionEntry) -> String? {
+        Self.decisionNote(entry.spec?.decisionQuestions ?? [], answers: answers[Self.answerKey(entry)] ?? [:], language: .english)
+    }
+    private func outcome(_ entry: AutonomyBacklogDecisionEntry) -> AutonomyDecisionOutcome {
+        AutonomyDecisionOutcome(entry.spec?.decisionQuestions ?? [], answers: answers[Self.answerKey(entry)] ?? [:], note: note(entry))
+    }
+    static func outcomeTitle(_ outcome: AutonomyDecisionOutcome, language: AppLanguage = L10n.language) -> String {
+        switch outcome {
+        case .ready: L10n.text("Одобрить и дальше →", "Approve & Next →", language: language)
+        case .close: L10n.text("Закрыть задачу и дальше →", "Close Item & Next →", language: language)
+        case .deferItem: L10n.text("Отложить и дальше →", "Defer & Next →", language: language)
+        case .waitingExternal: L10n.text("Ждёт других, дальше →", "Waiting External & Next →", language: language)
+        }
+    }
+
+    private func apply(_ outcome: AutonomyDecisionOutcome, to entry: AutonomyBacklogDecisionEntry, _ item: AutonomyDecisionItem) {
+        let note = note(entry)
         run(item) {
-            do { try await model.decideBacklogItem(entry, status, detailsAppend: note) } catch {
+            do { try await model.applyBacklogDecision(entry, outcome, detailsAppend: note) } catch {
                 // Most likely the file has changed, so the review shows an old state.
                 model.reconcileAutonomyBacklogGrooming()
                 throw error

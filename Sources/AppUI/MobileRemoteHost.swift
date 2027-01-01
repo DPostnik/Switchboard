@@ -396,7 +396,7 @@ import UniformTypeIdentifiers
             }
             let transcriptChanges = model.transcript.objectWillChange.filter { [weak self] _ in self?.transcriptOnlyExtendsLiveReply != true }
             let backlogChanges = model.autonomyBacklogGrooming.objectWillChange
-                .merge(with: model.autonomyBacklogExecutor.objectWillChange, model.backlogOverview.objectWillChange)
+                .merge(with: model.autonomyBacklogExecutor.objectWillChange, model.backlogStore.objectWillChange)
             let verificationChanges = model.verificationObserver.$snapshots.dropFirst().removeDuplicates().map { _ in () }
             modelChanges = model.changes.merge(with: transcriptChanges.map { _ in () }, model.overviewChanges, backlogChanges.map { _ in () }, verificationChanges).sink { [weak self] _ in
                 self?.requestLiveForWatchedWork()

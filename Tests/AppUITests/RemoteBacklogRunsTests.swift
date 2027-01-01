@@ -211,7 +211,7 @@ struct RemoteBacklogRunsTests {
             return model.remoteDecisionCard(.backlog(entry, isReady: false), .english)
         }
         let red = decision(.confirmedProtected)
-        #expect(red.reasonCode == "protectedPathsPredicted" && red.matchedFiles?.count == RemoteBacklogCard.matchedFilesLimit && red.warns == nil && red.actions == ["coordinator", "postpone"])
+        #expect(red.reasonCode == "protectedPathsPredicted" && red.matchedFiles?.count == RemoteBacklogCard.matchedFilesLimit && red.warns == nil && red.actions == ["coordinator", "postpone", "close"])
         #expect(decision(.clear).reasonCode == nil && decision(.clear).matchedFiles == nil)
     }
 

@@ -934,11 +934,15 @@ public struct RemoteBacklogCard: Codable, Identifiable, Sendable, Equatable {
         public var recommended: Int?
         /// The recommendation when it names none of the options.
         public var recommendation: String?
-        public init(question: String, options: [String], recommended: Int?, recommendation: String?) {
+        /// What each option does when it is not the start of the work: `close`, `defer` or `waiting`, and `ready` for the others.
+        /// Nil when every option is `ready`, and from an older Mac.
+        public var outcomes: [String]?
+        public init(question: String, options: [String], recommended: Int?, recommendation: String?, outcomes: [String] = []) {
             self.question = String(question.prefix(RemoteBacklogCard.textLimit))
             self.options = options.prefix(RemoteBacklogCard.optionLimit).map { String($0.prefix(RemoteBacklogCard.textLimit)) }
             self.recommended = recommended.flatMap { $0 < RemoteBacklogCard.optionLimit ? $0 : nil }
             self.recommendation = recommendation.map { String($0.prefix(RemoteBacklogCard.textLimit)) }
+            self.outcomes = outcomes.allSatisfy { $0 == "ready" } ? nil : Array(outcomes.prefix(RemoteBacklogCard.optionLimit))
         }
     }
     /// The question before an action that has one.
@@ -955,6 +959,8 @@ public struct RemoteBacklogCard: Codable, Identifiable, Sendable, Equatable {
         case approve, coordinator, postpone, confirm, deliver, retry, fixMerge, resume, stop, closePending, retryPublish, discard
         /// Hides an incident.
         case dismiss
+        /// Closes the backlog item of a decision without starting it.
+        case close
     }
 
     public var id: String
