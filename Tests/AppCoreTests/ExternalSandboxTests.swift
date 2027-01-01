@@ -2081,3 +2081,126 @@ private let sshKnownHosts = "a.example.com ssh-ed25519 AAAA\n[b.example.com]:222
     let fixed = try sshPlan(root, project)
     #expect(fixed.activeSSHTargets.count == 2 && fixed.sshNotice() == nil)
 }
+
+private func mcpHostFixture(script: String) throws -> (root: URL, plan: ExternalSandboxPlan, resources: URL) {
+    let root = try fixtureProject()
+    let helper = try helperFromFixture()
+    let project = Project(path: root.appendingPathComponent("project").path)
+    let profile = AgentRoleCatalog.preset(AgentRoleID.developer).profile(for: project)
+    let resources = root.appendingPathComponent("resources")
+    try Data(script.utf8).write(to: resources.appendingPathComponent("SandboxRuntime/mcp_host.py"))
+    var input = ExternalSandboxPlanner.Input(
+        project: project.path, profile: profile,
+        providerHome: root.appendingPathComponent("codex-home"),
+        providerExecutable: root.appendingPathComponent("codex"),
+        resources: resources,
+        workerID: "host-" + UUID().uuidString.lowercased(),
+        home: root.appendingPathComponent("home")
+    )
+    input.sandboxRoot = root.appendingPathComponent("sandbox")
+    let plan = try ExternalSandboxPlanner.plan(input, helper: .success(helper)).get()
+    try plan.materialize()
+    return (root, plan, resources)
+}
+
+@Test(.tags(.critical)) func mcpHostStartReportsEarlyExitStatusAndRedactedStderr() async throws {
+    let fixture = try mcpHostFixture(script: """
+    import sys
+    sys.stderr.write("boot failure: API_KEY=supersecretvalue123456789 token=sk-1234567890abcdefghijklmnop\\n")
+    sys.stderr.flush()
+    sys.exit(7)
+    """)
+    defer { fixture.plan.removeWorkerFolder(); try? FileManager.default.removeItem(at: fixture.root) }
+    let host = ExternalSandboxHost(plan: fixture.plan, resources: fixture.resources, startupTimeout: 2)
+    do {
+        try await host.start()
+        Issue.record("Expected MCP host startup failure")
+    } catch let error as ClientFailure {
+        let message = error.localizedDescription
+        #expect(message.contains("EOF"), "\(message)")
+        #expect(message.contains("exit 7") || message.contains("код 7"), "\(message)")
+        #expect(message.contains("boot failure:"), "\(message)")
+        #expect(message.contains("[REDACTED]"), "\(message)")
+        #expect(!message.contains("supersecretvalue123456789"), "\(message)")
+        #expect(!message.contains("sk-1234567890abcdefghijklmnop"), "\(message)")
+    }
+    #expect(await !host.isRunning)
+}
+
+@Test(.tags(.critical)) func mcpHostStartReportsSignalTermination() async throws {
+    let fixture = try mcpHostFixture(script: """
+    import os, signal, sys
+    sys.stderr.write("fatal before ready\\n")
+    sys.stderr.flush()
+    os.kill(os.getpid(), signal.SIGKILL)
+    """)
+    defer { fixture.plan.removeWorkerFolder(); try? FileManager.default.removeItem(at: fixture.root) }
+    let host = ExternalSandboxHost(plan: fixture.plan, resources: fixture.resources, startupTimeout: 2)
+    do {
+        try await host.start()
+        Issue.record("Expected MCP host startup failure")
+    } catch let error as ClientFailure {
+        let message = error.localizedDescription
+        #expect(message.contains("EOF"), "\(message)")
+        #expect(message.contains("signal 9") || message.contains("сигнал 9"), "\(message)")
+        #expect(message.contains("fatal before ready"), "\(message)")
+    }
+    #expect(await !host.isRunning)
+}
+
+@Test(.tags(.critical)) func mcpHostStartReportsTimeoutWithStderr() async throws {
+    let fixture = try mcpHostFixture(script: """
+    import sys, time
+    sys.stderr.write("stalled during bind\\n")
+    sys.stderr.flush()
+    time.sleep(30)
+    """)
+    defer { fixture.plan.removeWorkerFolder(); try? FileManager.default.removeItem(at: fixture.root) }
+    let host = ExternalSandboxHost(plan: fixture.plan, resources: fixture.resources, startupTimeout: 0.25)
+    do {
+        try await host.start()
+        Issue.record("Expected MCP host startup timeout")
+    } catch let error as ClientFailure {
+        let message = error.localizedDescription
+        #expect(message.contains("timeout") || message.contains("тайм-аут"), "\(message)")
+        #expect(!message.contains("EOF"), "\(message)")
+        #expect(message.contains("stalled during bind"), "\(message)")
+    }
+    #expect(await !host.isRunning)
+}
+
+@Test(.tags(.critical)) func mcpHostStartBoundsLargeStderrWithoutPipeDeadlock() async throws {
+    // 128 KiB exceeds the 64 KiB macOS pipe buffer; without continuous draining both cases would deadlock.
+    let failing = try mcpHostFixture(script: """
+    import sys
+    sys.stderr.write("E" * 131072 + "\\n")
+    sys.stderr.flush()
+    sys.exit(2)
+    """)
+    defer { failing.plan.removeWorkerFolder(); try? FileManager.default.removeItem(at: failing.root) }
+    let failingHost = ExternalSandboxHost(plan: failing.plan, resources: failing.resources, startupTimeout: 3)
+    do {
+        try await failingHost.start()
+        Issue.record("Expected MCP host startup failure")
+    } catch let error as ClientFailure {
+        let message = error.localizedDescription
+        #expect(message.contains("EOF"), "\(message)")
+        #expect(message.contains("exit 2") || message.contains("код 2"), "\(message)")
+        #expect(message.contains("…"), "\(message)")
+        #expect(message.count < 900, "Expected bounded error message, got \(message.count) chars")
+    }
+
+    let succeeding = try mcpHostFixture(script: """
+    import sys, time
+    sys.stderr.write("W" * 131072 + "\\n")
+    sys.stderr.flush()
+    print("ready", flush=True)
+    time.sleep(30)
+    """)
+    defer { succeeding.plan.removeWorkerFolder(); try? FileManager.default.removeItem(at: succeeding.root) }
+    let okHost = ExternalSandboxHost(plan: succeeding.plan, resources: succeeding.resources, startupTimeout: 3)
+    try await okHost.start()
+    #expect(await okHost.isRunning)
+    await okHost.stop()
+    #expect(await !okHost.isRunning)
+}

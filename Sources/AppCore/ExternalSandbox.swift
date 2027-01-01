@@ -1596,55 +1596,202 @@ public enum ProcessGroupTerminator {
 
 /// The MCP host process that serves app-owned servers outside the boundary for one worker.
 public actor ExternalSandboxHost {
+    static let maxStderrCaptureBytes = 4096
+    static let maxStderrSnippetChars = 500
     private var process: Process?
     private let plan: ExternalSandboxPlan
     private let script: URL
-    public init(plan: ExternalSandboxPlan, resources: URL) {
+    private let startupTimeout: TimeInterval
+    public init(plan: ExternalSandboxPlan, resources: URL, startupTimeout: TimeInterval = 10) {
         self.plan = plan
         self.script = resources.appendingPathComponent("SandboxRuntime/mcp_host.py")
+        self.startupTimeout = startupTimeout
     }
     public var isRunning: Bool { process?.isRunning == true }
     public func start() throws {
         guard process == nil else { return }
-        let child = Process(), output = Pipe()
+        let child = Process(), output = Pipe(), errors = Pipe()
         child.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
         child.arguments = ["-I", script.path, "--socket", plan.socket.path, "--spec", plan.serversFile.path,
                            "--owner-pid", String(ProcessInfo.processInfo.processIdentifier), "--log", plan.hostLog.path]
-        child.standardOutput = output; child.standardError = FileHandle.nullDevice
+        child.standardOutput = output; child.standardError = errors
         var environment = ProcessInfo.processInfo.environment
         environment.merge(ProcessLabels.environment()) { _, new in new }
         child.environment = environment
+        let startedAt = ProcessInfo.processInfo.systemUptime
         try child.run()
+        try? output.fileHandleForWriting.close()
+        try? errors.fileHandleForWriting.close()
+        let stderrDrain = BoundedPipeDrain(handle: errors.fileHandleForReading, limit: Self.maxStderrCaptureBytes)
         process = child
+        defer { try? output.fileHandleForReading.close() }
         // The host prints `ready` once it listens; a provider started before that would fail its MCP startup.
-        let line = output.fileHandleForReading.readLine(timeout: 10)
-        guard line == "ready" else {
-            child.terminate()
-            throw ClientFailure(L10n.text("Хост MCP-серверов не запустился", "The MCP server host did not start"))
+        let readResult = output.fileHandleForReading.readStartupLine(timeout: startupTimeout)
+        guard case .line("ready") = readResult else {
+            let elapsedMs = Int((ProcessInfo.processInfo.systemUptime - startedAt) * 1000)
+            let exitedBeforeTerminate = Self.awaitNaturalExitIfNotTimeout(child: child, readResult: readResult)
+            if child.isRunning { child.terminate() }
+            process = nil
+            let stderr = stderrDrain.snapshot(waitMilliseconds: 200)
+            let snippet = Self.formatStderrSnippet(stderr.text, truncatedByBytes: stderr.truncated)
+            let (logCause, localizedCause) = Self.describeCause(readResult)
+            let (logStatus, localizedStatus) = Self.describeStatus(child: child, exitedBeforeTerminate: exitedBeforeTerminate)
+            ExternalSandboxLog.logger.error(
+                "MCP server host failed to start: worker=\(self.plan.workerID, privacy: .public) cause=\(logCause, privacy: .public) elapsedMs=\(elapsedMs, privacy: .public) status=\(logStatus, privacy: .public) stderr=\(snippet.isEmpty ? "<empty>" : snippet, privacy: .public)"
+            )
+            var details = [localizedCause]
+            if let localizedStatus { details.append(localizedStatus) }
+            if !snippet.isEmpty { details.append("stderr: \(snippet)") }
+            let detail = details.joined(separator: ", ")
+            throw ClientFailure(L10n.text(
+                "Хост MCP-серверов не запустился (\(detail))",
+                "The MCP server host did not start (\(detail))"
+            ))
         }
     }
     public func stop() {
         if let process, process.isRunning { process.terminate() }
         process = nil
     }
+
+    /// Waits briefly for an already-exiting child on EOF/unexpected output so its real exit status is observed before `terminate()`.
+    private static func awaitNaturalExitIfNotTimeout(child: Process, readResult: StartupLineRead) -> Bool {
+        if case .timeout = readResult { return !child.isRunning }
+        let deadline = ProcessInfo.processInfo.systemUptime + 0.2
+        while child.isRunning, ProcessInfo.processInfo.systemUptime < deadline {
+            usleep(10_000)
+        }
+        return !child.isRunning
+    }
+
+    private static func describeCause(_ result: StartupLineRead) -> (log: String, localized: String) {
+        switch result {
+        case .timeout:
+            return ("timeout", L10n.text("тайм-аут", "timeout"))
+        case .eof:
+            return ("eof", L10n.text("ранний выход (EOF)", "early exit (EOF)"))
+        case .line:
+            return ("unexpected_output", L10n.text("неожиданный вывод", "unexpected output"))
+        case .error(let code, _):
+            return ("read_error(\(code))", L10n.text("ошибка чтения (errno \(code))", "read error (errno \(code))"))
+        }
+    }
+
+    private static func describeStatus(child: Process, exitedBeforeTerminate: Bool) -> (log: String, localized: String?) {
+        guard exitedBeforeTerminate, !child.isRunning else {
+            return ("running (terminated)", nil)
+        }
+        let code = child.terminationStatus
+        switch child.terminationReason {
+        case .exit:
+            return ("exit \(code)", L10n.text("код \(code)", "exit \(code)"))
+        case .uncaughtSignal:
+            return ("signal \(code)", L10n.text("сигнал \(code)", "signal \(code)"))
+        @unknown default:
+            return ("status \(code)", L10n.text("код \(code)", "exit \(code)"))
+        }
+    }
+
+    static func formatStderrSnippet(_ raw: String, truncatedByBytes: Bool, maxChars: Int = maxStderrSnippetChars) -> String {
+        let redacted = CodingWorkerRedaction.redact(raw).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !redacted.isEmpty else { return "" }
+        if redacted.count > maxChars {
+            return String(redacted.prefix(maxChars)) + "…"
+        }
+        return truncatedByBytes ? redacted + "…" : redacted
+    }
+}
+
+private enum StartupLineRead: Equatable {
+    case line(String)
+    case eof(partial: String)
+    case timeout(partial: String)
+    case error(errno: Int32, partial: String)
+}
+
+/// Continuously drains a child pipe off the cooperative pool so a noisy process can never deadlock on a full pipe buffer,
+/// while retaining at most `limit` bytes for startup diagnostics.
+private final class BoundedPipeDrain: Sendable {
+    private struct State {
+        var data = Data()
+        var truncated = false
+    }
+    private let state = OSAllocatedUnfairLock(initialState: State())
+    private let group = DispatchGroup()
+
+    init(handle: FileHandle, limit: Int) {
+        group.enter()
+        DispatchQueue.global(qos: .utility).async { [state, group] in
+            defer {
+                try? handle.close()
+                group.leave()
+            }
+            let fd = handle.fileDescriptor
+            var chunk = [UInt8](repeating: 0, count: 4096)
+            while true {
+                let count = Darwin.read(fd, &chunk, chunk.count)
+                if count < 0 {
+                    if errno == EINTR { continue }
+                    break
+                }
+                if count == 0 { break }
+                let bytes = Array(chunk[0..<count])
+                state.withLock { box in
+                    let remaining = limit - box.data.count
+                    if remaining > 0 {
+                        let take = min(remaining, bytes.count)
+                        box.data.append(contentsOf: bytes[0..<take])
+                        if bytes.count > take { box.truncated = true }
+                    } else {
+                        box.truncated = true
+                    }
+                }
+            }
+        }
+    }
+
+    func snapshot(waitMilliseconds: Int) -> (text: String, truncated: Bool) {
+        _ = group.wait(timeout: .now() + .milliseconds(waitMilliseconds))
+        return state.withLock { box in
+            (String(decoding: box.data, as: UTF8.self), box.truncated)
+        }
+    }
 }
 
 private extension FileHandle {
-    /// Reads one line with a deadline; nil on timeout or EOF.
-    func readLine(timeout seconds: Int) -> String? {
-        let deadline = Date().addingTimeInterval(TimeInterval(seconds))
+    /// Reads one line with a monotonic deadline, distinguishing timeout, EOF, read error, and a complete line.
+    func readStartupLine(timeout seconds: TimeInterval, maxLineBytes: Int = 4096) -> StartupLineRead {
+        let deadline = ProcessInfo.processInfo.systemUptime + max(0, seconds)
         var buffer = Data()
         let descriptor = fileDescriptor
-        while Date() < deadline {
+        while true {
+            let remaining = deadline - ProcessInfo.processInfo.systemUptime
+            guard remaining > 0 else { return .timeout(partial: String(decoding: buffer, as: UTF8.self)) }
+            let remainingMs = Int32(min(Double(Int32.max), ceil(remaining * 1000)))
             var set = pollfd(fd: descriptor, events: Int16(POLLIN), revents: 0)
-            let remaining = Int32(max(0, deadline.timeIntervalSinceNow * 1000))
-            guard poll(&set, 1, remaining) > 0 else { return nil }
+            let polled = poll(&set, 1, max(1, remainingMs))
+            if polled < 0 {
+                if errno == EINTR { continue }
+                return .error(errno: errno, partial: String(decoding: buffer, as: UTF8.self))
+            }
+            if polled == 0 {
+                return .timeout(partial: String(decoding: buffer, as: UTF8.self))
+            }
             var byte: UInt8 = 0
             let read = Darwin.read(descriptor, &byte, 1)
-            if read <= 0 { return nil }
-            if byte == 10 { return String(decoding: buffer, as: UTF8.self) }
-            buffer.append(byte)
+            if read < 0 {
+                if errno == EINTR { continue }
+                return .error(errno: errno, partial: String(decoding: buffer, as: UTF8.self))
+            }
+            if read == 0 {
+                return .eof(partial: String(decoding: buffer, as: UTF8.self))
+            }
+            if byte == 10 {
+                return .line(String(decoding: buffer, as: UTF8.self))
+            }
+            if buffer.count < maxLineBytes {
+                buffer.append(byte)
+            }
         }
-        return nil
     }
 }
