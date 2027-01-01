@@ -1,16 +1,16 @@
 ---
 name: cross-review
-description: Draft and refine an implementation plan in an Antigravity, Claude, or Codex chat with two or three independent reviews from another model family and optional author/reviewer overrides.
+description: Draft and refine an implementation plan in an Antigravity, Claude, or Codex chat with one to three independent reviews from another model family and optional author/reviewer overrides.
 metadata:
-  description-ru: Составить план (по умолчанию Gemini 4 Neon High/XHigh) и доработать его за 2–3 ревью (по умолчанию Fable 5.2 High) с возможностью заменить исполнителя и ревьюера.
-  description-en: Draft a plan (default Gemini 4 Neon High/XHigh) and revise it after 2–3 reviews (default Fable 5.2 High) with optional author and reviewer overrides.
+  description-ru: Составить план (по умолчанию Gemini 4 Neon High/XHigh) и доработать его за 1–3 ревью (по умолчанию Fable 5.2 High) с возможностью заменить исполнителя и ревьюера.
+  description-en: Draft a plan (default Gemini 4 Neon High/XHigh) and revise it after 1–3 reviews (default Fable 5.2 High) with optional author and reviewer overrides.
 ---
 
 # Cross-review an implementation plan
 
 The user chooses the author by opening the chat on the desired model (typically Antigravity on Gemini 4 Neon High or XHigh; in Antigravity chats on `low`/`medium`, Switchboard raises effort to `high` for this turn unless overridden) or by passing command flags directly after `/cross-review` (or `$cross-review` / `/project:cross-review`):
 
-- `--rounds=2|3` (default `2`)
+- `--rounds=1|2|3` (default `2`)
 - `--author=<model[:effort]>` or `--executor=<model[:effort]>` (and optional `--author-effort=<effort>` / `--executor-effort=<effort>`) — overrides the author's model/effort for this turn (and provider on a new chat; examples: `neon:xhigh`, `neon:high`, `fable:high`, `opus:high`, `astra:high`, `sol:high`, or bare `xhigh`)
 - `--reviewer=<model[:effort]>` (and optional `--reviewer-effort=<effort>`) — overrides the isolated reviewer among the models of any agent of the app (examples: `fable:high`, `opus:high`, `astra:high`, `sol:high`, `neon:high`, or exact model IDs such as `gemini-4-neon`)
 - `--resume` — resumes an interrupted or failed cross-review in this chat from the last saved stage without redoing completed rounds

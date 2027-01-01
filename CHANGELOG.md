@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Plan cross-review can now run a single round: use `/cross-review --rounds=1` or ask the agent for one review round. The default stays 2.
+
 - Handoff cards and handoff plan steps now default to the target project's or app's default provider, model, and effort for all chats instead of inheriting the source chat's model or `xhigh` effort.
 
 - Separated handoff `model` and `effort` rules in skills, instructions, and tool descriptions: keep `model` empty unless user-named or required by a routing rule, while allowing per-step `effort` selection by task complexity (`low`/`medium`/`high`, with `xhigh` only when requested).

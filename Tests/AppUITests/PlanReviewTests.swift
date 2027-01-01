@@ -36,6 +36,10 @@ import AgentContract
         #expect(terminated?.reviewer == .init(model: "fable", effort: nil))
         #expect(terminated?.task == "--rounds=3 Literal task")
 
+        let single = PlanReview.Invocation("/cross-review --rounds=1 Task")
+        #expect(single?.rounds == 1)
+        #expect(single?.invalidOption == nil)
+        #expect(PlanReview.Invocation("/cross-review --rounds=0 Task")?.invalidOption == "--rounds=0")
         #expect(PlanReview.Invocation("/cross-review --rounds=4 Task")?.invalidOption == "--rounds=4")
         #expect(PlanReview.Invocation("/cross-review --reviewer= Task")?.invalidOption == "--reviewer=")
         #expect(PlanReview.Invocation("/cross-review --author=neon:turbo Task")?.invalidOption == "--author=neon:turbo")
@@ -216,7 +220,7 @@ import AgentContract
         #expect(descriptor.validate(request(account: .init(connection: connection, accountRevision: UUID()))) == .staleContext)
     }
 
-    @MainActor @Test(arguments: [2, 3])
+    @MainActor @Test(arguments: [1, 2, 3])
     func workerPublishesEachRoundAndTerminatesAfterReviewerCancellation(rounds: Int) async throws {
         let project = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -586,6 +590,40 @@ import AgentContract
         #expect(((replies[3]["result"] as? [String: Any])?["isError"] as? Bool) == true)
         #expect(((replies[4]["result"] as? [String: Any])?["isError"] as? Bool) == true)
 
+        // A single round is accepted; the values just outside 1...3 are not.
+        let bounds = try callServer(
+            args: ["--chat", "c3", "--cross-review-inbox", inbox.path],
+            requests: [
+                ["jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": ["name": "start_cross_review", "arguments": ["rounds": 0]]],
+                ["jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": ["name": "start_cross_review", "arguments": ["rounds": 4]]],
+                ["jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": ["name": "start_cross_review", "arguments": ["rounds": 1]]],
+            ]
+        )
+        for reply in bounds.prefix(2) {
+            let result = try #require(reply["result"] as? [String: Any])
+            #expect(result["isError"] as? Bool == true)
+            let message = ((result["content"] as? [[String: Any]])?.first?["text"] as? String) ?? ""
+            #expect(message.contains("rounds must be 1, 2, or 3"))
+        }
+        let single = try decodeResult(bounds[2])
+        #expect(single["requested"] as? Bool == true)
+        #expect(single["rounds"] as? Int == 1)
+
+        // A one-round review accepts round 1 and refuses round 2.
+        let oneRound = try callServer(
+            args: ["--chat", "c4", "--plan-review", activeDir.path, "--plan-review-rounds", "1"],
+            requests: [
+                ["jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": ["name": "review_plan", "arguments": ["round": 1, "material": "Plan"]]],
+                ["jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": ["name": "review_plan", "arguments": ["round": 2, "material": "Plan"]]],
+            ]
+        )
+        let submitted = try decodeResult(oneRound[0])
+        #expect(submitted["status"] as? String == "pending")
+        #expect(submitted["round"] as? Int == 1)
+        let refused = try #require(oneRound[1]["result"] as? [String: Any])
+        #expect(refused["isError"] as? Bool == true)
+        #expect(((refused["content"] as? [[String: Any]])?.first?["text"] as? String)?.contains("Invalid review round") == true)
+
         // When --plan-review is active, start_cross_review refuses and directs the agent to review_plan.
         let duringActive = try callServer(
             args: ["--chat", "c2", "--cross-review-inbox", inbox.path, "--plan-review", activeDir.path],
@@ -796,8 +834,11 @@ import AgentContract
         let home = root.appendingPathComponent("home"), project = root.appendingPathComponent("project")
         let resources = root.appendingPathComponent("resources"), workspace = root.appendingPathComponent(".plan-review-workspace")
         for folder in [home, project, resources] { try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true) }
-        let repository = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-        try FileManager.default.copyItem(at: repository.appendingPathComponent("SandboxRuntime"), to: resources.appendingPathComponent("SandboxRuntime"))
+        let sandboxRuntime = resources.appendingPathComponent("SandboxRuntime", isDirectory: true)
+        try FileManager.default.createDirectory(at: sandboxRuntime, withIntermediateDirectories: true)
+        try Data("# relay\n".utf8).write(to: sandboxRuntime.appendingPathComponent("mcp_relay.py"))
+        // Stub the MCP host so this test stays independent of AF_UNIX bind() under --block-net sandboxes.
+        try Data("import time\nprint('ready', flush=True)\ntime.sleep(300)\n".utf8).write(to: sandboxRuntime.appendingPathComponent("mcp_host.py"))
         let nono = root.appendingPathComponent("nono"), binary = root.appendingPathComponent("claude.py")
         try Data(#"""
         #!\#(fixturePython)
@@ -901,8 +942,11 @@ import AgentContract
         let resources = root.appendingPathComponent("resources"), workspace = root.appendingPathComponent(".plan-review-workspace")
         for folder in [home, project, resources] { try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true) }
         if mode != .resourcesMissing {
-            let repository = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-            try FileManager.default.copyItem(at: repository.appendingPathComponent("SandboxRuntime"), to: resources.appendingPathComponent("SandboxRuntime"))
+            let sandboxRuntime = resources.appendingPathComponent("SandboxRuntime", isDirectory: true)
+            try FileManager.default.createDirectory(at: sandboxRuntime, withIntermediateDirectories: true)
+            try Data("# relay\n".utf8).write(to: sandboxRuntime.appendingPathComponent("mcp_relay.py"))
+            // Stub the MCP host so this test stays independent of AF_UNIX bind() under --block-net sandboxes.
+            try Data("import time\nprint('ready', flush=True)\ntime.sleep(300)\n".utf8).write(to: sandboxRuntime.appendingPathComponent("mcp_host.py"))
         }
         try JSONSerialization.data(withJSONObject: ["events": mode.events, "extra": mode == .extraServer]).write(to: home.appendingPathComponent("fixture.json"))
         let nono = root.appendingPathComponent("nono"), binary = root.appendingPathComponent("codex.py")

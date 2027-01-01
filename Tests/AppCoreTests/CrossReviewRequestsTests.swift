@@ -11,6 +11,12 @@ import AgentContract
     #expect(parsedBasic.rounds == 2)
     #expect(parsedBasic.task == "Add cache layer")
 
+    let single = try #require(CrossReviewRequest.commandText(task: "ok", rounds: 1))
+    #expect(single == "/cross-review --rounds=1 -- ok")
+    let parsedSingle = try #require(PlanReview.Invocation(single))
+    #expect(parsedSingle.invalidOption == nil)
+    #expect(parsedSingle.rounds == 1)
+
     // Tasks starting with `--` must not be parsed as flags.
     let dashTask = try #require(CrossReviewRequest.commandText(
         task: "--rounds=3 --reviewer=bad real task",
@@ -39,7 +45,7 @@ import AgentContract
     #expect(emptyTask == "/cross-review --rounds=2")
 
     // Rejects flag injection, invalid rounds, invalid effort, control characters, and oversized task.
-    #expect(CrossReviewRequest.commandText(task: "ok", rounds: 1) == nil)
+    #expect(CrossReviewRequest.commandText(task: "ok", rounds: 0) == nil)
     #expect(CrossReviewRequest.commandText(task: "ok", rounds: 4) == nil)
     #expect(CrossReviewRequest.commandText(task: "ok", rounds: 2, reviewer: "opus --author=sol") == nil)
     #expect(CrossReviewRequest.commandText(task: "ok", rounds: 2, reviewerEffort: "ultra") == nil)
@@ -87,6 +93,9 @@ import AgentContract
     #expect(CrossReviewRequestInbox.remove("req-1", directory: dir) == true)
     #expect(CrossReviewRequestInbox.remove("req-1", directory: dir) == false)
     #expect(CrossReviewRequestInbox.load(state: state, directory: dir).isEmpty)
+
+    try CrossReviewRequestInbox.write(CrossReviewRequest(id: "req-single", sourceChatID: "chat-active", task: "Review plan", rounds: 1), directory: dir)
+    #expect(CrossReviewRequestInbox.load(state: state, directory: dir).map(\.rounds) == [1])
 }
 
 @Test func agentAutonomyGatesStartCrossReviewGuidance() {

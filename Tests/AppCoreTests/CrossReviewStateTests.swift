@@ -93,6 +93,56 @@ struct CrossReviewStateTests {
         #expect(!state.isResumable)
     }
 
+    @Test func singleRoundReviewCompletesWithoutAskingForAnotherRound() throws {
+        let invocation = try #require(PlanReview.Invocation("/cross-review --rounds=1 Small plan"))
+        #expect(invocation.invalidOption == nil)
+        #expect(invocation.rounds == 1)
+
+        let t0 = Date(timeIntervalSince1970: 1_700_000_000)
+        var state = CrossReviewState.start(
+            task: invocation.task,
+            totalRounds: invocation.rounds,
+            authorModel: "gemini-4-neon",
+            authorEffort: "high",
+            reviewerModel: "claude-fable-5-2",
+            reviewerEffort: "high",
+            reviewerModelLocked: false,
+            reviewerEffortLocked: false,
+            now: t0
+        )
+        #expect(state.rounds.count == 1)
+        #expect(state.nextIncompleteReviewRound == 1)
+
+        state.markDraftSubmitted(
+            round: 1,
+            material: "# Plan",
+            explicitSummary: nil,
+            explicitFeedbackSummary: nil,
+            reviewerModel: "claude-fable-5-2",
+            reviewerEffort: "high",
+            requestArtifact: "1.request",
+            now: t0.addingTimeInterval(30)
+        )
+        state.markReviewCompleted(
+            round: 1,
+            reviewerModel: "claude-fable-5-2",
+            reviewerEffort: "high",
+            findings: "No material issues remain.",
+            resultArtifact: "1.result",
+            now: t0.addingTimeInterval(60)
+        )
+        state.markTurnEnded(outcome: .completed, hasError: false, finalMessage: "Final plan ready.", now: t0.addingTimeInterval(90))
+        #expect(state.status == .completed)
+        #expect(state.completedReviewRounds == 1)
+        #expect(state.nextIncompleteReviewRound == nil)
+        #expect(!state.isResumable)
+
+        let wake = PlanReview.Wake.completedMessage(round: 1, totalRounds: 1, reviewer: "claude-fable-5-2", effort: "high", findings: "No issues", language: .english)
+        #expect(wake.contains("round 1 of 1"))
+        #expect(wake.contains("Do not call review_plan again"))
+        #expect(!wake.contains("round=2"))
+    }
+
     @Test func interruptionAndRestartPreserveCompletedStagesAndResumeCleanly() throws {
         let t0 = Date(timeIntervalSince1970: 1_700_000_000)
         var state = CrossReviewState.start(

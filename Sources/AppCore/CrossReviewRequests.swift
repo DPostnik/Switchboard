@@ -41,7 +41,7 @@ public struct CrossReviewRequest: Codable, Identifiable, Equatable, Sendable {
         self.id = id
         self.sourceChatID = sourceChatID
         self.task = task
-        self.rounds = rounds == 3 ? 3 : 2
+        self.rounds = (1...3).contains(rounds) ? rounds : 2
         self.reviewer = reviewer
         self.reviewerEffort = reviewerEffort
         self.author = author
@@ -100,7 +100,7 @@ public struct CrossReviewRequest: Codable, Identifiable, Equatable, Sendable {
         authorEffort: String? = nil,
         resume: Bool = false
     ) -> String? {
-        guard rounds == 2 || rounds == 3 else { return nil }
+        guard (1...3).contains(rounds) else { return nil }
         guard let cleanTask = sanitizedTask(task) else { return nil }
         var parts = ["/cross-review"]
         if resume {
@@ -178,7 +178,7 @@ public enum CrossReviewRequestInbox {
                   request.version == CrossReviewRequest.currentVersion,
                   request.id == stem,
                   activeChats[request.sourceChatID] != nil,
-                  request.rounds == 2 || request.rounds == 3,
+                  (1...3).contains(request.rounds),
                   let cleanTask = CrossReviewRequest.sanitizedTask(request.task) else {
                 try? manager.removeItem(at: file); continue
             }

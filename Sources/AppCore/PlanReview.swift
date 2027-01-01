@@ -143,7 +143,8 @@ public enum PlanReview {
                 rest = nextRest.drop(while: \.isWhitespace)
                 switch flagName {
                 case "--rounds":
-                    if rawValue == "2" { rounds = 2 }
+                    if rawValue == "1" { rounds = 1 }
+                    else if rawValue == "2" { rounds = 2 }
                     else if rawValue == "3" { rounds = 3 }
                     else { invalidOption = invalidOption ?? "\(flagName)=\(rawValue)" }
                 case "--author", "--executor":

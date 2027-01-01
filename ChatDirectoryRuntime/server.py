@@ -524,14 +524,14 @@ START_CROSS_REVIEW_TOOL = {
     "name": "start_cross_review",
     "description": (
         "Start (or resume) a plan cross-review in this chat when the user explicitly requests it in chat or instructions. "
-        "Queues a `/cross-review` turn for this chat that attaches `review_plan` and runs 2-3 isolated reviews automatically "
+        "Queues a `/cross-review` turn for this chat that attaches `review_plan` and runs 1-3 isolated reviews automatically "
         "as soon as you end this turn. Call once, then end your turn immediately without polling. Never call without an explicit user request."
     ),
     "inputSchema": {
         "type": "object",
         "properties": {
             "task": {"type": "string", "description": "Optional task/topic for the plan (omit to use this chat's current task; max 4096 UTF-8 bytes)"},
-            "rounds": {"type": "integer", "minimum": 2, "maximum": 3, "default": 2, "description": "Number of independent review rounds (2 or 3)"},
+            "rounds": {"type": "integer", "minimum": 1, "maximum": 3, "default": 2, "description": "Number of independent review rounds (1, 2, or 3)"},
             "reviewer": {"type": "string", "description": "Optional reviewer model ID or alias from any agent of the app (e.g. claude-fable-5-2, gpt-6.2-astra, gemini-4-neon, fable, opus, astra, sol, neon)"},
             "reviewer_effort": {"type": "string", "enum": CROSS_REVIEW_EFFORTS, "description": "Optional reviewer reasoning effort"},
             "author": {"type": "string", "description": "Optional author model ID or alias override for this chat's provider"},
@@ -592,8 +592,8 @@ def start_cross_review(options, arguments):
     if len(task.encode("utf-8")) > CROSS_REVIEW_MAX_TASK_BYTES:
         raise ValueError(f"Task is too large (max {CROSS_REVIEW_MAX_TASK_BYTES} bytes)")
     rounds = arguments.get("rounds", 2)
-    if type(rounds) is not int or rounds not in (2, 3):
-        raise ValueError("rounds must be 2 or 3")
+    if type(rounds) is not int or rounds not in (1, 2, 3):
+        raise ValueError("rounds must be 1, 2, or 3")
     resume = arguments.get("resume", False)
     if not isinstance(resume, bool):
         raise ValueError("resume must be a boolean")
@@ -1600,7 +1600,7 @@ def main():
     parser.add_argument("--before", type=int, default=0)
     parser.add_argument("--message-chars", type=int, default=MESSAGE_LIMIT)
     parser.add_argument("--plan-review")
-    parser.add_argument("--plan-review-rounds", type=int, choices=[2, 3], default=2)
+    parser.add_argument("--plan-review-rounds", type=int, choices=[1, 2, 3], default=2)
     parser.add_argument("--handoff-inbox", help="owner-only folder for staged handoff confirmation cards")
     parser.add_argument("--handoff-plans", help="owner-only folder for multi-step handoff plan files")
     parser.add_argument("--cross-review-inbox", help="owner-only folder for agent-initiated cross-review launch requests")
