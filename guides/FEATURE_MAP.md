@@ -29,7 +29,7 @@ Concise index of Switchboard's user-facing screens, panels, and flows mapped to 
 | Coordinator state file, clean-start context & delivery hold (состояние для координатора, `coordinator_state`, отложенная доставка) | `Sources/AppCore/CoordinatorQueueSnapshot.swift`, `Sources/AppUI/CoordinatorStateHandling.swift`, `Sources/AppCore/CoordinatorDeliveryGuard.swift` |
 | 2-phase failure wakeup & 5-min idle takeover triage, audit chats (фоновый разбор сбоев, авто-ответ при простое, audit-чат) | `Sources/AppCore/CoordinatorWakeupTriage.swift`, `Sources/AppCore/CoordinatorTakeoverTriage.swift`, `Sources/AppUI/CoordinatorWakeupRouter.swift` |
 | Autonomy events & Auto-ready light in Overview and Web (события автономии, «Авто-ready», «ждёт решения») | `Sources/AppUI/OverviewCategoryViews.swift`, `Sources/AppUI/AutonomyDecisionsView.swift`, `Sources/AppUI/WorkspaceModel+RemoteSnapshot.swift` |
-| Backlog & SuperWiki hub settings (бэклог, хаб задач) | `Sources/AppUI/BacklogSettings.swift`, `Sources/AppUI/BacklogStore.swift`, `Sources/AppCore/BacklogConfig.swift`, `ChatDirectoryRuntime/backlog.py` |
+| Backlog & SuperWiki hub settings (бэклог, хаб задач) | `Sources/AppUI/BacklogSettings.swift`, `Sources/AppUI/BacklogStore.swift`, `Sources/AppCore/BacklogConfig.swift`, `ChatDirectoryRuntime/backlog.py`, `ChatDirectoryRuntime/backlog_inbox_reconciler.py` |
 
 ## 3. Chat Screen, Transcript & Composer
 

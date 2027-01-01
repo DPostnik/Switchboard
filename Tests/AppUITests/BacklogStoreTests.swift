@@ -46,6 +46,20 @@ import Testing
         }
         Issue.record("Not reached; cards: \(store.cards.map(\.item.title))", sourceLocation: sourceLocation)
     }
+    /// A hub with the notes that are already in its inbox.
+    func createHub(_ backlog: String, notes: [String: String] = [:]) throws -> URL {
+        let hub = root.appendingPathComponent("hub")
+        for folder in ["wiki", "inbox/hub"] { try FileManager.default.createDirectory(at: hub.appendingPathComponent(folder), withIntermediateDirectories: true) }
+        try Data(backlog.utf8).write(to: hub.appendingPathComponent("wiki/backlog.md"))
+        for (name, text) in notes { try Data(text.utf8).write(to: hub.appendingPathComponent("inbox/hub/" + name)) }
+        model.state.backlogHub = BacklogHubConfig(hubPath: hub.path, backlogFile: "wiki/backlog.md", inboxFolder: "inbox")
+        store.inboxDebounceInterval = .milliseconds(100)
+        return hub
+    }
+    func inboxEvent() async throws -> OverviewAutonomyEvent? {
+        await model.autonomyIntake.settle()
+        return try await ledger.overviewEvent(episodeKey: BacklogStore.inboxEpisodeKey)
+    }
     func finish() { store.stop(); try? FileManager.default.removeItem(at: root) }
 }
 
@@ -53,6 +67,8 @@ import Testing
     @Test func theDefaultTimes() {
         let store = BacklogStore()
         #expect(store.debounceInterval == .seconds(2) && store.fallbackPollInterval == .seconds(60) && !store.watcherActive)
+        #expect(store.inboxDebounceInterval == .seconds(5) && store.inboxReconcileReport == nil)
+        #expect(store.reconcilerScript?.lastPathComponent == "backlog_inbox_reconciler.py")
     }
 
     @Test func anEditIsReadOnceAfterTheDebounce() async throws {
@@ -126,6 +142,98 @@ import Testing
             try await fixture.eventually { fixture.reads > reads }
             try await Task.sleep(for: .milliseconds(300))
         }
+    }
+
+    private static func updateNote(_ title: String, status: String) -> String {
+        """
+        ---
+        from: Shop
+        to: hub
+        status: open
+        mode: send
+        ---
+
+        # Обновить задачу в `wiki/backlog.md`: \(title)
+
+        - **Что изменить:** обновить пункт «\(title)» в секции `### Shop` файла `wiki/backlog.md`.
+        - **Новый статус:** `[\(status)]`
+
+        """
+    }
+
+    @Test func inboxNotesAreAppliedAndTheOthersBecomeOneCard() async throws {
+        let fixture = try Fixture(), store = fixture.store
+        defer { fixture.finish() }
+        let hub = try fixture.createHub("### Shop\n- [ ] **One** [raw] — a\n- [ ] **Two** [raw] — b\n",
+                                        notes: ["one.md": Self.updateNote("One", status: "deferred"), "two.md": Self.updateNote("Two", status: "ready")])
+        store.reconcilerScript = Fixture.script.deletingLastPathComponent().appendingPathComponent("backlog_inbox_reconciler.py")
+        store.start(model: fixture.model)
+        // What lay in the inbox before the start is applied too.
+        try await fixture.eventually { store.cards.map(\.item.readiness) == ["deferred", "raw"] && store.inboxReconcileReport?.promotionRequested.map(\.file) == ["two.md"] }
+        #expect(FileManager.default.fileExists(atPath: hub.path + "/inbox/done/one.md") && FileManager.default.fileExists(atPath: hub.path + "/inbox/hub/two.md"))
+        // The moved note is a change of the inbox, so the script runs again; the card does not count that.
+        try await Task.sleep(for: .milliseconds(800))
+        let event = try #require(try await fixture.inboxEvent())
+        #expect(event.kind == .userDecision && event.tone == .warning && event.needsAttention && event.projectID == nil && event.resolvedAt == nil && event.occurrences == 1)
+        #expect(event.detail?.contains("two.md") == true && event.detail?.contains("one.md") == false && event.detail?.contains("Two") == false)
+
+        try FileManager.default.removeItem(at: hub.appendingPathComponent("inbox/hub/two.md"))
+        try await fixture.eventually { store.inboxReconcileReport?.needsAttention == false }
+        #expect(try await fixture.inboxEvent()?.resolvedAt != nil)
+    }
+
+    @Test func theReconcilersOwnWriteIsReadOnce() async throws {
+        let fixture = try Fixture(), store = fixture.store
+        defer { fixture.finish() }
+        let file = try fixture.createHub("A\n").appendingPathComponent("wiki/backlog.md")
+        fixture.countReads()
+        var runs = 0, readsBefore = 0
+        store.reconcileOverride = { [weak fixture] _ in
+            runs += 1
+            readsBefore = fixture?.reads ?? 0
+            try Data("B\n".utf8).write(to: file, options: .atomic)
+            // Longer than the debounce of the file, so the watcher reports the write before the answer.
+            try await Task.sleep(for: .milliseconds(300))
+            return BacklogInboxReconcileReport(unprocessable: [.init(file: "x.md", reason: "unmatched")], changed: true)
+        }
+        store.start(model: fixture.model)
+        try await fixture.eventually { store.inboxReconcileReport != nil }
+        try await Task.sleep(for: .milliseconds(600))
+        #expect(runs == 1 && fixture.reads == readsBefore + 1)
+
+        // Somebody else's edit is read, and it may help the note that is left.
+        let reads = fixture.reads
+        try Data("C\n".utf8).write(to: file)
+        try await fixture.eventually { fixture.reads > reads && runs == 2 }
+    }
+
+    @Test func aNoteThatComesDuringARunGetsItsOwnRunAfterIt() async throws {
+        let fixture = try Fixture(), store = fixture.store
+        defer { fixture.finish() }
+        let hub = try fixture.createHub("A\n")
+        fixture.countReads()
+        var runs = 0, active = 0, overlapped = false
+        store.reconcileOverride = { _ in
+            runs += 1; active += 1
+            if active > 1 { overlapped = true }
+            if runs == 1 { try Data("x".utf8).write(to: hub.appendingPathComponent("inbox/hub/new.md")) }
+            try await Task.sleep(for: .milliseconds(400))
+            active -= 1
+            return BacklogInboxReconcileReport()
+        }
+        store.start(model: fixture.model)
+        try await fixture.eventually { runs == 2 && active == 0 }
+        try await Task.sleep(for: .milliseconds(600))
+        #expect(runs == 2 && !overlapped)
+        #expect(try await fixture.inboxEvent() == nil)
+    }
+
+    @Test func theInboxCardHasCountsAndSafeNames() {
+        let problems = (1...6).map { BacklogInboxReconcileReport.Problem(file: "n\($0)\n<b>.md", reason: $0 == 1 ? "unsupported_mode" : "unmatched", title: "Secret title", detail: "Secret detail") }
+        let detail = BacklogInboxReconcileReport(unprocessable: problems, promotionRequested: [.init(file: "p.md", reason: "promotion_refused")], lintOK: false).attentionDetail
+        let lines = detail.split(separator: "\n")
+        #expect(lines.count == 5 && lines[0].hasSuffix(": 1") && lines[1].hasSuffix(": 5") && lines[2].hasSuffix(": 1"))
+        #expect(lines[4].contains("p.md, n1__b_.md, n2__b_.md, n3__b_.md, n4__b_.md") && !detail.contains("n5") && !detail.contains("Secret"))
     }
 
     @Test func theDateComesFromTheFileAndCountsAsAChange() async throws {

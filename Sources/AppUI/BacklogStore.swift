@@ -1,5 +1,6 @@
 import AppCore
 import Combine
+import CryptoKit
 import Foundation
 
 /// One open backlog item with everything the app knows about it: its file, the ledger, its latest run and its place in the release pool.
@@ -25,6 +26,73 @@ struct BacklogCard: Identifiable, Equatable, Sendable {
     let summary: String?
 }
 
+/// The answer of `backlog_inbox_reconciler.py`. It applied what it could; every other note still lies in the inbox.
+struct BacklogInboxReconcileReport: Decodable, Equatable, Sendable {
+    struct Applied: Decodable, Equatable, Sendable { var file: String }
+    struct Problem: Decodable, Equatable, Sendable {
+        var file: String
+        /// A code of the script, for example `unmatched`.
+        var reason: String
+        var title: String?
+        var detail: String?
+    }
+    var applied: [Applied] = []
+    var unprocessable: [Problem] = []
+    var promotionRequested: [Problem] = []
+    var lintRan = false
+    var lintOK = true
+    var lintError: String?
+    var changed = false
+    var backlogMtimeNs: Int64?
+    var backlogSHA256: String?
+    enum CodingKeys: String, CodingKey {
+        case applied, unprocessable, promotionRequested = "promotion_requested", lintRan = "lint_ran", lintOK = "lint_ok", lintError = "lint_error", changed
+        case backlogMtimeNs = "backlog_mtime_ns", backlogSHA256 = "backlog_sha256"
+    }
+
+    var problems: [Problem] { promotionRequested + unprocessable }
+    var needsAttention: Bool { !problems.isEmpty || !lintOK }
+
+    static var attentionTitle: String { L10n.text("Записки во входящих бэклога ждут тебя", "Backlog inbox notes need you") }
+    /// Counts and file names only: agents write the notes, so their text is not shown.
+    var attentionDetail: String {
+        var counts = Dictionary(grouping: unprocessable, by: \.reason).mapValues(\.count)
+        func take(_ reasons: String...) -> Int { reasons.reduce(0) { $0 + (counts.removeValue(forKey: $1) ?? 0) } }
+        let unmatched = take("unmatched", "ambiguous"), unsupported = take("unsupported_mode", "unstructured"), outdated = take("hash_conflict"), unchecked = take("lint_failed")
+        let refused = counts.values.reduce(0, +)
+        let groups: [(Int, String)] = [
+            (promotionRequested.count, L10n.text("просят статус ready", "ask for the ready status")),
+            (unmatched, L10n.text("нет однозначной задачи или раздела", "no single matching item or section")),
+            (unsupported, L10n.text("старый или неизвестный формат", "legacy or unknown format")),
+            (outdated, L10n.text("задача изменилась после записки", "item changed after the note")),
+            (unchecked, L10n.text("отменены проверкой хаба", "rolled back by the hub check")),
+            (refused, L10n.text("отклонены правилами безопасности", "refused by the safety rules")),
+        ]
+        var lines = groups.filter { $0.0 > 0 }.map { "\($0.1): \($0.0)" }
+        if !lintOK { lines.append(L10n.text("Проверка хаба не прошла, файл бэклога возвращён как был", "The hub check failed; the backlog file was restored")) }
+        let names = problems.prefix(5).map { Self.safeName($0.file) }, more = problems.count - names.count
+        if !names.isEmpty { lines.append(L10n.text("Файлы", "Files") + ": " + names.joined(separator: ", ") + (more > 0 ? L10n.text(" и ещё \(more)", " and \(more) more") : "")) }
+        return lines.joined(separator: "\n")
+    }
+    private static func safeName(_ name: String) -> String {
+        String(name.prefix(100).map { $0.isLetter || $0.isNumber || "-_. ".contains($0) ? $0 : "_" })
+    }
+}
+
+/// Runs `ChatDirectoryRuntime/backlog_inbox_reconciler.py`, outside of any chat.
+private struct BacklogInboxReconciler {
+    var script: URL
+
+    func run(_ hub: BacklogHubConfig, inboxFolder: String) async throws -> BacklogInboxReconcileReport {
+        // Longer than the time that the script gives the check of the hub, so the script can still roll back.
+        let runner = GitRunner(executable: SwitchboardMCPServers.pythonExecutable, timeout: 120, passesDirectoryFlag: false)
+        let output = try await runner.run(["-I", "-B", script.path, "--hub-dir", hub.hubPath, "--hub-file=" + hub.backlogFile, "--hub-inbox=" + inboxFolder],
+                                          in: script.deletingLastPathComponent().path)
+        guard output.succeeded else { throw ClientFailure(String(output.errors.suffix(300))) }
+        return try JSONDecoder().decode(BacklogInboxReconcileReport.self, from: output.output)
+    }
+}
+
 /// Open backlog items of every project, also of those without autonomy. It follows the files and polls only what it cannot follow.
 /// A cache for the interface: whoever starts or publishes work reads the files again (`AutonomyBacklogExecutor`).
 @MainActor final class BacklogStore: ObservableObject {
@@ -32,6 +100,8 @@ struct BacklogCard: Identifiable, Equatable, Sendable {
     @Published private(set) var cards: [BacklogCard] = []
     /// Every project and the hub are followed, so nothing is polled.
     @Published private(set) var watcherActive = false
+    /// The last answer about the hub inbox; nil before the first one.
+    @Published private(set) var inboxReconcileReport: BacklogInboxReconcileReport?
 
     /// Changes within this time after the first one are read together.
     var debounceInterval: Duration = .seconds(2)
@@ -39,7 +109,15 @@ struct BacklogCard: Identifiable, Equatable, Sendable {
     var script = Bundle.main.resourceURL?.appendingPathComponent("ChatDirectoryRuntime/backlog.py")
     var listOverride: (@MainActor (Project) async throws -> BacklogHostSnapshot)?
 
-    private enum Target: Hashable { case project(UUID), hub }
+    static let inboxEpisodeKey = "backlog-inbox-reconciler"
+    /// An agent often writes several notes in a row.
+    var inboxDebounceInterval: Duration = .seconds(5)
+    var reconcilerScript = Bundle.main.resourceURL?.appendingPathComponent("ChatDirectoryRuntime/backlog_inbox_reconciler.py")
+    var reconcileOverride: (@MainActor (BacklogHubConfig) async throws -> BacklogInboxReconcileReport)?
+
+    private enum Target: Hashable { case project(UUID), hub, inbox }
+    /// The hub file as the reconciler left it.
+    private struct SuppressionToken: Equatable { var mtimeSec: Int; var mtimeNsec: Int; var sha256: String }
     /// What is followed; a difference means that a project or the hub changed in the settings.
     private struct Scope: Equatable { var projects: [UUID: String] = [:]; var hub: BacklogHubConfig? }
 
@@ -57,6 +135,13 @@ struct BacklogCard: Identifiable, Equatable, Sendable {
     private var readings: [UUID: UUID] = [:]
     private var joins: [UUID: UUID] = [:]
     private var cardsByProject: [UUID: [BacklogCard]] = [:]
+    private var inboxTask: Task<Void, Never>?
+    private var isReconciling = false
+    /// A note came while the script ran.
+    private var needsReconcile = false
+    /// The hub whose inbox is followed now.
+    private var followedInboxHub: BacklogHubConfig?
+    private var suppression: SuppressionToken?
 
     func start(model: WorkspaceModel) {
         guard pollTask == nil else { return }
@@ -82,6 +167,8 @@ struct BacklogCard: Identifiable, Equatable, Sendable {
     func stop() {
         pollTask?.cancel(); pollTask = nil
         debounceTask?.cancel(); debounceTask = nil
+        inboxTask?.cancel(); inboxTask = nil
+        needsReconcile = false; followedInboxHub = nil; suppression = nil
         joinedChanges = nil
         detach()
         scope = Scope(); dirty = []; unwatched = []; failed = []; fingerprints = [:]
@@ -174,14 +261,14 @@ struct BacklogCard: Identifiable, Equatable, Sendable {
         if let hub = scope.hub {
             let file = Self.hubFile(hub)
             watch(file.deletingLastPathComponent(), .hub, model)
-            for folder in Self.inboxFolders(hub) { watch(folder, .hub, model) }
             if !watch(file, .hub, model) { unwatched = Set(scope.projects.keys) }
         }
+        followInbox(model)
         for target in targets where fingerprints[target] == nil { fingerprints[target] = fingerprint(target) }
         if watcherActive != unwatched.isEmpty { watcherActive = unwatched.isEmpty }
     }
 
-    private var targets: [Target] { scope.projects.keys.map(Target.project) + (scope.hub == nil ? [] : [.hub]) }
+    private var targets: [Target] { scope.projects.keys.map(Target.project) + (scope.hub == nil ? [] : [.hub, .inbox]) }
     private static func files(in root: URL) -> [URL] { BacklogHub.localCandidates.map(root.appendingPathComponent) }
     private static func hubFile(_ hub: BacklogHubConfig) -> URL { URL(fileURLWithPath: hub.hubPath).appendingPathComponent(hub.backlogFile) }
     /// `backlog.py` writes its notes into a folder with the hub's own name.
@@ -193,7 +280,8 @@ struct BacklogCard: Identifiable, Equatable, Sendable {
     private func fingerprint(_ target: Target) -> [String] {
         let urls: [URL] = switch target {
         case .project(let id): scope.projects[id].map { Self.files(in: URL(fileURLWithPath: $0)) } ?? []
-        case .hub: scope.hub.map { [Self.hubFile($0)] + Self.inboxFolders($0) } ?? []
+        case .hub: scope.hub.map { [Self.hubFile($0)] } ?? []
+        case .inbox: scope.hub.map(Self.inboxFolders) ?? []
         }
         return urls.map {
             var info = stat()
@@ -221,6 +309,7 @@ struct BacklogCard: Identifiable, Equatable, Sendable {
     private func noteChange(_ target: Target, _ model: WorkspaceModel) {
         guard pollTask != nil else { return }
         dirty.insert(target)
+        if target == .inbox { scheduleInboxReconcile(model) }
         // The first event sets the time, so a folder that changes all the time cannot hold the read back.
         guard debounceTask == nil else { return }
         debounceTask = Task { [weak self, weak model] in
@@ -233,8 +322,10 @@ struct BacklogCard: Identifiable, Equatable, Sendable {
     }
 
     private func readDirty(_ model: WorkspaceModel) async {
-        let reported = dirty
-        dirty = []
+        // The running script writes the hub file; what it wrote is known only when it ends.
+        let waiting: Set<Target> = isReconciling ? dirty.intersection([.hub]) : []
+        let reported = dirty.subtracting(waiting)
+        dirty = waiting
         // Followed again before the read, so a change during the read is reported too.
         attach(model)
         var ids: Set<UUID> = []
@@ -244,10 +335,101 @@ struct BacklogCard: Identifiable, Equatable, Sendable {
             fingerprints[target] = current
             switch target {
             case .project(let id): ids.insert(id)
-            case .hub: ids.formUnion(scope.projects.keys)
+            case .hub:
+                // The reconciler's own change was read right after it.
+                if let suppression, suppression == hubFileToken() { continue }
+                suppression = nil
+                ids.formUnion(scope.projects.keys)
+                // The edit may have made a refused note applicable.
+                if inboxReconcileReport?.needsAttention == true { scheduleInboxReconcile(model) }
+            case .inbox: ids.formUnion(scope.projects.keys)
             }
         }
         await refreshChanged(ids, model)
+    }
+
+    // MARK: The hub inbox
+
+    /// Watches the inbox folders; notes that already lie there are checked once.
+    private func followInbox(_ model: WorkspaceModel) {
+        var followed: BacklogHubConfig?
+        if let hub = scope.hub {
+            for folder in Self.inboxFolders(hub) where watch(folder, .inbox, model) { followed = hub }
+        }
+        if let followed, followed != followedInboxHub { scheduleInboxReconcile(model) }
+        followedInboxHub = followed
+        if scope.hub?.inboxFolder == nil, inboxReconcileReport != nil {
+            inboxReconcileReport = nil
+            model.autonomyIntake.resolveOverviewEvent(episodeKey: Self.inboxEpisodeKey)
+        }
+    }
+
+    private func scheduleInboxReconcile(_ model: WorkspaceModel) {
+        guard inboxTask == nil else { return }
+        inboxTask = Task { [weak self, weak model] in
+            guard let interval = self?.inboxDebounceInterval else { return }
+            do { try await Task.sleep(for: interval) } catch { return }
+            guard let self, let model else { return }
+            // From here on `stop` does not cancel it: a killed script could leave its work half done.
+            self.inboxTask = nil
+            await self.reconcileInbox(model)
+        }
+    }
+
+    private func reconcileInbox(_ model: WorkspaceModel) async {
+        guard !isReconciling else { needsReconcile = true; return }
+        guard let hub = model.backlogHub, let inboxFolder = hub.inboxFolder else { return }
+        isReconciling = true
+        defer {
+            isReconciling = false
+            if pollTask != nil, needsReconcile { scheduleInboxReconcile(model) }
+            needsReconcile = false
+            if dirty.contains(.hub) { noteChange(.hub, model) }
+        }
+        let report: BacklogInboxReconcileReport
+        do {
+            if let reconcileOverride {
+                report = try await reconcileOverride(hub)
+            } else if let reconcilerScript, FileManager.default.fileExists(atPath: reconcilerScript.path) {
+                report = try await BacklogInboxReconciler(script: reconcilerScript).run(hub, inboxFolder: inboxFolder)
+            } else {
+                return
+            }
+        } catch {
+            return AppLog.remote.error("Backlog inbox was not reconciled: \(error.localizedDescription, privacy: .private)")
+        }
+        // Another hub was chosen meanwhile, or the store was stopped.
+        guard pollTask != nil, scope.hub == hub else { return }
+        await showInboxReport(report, model)
+        // A failed check also rewrites the file, with its old content.
+        guard report.changed || report.lintRan else { return }
+        if let time = report.backlogMtimeNs, let sha256 = report.backlogSHA256 {
+            suppression = SuppressionToken(mtimeSec: Int(time / 1_000_000_000), mtimeNsec: Int(time % 1_000_000_000), sha256: sha256)
+        } else {
+            suppression = hubFileToken()
+        }
+        await refreshChanged(Set(scope.projects.keys), model)
+    }
+
+    private func hubFileToken() -> SuppressionToken? {
+        guard let file = scope.hub.map(Self.hubFile) else { return nil }
+        var info = stat()
+        guard stat(file.path, &info) == 0, let data = try? Data(contentsOf: file) else { return nil }
+        return SuppressionToken(mtimeSec: info.st_mtimespec.tv_sec, mtimeNsec: info.st_mtimespec.tv_nsec,
+                                sha256: SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined())
+    }
+
+    /// One card for the whole inbox. The same problems do not count as a new occurrence, also after a restart.
+    private func showInboxReport(_ report: BacklogInboxReconcileReport, _ model: WorkspaceModel) async {
+        let previous = inboxReconcileReport
+        if previous != report { inboxReconcileReport = report }
+        guard report.needsAttention else { return model.autonomyIntake.resolveOverviewEvent(episodeKey: Self.inboxEpisodeKey) }
+        if let previous, previous.problems == report.problems, previous.lintOK == report.lintOK { return }
+        let event = OverviewAutonomyEvent(episodeKey: Self.inboxEpisodeKey, kind: .userDecision, tone: .warning, title: BacklogInboxReconcileReport.attentionTitle,
+                                          detail: report.attentionDetail, projectID: nil, needsAttention: true)
+        if let stored = try? await model.autonomyIntake.ledger.overviewEvent(episodeKey: Self.inboxEpisodeKey),
+           stored.resolvedAt == nil, stored.title == event.title, stored.detail == event.detail { return }
+        await model.autonomyIntake.recordOverviewEvent(event)
     }
 
     // MARK: Cards

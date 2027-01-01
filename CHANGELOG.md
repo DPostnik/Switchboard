@@ -4,6 +4,12 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Structured notes in the hub inbox (add, update, close) are now applied to the hub backlog file automatically, without a model, a few seconds after they arrive. Applied notes move to the `done` folder.
+
+- A note can never make an item `ready`, change an item that waits for an external event, or change another project's section. If the hub's own check fails, the backlog file is restored.
+
+- Notes that could not be applied appear in Overview as one compact card, which closes by itself when the inbox is clear.
+
 - Picking "Close as duplicate" or another close option in Decisions now closes the backlog item instead of marking it `ready` and starting an agent; defer options defer it. The main button names what will happen on Mac and Web.
 
 - Decisions has an explicit "Close item" action on Mac and Web.
