@@ -100,11 +100,9 @@ export function projectActionTarget({ project, value, path, writable }: { projec
   return JSON.stringify({ path, project, value, writable })
 }
 
-export type DirectManualLiveKind = 'awaiting_manual_live' | 'installed_unpublished'
-
 /** `DirectConfirmManualLiveTarget` as the Mac writes it: sorted keys. */
-export function confirmManualLiveTarget(kind: DirectManualLiveKind, confirmDigest: string): string {
-  return JSON.stringify({ confirmDigest, kind })
+export function confirmManualLiveTarget(confirmDigest: string): string {
+  return JSON.stringify({ confirmDigest, kind: 'installed_unpublished' })
 }
 
 /** One action of one Overview card, as the user saw it (`DirectOverviewCardActionTarget`). */

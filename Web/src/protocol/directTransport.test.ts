@@ -64,9 +64,8 @@ afterEach(() => {
   vi.useRealTimers()
 })
 
-it('writes the target of a manual check as the Mac does', () => {
-  expect(confirmManualLiveTarget('awaiting_manual_live', 'd1')).toBe('{"confirmDigest":"d1","kind":"awaiting_manual_live"}')
-  expect(confirmManualLiveTarget('installed_unpublished', 'd2')).toBe('{"confirmDigest":"d2","kind":"installed_unpublished"}')
+it('writes the target of installed changes as the Mac does', () => {
+  expect(confirmManualLiveTarget('d2')).toBe('{"confirmDigest":"d2","kind":"installed_unpublished"}')
 })
 
 describe('Direct requests', () => {

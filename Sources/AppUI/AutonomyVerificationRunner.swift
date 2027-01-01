@@ -164,41 +164,39 @@ extension AutonomyBacklogVerifying {
     func verifyStack(_ candidates: [AutonomyCandidate], in repository: String) async throws(AutonomyVerificationFailure) -> AutonomyStackResult {
         var left = candidates, failed: [UUID: AutonomyStackFailure] = [:]
         while let base = left.first?.baseSHA {
-            let tree = try await AutonomyGit.stack(left, in: repository), check = try await checkStack(tree, base: base, in: repository)
-            guard var failure = check.failure else {
-                return .init(passed: left.map(\.incidentID), tree: tree, failed: failed, isProven: check.isProven)
+            let tree = try await AutonomyGit.stack(left, in: repository)
+            guard var failure = try await checkStack(tree, base: base, in: repository) else {
+                return .init(passed: left.map(\.incidentID), tree: tree, failed: failed)
             }
             // The first `good` changes pass together, the first `bad` do not.
             var good = 0, bad = left.count
             while bad - good > 1 {
                 let middle = (good + bad) / 2
-                if let earlier = try await checkStack(try await AutonomyGit.stack(Array(left.prefix(middle)), in: repository), base: base, in: repository).failure {
+                if let earlier = try await checkStack(try await AutonomyGit.stack(Array(left.prefix(middle)), in: repository), base: base, in: repository) {
                     bad = middle; failure = earlier
                 } else { good = middle }
             }
             failed[left.remove(at: bad - 1).incidentID] = failure
         }
-        return .init(passed: [], tree: candidates.first?.baseSHA ?? "", failed: failed, isProven: false)
+        return .init(passed: [], tree: candidates.first?.baseSHA ?? "", failed: failed)
     }
-    /// `failure` is what speaks against the change; any other failure is thrown. `isProven` is false when no test covers the change, such as one of a script.
-    private func checkStack(_ tree: String, base: String, in repository: String) async throws(AutonomyVerificationFailure) -> (isProven: Bool, failure: AutonomyStackFailure?) {
+    /// What speaks against the change; any other failure is thrown. A change that no test covers, such as one of a script, passes.
+    private func checkStack(_ tree: String, base: String, in repository: String) async throws(AutonomyVerificationFailure) -> AutonomyStackFailure? {
         let files = try await AutonomyGit.changedFiles(from: base, to: tree, in: repository).filter { !$0.hasPrefix("changelog.d/") }
         let candidate = AutonomyCandidate(incidentID: UUID(), baseSHA: base, tree: tree, title: "")
-        var isProven = true
         if !AutonomyVerificationRunner.isWebOnlyDiff(files, changelogFragment: nil) {
             do { _ = try await runTests(candidate) } catch {
-                if error.isAboutChange { return (false, .parseFailure(code: error.code, stage: .swiftTests, log: error.log)) }
+                if error.isAboutChange { return .parseFailure(code: error.code, stage: .swiftTests, log: error.log) }
                 guard error == .noTests else { throw error }
-                isProven = files.isEmpty || AutonomyVerificationRunner.isNonCodeDiff(files, changelogFragment: nil)
             }
         }
         if AutonomyVerificationRunner.hasWebFiles(files) {
             do { _ = try await runWebChecks(candidate) } catch {
                 guard error.isAboutChange else { throw error }
-                return (false, .parseFailure(code: error.code, stage: .ofWebChecks(log: error.log), log: error.log))
+                return .parseFailure(code: error.code, stage: .ofWebChecks(log: error.log), log: error.log)
             }
         }
-        return (isProven, nil)
+        return nil
     }
 }
 
@@ -301,7 +299,6 @@ struct AutonomyStackResult: Equatable, Sendable {
     let tree: String
     /// The failure of each change that was set aside.
     let failed: [UUID: AutonomyStackFailure]
-    let isProven: Bool
 }
 
 /// Host-side git for autonomous work. Settings of the repository can neither run a program nor change an answer.

@@ -340,7 +340,6 @@ enum ReleasePoolText {
         case .integrating: L10n.text("Агент решает конфликт веток", "An agent resolves a branch conflict")
         case .stagedAwaitingRestart: L10n.text("Сборка готова и ждёт перезапуска", "The build is ready and waits for a restart")
         case .soak: L10n.text("Новая сборка под наблюдением", "The new build is under observation")
-        case .awaitingManualLive: L10n.text("Проверь изменения в новой сборке", "Check the changes in the new build")
         case .reverted: L10n.text("Пачка отменена, возврат к прежней сборке", "The batch was rolled back to the previous build")
         case .failed: L10n.text("Пачка не выпущена", "The batch was not released")
         case nil: L10n.text("Неизвестный этап пачки", "Unknown step of the batch")
@@ -380,17 +379,10 @@ enum ReleasePoolText {
         }
     }
 
-    static var publishChecked: String { L10n.text("Проверено, опубликовать", "Checked, publish") }
-    static var staleCheck: String { L10n.text("Изменения уже другие. Проверь их и нажми ещё раз.", "The changes are different now. Check them and try again.") }
+    static var publishChecked: String { L10n.text("Опубликовать", "Publish") }
+    static var staleCheck: String { L10n.text("Изменения уже другие. Посмотри их и нажми ещё раз.", "The changes are different now. Look at them and try again.") }
     private static var publishUnavailable: String { L10n.text("Сейчас публикация недоступна. Повтори позже.", "Publishing is not available now. Try again later.") }
-    static func outcome(_ result: BatchReleaseCoordinator.ManualLiveConfirmResult) -> String {
-        switch result {
-        case .confirmed: L10n.text("Проверка принята, изменения публикуются.", "The check is accepted, the changes are being published.")
-        case .staleDigest: staleCheck
-        case .unavailable: publishUnavailable
-        case .rolledBack(let code): L10n.text("Сборка не опубликована, идёт откат. ", "The build is not published and is rolled back. ") + error(code)
-        }
-    }
+    static var publishing: String { L10n.text("Изменения публикуются.", "The changes are being published.") }
     static func outcome(_ result: BatchReleaseCoordinator.PublishUnpublishedResult) -> String {
         switch result {
         case .published(let count): L10n.text("Опубликовано: \(count)", "Published: \(count)")
@@ -413,7 +405,7 @@ struct ReleasePoolStrip: View {
             ReleasePoolCard(status: store.status) { digest in
                 guard let project = model.project(projectID) else { return .unavailable }
                 return await model.flushBatchPool(projectPath: project.path, expectedPoolDigest: digest)
-            } confirmLive: { await model.batchReleases.confirmManualLive(expectedDigest: $0) } publishUnpublished: {
+            } publishUnpublished: {
                 await model.batchReleases.publishUnpublished(expectedDigest: $0)
             } dismiss: { model.batchReleases.dismissFailure($0) }
         }
@@ -424,7 +416,6 @@ struct ReleasePoolStrip: View {
 struct ReleasePoolCard: View {
     let status: BatchPoolStatusSnapshot
     let flush: (String) async -> BatchReleaseCoordinator.FlushResult
-    let confirmLive: (String) async -> BatchReleaseCoordinator.ManualLiveConfirmResult
     let publishUnpublished: (String) async -> BatchReleaseCoordinator.PublishUnpublishedResult
     let dismiss: (String) -> Void
     /// The pool that the user saw when they pressed the button.
@@ -435,7 +426,7 @@ struct ReleasePoolCard: View {
     @State private var refusal: String?
 
     private var phase: BatchPoolPhaseCode? { BatchPoolPhaseCode(rawValue: status.phaseCode) }
-    private var isTrouble: Bool { phase == .failed || phase == .reverted || phase == .awaitingManualLive || (status.unpublishedCount ?? 0) > 0 }
+    private var isTrouble: Bool { phase == .failed || phase == .reverted || (status.unpublishedCount ?? 0) > 0 }
     private var isFlushing: Bool { sending == .build || sending == .restart }
     private var flushTitle: String? {
         if isFlushing { return sending == .restart ? L10n.text("Перезапуск…", "Restarting…") : L10n.text("Сборка пачки…", "Building batch…") }
@@ -464,9 +455,7 @@ struct ReleasePoolCard: View {
             if phase == .idle, status.readyCount > 0, !status.canFlush, sending == nil, status.errorCode == nil, refusal == nil {
                 note(L10n.text("Выпуск сейчас недоступен", "Release is currently unavailable"))
             }
-            if let digest = status.manualLiveConfirmDigest {
-                publishButton { ReleasePoolText.outcome(await confirmLive(digest)) }
-            } else if let digest = status.unpublishedConfirmDigest {
+            if let digest = status.unpublishedConfirmDigest {
                 publishButton { ReleasePoolText.outcome(await publishUnpublished(digest)) }
             }
             if let flushTitle {

@@ -215,7 +215,7 @@ public enum DirectDangerousAction: String, Codable, CaseIterable, Sendable {
     case installWatchdog = "install_watchdog"
     /// A higher autonomy mode of a project; the target is a `DirectProjectActionTarget` with the mode in `value`.
     case raiseProjectAutonomyMode = "raise_project_autonomy_mode"
-    /// The user checked the installed changes, so they may be published; the target is a `DirectConfirmManualLiveTarget`.
+    /// Publishes changes that were installed but not published; the target is a `DirectConfirmManualLiveTarget`.
     case confirmManualLive = "confirm_manual_live"
 
     public static let autonomyTarget = "autonomy", watchdogTarget = "watchdog"
@@ -270,10 +270,9 @@ public struct DirectOverviewCardActionTarget: DirectActionTarget, Equatable, Sen
     }
 }
 
-/// The installed changes of the release pool that the user checked.
+/// The installed changes of the release pool that the user publishes.
 public struct DirectConfirmManualLiveTarget: DirectActionTarget, Equatable, Sendable {
     public enum Kind: String, Codable, Equatable, Sendable {
-        case awaitingManualLive = "awaiting_manual_live"
         case installedUnpublished = "installed_unpublished"
     }
     public var kind: Kind

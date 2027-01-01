@@ -36,6 +36,12 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 - Sync incident updates from AutonomyIncidentIntake to Overview, Dock badge, coordinator state, and Web remote snapshots immediately, and handle unknown future Overview event kinds forward-compatibly on Web.
 
+- The release pool now publishes every batch by itself after the tests, the restart and the observation time; it no longer waits for a manual check, also not for protected files.
+
+- Changes that an agent or the app marked for a look leave a notice in Overview with the hint what to check.
+
+- The publish button stays only for installed changes whose publication failed.
+
 - Work of a quarantined backlog run is kept for 14 days in `refs/backup/quarantine-<run>` before its checkout is removed; a takeover chat can restore it. Checkouts with changed Git files, secrets or unsafe files are never copied and stay on disk.
 
 - The release pool retries an entry that lost the release slot at most twice, then asks the user with one card.

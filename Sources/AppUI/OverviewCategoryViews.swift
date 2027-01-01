@@ -625,14 +625,7 @@ struct OverviewCategoryRow: View {
                 }
             }
         } buttons: {
-            if model.batchReleases.awaitsManualLive(event) {
-                // The digest of the drawn row, so a batch that took its place is refused.
-                let digest = model.batchReleases.manualLiveConfirmDigest()
-                publishButton {
-                    guard let digest else { return ReleasePoolText.outcome(BatchReleaseCoordinator.ManualLiveConfirmResult.unavailable) }
-                    return ReleasePoolText.outcome(await model.batchReleases.confirmManualLive(expectedDigest: digest))
-                }
-            } else if let info = model.batchReleases.unpublishedActionInfo(for: event) {
+            if let info = model.batchReleases.unpublishedActionInfo(for: event) {
                 publishButton { ReleasePoolText.outcome(await model.batchReleases.publishUnpublished(info)) }
                 Button(L10n.text("Решено", "Resolved")) { model.resolveAutonomyOverviewEvent(event) }
                     .buttonStyle(AppButtonStyle(compact: true)).foregroundStyle(AppPalette.ink).fixedSize().disabled(isPublishing)

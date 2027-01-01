@@ -591,16 +591,14 @@ public struct RemoteReadyPoolSummary: Codable, Sendable, Equatable {
     public var canFlush: Bool
     /// The failure that `RemoteControl.dismissPoolFailure` hides; its `digest`. Nil when there is nothing to hide.
     public var failureID: String?
-    /// The `confirmDigest` of `DirectConfirmManualLiveTarget` while the new build waits for the user's check.
-    public var manualLiveConfirmDigest: String?
     /// Installed changes that are not published, and the `confirmDigest` that publishes them.
     public var unpublishedCount: Int?
     public var unpublishedConfirmDigest: String?
     public init(phaseCode: String, errorCode: String? = nil, readyCount: Int, poolDigest: String? = nil, blockingChatTitle: String? = nil, canFlush: Bool, failureID: String? = nil,
-                manualLiveConfirmDigest: String? = nil, unpublishedCount: Int? = nil, unpublishedConfirmDigest: String? = nil) {
+                unpublishedCount: Int? = nil, unpublishedConfirmDigest: String? = nil) {
         self.phaseCode = phaseCode; self.errorCode = errorCode.flatMap(Self.code); self.readyCount = readyCount
         self.poolDigest = poolDigest; self.blockingChatTitle = blockingChatTitle.map { String($0.prefix(Self.titleLimit)) }; self.canFlush = canFlush
-        self.failureID = failureID; self.manualLiveConfirmDigest = manualLiveConfirmDigest
+        self.failureID = failureID
         self.unpublishedCount = unpublishedCount; self.unpublishedConfirmDigest = unpublishedConfirmDigest
     }
     public init(from decoder: any Decoder) throws {
@@ -612,7 +610,6 @@ public struct RemoteReadyPoolSummary: Codable, Sendable, Equatable {
                   blockingChatTitle: try values.decodeIfPresent(String.self, forKey: .blockingChatTitle),
                   canFlush: try values.decodeIfPresent(Bool.self, forKey: .canFlush) ?? false,
                   failureID: try values.decodeIfPresent(String.self, forKey: .failureID),
-                  manualLiveConfirmDigest: try values.decodeIfPresent(String.self, forKey: .manualLiveConfirmDigest),
                   unpublishedCount: try values.decodeIfPresent(Int.self, forKey: .unpublishedCount),
                   unpublishedConfirmDigest: try values.decodeIfPresent(String.self, forKey: .unpublishedConfirmDigest))
     }

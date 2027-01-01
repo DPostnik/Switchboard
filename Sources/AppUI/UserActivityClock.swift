@@ -53,12 +53,6 @@ final class UserActivityClock {
         return max(lastActivityAt, min(systemActivity, current))
     }
 
-    /// Something by the user within `idleThreshold`, in the app, on this Mac or on a web client.
-    func isUserPresent(at reference: Date? = nil, idleThreshold: TimeInterval = AutonomyIdleWindow.daytimeIdle) -> Bool {
-        let current = reference ?? now()
-        return current.timeIntervalSince(effectiveLastActivityAt(at: current)) < idleThreshold
-    }
-
     /// Jitter-free anchor for `CoordinatorDeliveryGuard` compare-and-send: returns `lastActivityAt` while system idle stays at or above
     /// `threshold`, and jumps to the fresh system activity timestamp as soon as macOS reports input within `threshold`.
     func deliveryGuardActivityAt(at reference: Date? = nil, threshold: TimeInterval = AutonomyIdleWindow.chatTakeoverIdle) -> Date {

@@ -614,7 +614,7 @@ struct RemoteRoleRefusalsKey: Equatable {
             state.chats.contains { $0.title == title && sharedProjectIDs.contains($0.projectID.uuidString) } ? title : nil
         }
         return RemoteReadyPoolSummary(phaseCode: status.phaseCode, errorCode: status.errorCode, readyCount: status.readyCount, poolDigest: status.poolDigest,
-                                      blockingChatTitle: title, canFlush: status.canFlush, failureID: status.failureID, manualLiveConfirmDigest: status.manualLiveConfirmDigest,
+                                      blockingChatTitle: title, canFlush: status.canFlush, failureID: status.failureID,
                                       unpublishedCount: status.unpublishedCount, unpublishedConfirmDigest: status.unpublishedConfirmDigest)
     }
     /// The active train, else a broken base branch, else a rollback or escalation of the last 30 minutes.

@@ -88,7 +88,7 @@ describe('release pool', () => {
     showPool({})
     expect(banner()).toBeNull()
     const phases = { building: 'poolBuilding', waiting_for_queue: 'poolWaiting', integrating: 'poolIntegrating', staged_awaiting_restart: 'poolStaged', soak: 'poolSoak',
-      awaiting_manual_live: 'poolManualLive', reverted: 'poolReverted', failed: 'poolFailed', from_a_newer_mac: 'poolUnknown' } as const
+      reverted: 'poolReverted', failed: 'poolFailed', from_a_newer_mac: 'poolUnknown' } as const
     for (const language of ['en', 'ru'] as const) {
       setLanguage(language)
       for (const [phaseCode, key] of Object.entries(phases)) {
@@ -183,7 +183,7 @@ describe('release pool', () => {
       showPool(pool)
       expect(banner()).toBeNull()
     }
-    for (const phaseCode of ['failed', 'reverted', 'awaiting_manual_live']) {
+    for (const phaseCode of ['failed', 'reverted']) {
       showPool({ phaseCode })
       expect(banner()).not.toBeNull()
     }
@@ -210,12 +210,11 @@ describe('release pool', () => {
     expect(button()!.disabled).toBe(false)
   })
 
-  const awaiting = { phaseCode: 'awaiting_manual_live', manualLiveConfirmDigest: 'live-1' }
-  const timedOut = { phaseCode: 'failed', errorCode: 'live_check_timed_out', unpublishedCount: 1, unpublishedConfirmDigest: 'left-1' }
+  const failedPublication = { phaseCode: 'failed', errorCode: 'not_published', unpublishedCount: 1, unpublishedConfirmDigest: 'left-1' }
   const installed = { unpublishedCount: 2, unpublishedConfirmDigest: 'left-2' }
 
-  it.each([['awaiting_manual_live', awaiting], ['a check that timed out', timedOut], ['installed changes', installed]])(
-    'only says on the cloud site where %s can be confirmed', (_, pool) => {
+  it.each([['a failed publication', failedPublication], ['installed changes', installed]])(
+    'only says on the cloud site where %s can be published', (_, pool) => {
       const perform = vi.spyOn(engine, 'perform')
       for (const [language, hint] of [['en', 'over Direct Tailscale'], ['ru', 'через прямое подключение Tailscale']] as const) {
         setLanguage(language)
@@ -257,12 +256,11 @@ describe('release pool', () => {
     })
 
     it.each([
-      ['awaiting_manual_live', awaiting, 'live-1', 'Checked, publish'],
-      ['installed_unpublished', timedOut, 'left-1', 'Checked, publish'],
-      ['installed_unpublished', installed, 'left-2', 'Checked, publish (2)'],
-    ] as const)('confirms %s once with what the user saw', async (kind, pool, confirmDigest, label) => {
+      ['left-1', failedPublication, 'Publish'],
+      ['left-2', installed, 'Publish (2)'],
+    ] as const)('confirms %s once with what the user saw', async (confirmDigest, pool, label) => {
       const perform = vi.spyOn(engine, 'perform')
-      const target = confirmManualLiveTarget(kind, confirmDigest)
+      const target = confirmManualLiveTarget(confirmDigest)
       showPool(pool)
       expect(button()!.textContent).toBe(label)
       expect(banner()!.textContent).not.toContain(s('poolManualLiveDirectHint'))
@@ -280,13 +278,13 @@ describe('release pool', () => {
     it('keeps the answer after the changes went back to the batch, until something new is offered', async () => {
       const message = 'Another build runs already. Returned to the batch: 1'
       executeAction.mockResolvedValue({ ok: true, message })
-      showPool(timedOut)
+      showPool(failedPublication)
       await press(button()!)
       await press(confirm())
       showPool({ readyCount: 1, poolDigest: digest, canFlush: true })
       expect(banner()!.textContent).toContain(message)
       expect(button()!.textContent).toBe('Build batch (1)')
-      showPool(awaiting)
+      showPool(installed)
       expect(banner()!.textContent).not.toContain(message)
     })
 
@@ -300,7 +298,7 @@ describe('release pool', () => {
     })
 
     it('waits while the Mac is offline', () => {
-      for (const pool of [awaiting, installed]) {
+      for (const pool of [failedPublication, installed]) {
         showPool(pool)
         patch({ macs: new Map() })
         expect(button()!.disabled).toBe(true)
@@ -310,13 +308,13 @@ describe('release pool', () => {
     })
 
     it('offers nothing for an older Mac that sends no digest', () => {
-      showPool({ phaseCode: 'awaiting_manual_live' })
+      showPool({ unpublishedCount: 1 })
       expect(button()).toBeNull()
     })
 
     it('shows a refusal of changes that are different now and does not repeat it', async () => {
       executeAction.mockRejectedValue(new DirectActionFailure(409, 'stale_confirm_digest'))
-      showPool(awaiting)
+      showPool(installed)
       await press(button()!)
       await press(confirm())
       expect(dialog()!.querySelector('[role="alert"]')!.textContent).toBe(s('directConfirmStale'))

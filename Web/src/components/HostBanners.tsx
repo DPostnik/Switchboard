@@ -2,7 +2,7 @@ import { useEffect, useState, type ReactNode } from 'react'
 import { t } from '../i18n'
 import { s, type StringKey } from '../i18n/strings'
 import { commands, flushPoolPrefix, hostHealthDismissPrefix, hostNoticeDismissPrefix, poolFailureDismissPrefix } from '../protocol/commands'
-import { confirmManualLiveTarget, type DirectManualLiveKind } from '../protocol/directTransport'
+import { confirmManualLiveTarget } from '../protocol/directTransport'
 import type { MacRestart } from '../protocol/realtime'
 import type { RemoteCommand, RemoteDevice, RemoteHostHealthAlert, RemoteReadyPoolSummary } from '../protocol/types'
 import { uiActions, UIElementID } from '../telemetry/uiActions'
@@ -69,7 +69,7 @@ const onlyWaitsForRestart = ({ phaseCode, errorCode, canFlush, unpublishedCount 
 
 const poolPhases = new Map<string, StringKey>([
   ['building', 'poolBuilding'], ['waiting_for_queue', 'poolWaiting'], ['integrating', 'poolIntegrating'], ['staged_awaiting_restart', 'poolStaged'],
-  ['soak', 'poolSoak'], ['awaiting_manual_live', 'poolManualLive'], ['reverted', 'poolReverted'], ['failed', 'poolFailed'],
+  ['soak', 'poolSoak'], ['reverted', 'poolReverted'], ['failed', 'poolFailed'],
 ])
 /** The Mac has the same list in `ReleasePoolText`. */
 const poolErrors = new Map<string, StringKey>([
@@ -86,17 +86,14 @@ function poolErrorText(code: string): string {
   return known ? s(known) : t(`Код: ${code}`, `Code: ${code}`)
 }
 
-interface ManualAction { kind: DirectManualLiveKind; digest: string; label: string }
+interface ManualAction { digest: string; label: string }
 
-/** What the user can confirm after a look at the installed build; null when the Mac offers nothing. */
-function manualActionOf({ phaseCode, manualLiveConfirmDigest, unpublishedCount, unpublishedConfirmDigest }: RemoteReadyPoolSummary): ManualAction | null {
-  if (phaseCode === 'awaiting_manual_live') {
-    return manualLiveConfirmDigest ? { kind: 'awaiting_manual_live', digest: manualLiveConfirmDigest, label: s('poolConfirmManualLive') } : null
-  }
+/** The installed changes that the user can publish; null when the Mac offers nothing. */
+function manualActionOf({ unpublishedCount, unpublishedConfirmDigest }: RemoteReadyPoolSummary): ManualAction | null {
   const count = unpublishedCount ?? 0
   if (count === 0 || !unpublishedConfirmDigest) return null
-  return { kind: 'installed_unpublished', digest: unpublishedConfirmDigest,
-    label: count > 1 ? t(`Проверено, опубликовать (${count})`, `Checked, publish (${count})`) : s('poolConfirmManualLive') }
+  return { digest: unpublishedConfirmDigest,
+    label: count > 1 ? t(`Опубликовать (${count})`, `Publish (${count})`) : s('poolConfirmManualLive') }
 }
 
 /** The parked branches and the step of their batch. "Build batch" restarts the Mac app, so it asks first. */
@@ -129,7 +126,7 @@ function ReleasePoolBanner({ engine, device, project, pool }: { engine: EngineLi
   const blocked = control.busy || !online || !flushable
   const unavailable = phaseCode === 'idle' && readyCount > 0 && !canFlush && !control.busy
   const changed = offer !== null && offer.digest !== poolDigest
-  const tone = phaseCode === 'awaiting_manual_live' ? 'attention' : failed || hasUnpublished ? 'problem' : 'neutral'
+  const tone = failed || hasUnpublished ? 'problem' : 'neutral'
   const confirm = () => {
     if (!offer || blocked || changed) return
     uiActions.record({ element: UIElementID.releasePoolFlush, action: 'submit', category: 'autonomy', project })
@@ -159,7 +156,7 @@ function ReleasePoolBanner({ engine, device, project, pool }: { engine: EngineLi
         {unavailable && !errorCode && <span>{s('poolFlushUnavailable')}</span>}
         {blockingChatTitle && <span className="host-banner-text">{t(`Ждёт чат: ${blockingChatTitle}`, `Waits for the chat: ${blockingChatTitle}`)}</span>}
         {control.sent?.status === 'rejected' && sentDigest !== poolDigest && <span>{s('poolChanged')}</span>}
-        {direct === null && (phaseCode === 'awaiting_manual_live' || hasUnpublished) && <span className="host-banner-text">{s('poolManualLiveDirectHint')}</span>}
+        {direct === null && hasUnpublished && <span className="host-banner-text">{s('poolManualLiveDirectHint')}</span>}
         {directFeedback && <span className="host-banner-text">{directFeedback}</span>}
         {!online && (flushable || confirmable) && <span className="host-banner-text">{s('macOffline')}</span>}
         <ControlNotice engine={engine} control={control} />
@@ -198,7 +195,7 @@ function ReleasePoolBanner({ engine, device, project, pool }: { engine: EngineLi
         </SheetModal>
       )}
       {confirmManual && (
-        <DirectConfirmDialog action="confirm_manual_live" target={confirmManualLiveTarget(confirmManual.kind, confirmManual.digest)}
+        <DirectConfirmDialog action="confirm_manual_live" target={confirmManualLiveTarget(confirmManual.digest)}
           title={confirmManual.label} confirmLabel={confirmManual.label} onClose={() => setConfirmManual(null)}
           onSuccess={(result) => setDirectFeedback(result.message ?? '')} />
       )}

@@ -18,7 +18,7 @@ TOOL = {
                    "This builds and publishes nothing. A new call replaces this chat's waiting entry.",
     "inputSchema": {"type": "object", "properties": {
         "title": {"type": "string", "maxLength": TITLE_LIMIT, "description": "One line: what the work changes"},
-        "needs_manual_live": {"type": "boolean", "description": "The user must check it live; the app also sets this by the changed files"},
+        "needs_manual_live": {"type": "boolean", "description": "The user should look at it live; the release does not wait, the user gets a notice with verify_hint. The app also sets this by the changed files"},
         "verify_hint": {"type": "string", "maxLength": HINT_LIMIT, "description": "What the user should check; shown as text only"},
     }, "required": ["title"], "additionalProperties": False},
     "annotations": {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": True},

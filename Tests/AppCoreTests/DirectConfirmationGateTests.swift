@@ -107,7 +107,7 @@ import Testing
         let target = DirectConfirmManualLiveTarget(kind: .installedUnpublished, confirmDigest: "d")
         #expect(target.target == #"{"confirmDigest":"d","kind":"installed_unpublished"}"#)
         #expect(DirectConfirmManualLiveTarget(#"{ "kind": "installed_unpublished", "confirmDigest": "d" }"#) == target)
-        #expect(DirectConfirmManualLiveTarget(#"{"kind":"other","confirmDigest":"d"}"#) == nil && DirectConfirmManualLiveTarget(#"{"kind":"awaiting_manual_live"}"#) == nil)
+        #expect(DirectConfirmManualLiveTarget(#"{"kind":"other","confirmDigest":"d"}"#) == nil && DirectConfirmManualLiveTarget(#"{"kind":"awaiting_manual_live","confirmDigest":"d"}"#) == nil)
 
         let gate = DirectConfirmationGate(), session = UUID(), action = DirectDangerousAction.confirmManualLive.rawValue
         let token = gate.issue(sessionID: session, action: action, target: target.target).token
@@ -115,7 +115,7 @@ import Testing
             refusal(gate.consume(token: token, origin: origin, action: action, target: target.target))
         }
         #expect(use(.supabase, target) == .supabaseOrigin)
-        #expect(use(.direct(sessionID: session), .init(kind: .awaitingManualLive, confirmDigest: "d")) == .mismatched)
+        #expect(use(.direct(sessionID: session), .init(kind: .installedUnpublished, confirmDigest: "other")) == .mismatched)
         #expect(use(.direct(sessionID: session), .init(kind: .installedUnpublished, confirmDigest: "e")) == .mismatched)
         #expect(use(.direct(sessionID: session), target) == nil)
         #expect(use(.direct(sessionID: session), target) == .reusedToken)

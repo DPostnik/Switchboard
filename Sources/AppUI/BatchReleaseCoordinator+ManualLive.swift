@@ -1,17 +1,8 @@
 import AppCore
 import Foundation
-import UserNotifications
 
-/// The user's look at a new build: the confirmation of exactly what they saw, the publication of changes that stayed installed without it,
-/// and the notification that asks for it.
+/// The publication of changes that stayed installed because their own publication failed.
 extension BatchReleaseCoordinator {
-    enum ManualLiveConfirmResult: Equatable, Sendable {
-        case confirmed
-        /// The batch or its changes are not the ones that the user saw.
-        case staleDigest(current: String?)
-        case unavailable
-        case rolledBack(code: String)
-    }
     enum PublishUnpublishedResult: Equatable, Sendable {
         case published(count: Int)
         /// Another build runs now, so the changes wait for the next batch.
@@ -32,14 +23,6 @@ extension BatchReleaseCoordinator {
 
     // MARK: - What the user sees
 
-    /// The changes that the user checks now.
-    var manualLiveEntries: [BatchPoolEntry] { release?.phase == .awaitingManualLive ? members.filter(\.needsManualLive) : [] }
-    /// Nil while no check is open.
-    func manualLiveConfirmDigest() -> String? {
-        let manual = manualLiveEntries
-        guard let release, !isLiveCheckExpiring, !manual.isEmpty, let hash = release.bundleSHA256 else { return nil }
-        return BatchRelease.manualLiveConfirmDigest(releaseID: release.id, manualEntries: manual, bundleSHA256: hash)
-    }
     /// The changes of the newest build that were installed but not published; nil while the pool works on something.
     func unpublishedActionInfo() -> UnpublishedActionInfo? { unpublishedInfo { _ in true } }
     /// Only the changes that this event tells about.
@@ -64,26 +47,6 @@ extension BatchReleaseCoordinator {
 
     // MARK: - The user's answer
 
-    /// The user looked at every change that `expectedDigest` names.
-    @discardableResult func confirmManualLive(expectedDigest: String) async -> ManualLiveConfirmResult {
-        /// Nil while the open check is the one that the user saw.
-        func refusal() -> ManualLiveConfirmResult? {
-            guard release?.phase == .awaitingManualLive, !isLiveCheckExpiring, isReady, !isStopping else { return .unavailable }
-            let current = manualLiveConfirmDigest()
-            return current == expectedDigest ? nil : .staleDigest(current: current)
-        }
-        if let refusal = refusal() { return refusal }
-        let trouble = await soakTrouble(isOver: false)
-        if let refusal = refusal() { return refusal }
-        if let trouble {
-            await rollBack(trouble)
-            return .rolledBack(code: trouble)
-        }
-        guard let id = release?.id, await advance(to: .publishing, from: .awaitingManualLive) else { return .unavailable }
-        intake.resolveOverviewEvent(episodeKey: Self.liveEpisodeKey(id))
-        reconcile()
-        return .confirmed
-    }
     /// Result of validating and starting a Direct web publication of installed-unpublished changes without blocking the HTTP request on tests.
     enum UnpublishedStartResult: Equatable, Sendable {
         case started(count: Int)
@@ -121,7 +84,7 @@ extension BatchReleaseCoordinator {
             return .started(count: count)
         }
     }
-    /// Publishes installed changes without another build or restart of the app while the build that the user checked still runs. After that
+    /// Publishes installed changes without another build or restart of the app while the build that has them still runs. After that
     /// build was replaced they go back to the pool.
     func publishInstalledUnpublished(entryIDs: [UUID], expectedHeadSHA: [UUID: String], expectedBundleSHA256: String) async -> PublishUnpublishedResult {
         switch await prepareUnpublishedPublish(entryIDs: entryIDs, expectedHeadSHA: expectedHeadSHA, expectedBundleSHA256: expectedBundleSHA256) {
@@ -197,30 +160,5 @@ extension BatchReleaseCoordinator {
         let held = Set(entries.filter { $0.status == .installedUnpublished }.flatMap { $0.episodeKeys ?? [] })
         let told = Set(left.flatMap { $0.episodeKeys ?? [] }.filter { $0.hasPrefix(BatchPoolEntry.unpublishedEpisodePrefix) })
         intake.resolveOverviewEvents(episodeKeys: told.subtracting(held))
-    }
-
-    // MARK: - Notification
-
-    /// On this Mac and on the web clients: the time for the look is short.
-    func notifyManualLiveRequired(releaseID: UUID, entries: [BatchPoolEntry]) {
-        let key = Self.liveEpisodeKey(releaseID)
-        onManualLiveNotified?(releaseID, entries)
-        model.mobileRemote.postManualLivePush(id: key, project: project?.name ?? AppIdentity.displayName, count: entries.count)
-        guard Bundle.main.bundleURL.pathExtension == "app" else { return }
-        let content = UNMutableNotificationContent()
-        content.title = PushSubject.manualLiveRequired(count: entries.count).title(language: L10n.language)
-        content.body = entries.map(\.title).joined(separator: ", ")
-        content.sound = .default
-        // A click opens the Overview page.
-        content.userInfo = ["attentionID": key]
-        UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: key, content: content, trigger: nil), withCompletionHandler: nil)
-    }
-    func withdrawManualLiveNotification(releaseID: UUID) {
-        let key = Self.liveEpisodeKey(releaseID)
-        model.mobileRemote.push.withdraw(events: [key])
-        guard Bundle.main.bundleURL.pathExtension == "app" else { return }
-        let center = UNUserNotificationCenter.current()
-        center.removePendingNotificationRequests(withIdentifiers: [key])
-        center.removeDeliveredNotifications(withIdentifiers: [key])
     }
 }

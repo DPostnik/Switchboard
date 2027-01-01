@@ -197,7 +197,7 @@ import Testing
         await fixture.finish()
     }
 
-    @Test(.tags(.critical)) func checkedChangesArePublishedOnlyAfterADirectConfirmation() async throws {
+    @Test(.tags(.critical)) func installedChangesArePublishedOnlyAfterADirectConfirmation() async throws {
         let fixture = try await BatchPoolFixture(), model = fixture.model, pool = fixture.pool, session = UUID(), action = DirectDangerousAction.confirmManualLive.rawValue
         let project = model.state.projects[0].id.uuidString
         func confirm(_ target: DirectConfirmManualLiveTarget) async -> Result<DirectConfirmResponse, DirectActionError> {
@@ -219,36 +219,18 @@ import Testing
             #expect(code(await execute(target, confirmed.token, session: UUID())) == "confirmation_mismatch")
         }
 
-        #expect(await refusal(.init(kind: .awaitingManualLive, confirmDigest: "x")) == "409 manual_live_unavailable")
         #expect(await refusal(.init(kind: .installedUnpublished, confirmDigest: "x")) == "409 unpublished_unavailable")
 
-        // The build that waits for the look.
-        let checked = try await fixture.park("A", ["Sources/App/A.swift": "let a = 1\n"], manual: true)
-        fixture.later = 31 * 60
-        try await fixture.install(); try await fixture.reach(.awaitingManualLive)
-        let shown = await model.remoteSnapshot(projects: [project]).projects.first?.readyPool
-        let live = DirectConfirmManualLiveTarget(kind: .awaitingManualLive, confirmDigest: try #require(shown?.manualLiveConfirmDigest))
-        #expect(await refusal(.init(kind: .awaitingManualLive, confirmDigest: "x")) == "409 stale_confirm_digest")
-        try await expectGated(live)
-        #expect(pool.release?.phase == .awaitingManualLive)
-        let confirmed = try await confirm(live).get()
-        #expect(confirmed.target == live.target && confirmed.details?.contains { $0.hasSuffix(": A") } == true && confirmed.details?.contains { $0.hasSuffix(": hash") } == true)
-        #expect(try await execute(live, confirmed.token).get().message?.isEmpty == false)
-        #expect(code(await execute(live, confirmed.token)) == "confirmation_reused")
-        try await fixture.reach(nil)
-        #expect(try await fixture.status(checked) == .shipped)
-
-        // Nobody looked in time; the same build still runs.
+        // The publication did not work; the same build still runs.
         let (late, _) = try await fixture.leaveUnpublished("B")
         let summary = await model.remoteSnapshot(projects: [project]).projects.first?.readyPool
-        #expect(summary?.unpublishedCount == 1 && summary?.manualLiveConfirmDigest == nil)
+        #expect(summary?.unpublishedCount == 1)
         let unpublished = DirectConfirmManualLiveTarget(kind: .installedUnpublished, confirmDigest: try #require(summary?.unpublishedConfirmDigest))
-        #expect(await refusal(.init(kind: .installedUnpublished, confirmDigest: live.confirmDigest)) == "409 stale_confirm_digest")
-        #expect(await refusal(live) == "409 manual_live_unavailable")
+        #expect(await refusal(.init(kind: .installedUnpublished, confirmDigest: "x")) == "409 stale_confirm_digest")
         try await expectGated(unpublished)
         #expect(try await fixture.status(late) == .installedUnpublished)
         let builds = fixture.verifier.count("build"), token = try await confirm(unpublished).get().token
-        #expect(try await execute(unpublished, token).get().message == L10n.text("Проверка принята, изменения публикуются.", "The check is accepted, the changes are being published."))
+        #expect(try await execute(unpublished, token).get().message == L10n.text("Изменения публикуются.", "The changes are being published."))
         try await fixture.eventually { try await fixture.status(late) == .shipped && pool.isSettled }
         #expect(fixture.verifier.count("build") == builds)
 

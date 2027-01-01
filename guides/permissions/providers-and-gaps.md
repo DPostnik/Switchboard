@@ -190,8 +190,8 @@ another worktree. Nothing answers a request from this verdict yet.
     `autonomy`; the latter resets only the circuit breaker, never budgets or quotas), `install_watchdog`
     (target `watchdog`; only the script of the running build), `raise_project_autonomy_mode`
     (`DirectProjectActionTarget` with the mode in `value`), and `confirm_manual_live`
-    (`DirectConfirmManualLiveTarget` with `awaiting_manual_live` or `installed_unpublished` and the
-    `confirmDigest` CAS over the release/entries and `bundleSHA256`; never over Supabase). The host checks
+    (`DirectConfirmManualLiveTarget` with `installed_unpublished`, for changes whose publication failed, and the
+    `confirmDigest` CAS over the entries and `bundleSHA256`; never over Supabase). The host checks
     each again on execution.
   - *Less power works on both transports without one:* `set_autonomy_enabled` only with `enabled: false`,
     `set_project_autonomy_mode` only to the current mode or a lower one. The other direction is refused

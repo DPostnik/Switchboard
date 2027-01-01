@@ -284,7 +284,7 @@ public struct HandoffProposal: Codable, Identifiable, Equatable, Sendable {
         ]
         if isCheckpoint {
             lines += [
-                "- This step is a release checkpoint: it hands every unpublished commit of the branch (including earlier steps) to the release pool. Call `park_branch` with a concise `title` (set `needs_manual_live: true` and `verify_hint` when a human live check is required).",
+                "- This step is a release checkpoint: it hands every unpublished commit of the branch (including earlier steps) to the release pool. Call `park_branch` with a concise `title` (set `needs_manual_live: true` and `verify_hint` when a human should look at it live; the release does not wait for that).",
                 "- Do NOT run `scripts/verify-project.py` (`submit-commits`, `submit-files`, `install`) or `request_app_restart` from this linked worktree: `--pool-no-restart` omits `request_app_restart`, and the host release pool (`BatchReleaseCoordinator`) handles V1 tests, V2 build, automatic watchdog restart, soak, and publication.",
                 "- Call `complete_handoff_step` with the `commit_sha` of your last commit after `park_branch` succeeds.",
             ]

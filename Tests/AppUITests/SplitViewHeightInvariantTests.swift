@@ -9,16 +9,15 @@ import Testing
     private static let longTitle = String(repeating: "A long chat title that wraps. ", count: 40)
 
     private func height(_ status: BatchPoolStatusSnapshot, width: CGFloat) -> CGFloat {
-        let card = ReleasePoolCard(status: status, flush: { _ in .started }, confirmLive: { _ in .confirmed }, publishUnpublished: { _ in .published(count: 1) }, dismiss: { _ in })
+        let card = ReleasePoolCard(status: status, flush: { _ in .started }, publishUnpublished: { _ in .published(count: 1) }, dismiss: { _ in })
         return NSHostingController(rootView: card).sizeThatFits(in: CGSize(width: width, height: 10_000)).height
     }
 
     @Test(arguments: BatchPoolPhaseCode.allCases) func theReleasePoolStaysCompactAtEveryWidth(phase: BatchPoolPhaseCode) {
         let status = BatchPoolStatusSnapshot(phaseCode: phase.rawValue, errorCode: String(repeating: "long_code_", count: 40), readyCount: 3, poolDigest: "x",
-                                             blockingChatTitle: Self.longTitle, canFlush: true, failureID: "f",
-                                             manualLiveConfirmDigest: phase == .awaitingManualLive ? "d" : nil)
+                                             blockingChatTitle: Self.longTitle, canFlush: true, failureID: "f")
         var unpublished = status
-        unpublished.manualLiveConfirmDigest = nil; unpublished.unpublishedCount = 1; unpublished.unpublishedConfirmDigest = "d"
+        unpublished.unpublishedCount = 1; unpublished.unpublishedConfirmDigest = "d"
         var alone = unpublished
         alone.readyCount = 0; alone.canFlush = false
         for status in [status, unpublished, alone] {

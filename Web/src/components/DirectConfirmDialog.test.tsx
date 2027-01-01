@@ -104,7 +104,7 @@ describe('DirectConfirmDialog', () => {
     expect(alert()).toBe(s('directActionRefused'))
   })
 
-  it.each([['stale_confirm_digest', 'directConfirmStale'], ['manual_live_unavailable', 'directManualLiveUnavailable'], ['unpublished_unavailable', 'directUnpublishedUnavailable']] as const)(
+  it.each([['stale_confirm_digest', 'directConfirmStale'], ['unpublished_unavailable', 'directUnpublishedUnavailable']] as const)(
     'names %s in both languages when the Mac sent no text', async (errorCode, key) => {
       confirm = () => json({ errorCode }, 409)
       for (const language of ['en', 'ru'] as const) {

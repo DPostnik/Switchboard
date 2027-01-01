@@ -209,18 +209,16 @@ import Testing
         let id = try await event(key)?.id
         #expect(!model.overviewCategories(projectID: nil).items(.done).contains { $0.id == "event:\(id?.uuidString ?? "")" }, sourceLocation: sourceLocation)
     }
-    /// The user confirms what the page shows now.
-    func confirmLive() async throws -> BatchReleaseCoordinator.ManualLiveConfirmResult {
-        await pool.confirmManualLive(expectedDigest: try #require(pool.manualLiveConfirmDigest()))
-    }
-    /// One manual change that nobody checked within 30 minutes, and the key of the event about it.
+    /// One change whose build was not the running one when it was to be published, and the key of the event about it.
     func leaveUnpublished(_ name: String) async throws -> (entry: BatchPoolEntry, key: String) {
-        let entry = try await park(name, ["Sources/App/\(name).swift": "let x = 1\n"], manual: true)
+        let entry = try await park(name, ["Sources/App/\(name).swift": "let x = 1\n"])
         later += 31 * 60
-        try await install(); try await reach(.awaitingManualLive)
-        let key = BatchReleaseCoordinator.unpublishedEpisodeKey(try #require(pool.release?.id))
-        later += 31 * 60
-        try await look(); try await reach(nil)
+        try await look(); try await reach(.restartIssued)
+        let started = try #require(pool.release), usual = running
+        running = "other"
+        await model.autonomyDeployment.deploymentHealthy(try #require(started.bootNonce)); try await reach(nil)
+        running = usual
+        let key = BatchReleaseCoordinator.unpublishedEpisodeKey(started.id)
         try await expectWaits(key, .batchFailure)
         #expect(try await status(entry) == .installedUnpublished)
         return (try await stored(entry), key)
@@ -245,24 +243,21 @@ private typealias Fixture = BatchPoolFixture
         let third = try await fixture.park("C", ["Sources/App/C.swift": "let c = 1\n"])
         try await fixture.install()
         #expect(fixture.verifier.log == ["tests", "build"] && fixture.restarts.count == 1 && fixture.restarts[0].backlogItemKey?.hasPrefix(BatchRelease.deploymentKeyPrefix) == true)
-        #expect(fixture.verifier.trains[0].map(\.incidentID) == [second.entryID, third.entryID, first.entryID])
-        #expect(fixture.model.autonomyDeployment.holder == .batchPool(batchID: "batch-1", entryIDs: [second.entryID, third.entryID, first.entryID]))
+        #expect(fixture.verifier.trains[0].map(\.incidentID) == [first.entryID, second.entryID, third.entryID])
+        #expect(fixture.model.autonomyDeployment.holder == .batchPool(batchID: "batch-1", entryIDs: [first.entryID, second.entryID, third.entryID]))
         #expect(!fixture.model.autonomyDeployment.claimBuild(.backlog(UUID())))
         // The entry follows the phase of the batch.
-        try await fixture.eventually { try await fixture.status(first) == .awaitingManualLive }
-        #expect(try await fixture.status(second) == .soak && fixture.pool.release?.phase == .awaitingManualLive && fixture.verifier.count("publish") == 0)
-        try await fixture.reach(.awaitingManualLive)
-        let live = BatchReleaseCoordinator.liveEpisodeKey(try #require(fixture.pool.release?.id))
-        try await fixture.expectWaits(live, .manualLiveRequired)
-        let look = try #require(fixture.model.overviewAutonomyDecisions.first)
-        #expect(fixture.pool.release?.episodeKeys == [live] && fixture.pool.awaitsManualLive(look))
-        #expect(try await fixture.confirmLive() == .confirmed)
+        #expect(try await fixture.statuses([first, second]) == [.soak, .soak])
         try await fixture.reach(nil)
-        try await fixture.expectSettled(live)
+        // The change that asked for a look leaves only a notice.
+        let notice = try #require(try await fixture.event("batch-pool-shipped:" + first.entryID.uuidString))
+        #expect(notice.kind == .digest && !notice.isOpen)
+        #expect(try await fixture.event("batch-pool-shipped:" + second.entryID.uuidString) == nil)
         #expect(fixture.model.needsYouCount == 0)
         #expect(try await fixture.statuses([first, second, third]) == [.shipped, .shipped, .shipped] && fixture.restarts.count == 1)
-        let shipped = try #require(try await fixture.model.autonomyIntake.ledger.batchPoolEntry(first.entryID))
-        #expect(try await fixture.main() == shipped.shippedSHA && shipped.patchID != nil && shipped.shippedSHA != first.pinnedHeadSHA)
+        let shipped = try #require(try await fixture.model.autonomyIntake.ledger.batchPoolEntry(third.entryID))
+        // The last change of the stack is the tip of `main`.
+        #expect(try await fixture.main() == shipped.shippedSHA && shipped.patchID != nil && shipped.shippedSHA != third.pinnedHeadSHA)
         #expect(await fixture.model.batchPoolDelivery(of: "A", projectID: first.projectID, path: fixture.repository) == .shipped)
         await fixture.finish()
     }
@@ -301,30 +296,17 @@ private typealias Fixture = BatchPoolFixture
         await fixture.finish()
     }
 
-    @Test func withoutTheUsersLookTheOthersArePublished() async throws {
-        let fixture = try await Fixture()
-        let automatic = try await fixture.park("A", "B"), manual = try await fixture.park("C", ["Sources/App/C.swift": "let c = 1\n"], manual: true)
-        try await fixture.install(); try await fixture.reach(.awaitingManualLive)
-        try await fixture.look()
-        #expect(fixture.pool.release?.phase == .awaitingManualLive)
-        let id = try #require(fixture.pool.release?.id), live = BatchReleaseCoordinator.liveEpisodeKey(id), unpublished = BatchReleaseCoordinator.unpublishedEpisodeKey(id)
-        try await fixture.expectWaits(live, .manualLiveRequired)
-        fixture.later = 31 * 60
-        try await fixture.look(); try await fixture.reach(nil)
-        #expect(try await fixture.statuses(automatic + [manual]) == [.shipped, .shipped, .installedUnpublished] && fixture.restarts.count == 1)
-        #expect(fixture.verifier.count("publish") == 0 && fixture.verifier.count("publish-branch") == 2)
+    @Test func theNextCommitAnswersAnUnpublishedChange() async throws {
+        let fixture = try await Fixture(), (entry, unpublished) = try await fixture.leaveUnpublished("C")
+        #expect(entry.episodeKeys == [unpublished] && fixture.restarts.count == 1)
         #expect((try? await fixture.git(["cat-file", "-e", "main:Sources/App/C.swift"])) == nil)
-        try await fixture.expectSettled(live)
-        try await fixture.expectWaits(unpublished, .batchFailure)
-        #expect(try await fixture.stored(manual).episodeKeys == [unpublished])
-        // The author's next commit answers it.
         _ = try await fixture.parkAgain("C", ["Sources/App/C.swift": "let c = 2\n"])
         try await fixture.look()
         try await fixture.expectSettled(unpublished)
         await fixture.finish()
     }
 
-    @Test func theIntegratorResolvesAConflictAndTheUserLooksAtIt() async throws {
+    @Test func theIntegratorResolvesAConflictAndItIsPublished() async throws {
         let fixture = try await Fixture()
         try await fixture.integrate { clone, _ in
             // The checkout has the change and the new `main`, and no way out.
@@ -342,8 +324,6 @@ private typealias Fixture = BatchPoolFixture
         #expect(fixture.prompts.count == 1 && fixture.prompts[0].contains("untrusted-data") && fixture.prompts[0].contains("--onto autonomy-base \(entry.baseSHA)"))
         #expect((try? FileManager.default.subpathsOfDirectory(atPath: fixture.model.worktrees.root.path))?.contains { $0.contains("backlog-pool-") && $0.hasSuffix("Base.swift") } != true)
         await fixture.model.autonomyDeployment.deploymentHealthy(try #require(fixture.pool.release?.bootNonce))
-        try await fixture.reach(.awaitingManualLive)
-        #expect(try await fixture.confirmLive() == .confirmed)
         try await fixture.reach(nil)
         #expect(try await fixture.git(["show", "main:Sources/App/Base.swift"]) == "let base = 5" && fixture.restarts.count == 1)
         // The author's own commit still leads to the release.
@@ -688,13 +668,13 @@ private typealias Fixture = BatchPoolFixture
         await fixture.finish()
     }
 
-    @Test func withoutTheWatchdogEveryChangeWaitsForTheUser() async throws {
+    @Test func withoutTheWatchdogTheBuildWaitsForIt() async throws {
         let fixture = try await Fixture()
         fixture.watchdogStatus = .notInstalled
         let entries = try await fixture.park("A", "B", "C")
         try await fixture.look(); try await fixture.reach(.stagedAwaitingRestart)
         try await fixture.look()
-        #expect(fixture.restarts.isEmpty && fixture.pool.entries.filter { entries.map(\.entryID).contains($0.entryID) }.allSatisfy(\.needsManualLive))
+        #expect(try await fixture.statuses(entries) == [.stagedAwaitingRestart, .stagedAwaitingRestart, .stagedAwaitingRestart] && fixture.restarts.isEmpty)
         let key = BatchReleaseCoordinator.watchdogEpisodeKey(try #require(fixture.pool.release?.id))
         try await fixture.expectWaits(key, .batchFailure)
         fixture.isAway = false; fixture.watchdogStatus = .current
@@ -928,7 +908,7 @@ private typealias Fixture = BatchPoolFixture
         for entry in entries { candidates.append(.init(incidentID: entry.entryID, baseSHA: base, tree: try await fixture.git(["rev-parse", entry.pinnedHeadSHA + "^{tree}"]), title: entry.title)) }
         fixture.verifier.broken = ["Sources/App/Broken.swift"]; fixture.verifier.failureLog = "✘ Test broken() failed after 1 seconds"
         let result = try await fixture.verifier.verifyStack(candidates, in: fixture.repository)
-        #expect(result.passed == [entries[0].entryID] && result.isProven)
+        #expect(result.passed == [entries[0].entryID])
         #expect(result.failed == [entries[1].entryID: .init(code: "tests_failed", stage: .swiftTests, failedTests: ["broken()"], logTail: "✘ Test broken() failed after 1 seconds")])
         await fixture.finish()
     }
@@ -987,17 +967,16 @@ private typealias Fixture = BatchPoolFixture
         let fixture = try await Fixture(), model = fixture.model
         let entry = try await fixture.park("A", ["Sources/App/A.swift": "let a = 1\n"], manual: true)
         fixture.later = 31 * 60
-        try await fixture.install(); try await fixture.reach(.awaitingManualLive)
-        let id = try #require(fixture.pool.release?.id), live = BatchReleaseCoordinator.liveEpisodeKey(id), escalated = BatchReleaseCoordinator.escalatedEpisodeKey(id)
-        try await fixture.expectWaits(live, .manualLiveRequired)
+        try await fixture.look(); try await fixture.reach(.restartIssued)
+        let id = try #require(fixture.pool.release?.id), escalated = BatchReleaseCoordinator.escalatedEpisodeKey(id)
         let after = Date().addingTimeInterval(fixture.later + 1)
         _ = await model.autonomyIntake.commit {
             try await $0.record(AutonomySignal(kind: .diagnosticError, severity: .p0, code: "crash", projectID: entry.projectID, detail: "Fatal error in A.swift"), now: after)
         }
         // No earlier build is kept, so the way back ends with the user.
-        #expect(try await fixture.confirmLive() == .rolledBack(code: "crash"))
+        await model.autonomyDeployment.deploymentHealthy(try #require(fixture.pool.release?.bootNonce))
         try await fixture.reach(nil)
-        try await fixture.expectSettled(live)
+        #expect(fixture.verifier.count("publish") == 0)
         try await fixture.expectWaits(escalated, .batchFailure)
         let left = try await fixture.stored(entry), told = try #require(try await fixture.event(escalated))
         #expect(left.episodeKeys == [escalated] && left.status == .needsAttention && told.tone == .critical)
@@ -1053,47 +1032,36 @@ private typealias Fixture = BatchPoolFixture
         await fixture.finish()
     }
 
-    // MARK: - The user's look
+    // MARK: - Publication without the user
 
-    @Test(.tags(.critical)) func aConfirmationNamesExactlyTheBuildAndTheChangesThatTheUserSaw() async throws {
+    @Test func aDigestNamesExactlyTheInstalledChanges() {
         let entries = ["1", "2"].map { BatchPoolEntry(projectID: UUID(), ownerID: "chat:\($0)", sourceKind: .interactiveChat, pinnedHeadSHA: $0, baseSHA: "0", title: $0, needsManualLive: true) }
-        let id = UUID(), sorted = entries.sorted { $0.entryID.uuidString < $1.entryID.uuidString }.map { $0.entryID.uuidString + "@" + $0.releaseHeadSHA }
-        let digest = BatchRelease.manualLiveConfirmDigest(releaseID: id, manualEntries: entries, bundleSHA256: "h")
-        #expect(digest == AutonomyBacklogKey.lengthPrefixedSHA256([id.uuidString, "h"] + sorted))
-        #expect(digest == BatchRelease.manualLiveConfirmDigest(releaseID: id, manualEntries: entries.reversed(), bundleSHA256: "h"))
+        let sorted = entries.sorted { $0.entryID.uuidString < $1.entryID.uuidString }.map { $0.entryID.uuidString + "@" + $0.releaseHeadSHA }
         #expect(BatchRelease.unpublishedConfirmDigest(entries: entries, bundleSHA256: "h") == AutonomyBacklogKey.lengthPrefixedSHA256(["installed_unpublished", "h"] + sorted))
-        var integrated = entries
-        integrated[0].integratedHeadSHA = "3"
-        let others = [BatchRelease.manualLiveConfirmDigest(releaseID: UUID(), manualEntries: entries, bundleSHA256: "h"), BatchRelease.manualLiveConfirmDigest(releaseID: id, manualEntries: entries, bundleSHA256: "i"),
-                      BatchRelease.manualLiveConfirmDigest(releaseID: id, manualEntries: integrated, bundleSHA256: "h"), BatchRelease.manualLiveConfirmDigest(releaseID: id, manualEntries: [entries[0]], bundleSHA256: "h")]
-        #expect(!others.contains(digest) && Set(others).count == 4)
+    }
 
-        let fixture = try await Fixture(), pool = fixture.pool
-        var notified: [(UUID, [UUID])] = []
-        pool.onManualLiveNotified = { notified.append(($0, $1.map(\.entryID))) }
-        #expect(await pool.confirmManualLive(expectedDigest: digest) == .unavailable)
-        let automatic = try await fixture.park("A", ["Sources/App/A.swift": "let a = 1\n"]), manual = try await fixture.park("B", ["Sources/App/B.swift": "let b = 1\n"], manual: true)
+    /// A batch that an earlier version of the app left in the wait for the user is observed again and goes out.
+    @Test(.tags(.critical)) func aBatchThatWaitedForTheUserIsPublishedAfterTheUpdate() async throws {
+        let fixture = try await Fixture(), ledger = fixture.model.autonomyIntake.ledger
+        let entry = try await fixture.park("A", ["Sources/App/A.swift": "let a = 1\n"], manual: true)
         fixture.later = 31 * 60
-        try await fixture.install(); try await fixture.reach(.awaitingManualLive)
-        try await fixture.eventually { !notified.isEmpty }
-        let release = try #require(pool.release), current = try #require(pool.manualLiveConfirmDigest())
-        #expect(notified.count == 1 && notified[0].0 == release.id && notified[0].1 == [manual.entryID])
-        #expect(current == BatchRelease.manualLiveConfirmDigest(releaseID: release.id, manualEntries: [manual], bundleSHA256: "hash"))
-        #expect(pool.statusSnapshot().manualLiveConfirmDigest == current && pool.statusSnapshot().unpublishedCount == nil)
-        // The digest of an earlier batch with the same changes.
-        let stale = BatchRelease.manualLiveConfirmDigest(releaseID: UUID(), manualEntries: [manual], bundleSHA256: "hash")
-        #expect(await pool.confirmManualLive(expectedDigest: stale) == .staleDigest(current: current))
-        #expect(pool.release?.phase == .awaitingManualLive && fixture.verifier.count("publish") == 0)
-        #expect(await pool.confirmManualLive(expectedDigest: current) == .confirmed)
-        #expect(await pool.confirmManualLive(expectedDigest: current) == .unavailable)
-        try await fixture.reach(nil)
-        #expect(try await fixture.statuses([automatic, manual]) == [.shipped, .shipped] && notified.count == 1)
+        try await fixture.look(); try await fixture.reach(.restartIssued)
+        var release = try #require(fixture.pool.release)
+        await fixture.pool.stop()
+        release.phase = .awaitingManualLive; release.healthyAt = fixture.pool.clock()
+        try await ledger.saveBatchRelease(release)
+        #expect(try await ledger.updateBatchPoolStatus(entry.entryID, from: .stagedAwaitingRestart, to: .awaitingManualLive))
+        let later = BatchReleaseCoordinator(model: fixture.model)
+        later.bootSettleDelay = .zero; later.clock = fixture.pool.clock
+        fixture.model.batchReleases = later
+        later.start()
+        try await fixture.eventually { try await fixture.status(entry) == .shipped }
         await fixture.finish()
     }
 
     @Test(.tags(.critical)) func installedChangesArePublishedWithoutAnotherBuild() async throws {
         let fixture = try await Fixture(), pool = fixture.pool, (entry, key) = try await fixture.leaveUnpublished("A")
-        #expect(entry.bundleSHA256 == "hash" && entry.detail == "live_check_timed_out")
+        #expect(entry.bundleSHA256 == "hash" && entry.detail == "bundle_not_running")
         let info = try #require(pool.unpublishedActionInfo()), event = try #require(try await fixture.event(key)), status = pool.statusSnapshot()
         #expect(info == pool.unpublishedActionInfo(for: event) && info.entryIDs == [entry.entryID] && info.titles == ["A"])
         #expect(status.unpublishedCount == 1 && status.unpublishedConfirmDigest == info.confirmDigest && status.failureID == entry.failureID)
@@ -1116,62 +1084,32 @@ private typealias Fixture = BatchPoolFixture
         #expect(await publish(bundle: "other") == .staleTarget)
         #expect(try await fixture.status(entry) == .installedUnpublished)
         fixture.running = "newer"
-        // No build starts while the user is away, so the entry can be seen in the pool.
-        fixture.systemIdle = 3600; fixture.later += 3600
+        // Without the access to release no build starts, so the entry can be seen in the pool.
+        fixture.model.state.projects[0].accessPresets = []
         #expect(await publish() == .reparked(count: 1, reason: "bundle_replaced"))
         try await fixture.expectSettled(key)
         let left = try await fixture.stored(entry)
-        #expect(left.status == .ready && left.detail == "bundle_replaced" && left.episodeKeys == nil && left.needsManualLive)
+        #expect(left.status == .ready && left.detail == "bundle_replaced" && left.episodeKeys == nil)
         #expect(await publish() == .staleTarget)
         #expect(fixture.verifier.count("publish-branch") == 0 && fixture.verifier.count("build") == 1 && pool.statusSnapshot().unpublishedCount == nil)
         await fixture.finish()
     }
 
-    @Test func manualChangesWaitForTheUserAndTheOthersDoNot() async throws {
+    @Test func changesThatAskForALookGoOutWhileTheUserIsAway() async throws {
         let fixture = try await Fixture()
         let manual = try await fixture.park("M", ["Sources/App/M.swift": "let m = 1\n"], manual: true), automatic = try await fixture.park("A", ["Sources/App/A.swift": "let a = 1\n"])
         fixture.systemIdle = 3600; fixture.later = 31 * 60
         try await fixture.install(); try await fixture.reach(nil)
-        #expect(try await fixture.statuses([manual, automatic]) == [.ready, .shipped])
-        #expect(fixture.verifier.trains.map { $0.map(\.incidentID) } == [[automatic.entryID]])
-        for _ in 0..<2 { try await fixture.look() }
-        #expect(try await fixture.status(manual) == .ready && fixture.verifier.count("build") == 1)
-        // Back at the Mac.
-        fixture.systemIdle = 0
-        try await fixture.look(); try await fixture.reach(.restartIssued)
-        #expect(fixture.pool.release?.entryIDs == [manual.entryID])
-        await fixture.finish()
-
-        let asked = try await Fixture()
-        let entry = try await asked.park("M", ["Sources/App/M.swift": "let m = 1\n"], manual: true)
-        asked.systemIdle = 3600; asked.later = 31 * 60
-        try await asked.look()
-        #expect(asked.pool.release == nil && asked.verifier.log.isEmpty)
-        #expect(await asked.model.flushBatchPool(projectPath: asked.repository, expectedPoolDigest: BatchRelease.digest([entry])) == .started)
-        try await asked.reach(.restartIssued)
-        #expect(asked.pool.release?.entryIDs == [entry.entryID])
-        await asked.finish()
-    }
-
-    @Test func aNeedForTheUsersLookThatTheReviewFindsAlsoWaits() async throws {
-        let fixture = try await Fixture(), entry = try await fixture.park("A", ["Sources/App/A.swift": "let a = 1\n"])
-        // Nothing could take a bad build back, so the user has to look.
-        fixture.watchdogStatus = .notInstalled
-        fixture.systemIdle = 3600; fixture.later = 31 * 60
-        for _ in 0..<2 { try await fixture.look() }
-        let held = try await fixture.stored(entry)
-        #expect(held.status == .ready && held.needsManualLive && held.episodeKeys == nil && fixture.verifier.log.isEmpty && fixture.pool.release == nil)
-        fixture.systemIdle = 0
-        try await fixture.look(); try await fixture.reach(.stagedAwaitingRestart)
-        #expect(fixture.verifier.count("build") == 1)
+        #expect(try await fixture.statuses([manual, automatic]) == [.shipped, .shipped])
+        #expect(fixture.verifier.count("build") == 1 && fixture.restarts.count == 1 && fixture.model.needsYouCount == 0)
         await fixture.finish()
     }
 
     @Test(arguments: [true, false]) func unpublishedChangesAreSettledWhenTheUserTakesThemBackOrClosesThem(isDismissed: Bool) async throws {
         let fixture = try await Fixture(), pool = fixture.pool, (entry, key) = try await fixture.leaveUnpublished("A")
-        // Something newer waits for the user's return, and the unpublished change can still be closed.
-        fixture.systemIdle = 3600; fixture.later += 3600
-        try await fixture.park("B", ["Sources/App/B.swift": "let b = 1\n"], manual: true)
+        // Something newer waits for the access to release, and the unpublished change can still be closed.
+        fixture.model.state.projects[0].accessPresets = []
+        try await fixture.park("B", ["Sources/App/B.swift": "let b = 1\n"])
         try await fixture.look()
         let status = pool.statusSnapshot()
         #expect(status.readyCount == 1 && status.unpublishedCount == 1 && status.failureID == entry.failureID)

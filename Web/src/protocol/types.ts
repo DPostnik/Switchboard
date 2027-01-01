@@ -282,8 +282,8 @@ export interface RemoteHostHealthAlert {
 
 /** Parked branches that wait for a common build, and the step of the batch under way. Codes only: the client writes the text. */
 export interface RemoteReadyPoolSummary {
-  /** `idle`, `building`, `waiting_for_queue`, `integrating`, `staged_awaiting_restart`, `soak`, `awaiting_manual_live`, `reverted`,
-   *  `failed`; a newer Mac can send others. */
+  /** `idle`, `building`, `waiting_for_queue`, `integrating`, `staged_awaiting_restart`, `soak`, `reverted`, `failed`;
+   *  a newer Mac can send others. */
   phaseCode: string
   errorCode?: string | null
   readyCount: number
@@ -294,8 +294,6 @@ export interface RemoteReadyPoolSummary {
   canFlush: boolean
   /** The failure that `dismiss_pool_failure` hides; absent when there is nothing to hide or the Mac is older. */
   failureID?: string | null
-  /** What the user confirms while the new build waits for their check; absent when nothing waits or the Mac is older, as the next two. */
-  manualLiveConfirmDigest?: string | null
   /** Changes that are installed but not published, and the digest that publishes them. */
   unpublishedCount?: number | null
   unpublishedConfirmDigest?: string | null

@@ -1961,61 +1961,33 @@ extension RemoteCommand {
     private static var staleConfirmDigest: DirectActionError {
         directError(409, "stale_confirm_digest", ReleasePoolText.staleCheck)
     }
-    private static var manualLiveUnavailable: DirectActionError {
-        directError(409, "manual_live_unavailable", L10n.text("Сейчас нет сборки, которая ждёт твоей проверки.", "No build waits for your check now."))
-    }
     private static var unpublishedUnavailable: DirectActionError {
         directError(409, "unpublished_unavailable", L10n.text("Сейчас эти изменения нельзя опубликовать. Повтори позже.", "These changes cannot be published now. Try again later."))
     }
     /// The changes that the target names, as the pool has them now: both before the confirmation and before the publication.
     private func manualLiveChanges(_ target: String) throws(DirectActionError) -> (request: DirectConfirmManualLiveTarget, titles: [String], bundle: String) {
         guard let request = DirectConfirmManualLiveTarget(target) else { throw Self.invalidProjectTarget }
-        switch request.kind {
-        case .awaitingManualLive:
-            guard let current = batchReleases.manualLiveConfirmDigest(), let bundle = batchReleases.release?.bundleSHA256 else { throw Self.manualLiveUnavailable }
-            guard current == request.confirmDigest else { throw Self.staleConfirmDigest }
-            return (request, batchReleases.manualLiveEntries.map(\.title), bundle)
-        case .installedUnpublished:
-            guard let info = batchReleases.unpublishedActionInfo() else { throw Self.unpublishedUnavailable }
-            guard info.confirmDigest == request.confirmDigest else { throw Self.staleConfirmDigest }
-            return (request, info.titles, info.bundleSHA256)
-        }
+        guard let info = batchReleases.unpublishedActionInfo() else { throw Self.unpublishedUnavailable }
+        guard info.confirmDigest == request.confirmDigest else { throw Self.staleConfirmDigest }
+        return (request, info.titles, info.bundleSHA256)
     }
     private func manualLiveSummary(_ target: String) throws(DirectActionError) -> ActionSummary {
         let (request, titles, bundle) = try manualLiveChanges(target), hash = String(bundle.prefix(12))
-        let effect = switch request.kind {
-        case .awaitingManualLive:
-            L10n.text("Ты подтверждаешь, что проверил изменения в новой сборке. Mac опубликует её в main.",
-                      "You confirm that you checked the changes in the new build. The Mac publishes it to main.")
-        case .installedUnpublished:
-            L10n.text("Mac опубликует изменения в main без новой сборки. Если уже работает другая сборка, изменения вернутся в пачку.",
-                      "The Mac publishes the changes to main without a new build. If another build runs already, the changes go back to the batch.")
-        }
-        return (request.target, L10n.text("Опубликовать проверенные изменения (\(titles.count))?", "Publish the checked changes (\(titles.count))?"), effect,
+        let effect = L10n.text("Mac опубликует изменения в main без новой сборки. Если уже работает другая сборка, изменения вернутся в пачку.",
+                               "The Mac publishes the changes to main without a new build. If another build runs already, the changes go back to the batch.")
+        return (request.target, L10n.text("Опубликовать изменения (\(titles.count))?", "Publish the changes (\(titles.count))?"), effect,
                 titles.map { L10n.text("Ветка: \($0)", "Branch: \($0)") } + [L10n.text("Сборка: \(hash)", "Build: \(hash)")])
     }
     private func confirmDirectManualLive(_ target: String) async throws(DirectActionError) -> DirectExecuteActionResponse {
         let request = try manualLiveChanges(target).request, project = autonomyBacklogExecutor.hostProject?.uuidString
-        switch request.kind {
-        case .awaitingManualLive:
-            let result = await batchReleases.confirmManualLive(expectedDigest: request.confirmDigest)
+        switch await batchReleases.startPublishUnpublished(expectedDigest: request.confirmDigest) {
+        case .started: return .init(ok: true, projectId: project, message: ReleasePoolText.publishing)
+        case .finished(let result):
             switch result {
-            case .confirmed: return .init(ok: true, projectId: project, message: ReleasePoolText.outcome(result))
-            case .staleDigest: throw Self.staleConfirmDigest
-            case .unavailable: throw Self.manualLiveUnavailable
-            case .rolledBack: throw Self.directError(409, "manual_live_rolled_back", ReleasePoolText.outcome(result))
-            }
-        case .installedUnpublished:
-            switch await batchReleases.startPublishUnpublished(expectedDigest: request.confirmDigest) {
-            case .started:
-                return .init(ok: true, projectId: project, message: ReleasePoolText.outcome(.confirmed))
-            case .finished(let result):
-                switch result {
-                case .published, .reparked: return .init(ok: true, projectId: project, message: ReleasePoolText.outcome(result))
-                case .staleTarget: throw Self.staleConfirmDigest
-                case .unavailable: throw Self.unpublishedUnavailable
-                case .failed: throw Self.directError(409, "not_published", ReleasePoolText.outcome(result))
-                }
+            case .published, .reparked: return .init(ok: true, projectId: project, message: ReleasePoolText.outcome(result))
+            case .staleTarget: throw Self.staleConfirmDigest
+            case .unavailable: throw Self.unpublishedUnavailable
+            case .failed: throw Self.directError(409, "not_published", ReleasePoolText.outcome(result))
             }
         }
     }

@@ -489,10 +489,6 @@ public struct BatchRelease: Codable, Equatable, Sendable, Identifiable {
     public static func digest(_ entries: [BatchPoolEntry]) -> String {
         AutonomyBacklogKey.lengthPrefixedSHA256(entries.map { $0.entryID.uuidString + "@" + $0.releaseHeadSHA }.sorted())
     }
-    /// Names the changes of one batch that the user checks in the build with this hash.
-    public static func manualLiveConfirmDigest(releaseID: UUID, manualEntries: [BatchPoolEntry], bundleSHA256: String) -> String {
-        AutonomyBacklogKey.lengthPrefixedSHA256([releaseID.uuidString, bundleSHA256] + confirmParts(manualEntries))
-    }
     /// Names installed changes whose batch is gone.
     public static func unpublishedConfirmDigest(entries: [BatchPoolEntry], bundleSHA256: String) -> String {
         AutonomyBacklogKey.lengthPrefixedSHA256(["installed_unpublished", bundleSHA256] + confirmParts(entries))

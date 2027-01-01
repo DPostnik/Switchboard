@@ -243,7 +243,7 @@ Transport and formatting flags (excluded from functional gate checks): `--chat`,
   worktree itself with hardened git: a linked worktree of the project (`worktreeMainRoot`), a clean tree, no
   `CHANGELOG.md`, `.env*`, `docs/`, symlink or submodule in any commit. It pins `HEAD` as
   `pinned_head_sha` in `batch_pool` of `autonomy-ledger.sqlite` (outside every sandbox). Red and yellow
-  files, or an unreadable list, force `needs_manual_live`; the agent can only add it. `verify_hint` is
+  files, or an unreadable list, force `needs_manual_live`; the agent can only add it. Nothing waits for it (see below). `verify_hint` is
   untrusted text for display (redacted, one line, `<= 500` characters). A new call withdraws the owner's
   earlier entry unless a batch works on it; a reverted commit is refused. The call builds, installs and
   publishes nothing.
@@ -261,14 +261,19 @@ Transport and formatting flags (excluded from functional gate checks): `--chat`,
     scripts of the base.
   - **Backlog runs** enter only after the tamper check and the import by the host, and leave when the run
     may not be released any more.
-  - **Without a current watchdog** there is no restart by the app, and every entry needs the user's look.
-    Entries that nobody checked within 30 minutes stay installed and are not published.
+  - **No wait for the user (user decision 2027-01-01):** every batch that passed V1, V2, the restart and the soak
+    is published by the app, also changes of protected files, resolved conflicts, changes without a covering
+    test and changes with `needs_manual_live`. The flag only keeps a protected change out of the fast lane and
+    leaves a notice with `verify_hint` in Overview. Accepted risk: a change that weakens the app's own limits
+    reaches `main` unseen, because the soak finds crashes and not weaker rules. Autonomous backlog runs keep
+    their own rule (Red never, Yellow waits in `branchReady`).
+  - **Without a current watchdog** there is no restart by the app; the staged build waits for the watchdog.
   - **Failed checks:** the message to the author's chat has only app-owned codes, the stage, sanitized test names
     or file locations, and the path of the redacted log (`batch-pool-failures/` in the app's cache folder, `0600`,
     the latest 30). The output itself never enters a message.
   - **Failure:** one restart back. The suspects are refused with the same commit; each other entry gets one
     more try. A push that may have arrived is never repeated.
-  - **Conflict resolution (`BatchIntegrator.swift`, `autonomy-batch-integrator`, 2026-12-31):** a parked entry that conflicts with `main` is resolved in an isolated remote-free checkout by an internal `autonomy-batch-integrator` chat (`Chat.batchIntegratorBatchID`, outside `ChatAutonomyRoleKind` so `isStrictReader` stays `false`): narrowed Developer profile without `github`, `apple-signing`, connectors, add-ons, or secrets, with `--no-restart` and `--batch-pool` (no control/app-state/handoff/coding-worker tools). Max 2 attempts / 15-min TTL before moving to `needs_attention`. Any `PendingAction` stops integration immediately. The app re-checks the resulting checkout with `BatchPoolCandidate.inspect`, 3-zone `AutonomyPathZonePolicy` (refusing Red files), and `enforceDiffGates(isDelivery: true)` for backlog entries, marks `integrator_touched = true`, and forces `needs_manual_live = true` (or backlog re-review).
+  - **Conflict resolution (`BatchIntegrator.swift`, `autonomy-batch-integrator`, 2026-12-31):** a parked entry that conflicts with `main` is resolved in an isolated remote-free checkout by an internal `autonomy-batch-integrator` chat (`Chat.batchIntegratorBatchID`, outside `ChatAutonomyRoleKind` so `isStrictReader` stays `false`): narrowed Developer profile without `github`, `apple-signing`, connectors, add-ons, or secrets, with `--no-restart` and `--batch-pool` (no control/app-state/handoff/coding-worker tools). Max 2 attempts / 15-min TTL before moving to `needs_attention`. Any `PendingAction` stops integration immediately. The app re-checks the resulting checkout with `BatchPoolCandidate.inspect`, 3-zone `AutonomyPathZonePolicy` (refusing Red files), and `enforceDiffGates(isDelivery: true)` for backlog entries, marks `integrator_touched = true`, and sets `needs_manual_live = true`, which leaves a notice (backlog entries get a re-review).
   - **Manual flush (`flushNow`, Web `flushVerificationPool`, 2026-12-31):** user decision 2026-12-31 allows `flushVerificationPool` from Mac and Web (`RemoteReadyPoolSummary` crosses the Mac -> Web boundary with status/error codes only) with a confirmation dialog warning of Mac host restart and brief Web reconnect, plus strict CAS on `poolDigest` (sorted `(entryID, pinnedHeadSHA)`). Flushing skips only `AutonomyIdleWindow` while still waiting politely for active turns via `AppRestart`, and publication still requires full V1->V2 verification and soak/watchdog on the Mac.
   - **Dismissing a failed banner (`dismiss_pool_failure`, 2026-12-31):** Mac and Web users can hide a `failed` or `reverted` release-pool banner for a specific `failureID` (`SavedState.acknowledgedPoolFailures`). The Web command carries only the `failureID` digest, hides the banner on the host, and changes no permissions, access sets, or release state.
   - **Idle slot rebase:** after a publication the app moves the branch of a warm slot to the new `main` only
