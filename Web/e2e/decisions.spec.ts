@@ -17,7 +17,7 @@ test('the review answers, skips and goes back', async ({ page }, testInfo) => {
   await expect(dialog).toHaveAccessibleName('Decisions: 3 of 9')
   await dialog.getByRole('button', { name: 'Back' }).click()
   await expect(dialog).toHaveAccessibleName('Decisions: 2 of 9')
-  await dialog.getByRole('button', { name: 'Close' }).click()
+  await dialog.getByRole('button', { name: 'Close', exact: true }).click()
   await expect(dialog).toHaveCount(0)
   await expect(page.getByRole('heading', { name: 'Decisions · 8' })).toBeVisible()
 })
