@@ -248,6 +248,9 @@ public enum BackupRemoteErrorCode: String, Codable, Sendable, CaseIterable {
         default: return nil
         }
     }
+    /// Errors that wait for the user instead of automatic retries.
+    public var requiresUserAction: Bool { [.authRequired, .quotaExceeded, .rcloneNotInstalled].contains(self) }
+
     public var text: String {
         switch self {
         case .authRequired: L10n.text("Нужно подключить Google Drive заново.", "Google Drive must be connected again.")
@@ -938,6 +941,14 @@ public enum SQLiteBackupSchedule {
         guard let nightly = calendar.nextDate(after: now, matching: DateComponents(hour: hour, minute: 0, second: 0),
                                               matchingPolicy: .nextTime, direction: .backward) else { return false }
         return last < nightly
+    }
+    /// True when the local backup or a configured cloud upload is overdue since the last nightly time.
+    /// User-actionable cloud errors wait for the user instead of rotating local archives on every retry.
+    public static func isDue(status: SQLiteBackupStatus, config: SQLiteBackupConfig, now: Date, calendar: Calendar = .current) -> Bool {
+        if config.localEnabled, isDue(last: status.lastBackupAt, now: now, hour: config.nightlyHour, calendar: calendar) { return true }
+        guard config.remoteEnabled, status.remoteStatus != .disabled, status.remoteStatus != .notConfigured,
+              status.lastErrorCode?.requiresUserAction != true else { return false }
+        return isDue(last: status.lastRemoteUploadAt, now: now, hour: config.nightlyHour, calendar: calendar)
     }
 }
 

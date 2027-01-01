@@ -184,7 +184,8 @@ public struct RcloneGoogleDriveTransport: BackupRemoteTransport {
             defer { for handle in handles { try? handle.close() } }
             let child = Process()
             child.executableURL = executable
-            child.arguments = arguments + ["--config", configFile.path, "--ask-password=false", "--contimeout", "30s", "--timeout", "60s"]
+            // Bind to IPv4: IPv6 connections to Google Drive can stall without traffic on some networks.
+            child.arguments = arguments + ["--config", configFile.path, "--ask-password=false", "--bind", "0.0.0.0", "--contimeout", "30s", "--timeout", "60s"]
                 + (noProgress == nil ? [] : ["--stats", "1s", "--stats-log-level", "NOTICE", "--use-json-log"])
             // Nothing is inherited: a stray `RCLONE_*` variable could change the settings file or turn off the trash.
             child.environment = ["PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "HOME": NSHomeDirectory(), "TMPDIR": NSTemporaryDirectory(),

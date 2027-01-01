@@ -4,6 +4,10 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Bind Google Drive `rclone` transfers to IPv4 (`--bind 0.0.0.0`) so uploads and session offloads do not stall on broken IPv6 routes.
+
+- Retry nightly cloud backups when the local archive succeeded but the cloud upload failed or was interrupted, and hold planned restarts while a database backup is running.
+
 - Web: moved release pool, pending restart, and host alert banners out of global chat/settings screens into Overview, with a collapsible Host notifications section and quiet indicator dots on the Overview nav item and hidden sidebar toggle.
 
 - Plan cross-review can now run a single round: use `/cross-review --rounds=1` or ask the agent for one review round. The default stays 2.

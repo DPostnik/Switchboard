@@ -124,6 +124,8 @@ struct RcloneGoogleDriveTransportTests {
             for call in calls {
                 let flag = try #require(call.args.firstIndex(of: "--config"))
                 #expect(call.args[flag + 1] == config && call.env["RCLONE_CONFIG"] == config)
+                let bind = try #require(call.args.firstIndex(of: "--bind"))
+                #expect(call.args[bind + 1] == "0.0.0.0")
                 #expect(call.env.keys.filter { $0.hasPrefix("RCLONE_") } == ["RCLONE_CONFIG"])
                 #expect(!call.args.contains("--drive-use-trash=false"))
                 #expect(call.args[0] != "copyto" || call.args.contains("--checksum"))

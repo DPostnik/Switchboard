@@ -323,6 +323,32 @@ struct SQLiteBackupManagerTests {
         #expect(try due("2026-12-07T14:00:00Z", "2026-12-08T09:00:00Z"))
     }
 
+    @Test func anInterruptedOrFailedCloudUploadIsRetriedAfterLocalBackup() throws {
+        var calendar = Calendar(identifier: .gregorian); calendar.timeZone = try #require(TimeZone(identifier: "UTC"))
+        let config = SQLiteBackupConfig(localEnabled: true, remoteEnabled: true, nightlyHour: 3, remoteProvider: .googleDrive)
+        let now = try date("2026-12-08T09:00:00Z")
+        var status = SQLiteBackupStatus(config: config)
+        status.lastBackupAt = try date("2026-12-08T03:03:53Z")
+        status.lastRemoteUploadAt = try date("2026-12-07T14:35:07Z")
+        status.remoteStatus = .error
+        // Interrupted upload (nil error code) and transient network failures are retried.
+        #expect(SQLiteBackupSchedule.isDue(status: status, config: config, now: now, calendar: calendar))
+        status.lastErrorCode = .network
+        #expect(SQLiteBackupSchedule.isDue(status: status, config: config, now: now, calendar: calendar))
+        // User-actionable errors and unconfigured remotes wait instead of rotating local archives.
+        for code in [BackupRemoteErrorCode.authRequired, .quotaExceeded, .rcloneNotInstalled] {
+            status.lastErrorCode = code
+            #expect(!SQLiteBackupSchedule.isDue(status: status, config: config, now: now, calendar: calendar))
+        }
+        status.lastErrorCode = nil
+        status.remoteStatus = .notConfigured
+        #expect(!SQLiteBackupSchedule.isDue(status: status, config: config, now: now, calendar: calendar))
+        // Once the cloud upload succeeds after the nightly hour, neither local nor cloud is due.
+        status.remoteStatus = .ok
+        status.lastRemoteUploadAt = try date("2026-12-08T03:05:00Z")
+        #expect(!SQLiteBackupSchedule.isDue(status: status, config: config, now: now, calendar: calendar))
+    }
+
     // MARK: S3
 
     /// Examples of "Signature Calculations for the Authorization Header" in the AWS S3 API reference.

@@ -537,6 +537,7 @@ extension WorkspaceModel {
             && !hasActiveCodingWorker
             && handoffPlanCountdowns.isEmpty
             && !overviewActions.isWorking
+            && sqliteBackupStatus?.running != true
             && !verificationObserver.hasPendingDirectivesWrite
             && verificationObserver.activeExecutorProjects(in: state.projects).isEmpty
             && !autonomySelfCheck.isRunning

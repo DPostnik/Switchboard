@@ -34,9 +34,9 @@ extension WorkspaceModel {
                 guard let self else { return }
                 await refreshBackupStatusNow()
                 let now = Date(), config = currentBackupConfig
-                guard config.localEnabled || config.remoteEnabled, let status = sqliteBackupStatus, !status.running,
+                guard config.localEnabled || config.remoteEnabled, let status = sqliteBackupStatus, !status.running, !restartRequested,
                       lastAttempt.map({ now.timeIntervalSince($0) >= Self.backupRetryDelay }) ?? true,
-                      SQLiteBackupSchedule.isDue(last: status.lastBackupAt, now: now, hour: config.nightlyHour) else { continue }
+                      SQLiteBackupSchedule.isDue(status: status, config: config, now: now) else { continue }
                 lastAttempt = now
                 await vacuumStoreIfIdle()
                 // Stopped during the compaction: `stopSQLiteBackups` had no backup to cancel yet.
@@ -77,8 +77,7 @@ extension WorkspaceModel {
 
     /// A cloud backup problem that waits for the user.
     var backupAttentionCode: BackupRemoteErrorCode? {
-        guard let status = sqliteBackupStatus, status.remoteEnabled, let code = status.lastErrorCode,
-              [.authRequired, .quotaExceeded, .rcloneNotInstalled].contains(code) else { return nil }
+        guard let status = sqliteBackupStatus, status.remoteEnabled, let code = status.lastErrorCode, code.requiresUserAction else { return nil }
         return code
     }
     func updateBackupConfig(_ change: (inout SQLiteBackupConfig) -> Void) async throws {

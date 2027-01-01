@@ -300,6 +300,7 @@ struct QueueWaitState {
             reasons.insert(L10n.text("Сохранение очереди сводок", "Saving archive summary queue"))
         }
         if overviewActions.isWorking { reasons.insert(L10n.text("Действие карточки проекта", "Project card action")) }
+        if sqliteBackupStatus?.running == true { reasons.insert(L10n.text("Идёт резервное копирование баз", "Database backup running")) }
         for id in restoringChatIDs { reasons.insert(L10n.text("Сессия возвращается из Google Drive: ", "Restoring a session from Google Drive: ") + title(id)) }
         // Keep restart reasons clean without legacy handoff preparation.
         if !deletingChatIDs.isEmpty || !archivingChatIDs.isEmpty { reasons.insert(L10n.text("Архивирование или удаление чатов", "Archiving or deleting chats")) }
