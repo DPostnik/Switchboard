@@ -1684,6 +1684,37 @@ private func waitFor(_ condition: @escaping () async -> Bool) async throws {
     #expect(reader.stopAllRunning().isEmpty)
 }
 
+@Test func antigravityTranscriptReaderDoesNotReviveStoppedSubagentsFromAnUnspecifiedListState() throws {
+    let file = FileManager.default.temporaryDirectory.appendingPathComponent("ag-subagent-revive-\(UUID().uuidString).jsonl")
+    defer { try? FileManager.default.removeItem(at: file) }
+    let created = [
+        #"{"step_index":1,"type":"PLANNER_RESPONSE","tool_calls":[{"name":"invoke_subagent","args":{"Role":"\"Auditor\"","TypeName":"\"self\"","Prompt":"\"a\""}}]}"#,
+        #"{"step_index":2,"type":"GENERIC","content":"Created the following subagent:\n{\"conversationId\":\"sub-a\"}"}"#
+    ].joined(separator: "\n") + "\n"
+    let listed = #"{"step_index":3,"type":"GENERIC","content":"You have 1 active subagent(s):\n[{\"role\":\"Auditor\",\"type\":\"self\",\"conversationId\":\"sub-a\",\"state\":\"unspecified\",\"lastStepTime\":\"2026-12-31T19:31:46Z\"}]"}"# + "\n"
+    try Data(created.utf8).write(to: file)
+    var reader = AntigravityTranscriptReader(url: file, startAtEnd: false)
+    _ = reader.poll(turnID: "turn-1")
+    #expect(reader.subagents.map(\.status) == [.running])
+
+    // The user stops the chat's process; the next turn forgets the stopped rows, then the agent lists them again.
+    _ = reader.stopAllRunning()
+    reader.beginTurn()
+    let handle = try FileHandle(forWritingTo: file)
+    defer { try? handle.close() }
+    try handle.seekToEnd()
+    try handle.write(contentsOf: Data(listed.utf8))
+    _ = reader.poll(turnID: "turn-2")
+    #expect(reader.subagents.map(\.status) == [.stopped])
+    #expect(!reader.hasRunningActivity)
+
+    // The same state says nothing new about a sub-agent known to run.
+    try Data((created + listed).utf8).write(to: file)
+    var live = AntigravityTranscriptReader(url: file, startAtEnd: false)
+    _ = live.poll(turnID: "turn-1")
+    #expect(live.subagents.map(\.status) == [.running])
+}
+
 @Test func acpCancelTurnPreservesRunningBackgroundTasksAndKeepsPolling() async throws {
     let fixture = try ACPFixture(["capabilities": ["loadSession": true, "sessionCapabilities": ["resume": [:]]]],
                                  connection: AntigravityProfile.connection,

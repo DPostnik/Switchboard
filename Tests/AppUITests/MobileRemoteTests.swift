@@ -3259,6 +3259,10 @@ extension RemoteChatMenuFixture {
     model.activity.replaceBackgroundTasks(["a": [AgentBackgroundTask(id: "b", kind: .shell, title: "build", startedAt: Date()),
                                                  AgentBackgroundTask(id: "old", kind: .shell, title: "done", status: .completed, startedAt: Date())]])
     for unknown in ["old", "missing"] { await #expect(throws: RemoteFailure.self) { try await stop(unknown) } }
+    // A row that has already stopped needs no request to the agent and is not an error.
+    model.activity.replaceSubagents(["a": [AgentSubagent(id: "gone", title: "Audit", type: nil, prompt: "", background: true, depth: 1, status: .stopped, startedAt: Date())]])
+    #expect(try await stop("gone") == "submitted")
+    #expect(await fixture.agent.stoppedTasks.isEmpty)
     #expect(try await stop("b") == "submitted")
     #expect(try await stop(nil) == "submitted")
     #expect(await fixture.agent.stoppedTasks == ["b", nil])

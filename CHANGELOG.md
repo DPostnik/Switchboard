@@ -4,6 +4,10 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Antigravity sub-agents that were stopped no longer return as running when the agent lists them after its process restarts.
+
+- Stop on a sub-agent or background task that has already stopped no longer shows an error in the web app.
+
 - Shorten window freezes on the Mac while data for Switchboard Web is prepared: routines no longer scan the whole chat archive, and role checks and the model list are reused until their inputs change.
 
 - The log of handoff plan states no longer rebuilds the Overview cards of completed plans on every refresh.

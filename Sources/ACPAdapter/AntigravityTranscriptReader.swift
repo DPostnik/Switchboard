@@ -279,7 +279,7 @@ struct AntigravityTranscriptReader: Sendable {
                 guard let id = item["conversationId"].string, !id.isEmpty else { continue }
                 listedIDs.insert(id)
                 let existing = subagents.first { $0.id == id }?.status
-                let status = Self.subagentStatus(from: item["state"].string, fallback: existing ?? .running)
+                let status = Self.subagentStatus(from: item["state"].string, known: existing)
                 let activityAt = item["lastStepTime"].string.flatMap { try? Date($0, strategy: .iso8601) } ?? now
                 upsertSubagent(id: id, title: item["role"].string ?? L10n.text("Подагент", "Subagent"),
                                type: item["type"].string, prompt: "", status: status, at: activityAt, endedAt: now)
@@ -360,7 +360,8 @@ struct AntigravityTranscriptReader: Sendable {
         }
     }
 
-    private static func subagentStatus(from rawState: String?, fallback: AgentSubagent.Status) -> AgentSubagent.Status {
+    private static func subagentStatus(from rawState: String?, known: AgentSubagent.Status?) -> AgentSubagent.Status {
+        let fallback = known ?? .running
         guard let state = rawState?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(), !state.isEmpty else {
             return fallback
         }
@@ -369,6 +370,8 @@ struct AntigravityTranscriptReader: Sendable {
         case "idle", "waiting", "completed", "done": return .completed
         case "failed", "error": return .failed
         case "killed", "stopped", "cancelled", "canceled": return .stopped
+        // After its process restarts, Antigravity still lists the sub-agents that the restart stopped, in this state.
+        case "unspecified": return known ?? .stopped
         default: return fallback
         }
     }

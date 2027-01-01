@@ -475,8 +475,13 @@ extension RemoteCommand {
             let id = try remoteControlChat(command, control, prefix: RemoteControl.stopBackgroundTaskPrefix)
             let task = control.input.flatMap { $0.isEmpty ? nil : $0 }
             if let task {
-                guard backgroundTasks[id]?.contains(where: { $0.id == task && $0.status == .running }) == true
-                        || subagents[id]?.contains(where: { $0.id == task && $0.status == .running }) == true else { throw RemoteFailure.invalidCommand }
+                let statuses = (backgroundTasks[id] ?? []).filter { $0.id == task }.map(\.status)
+                    + (subagents[id] ?? []).filter { $0.id == task }.map(\.status)
+                if !statuses.contains(.running) {
+                    // The phone may still show a row that stopped a moment ago: the wanted state is already reached.
+                    guard statuses.contains(.stopped) else { throw RemoteFailure.invalidCommand }
+                    return "submitted"
+                }
             }
             guard await stopBackgroundTasks(threadID: id, task: task) else { throw RemoteFailure.uncertain }
             return "submitted"
