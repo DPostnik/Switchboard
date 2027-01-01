@@ -163,7 +163,7 @@ extension AutonomyVerificationFailure {
     /// Why no item of a project starts, whatever the item is.
     enum ProjectBlocker: Hashable, Sendable {
         case autonomyOff, launchMandateOff, breakerOpen, breakerCorrupt, sandboxOff, roleNotAllowed, noBaseBranch, protectedListDiffers
-        case baseTestsFailing, tooManyUnreviewed, lowDisk
+        case baseTestsFailing, tooManyUnreviewed, lowDisk, verificationEnvironmentPaused
 
         func localizedDescription(language: AppLanguage = L10n.language) -> String {
             switch self {
@@ -179,6 +179,8 @@ extension AutonomyVerificationFailure {
             case .baseTestsFailing: L10n.text("Проверки не проходят в самой основной ветке.", "The checks fail on the base branch itself.", language: language)
             case .tooManyUnreviewed: L10n.text("Готовых и остановленных веток слишком много. Прими или удали хотя бы одну.", "Too many finished and stopped branches wait. Merge or discard at least one.", language: language)
             case .lowDisk: L10n.text("На диске меньше 2 ГБ свободного места.", "Less than 2 GB of disk space is free.", language: language)
+            case .verificationEnvironmentPaused: L10n.text("Очередь остановлена: среда проверки дважды подряд завершилась с одной и той же ошибкой. Исправь её и отметь событие в Обзоре решённым.",
+                                                           "The queue is paused: the verification environment failed twice in a row with the same error. Fix it and mark the event in Overview as resolved.", language: language)
             }
         }
     }
@@ -503,6 +505,14 @@ extension AutonomyVerificationFailure {
     private var redBases: [UUID: String] = [:]
     private var baselines: [String: Bool] = [:]
     private var differingLists: [UUID: String] = [:]
+    /// Identical failures of the verification environment in a row, and the projects whose queue they stopped.
+    private var environmentFailureStreaks: [UUID: (fingerprint: String, count: Int)] = [:]
+    private var environmentFailurePauses: Set<UUID> = []
+    /// Stopped runs whose work is kept in a backup ref (`backupRef`).
+    @Published private(set) var backedUpRunIDs: Set<UUID> = []
+    private var lastBackupSweep = Date.distantPast
+    /// What the remote answered about a base branch, by repository and branch; asked again after `remoteRetry`.
+    private var verifiedTips: [String: (at: Date, tip: String?)] = [:]
     /// Since when the list of a project has differed, and the branches that the user was reminded of.
     private var differingSince: [UUID: Date] = [:]
     private var reminded: Set<UUID> = []
@@ -554,10 +564,10 @@ extension AutonomyVerificationFailure {
                         mergeWait: mergeWaits[run.runID], fastLaneDeferral: fastLaneDeferrals[run.runID])
         }
     }
-    /// Full access may open the checkout unless its files or git's own files were attacked.
+    /// Full access may open the checkout unless its files or git's own files were attacked; without a checkout it gets the backup.
     func canLaunchManually(_ run: Run) -> Bool {
-        guard run.clonePath != nil, [.quarantined, .cancelled, .branchReadyUnverified].contains(run.state) else { return false }
-        return run.quarantineReason != .cloneTampered
+        guard [.quarantined, .cancelled, .branchReadyUnverified].contains(run.state) else { return false }
+        return run.clonePath != nil ? run.quarantineReason != .cloneTampered : backedUpRunIDs.contains(run.runID) && !Self.isSealed(run)
     }
 
     // MARK: - Schedule
@@ -641,6 +651,7 @@ extension AutonomyVerificationFailure {
     /// Autonomy was switched off: workers stop, and checks go back to their queues.
     func cancel() {
         for run in runs where tasks[run.runID] != nil { requestStop(run.runID, .autonomyOff) }
+        for id in environmentFailurePauses.union(environmentFailureStreaks.keys) { resumeAfterEnvironmentFailurePause(projectID: id) }
         stopRunners()
         for id in reviewTasks.keys { stopReview(id) }
         Task { await settleSwitches() }
@@ -650,6 +661,7 @@ extension AutonomyVerificationFailure {
         if activeProject(id) == nil {
             for run in runs where run.projectID == id && tasks[run.runID] != nil { requestStop(run.runID, .autonomyOff) }
             for run in runs where run.projectID == id { stopReview(run.runID) }
+            resumeAfterEnvironmentFailurePause(projectID: id)
             if checkTasks[id] != nil { runner(for: id).stop() }
         }
         Task { await settleSwitches() }
@@ -953,6 +965,7 @@ extension AutonomyVerificationFailure {
         } else { found.append(.noBaseBranch) }
         if runs.count(where: { $0.projectID == project.id && isUnreviewed($0) && AutonomyPathZonePolicy.countsTowardUnreviewedLimit($0) }) >= Self.maximumUnreviewed { found.append(.tooManyUnreviewed) }
         if let free = freeDisk(clonesRoot), free < Self.minimumFreeBytes { found.append(.lowDisk) }
+        if environmentFailurePauses.contains(project.id) { found.append(.verificationEnvironmentPaused) }
         return found
     }
 
@@ -1093,6 +1106,7 @@ extension AutonomyVerificationFailure {
             run.projectID == project.id
                 && !run.source.isIncident
                 && Self.isAutoReconcilable(run.state)
+                && !(run.state == .quarantined && Self.isSealed(run))
                 && !provisional.contains(run.runID)
                 && !acting.contains(run.runID)
                 && tasks[run.runID] == nil
@@ -1118,13 +1132,18 @@ extension AutonomyVerificationFailure {
             }
             guard let repo = repository else { continue }
             let targets: [String]
-            if let cached = targetCache[current.baseBranch] {
+            if current.state == .quarantined {
+                // The worker's project can move every local ref, so only the remote itself proves that stopped work landed.
+                targets = await verifiedRemoteTip(of: current, in: repo).map { [$0] } ?? []
+            } else if let cached = targetCache[current.baseBranch] {
                 targets = cached
             } else {
                 targets = await resolvedBaseTargets(baseBranch: current.baseBranch, in: repo)
                 targetCache[current.baseBranch] = targets
             }
             if let reason = await externallyMergedReason(current, in: repo, targets: targets) {
+                if current.state == .quarantined, let clone = current.clonePath, FileManager.default.fileExists(atPath: clone),
+                   await !Self.holdsOnlySafeWork(clone, base: current.workerBaseSHA) { continue }
                 await clearReconciledRun(current, project: project, reason: reason, isMerged: true)
                 clearedAny = true
             }
@@ -1152,6 +1171,18 @@ extension AutonomyVerificationFailure {
         return result
     }
 
+    /// The tip of the run's base branch as the remote names it, once its objects are here. No local ref is read or moved.
+    private func verifiedRemoteTip(of run: Run, in repository: String) async -> String? {
+        guard !run.baseBranch.isEmpty else { return nil }
+        let key = repository + "\0" + run.baseBranch
+        if let known = verifiedTips[key], Date().timeIntervalSince(known.at) < remoteRetry { return known.tip }
+        let answer = run.baseBranch == "main" ? await remoteMain(repository) : await AutonomyGit.remoteBranchTip(run.baseBranch, in: repository)
+        var tip: String?
+        if case .commit(let commit) = answer, await AutonomyGit.fetchRemoteCommit(commit, known: run.baseSHA, into: repository) { tip = commit }
+        verifiedTips[key] = (Date(), tip)
+        return tip
+    }
+
     private func isCloneClean(_ clone: String) async -> Bool {
         guard AutonomyBacklogClone.tampering(in: clone) == nil else { return false }
         return (try? await AutonomyGit.run(["status", "--porcelain", "--untracked-files=all"], in: clone).isEmpty) == true
@@ -1160,6 +1191,8 @@ extension AutonomyVerificationFailure {
     private func externallyMergedReason(_ run: Run, in repository: String, targets: [String]) async -> String? {
         func isMergedCommit(_ commit: String) async -> Bool {
             guard !commit.isEmpty, commit != run.workerBaseSHA else { return false }
+            // A checkout that went back to an older commit has no work that could have landed.
+            if run.state == .quarantined, await model.worktrees.isAncestor(commit, of: run.workerBaseSHA, in: repository) != false { return false }
             for target in targets {
                 if await model.worktrees.isAncestor(commit, of: target, in: repository) == true { return true }
             }
@@ -1181,22 +1214,28 @@ extension AutonomyVerificationFailure {
            await isMergedCommit(cloneCommit) {
             return "clone_head_ancestor"
         }
-        if let tree = run.candidateTree, !tree.isEmpty, !run.baseSHA.isEmpty,
-           let allFiles = try? await AutonomyGit.changedFiles(from: run.baseSHA, to: tree, in: repository) {
+        let backup = run.state == .quarantined ? await Self.backupCommit(of: run.runID, in: repository) : nil
+        if let backup, await isMergedCommit(backup) { return "backup_ancestor" }
+        var base = run.baseSHA, candidate = run.candidateTree
+        if candidate == nil, let backup { base = run.workerBaseSHA; candidate = backup }
+        if let tree = candidate, !tree.isEmpty, !base.isEmpty,
+           let allFiles = try? await AutonomyGit.changedFiles(from: base, to: tree, in: repository) {
             // `verify-project.py publish` folds `changelogFragmentPath` into CHANGELOG.md and removes it.
             let files = allFiles.filter { $0 != run.changelogFragmentPath }
             if !files.isEmpty {
-                for target in targets where target != run.baseSHA {
-                    if (try? await AutonomyGit.run(["diff", "--quiet", "--no-ext-diff", "--ignore-submodules=none", target, tree, "--"] + files, in: repository)) != nil {
+                for target in targets where target != base {
+                    if (try? await AutonomyGit.run(["diff", "--quiet", "--no-ext-diff", "--ignore-submodules=none", target, tree, "--"] + files, in: repository,
+                                                   environment: AutonomyGit.literalPaths)) != nil {
                         return "tree_in_base"
                     }
+                    if run.state == .quarantined, await AutonomyGit.hasSamePatch(from: base, to: tree, files: files, before: target, in: repository) { return "patch_in_base" }
                 }
             }
         }
         if let branch = run.branch, !branch.isEmpty, let clone = run.clonePath, !clone.isEmpty,
            !FileManager.default.fileExists(atPath: clone),
            (try? await AutonomyGit.text(["rev-parse", "--verify", "refs/heads/\(branch)^{commit}"], in: repository)) == nil,
-           run.candidateTree == nil {
+           run.candidateTree == nil, backup == nil {
             return "branch_and_clone_absent"
         }
         return nil
@@ -1212,12 +1251,9 @@ extension AutonomyVerificationFailure {
         AppLog.lifecycle.notice("Auto-reconciled backlog run \(run.runID.uuidString.prefix(8), privacy: .public) (\(run.state.rawValue, privacy: .public) -> \(targetState.rawValue, privacy: .public), reason: \(reason, privacy: .public), branch: \(run.branch ?? "-", privacy: .public))")
         if let path = run.clonePath {
             if FileManager.default.fileExists(atPath: path) {
-                let canClean: Bool
-                if isMerged {
-                    canClean = true
-                } else {
-                    canClean = await isCloneClean(path)
-                }
+                var canClean = isMerged
+                if !canClean { canClean = await isCloneClean(path) }
+                if canClean, run.state == .quarantined { canClean = await backUpQuarantinedClone(run) }
                 if canClean {
                     await deleteClone(path, chatID: run.chatID)
                     await removeLeftovers(of: run.itemKey, besides: nil)
@@ -1289,6 +1325,7 @@ extension AutonomyVerificationFailure {
 
     private func pass() async {
         await reload()
+        if Date().timeIntervalSince(lastBackupSweep) >= Self.backupSweepInterval { await sweepBackupRefs() }
         mirrorIncidents()
         let incidents = waitingIncidents()
         enqueuedIncidents.formIntersection(incidents.map(\.id))
@@ -2190,12 +2227,36 @@ extension AutonomyVerificationFailure {
         }
         await Task.detached { try? FileManager.default.removeItem(atPath: path) }.value
     }
-    private func removeClone(_ id: UUID) async {
-        guard let path = run(id)?.clonePath else { return }
-        let chatID = run(id)?.chatID
+    /// The work of a stopped run goes into a backup ref first. A checkout that may not be copied, or could not be, stays on the disk.
+    func removeClone(_ id: UUID) async {
+        guard let run = run(id), let path = run.clonePath else { return }
+        if run.state == .quarantined {
+            guard !Self.isSealed(run) else { return }
+            if FileManager.default.fileExists(atPath: path) { guard await backUpQuarantinedClone(run) else { return } }
+        }
+        let chatID = run.chatID
         guard await move(id, { $0.clonePath = nil; $0.chatID = nil; $0.actualChangedFiles = nil; $0.actualTouchedModules = nil; $0.candidateTree = nil }) else { return }
         await deleteClone(path, chatID: chatID)
         await archive(chatID)
+    }
+    private func backUpQuarantinedClone(_ run: Run) async -> Bool {
+        guard let project = model.project(run.projectID), let repository = try? await AutonomyBacklogClone.locate(project).repository,
+              await Self.backUpQuarantinedClone(run, title: title(of: run), into: repository) else { return false }
+        backedUpRunIDs.insert(run.runID)
+        return true
+    }
+    /// Deletes old backups in every project and notes which runs still have one.
+    func sweepBackupRefs(now: Date = Date()) async {
+        lastBackupSweep = now
+        let before = backedUpRunIDs
+        var repositories: Set<String> = [], kept: Set<UUID> = []
+        for project in model.state.projects where !project.isRemoved {
+            guard let repository = try? await AutonomyBacklogClone.locate(project).repository, repositories.insert(repository).inserted else { continue }
+            kept.formUnion(await Self.sweepBackupRefs(in: repository, now: now))
+        }
+        // A backup may have been made meanwhile.
+        kept.formUnion(backedUpRunIDs.subtracting(before))
+        if backedUpRunIDs != kept { backedUpRunIDs = kept }
     }
     private func archive(_ chatID: String?) async {
         if let chatID, model.chat(chatID)?.userJoined != true, model.canArchiveChat(chatID) { await model.archiveChats([chatID], source: .coordinator) }
@@ -2295,6 +2356,7 @@ extension AutonomyVerificationFailure {
         func next() -> Run? {
             Self.seriousFirst(runs).first { run in
                 run.state == .queuedForVerify && mayGoOn(run) && checkTasks[run.projectID] == nil && notBefore[run.runID.uuidString].map { $0 <= Date() } != false && activeProject(run.projectID) != nil
+                    && !environmentFailurePauses.contains(run.projectID)
                     && !(redBases[run.projectID] != nil && redBases[run.projectID] == tips[run.projectID])
                     && !(differingLists[run.projectID] != nil && differingLists[run.projectID] == tips[run.projectID])
             }
@@ -2337,6 +2399,7 @@ extension AutonomyVerificationFailure {
                 do {
                     if !AutonomyVerificationRunner.isWebOnlyDiff(files, changelogFragment: run.changelogFragmentPath) { logs.append(try await runner(for: project.id).runTests(candidate)) }
                     if AutonomyVerificationRunner.hasWebFiles(files) { logs.append(try await runner(for: project.id).runWebChecks(candidate)) }
+                    environmentFailureStreaks[project.id] = nil
                 } catch AutonomyVerificationFailure.noTests {
                     // A change without a test, such as a script, was not proved by a run. Texts and media have nothing to run.
                     guard AutonomyVerificationRunner.isNonCodeDiff(files, changelogFragment: run.changelogFragmentPath) else { return await finish(id, verified: false) }
@@ -2353,6 +2416,7 @@ extension AutonomyVerificationFailure {
                 await move(id, to: .queuedForEvaluation) { $0.lastTestLog = AutonomyFixEvaluator.log(log) }
             } else if let command = project.autonomyVerifyCommand?.trimmingCharacters(in: .whitespacesAndNewlines), !command.isEmpty {
                 try await checkProject(run, project, place, tree: tree, command)
+                environmentFailureStreaks[project.id] = nil
                 await finish(id, verified: true)
             } else {
                 await finish(id, verified: false)
@@ -2479,7 +2543,7 @@ extension AutonomyVerificationFailure {
         case AutonomyVerificationFailure.testsFailed(let log): await tryAgain(id, .init(reason: "tests_failed", text: log), spent: .testsFailed, detail: AutonomyVerificationFailure.detail(of: log))
         case AutonomyVerificationFailure.environmentFailure(let status, let log):
             let detail = AutonomyVerificationFailure.detail(of: log) ?? L10n.text("Код завершения \(status)", "Exit status \(status)")
-            await quarantine(id, .verificationEnvironmentFailed, detail: detail)
+            if await !pauseAfterRepeatedEnvironmentFailure(id, status: status, log: log, detail: detail) { await quarantine(id, .verificationEnvironmentFailed, detail: detail) }
         case AutonomyVerificationFailure.timedOut: await tryAgain(id, .init(reason: "checks_timed_out"), spent: .verifyTimedOut)
         default:
             // The machinery failed. After a few tries the branch goes to the user as what it is: unverified.
@@ -2491,6 +2555,35 @@ extension AutonomyVerificationFailure {
             await move(id, to: .queuedForVerify)
             lookAgain(after: retryInterval)
         }
+    }
+    static func environmentPauseEpisode(_ projectID: UUID) -> String { "backlog-env-pause:" + projectID.uuidString }
+    /// The same failure of the environment twice in a row is no fault of the changes: the queue of the project stops, and the run keeps its
+    /// place and its attempts. False for the first one.
+    private func pauseAfterRepeatedEnvironmentFailure(_ id: UUID, status: Int32, log: String, detail: String) async -> Bool {
+        guard let run = run(id), let project = model.project(run.projectID) else { return false }
+        let fingerprint = AutonomyFingerprint.make(kind: .verificationFailed, code: "env.\(status)", detail: AutonomyVerificationFailure.detail(of: log))
+        let streak = environmentFailureStreaks[project.id], count = streak?.fingerprint == fingerprint ? (streak?.count ?? 0) + 1 : 1
+        environmentFailureStreaks[project.id] = (fingerprint, count)
+        guard count >= 2 else { return false }
+        environmentFailurePauses.insert(project.id)
+        AppLog.lifecycle.error("Backlog checks are paused: the verification environment failed \(count) times in a row")
+        await move(id, to: .queuedForVerify) { $0.lastFailureDetail = detail }
+        _ = await intake.recordOverviewEvent(.init(
+            episodeKey: Self.environmentPauseEpisode(project.id), kind: .batchFailure, tone: .warning,
+            title: L10n.text("Очередь бэклога «\(project.name)» остановлена", "The backlog queue of \"\(project.name)\" is paused"),
+            detail: ProjectBlocker.verificationEnvironmentPaused.localizedDescription() + " " + detail,
+            projectID: project.id, needsAttention: true, createdAt: Date()))
+        model.refreshDockBadge()
+        model.overviewChanges.send()
+        model.mobileRemote.requestPublication(immediate: true)
+        return true
+    }
+    /// The user settled the event, or autonomy went off.
+    func resumeAfterEnvironmentFailurePause(projectID: UUID) {
+        environmentFailureStreaks[projectID] = nil
+        guard environmentFailurePauses.remove(projectID) != nil else { return }
+        intake.resolveOverviewEvent(episodeKey: Self.environmentPauseEpisode(projectID))
+        reconcile()
     }
     /// Sends the work back to a worker, or to the user when no attempt is left.
     private func tryAgain(_ id: UUID, _ feedback: Feedback, spent: Reason, detail: String? = nil) async {
@@ -2653,6 +2746,9 @@ extension AutonomyVerificationFailure {
     /// Settles what the last end of the app cut off. No step is repeated whose effect is unknown.
     func recover() async {
         await reload()
+        await sweepBackupRefs()
+        // A restart repairs no environment, so the queue stays paused as long as its event is open.
+        environmentFailurePauses.formUnion(intake.openOverviewEvents.compactMap { event in event.projectID.flatMap { event.episodeKey == Self.environmentPauseEpisode($0) ? $0 : nil } })
         await loadDeployed()
         var unfinishedTrains: [(project: UUID, train: String)] = []
         for run in runs {
@@ -4019,6 +4115,7 @@ extension AutonomyVerificationFailure {
                 // Their build is given up with this run, but not their work.
                 for other in others { await move(other.runID, to: .branchReady, from: .installedUnpublished) { Self.forgetBuild(&$0); $0.unpublishedReason = nil } }
                 if run.state == .installedUnpublished { await discardStage(nonce: nil, batch: run.batchID, run, "dismissed_by_user") }
+                if run.state == .quarantined, run.clonePath != nil { _ = await backUpQuarantinedClone(run) }
                 if let path = run.clonePath { await deleteClone(path, chatID: run.chatID) }
                 await removeLeftovers(of: run.itemKey, besides: nil)
                 await archive(run.chatID)
@@ -4077,7 +4174,7 @@ extension AutonomyVerificationFailure {
     }
 
     /// Launches a fix-and-merge agent chat in the quarantined run's checkout with a self-contained prompt, or falls back to
-    /// retrying from the base branch when no checkout exists on disk.
+    /// retrying from the base branch when neither a checkout nor its backup exists.
     @discardableResult
     func fixAndMergeWithAgent(_ id: UUID, openChat: Bool = true) async throws -> Chat? {
         let existing = run(id)
@@ -4085,7 +4182,15 @@ extension AutonomyVerificationFailure {
             let launched: Chat? = try await act(id) {
                 guard let run = run(id), AutonomyBacklogRunsView.isFixAndMerge(run), tasks[id] == nil,
                       let project = model.project(run.projectID), !project.isRemoved else { throw ActionFailure.unavailable }
-                if let clone = run.clonePath, FileManager.default.fileExists(atPath: clone) {
+                let clone = run.clonePath.flatMap { FileManager.default.fileExists(atPath: $0) ? $0 : nil }
+                let hasBackup: Bool
+                if clone != nil { hasBackup = false }
+                else if backedUpRunIDs.contains(id) { hasBackup = true }
+                else if !Self.isSealed(run), let repo = try? await AutonomyBacklogClone.locate(project).repository, await Self.backupCommit(of: id, in: repo) != nil {
+                    backedUpRunIDs.insert(id)
+                    hasBackup = true
+                } else { hasBackup = false }
+                if clone != nil || hasBackup {
                     return try await openTakeoverChat(for: run, project: project, clone: clone, mode: .fixAndMerge, openChat: openChat)
                 }
                 try await performRetryRun(id)
@@ -4125,6 +4230,7 @@ extension AutonomyVerificationFailure {
                 guard let row = await workItem(run), let item = snapshot.items.first(where: { $0.itemKey == run.itemKey && row.covers($0.contentHash) }) else {
                     throw ActionFailure.itemChanged
                 }
+                if run.clonePath != nil { _ = await backUpQuarantinedClone(run) }
                 guard await move(id, to: .superseded, from: .quarantined) else { throw ActionFailure.unavailable }
                 if let path = run.clonePath { await deleteClone(path, chatID: run.chatID) }
                 await archive(run.chatID)
@@ -4151,6 +4257,7 @@ extension AutonomyVerificationFailure {
                                                                          context: [diagnosis.rootCause, diagnosis.regressionTestPlan, files.joined(separator: ", ")], language: language) else {
             throw ClientFailure(L10n.text("Задача не передана: координатор сейчас недоступен.", "The item was not handed over: the coordinator is unavailable now."))
         }
+        if run.clonePath != nil { _ = await backUpQuarantinedClone(run) }
         guard await move(run.runID, to: .superseded, from: .quarantined) else { throw ActionFailure.unavailable }
         if let path = run.clonePath { await deleteClone(path, chatID: run.chatID) }
         await archive(run.chatID)
@@ -4212,8 +4319,8 @@ extension AutonomyVerificationFailure {
         do {
             let chat: Chat = try await act(id) {
                 guard let run = run(id), canLaunchManually(run), tasks[id] == nil,
-                      let project = model.project(run.projectID), !project.isRemoved, let clone = run.clonePath else { throw ActionFailure.unavailable }
-                return try await openTakeoverChat(for: run, project: project, clone: clone, mode: .manualFullAccess, openChat: true)
+                      let project = model.project(run.projectID), !project.isRemoved else { throw ActionFailure.unavailable }
+                return try await openTakeoverChat(for: run, project: project, clone: run.clonePath, mode: .manualFullAccess, openChat: true)
             }
             recordRunUIAction(elementID: UIElementID.autonomyRunLaunchManual, action: .click, run: existing, runID: id, outcome: "launched")
             return chat
@@ -4240,16 +4347,7 @@ extension AutonomyVerificationFailure {
     private func importQuarantinedBranch(for run: Run, from clone: String, into repository: String, title: String) async throws -> (branch: String, commitSHA: String) {
         let base = run.workerBaseSHA
         _ = try await AutonomyGit.text(["rev-parse", "--verify", "\(base)^{commit}"], in: repository)
-        let desired = run.branch ?? Self.branch(run.itemKey)
-        let folders = GitWorktrees.parseList(String(decoding: try await AutonomyGit.run(["worktree", "list", "--porcelain"], in: repository), as: UTF8.self))
-        let checkedOut = Set(folders.compactMap(\.branch).map { $0.hasPrefix("refs/heads/") ? String($0.dropFirst("refs/heads/".count)) : $0 })
-        var targetBranch = desired
-        if checkedOut.contains(targetBranch) {
-            targetBranch = "\(desired)-fix-\(run.runID.uuidString.prefix(6).lowercased())"
-            if checkedOut.contains(targetBranch) {
-                targetBranch = "\(desired)-fix-\(UUID().uuidString.prefix(6).lowercased())"
-            }
-        }
+        let targetBranch = try await Self.takeoverBranch(for: run, in: repository)
         let tree = try await AutonomyGit.snapshot(of: clone, base: base)
         let baseTree = try await AutonomyGit.text(["rev-parse", base + "^{tree}"], in: repository)
         let commitSHA: String
@@ -4257,12 +4355,7 @@ extension AutonomyVerificationFailure {
             commitSHA = base
         } else {
             let importedTree = try await AutonomyGit.rebase(tree, from: base, onto: base, in: repository, source: clone)
-            let identity = await Self.identity(in: repository) ?? [
-                "GIT_AUTHOR_NAME": "Switchboard",
-                "GIT_AUTHOR_EMAIL": "switchboard@local",
-                "GIT_COMMITTER_NAME": "Switchboard",
-                "GIT_COMMITTER_EMAIL": "switchboard@local",
-            ]
+            let identity = await Self.commitIdentity(in: repository)
             commitSHA = try await AutonomyGit.text(
                 ["commit-tree", "--no-gpg-sign", importedTree, "-p", base, "-m", "WIP (quarantined): \(title)"],
                 in: repository,
@@ -4273,10 +4366,13 @@ extension AutonomyVerificationFailure {
         return (targetBranch, commitSHA)
     }
 
-    private func openTakeoverChat(for run: Run, project: Project, clone: String, mode: TakeoverMode, openChat: Bool) async throws -> Chat {
-        guard AutonomyBacklogClone.tampering(in: clone) == nil else { throw Halt.quarantine(.cloneTampered) }
+    private func openTakeoverChat(for run: Run, project: Project, clone: String?, mode: TakeoverMode, openChat: Bool) async throws -> Chat {
+        let clone = clone.flatMap { FileManager.default.fileExists(atPath: $0) ? $0 : nil }
+        if let clone { guard AutonomyBacklogClone.tampering(in: clone) == nil else { throw Halt.quarantine(.cloneTampered) } }
+        else if Self.isSealed(run) { throw ActionFailure.unavailable }
         guard let used = preferredTakeoverConnection(for: run), let client = model.client(used) else { throw ActionFailure.agentUnavailable }
-        let headSHA = try? await AutonomyGit.text(["rev-parse", "HEAD"], in: clone)
+        var headSHA: String?
+        if let clone { headSHA = try? await AutonomyGit.text(["rev-parse", "HEAD"], in: clone) }
         let place = try await AutonomyBacklogClone.locate(project)
         let runTitle = title(of: run)
         let chatID = UUID().uuidString
@@ -4284,8 +4380,14 @@ extension AutonomyVerificationFailure {
         let sessionProjectPath: String
         let importedBranch: String?
         let importedCommitSHA: String?
-        switch mode {
-        case .fixAndMerge:
+        switch (mode, clone) {
+        case (_, nil):
+            let restored = try await Self.restoreBackup(of: run, in: place.repository)
+            worktree = nil
+            sessionProjectPath = project.path
+            importedBranch = restored.branch
+            importedCommitSHA = restored.commitSHA
+        case (.fixAndMerge, let clone?):
             // Import the quarantined clone's changes into the main repository and run the repair chat in the main checkout
             // so it has `origin`, full git history/tags, `.build/verification`, and `request_app_restart`.
             let imported = try await importQuarantinedBranch(for: run, from: clone, into: place.repository, title: runTitle)
@@ -4293,7 +4395,7 @@ extension AutonomyVerificationFailure {
             sessionProjectPath = project.path
             importedBranch = imported.branch
             importedCommitSHA = imported.commitSHA
-        case .manualFullAccess:
+        case (.manualFullAccess, let clone?):
             let wt = ChatWorktree(path: clone, branch: run.branch, subfolder: place.subfolder, existing: true)
             worktree = wt
             sessionProjectPath = wt.workingDirectory
@@ -4308,9 +4410,10 @@ extension AutonomyVerificationFailure {
                                                                permissions: permissions, roleID: role.id))
         var chat = Chat(session: session, projectID: project.id, title: runTitle, model: choice.model)
         chat.id = chatID; chat.effort = choice.effort; chat.route = .direct; chat.worktree = worktree; chat.inheritsProjectAccess = true
-        let prompt = Self.quarantinedRunPrompt(run: run, title: runTitle, projectName: project.name, clonePath: clone, headSHA: headSHA,
+        let prompt = Self.quarantinedRunPrompt(run: run, title: runTitle, projectName: project.name, clonePath: clone ?? "", headSHA: headSHA,
                                                isSwitchboard: isSwitchboard(project), mode: mode,
-                                               importedBranch: importedBranch, importedCommitSHA: importedCommitSHA)
+                                               importedBranch: importedBranch, importedCommitSHA: importedCommitSHA,
+                                               backupRef: clone == nil ? Self.backupRef(run.runID) : nil)
         model.state.chats.append(chat)
         model.tokenTotals[chatID] = .zero
         model.loadedThreads.insert(chatID)
@@ -4346,7 +4449,7 @@ extension AutonomyVerificationFailure {
     /// Self-contained English agent prompt for continuing or fixing and merging a quarantined autonomous run.
     static func quarantinedRunPrompt(run: Run, title: String, projectName: String, clonePath: String, headSHA: String?,
                                      isSwitchboard: Bool, mode: TakeoverMode,
-                                     importedBranch: String? = nil, importedCommitSHA: String? = nil) -> String {
+                                     importedBranch: String? = nil, importedCommitSHA: String? = nil, backupRef: String? = nil) -> String {
         let reasonCode = run.quarantineReason?.rawValue ?? run.state.rawValue
         let reasonSummary = AutonomyBacklogRunsView.stopReason(run, language: .english)
         let kind = run.source.isIncident ? "incident repair" : "backlog run"
@@ -4362,12 +4465,16 @@ extension AutonomyVerificationFailure {
         lines.append("Context:")
         lines.append("- \(run.source.isIncident ? "Incident" : "Task"): \(title)")
         lines.append("- Project: \(projectName)")
-        if mode == .fixAndMerge, let importedBranch, !importedBranch.isEmpty {
+        if let importedBranch, !importedBranch.isEmpty {
             lines.append("- Imported branch (in this main repository): \(importedBranch) (base: \(run.baseBranch) @ \(String(run.baseSHA.prefix(12))))")
             if let importedCommitSHA, !importedCommitSHA.isEmpty {
                 lines.append("- Imported commit SHA: \(importedCommitSHA)")
             }
-            lines.append("- Original quarantined clone (reference only; do not `git fetch` from it): \(clonePath)")
+            if let backupRef {
+                lines.append("- Restored from backup ref: \(backupRef) (the original checkout was cleaned up; this branch has all of its work)")
+            } else {
+                lines.append("- Original quarantined clone (reference only; do not `git fetch` from it): \(clonePath)")
+            }
             if let sha = headSHA?.trimmingCharacters(in: .whitespacesAndNewlines), !sha.isEmpty {
                 lines.append("- Original clone HEAD SHA: \(sha)")
             }
@@ -4400,7 +4507,7 @@ extension AutonomyVerificationFailure {
         }
         lines.append("")
         lines.append("Next steps:")
-        if mode == .fixAndMerge, let importedBranch, !importedBranch.isEmpty {
+        if let importedBranch, !importedBranch.isEmpty {
             lines.append("1. Check `git status` in this main repository checkout first (do not disturb unrelated local work), then inspect `git log -n 5 \(importedBranch)` and `git diff \(run.baseBranch)...\(importedBranch)`.")
         } else {
             lines.append("1. Inspect `git status`, `git log -n 5`, and `git diff \(run.baseBranch)...HEAD` in this worktree.")
@@ -4419,7 +4526,7 @@ extension AutonomyVerificationFailure {
         default:
             lines.append("2. Diagnose and resolve the quarantine cause (`\(reasonCode)`) and finish any incomplete work.")
         }
-        if mode == .manualFullAccess {
+        if mode == .manualFullAccess, backupRef == nil {
             lines.append("3. Run the relevant local lint and test checks in this clone; perform any merge, install, restart, and publish from the main repository checkout (or use Fix & Merge with Agent) and \(ending).")
         } else if isSwitchboard {
             lines.append("3. Run the relevant lint, tests, and verification checks for the changed files, then submit through the project's verification workflow (`python3 scripts/verify-project.py`), install the verified build, call `request_app_restart` once, verify live after restart, publish to `origin/\(run.baseBranch)`, and \(ending).")

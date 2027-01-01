@@ -103,6 +103,10 @@ describe('release pool', () => {
     expect(banner()!.textContent).toContain('Busy chat')
     showPool({ phaseCode: 'failed', errorCode: 'new_code' })
     expect(banner()!.textContent).toContain('Code: new_code')
+    showPool({ phaseCode: 'failed', errorCode: 'slot_displaced' })
+    expect(banner()!.textContent).toContain(s('poolErrorSlot'))
+    showPool({ phaseCode: 'failed', errorCode: 'slot_displaced_exhausted' })
+    expect(banner()!.textContent).toContain(s('poolErrorSlotExhausted'))
   })
 
   it('asks before the restart and sends the pool that the user saw once', async () => {

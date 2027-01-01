@@ -327,9 +327,9 @@ enum AutonomyGit {
     static func main(in repository: String) async throws(AutonomyVerificationFailure) -> String {
         line(try await run(["rev-parse", "--verify", "refs/heads/main^{commit}"], in: repository))
     }
+    static let patchOptions = ["--binary", "--full-index", "--no-renames", "--no-ext-diff", "--no-textconv", "--no-relative", "--no-color", "--src-prefix=a/", "--dst-prefix=b/"]
     static func patch(from base: String, to tree: String, in repository: String) async throws(AutonomyVerificationFailure) -> Data {
-        try await run(["diff", "--binary", "--full-index", "--no-renames", "--no-ext-diff", "--no-textconv", "--no-relative", "--no-color",
-                       "--src-prefix=a/", "--dst-prefix=b/", base, tree, "--"], in: repository)
+        try await run(["diff"] + patchOptions + [base, tree, "--"], in: repository)
     }
     /// The files of `worktree` as a tree, through a private index: the worker's own index and commits decide nothing.
     static func snapshot(of worktree: String, base: String) async throws(AutonomyVerificationFailure) -> String {
@@ -364,19 +364,24 @@ enum AutonomyGit {
     /// Reads the remote `main` with the sign-in for github.com from the Keychain (user decision 2026-12-28). Only this app's own process
     /// does it, never an agent's sandbox. Git runs outside the repository with the address of `origin`: an agent can edit the
     /// repository's settings, and a proxy or a switched-off certificate check there would give the sign-in away.
-    static func remoteMain(in repository: String) async -> RemoteMainResult {
+    static func remoteMain(in repository: String) async -> RemoteMainResult { await remoteBranchTip("main", in: repository) }
+    static func remoteBranchTip(_ branch: String, in repository: String) async -> RemoteMainResult {
         do {
-            let address = line(try await run(["config", "--get", "remote.origin.url"], in: repository))
-            guard address.hasPrefix("https://") else { return .unreachable("origin is not https") }
-            let output = try await run(ExternalSandboxPlanner.gitKeychainPrepend(helper: ExternalSandboxPlanner.gitCredentialHelper()) + ["ls-remote", "--refs", "--", address, "refs/heads/main"],
+            guard let address = try await remoteAddress(in: repository) else { return .unreachable("origin is not https") }
+            let output = try await run(ExternalSandboxPlanner.gitKeychainPrepend(helper: ExternalSandboxPlanner.gitCredentialHelper()) + ["ls-remote", "--refs", "--", address, "refs/heads/" + branch],
                                        in: "/", environment: remoteMainEnvironment, timeout: remoteMainTimeout)
             let lines = String(decoding: output, as: UTF8.self).split(separator: "\n")
-            guard lines.count == 1, let commit = lines[0].split(whereSeparator: \.isWhitespace).first else { return .unreachable("no main") }
+            guard lines.count == 1, let commit = lines[0].split(whereSeparator: \.isWhitespace).first else { return .unreachable("no " + branch) }
             return .commit(String(commit))
         } catch {
             AppLog.lifecycle.error("Remote main not readable: \(String(describing: error), privacy: .private)")
             return .unreachable(error.code)
         }
+    }
+    /// Nil unless `origin` is reached over https.
+    static func remoteAddress(in repository: String) async throws(AutonomyVerificationFailure) -> String? {
+        let address = line(try await run(["config", "--get", "remote.origin.url"], in: repository))
+        return address.hasPrefix("https://") ? address : nil
     }
     /// One hash over the repository settings and hooks, which `git push` would run with the user's sign-in.
     static func integrity(of repository: String) throws(AutonomyVerificationFailure) -> String {

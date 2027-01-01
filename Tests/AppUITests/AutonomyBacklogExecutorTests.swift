@@ -1494,7 +1494,7 @@ private typealias Failure = AutonomyBacklogExecutor.ActionFailure
         repair.state = .branchReady; repair.yellowProtectedFiles = ["Yellow.swift"]
         check("repair yellow") { Executor.repairWaitsDetail(repair, language: $0) }
         let blockers: [Executor.ProjectBlocker] = [.autonomyOff, .launchMandateOff, .breakerOpen, .breakerCorrupt, .sandboxOff, .roleNotAllowed, .noBaseBranch, .protectedListDiffers,
-                                                   .baseTestsFailing, .tooManyUnreviewed, .lowDisk]
+                                                   .baseTestsFailing, .tooManyUnreviewed, .lowDisk, .verificationEnvironmentPaused]
         for blocker in blockers { check("\(blocker)") { blocker.localizedDescription(language: $0) } }
         #expect(Set(blockers.map { $0.localizedDescription(language: .english) }).count == blockers.count)
         let waits: [Executor.WaitReason] = [.otherWork, .conflict(title: "X"), .slot, .refused(.quotaLow), .backlogUnreadable, .checks, .review, .retry, .needsReconfirmation, .needsConfirmation, .branchesWaitForBuild, .yellowBranchesWaitForUser]
@@ -1808,6 +1808,235 @@ private typealias Failure = AutonomyBacklogExecutor.ActionFailure
         #expect(foldedExecutor.run(foldedRun.runID) == nil)
         #expect(try await foldedFixture.ledger.backlogRun(foldedRun.runID)?.state == .mergedByUser)
         await foldedFixture.finish()
+    }
+
+    /// Only what the remote itself names as its tip closes a stopped run.
+    enum Landing: CaseIterable { case localOnly, oldRemote, sameTree, samePatchEditedLater, backupOnly, divergent, sealed }
+
+    @Test(arguments: Landing.allCases) func aStoppedRunClosesOnlyWhenTheRemoteHasItsWork(_ landing: Landing) async throws {
+        let fixture = try await Fixture(), executor = fixture.executor
+        executor.remoteRetry = 0
+        // The same edit as the one of the run, and what came after it.
+        try await fixture.git(["checkout", "-q", "-b", "upstream"])
+        try fixture.write("A.swift", landing == .divergent ? "let value = 7\n" : "let value = 2\n")
+        var tip = try await fixture.commit("landed")
+        let tree = try await fixture.git(["rev-parse", "HEAD^{tree}"])
+        if landing == .samePatchEditedLater || landing == .backupOnly {
+            try fixture.write("A.swift", "let value = 3\n")
+            tip = try await fixture.commit("later edit")
+        }
+        try await fixture.git(["checkout", "-q", "main"])
+        let run = try await fixture.store(.quarantined, clone: true) { $0.quarantineReason = landing == .sealed ? .cloneTampered : .testsFailed }
+        let clone = try #require(run.clonePath)
+        try fixture.edit(run)
+        if landing != .backupOnly {
+            var candidate = run
+            candidate.candidateTree = landing == .divergent ? try await AutonomyGit.rebase(AutonomyGit.snapshot(of: clone, base: fixture.base), from: fixture.base, onto: fixture.base, in: fixture.repository.path, source: clone) : tree
+            try await fixture.ledger.updateBacklogRun(candidate, from: .quarantined)
+        }
+        try await fixture.start(); try await fixture.settle()
+        if landing == .backupOnly {
+            await executor.removeClone(run.runID)
+            #expect(executor.run(run.runID)?.clonePath == nil && executor.run(run.runID)?.candidateTree == nil)
+        }
+
+        // Every local ref says that the change is in.
+        try await fixture.git(["update-ref", "refs/remotes/origin/main", tip])
+        if landing == .localOnly || landing == .oldRemote { try await fixture.git(["reset", "-q", "--hard", tip]) }
+        let base = fixture.base
+        if landing == .oldRemote { executor.remoteMain = { _ in .commit(base) } }
+        try await fixture.look()
+        #expect(executor.run(run.runID)?.state == .quarantined)
+        if landing == .localOnly || landing == .oldRemote { return await fixture.finish() }
+
+        executor.remoteMain = { _ in .commit(tip) }
+        try await fixture.look()
+        let closes = landing != .divergent && landing != .sealed
+        #expect((executor.run(run.runID) == nil) == closes)
+        #expect(try await fixture.ledger.backlogRun(run.runID)?.state == (closes ? .mergedByUser : .quarantined))
+        #expect(FileManager.default.fileExists(atPath: clone) == !closes)
+        await fixture.finish()
+    }
+
+    /// The remote has every older commit, which says nothing about the work of the run.
+    @Test func aCheckoutThatWentBackBeforeItsBaseHasNotLanded() async throws {
+        let fixture = try await Fixture(), executor = fixture.executor
+        try fixture.write("B.swift", "let value = 2\n")
+        let newer = try await fixture.commit("newer")
+        let run = try await fixture.store(.quarantined, clone: true) { $0.quarantineReason = .testsFailed; $0.baseSHA = newer; $0.workerBaseSHA = newer }
+        let clone = try #require(run.clonePath)
+        try await fixture.git(["fetch", "-q", "--no-tags", fixture.repository.path, newer], in: clone)
+        executor.remoteMain = { _ in .commit(newer) }
+        try await fixture.start(); try await fixture.look()
+        #expect(executor.run(run.runID)?.state == .quarantined && FileManager.default.fileExists(atPath: clone))
+        await fixture.finish()
+    }
+
+    @Test func aRemoteCommitArrivesWithoutAnyLocalRef() async throws {
+        let fixture = try await Fixture(), remote = fixture.root.appendingPathComponent("remote").path, here = fixture.repository.path
+        try await fixture.git(["clone", "-q", here, remote], in: fixture.root.path)
+        try fixture.write("A.swift", "let value = 2\n", in: remote)
+        let commit = try await fixture.commit("elsewhere", in: remote), refs = try await fixture.git(["for-each-ref"])
+        // `origin` is missing, so nothing is asked.
+        #expect(await !AutonomyGit.fetchRemoteCommit(commit, known: fixture.base, into: here))
+        try await AutonomyGit.importCommit(commit, from: URL(fileURLWithPath: remote).absoluteString, protocols: "file", known: fixture.base, into: here)
+        #expect(await AutonomyGit.fetchRemoteCommit(commit, known: fixture.base, into: here))
+        #expect(try await fixture.git(["show", commit + ":A.swift"]) == "let value = 2")
+        #expect(try await fixture.git(["for-each-ref"]) == refs)
+        await fixture.finish()
+    }
+
+    // MARK: Backups of stopped runs
+
+    @Test(arguments: [true, false]) func theWorkOfAStoppedRunOutlivesItsCheckout(hasEdits: Bool) async throws {
+        let fixture = try await Fixture(), executor = fixture.executor
+        let run = try await fixture.store(.quarantined, clone: true) { $0.quarantineReason = .testsFailed }
+        let clone = try #require(run.clonePath)
+        try fixture.edit(run)
+        let head = try await fixture.commit("work", in: clone)
+        if hasEdits { try fixture.edit(run, "B.swift", "let value = 5\n") }
+        try await fixture.start(); try await fixture.settle()
+        #expect(!executor.backedUpRunIDs.contains(run.runID))
+        await executor.removeClone(run.runID)
+        let left = try #require(executor.run(run.runID)), ref = "refs/backup/quarantine-" + run.runID.uuidString.lowercased()
+        #expect(left.state == .quarantined && left.clonePath == nil && !FileManager.default.fileExists(atPath: clone))
+        #expect(executor.backedUpRunIDs == [run.runID] && executor.canLaunchManually(left))
+        #expect(try await fixture.git(["rev-parse", ref + "^{commit}" + (hasEdits ? "^" : "")]) == head)
+        #expect(try await fixture.git(["show", ref + ":A.swift"]) == "let value = 2")
+        #expect(try await fixture.git(["show", ref + ":B.swift"]) == (hasEdits ? "let value = 5" : "let value = 1"))
+        #expect(try await fixture.git(["tag"]).isEmpty)
+        await fixture.finish()
+    }
+
+    @Test func aDiscardedRunLeavesABackup() async throws {
+        let fixture = try await Fixture()
+        let run = try await fixture.store(.quarantined, clone: true) { $0.quarantineReason = .testsFailed }
+        try fixture.edit(run)
+        try await fixture.start(); try await fixture.settle()
+        try await fixture.executor.discardRun(run.runID)
+        #expect(fixture.clones().isEmpty)
+        #expect(try await fixture.git(["show", Executor.backupRef(run.runID) + ":A.swift"]) == "let value = 2")
+        await fixture.finish()
+    }
+
+    enum Unsafe: CaseIterable { case cloneTampered, unsafeFiles, changedConfig, environmentFile, addedSecret, secretInHistory, link }
+
+    @Test(arguments: Unsafe.allCases) func aCheckoutWithAttacksOrSecretsStaysSealed(_ kind: Unsafe) async throws {
+        let fixture = try await Fixture(), executor = fixture.executor, manager = FileManager.default
+        let run = try await fixture.store(.quarantined, clone: true) {
+            $0.quarantineReason = kind == .cloneTampered ? .cloneTampered : kind == .unsafeFiles ? .unsafeFiles : .testsFailed
+        }
+        let clone = try #require(run.clonePath), secret = "let token = \"ghp_" + String(repeating: "a1B2", count: 9) + "\"\n"
+        try fixture.edit(run)
+        switch kind {
+        case .cloneTampered, .unsafeFiles: break
+        case .changedConfig: try Data("[core]\n\tfsmonitor = /usr/bin/true\n".utf8).write(to: URL(fileURLWithPath: clone + "/.git/config"))
+        case .environmentFile: try fixture.edit(run, "web/.ENV", "X=1\n")
+        case .addedSecret: try fixture.edit(run, "B.swift", secret)
+        case .secretInHistory:
+            try fixture.edit(run, "B.swift", secret)
+            try await fixture.commit("secret", in: clone)
+            try fixture.edit(run, "B.swift", "let value = 1\n")
+            try await fixture.commit("removed", in: clone)
+        case .link: try manager.createSymbolicLink(atPath: clone + "/link", withDestinationPath: "/etc/hosts")
+        }
+        try await fixture.start(); try await fixture.settle()
+        await executor.removeClone(run.runID)
+        #expect(executor.run(run.runID)?.clonePath == clone && manager.fileExists(atPath: clone) && executor.backedUpRunIDs.isEmpty)
+        #expect(try await fixture.git(["for-each-ref", "refs/backup"]).isEmpty)
+        await fixture.finish()
+    }
+
+    @Test func onlyOldBackupsOfStoppedRunsAreSwept() async throws {
+        let fixture = try await Fixture(), here = fixture.repository.path, now = Date(), day: TimeInterval = 86_400
+        func ref(_ name: String, age: TimeInterval) async throws {
+            let date = "@\(Int(now.timeIntervalSince1970 - age)) +0000"
+            let commit = try await AutonomyGit.text(["-c", "user.name=T", "-c", "user.email=t@example.invalid", "commit-tree", fixture.base + "^{tree}", "-m", name], in: here,
+                                                    environment: ["GIT_COMMITTER_DATE": date, "GIT_AUTHOR_DATE": date])
+            try await fixture.git(["update-ref", name, commit])
+        }
+        let old = UUID(), fresh = UUID()
+        try await ref(Executor.backupRef(old), age: 14 * day); try await ref(Executor.backupRef(fresh), age: 13 * day)
+        try await ref("refs/backup/mine", age: 90 * day); try await ref("refs/backup/quarantine", age: 90 * day)
+        #expect(await Executor.sweepBackupRefs(in: here, now: now) == [fresh])
+        #expect(try await fixture.git(["for-each-ref", "--format=%(refname)", "refs/backup"]).split(separator: "\n").map(String.init) == ["refs/backup/mine", "refs/backup/quarantine", Executor.backupRef(fresh)])
+        await fixture.executor.sweepBackupRefs(now: now.addingTimeInterval(day))
+        #expect(fixture.executor.backedUpRunIDs.isEmpty)
+        #expect(try await fixture.git(["for-each-ref", "--format=%(refname)", "refs/backup"]).split(separator: "\n").count == 2)
+        await fixture.finish()
+    }
+
+    @Test(arguments: [Executor.TakeoverMode.fixAndMerge, .manualFullAccess]) func aTakeoverGoesOnFromTheBackup(_ mode: AutonomyBacklogExecutor.TakeoverMode) async throws {
+        let fixture = try await Fixture(), executor = fixture.executor, model = fixture.model
+        let run = try await fixture.store(.quarantined, clone: true) { $0.quarantineReason = .testsFailed }, branch = try #require(run.branch)
+        try fixture.edit(run)
+        // A branch of the user has the same name.
+        try await fixture.git(["branch", branch, fixture.base])
+        try await fixture.start(); try await fixture.settle()
+        await executor.removeClone(run.runID)
+        let chat = mode == .fixAndMerge ? try #require(try await executor.fixAndMergeWithAgent(run.runID)) : try await executor.launchManuallyFullAccess(run.runID)
+        let prompt = mode == .fixAndMerge ? try #require(await fixture.agent.submitted.first?.prompt) : model.draft(chatID: chat.id)
+        let restored = "\(branch)-fix-\(run.runID.uuidString.prefix(6).lowercased())"
+        #expect(chat.worktree == nil && model.workingDirectory(forChat: chat.id) == fixture.project.path)
+        #expect(prompt.contains(Executor.backupRef(run.runID)) && prompt.contains(restored) && !prompt.contains("isolated shallow clone"))
+        #expect(try await fixture.git(["show", "refs/heads/\(restored):A.swift"]) == "let value = 2")
+        #expect(try await fixture.git(["rev-parse", "refs/heads/" + branch]) == fixture.base)
+        #expect(try await fixture.git(["status", "--porcelain"]).isEmpty && executor.run(run.runID)?.quarantineReason == .userTookOver)
+        await fixture.finish()
+    }
+
+    @Test(arguments: [Reason.cloneTampered, .unsafeFiles]) private func aSealedRunIsNeverTakenOverFromARef(_ reason: Reason) async throws {
+        let fixture = try await Fixture(), executor = fixture.executor
+        let run = try await fixture.store(.quarantined) { $0.quarantineReason = reason }
+        try await fixture.git(["update-ref", Executor.backupRef(run.runID), fixture.base])
+        try await fixture.start(); try await fixture.settle()
+        #expect(executor.backedUpRunIDs == [run.runID] && !executor.canLaunchManually(run))
+        #expect(await failure { _ = try await executor.launchManuallyFullAccess(run.runID) } == .unavailable)
+        #expect(await failure { _ = try await executor.fixAndMergeWithAgent(run.runID) } == .unavailable)
+        #expect(fixture.model.state.chats.isEmpty)
+        await fixture.finish()
+    }
+
+    // MARK: A broken verification environment
+
+    @Test(arguments: [true, false]) func theSameEnvironmentFailureTwiceStopsTheQueue(isSame: Bool) async throws {
+        let fixture = try await Fixture(["Fix", "Two", "Three"]), executor = fixture.executor, model = fixture.model, verification = fixture.verification
+        model.state.projects[0].autonomyVerifyCommand = "make test"
+        verification.onCheck = { _ throws(AutonomyVerificationFailure) in
+            throw .environmentFailure(status: 134, log: isSame || verification.checks.count == 1 ? "fatal: sandbox is gone" : "fatal: disk is gone")
+        }
+        let first = try await fixture.confirm()
+        let files = [first.itemKey: "A.swift", try #require(try await fixture.list().items.first { $0.title == "Two" }).itemKey: "B.swift"]
+        fixture.work = { [weak fixture] run in try fixture?.edit(run, files[run.itemKey] ?? "C.swift"); return .finished }
+        try await fixture.start()
+        #expect(try await fixture.reach(.quarantined).quarantineReason == .verificationEnvironmentFailed)
+        #expect(executor.blockers.isEmpty)
+
+        let second = try await fixture.confirm("Two", files: ["B.swift"]), key = Executor.environmentPauseEpisode(fixture.project.id)
+        executor.reconcile()
+        func run(_ row: AutonomyBacklogWorkItem) -> Run? { executor.runs.first { $0.itemKey == row.itemKey } }
+        guard isSame else {
+            try await fixture.eventually { run(second)?.state == .quarantined }
+            try await fixture.settle()
+            #expect(executor.blockers.isEmpty)
+            #expect(try await fixture.ledger.overviewEvent(episodeKey: key) == nil)
+            return await fixture.finish()
+        }
+        try await fixture.eventually { executor.blockers[fixture.project.id] == [.verificationEnvironmentPaused] }
+        let third = try await fixture.confirm("Three", files: ["C.swift"])
+        for _ in 0..<2 { try await fixture.look() }
+        let held = try #require(run(second))
+        #expect(held.state == .queuedForVerify && run(third) == nil && fixture.worked.count == 2 && verification.checks.count == 2)
+        #expect(try await fixture.ledger.backlogAttemptCount(held) == 1)
+        let event = try #require(try await fixture.ledger.overviewEvent(episodeKey: key))
+        #expect(event.needsAttention && event.kind == .batchFailure && event.occurrences == 1 && model.overviewAutonomyDecisions.count { $0.episodeKey == key } == 1)
+
+        verification.onCheck = { _ in }
+        model.resolveAutonomyOverviewEvent(event)
+        try await fixture.eventually { run(second)?.state == .branchReady && run(third)?.state == .branchReady }
+        try await fixture.settle()
+        #expect(executor.blockers.isEmpty && fixture.worked.count == 3)
+        await fixture.finish()
     }
 
     @Test func autoReconcileNeverClearsRunningRunWhileInProgress() async throws {

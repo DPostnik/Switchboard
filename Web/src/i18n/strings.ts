@@ -142,6 +142,8 @@ export const strings = {
   poolErrorBuild: ['Сборка не удалась', 'The build failed'],
   poolErrorConflict: ['Конфликт изменений', 'The changes conflict'],
   poolErrorBase: ['Ветка main изменилась', 'The main branch changed'],
+  poolErrorSlot: ['Очередь выпуска заняла другая сборка', 'Another build took the release slot'],
+  poolErrorSlotExhausted: ['Другие сборки трижды занимали очередь выпуска. Передай ветку ещё раз', 'Other builds took the release slot three times. Park the branch again'],
   poolErrorRestart: ['Перезапуск не удался', 'The restart failed'],
   poolErrorNotWorking: ['Новая сборка не работает', 'The new build does not work'],
   poolErrorLiveCheck: ['Проверка в приложении не выполнена вовремя', 'The check in the app was not done in time'],

@@ -10,6 +10,14 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 - Sync incident updates from AutonomyIncidentIntake to Overview, Dock badge, coordinator state, and Web remote snapshots immediately, and handle unknown future Overview event kinds forward-compatibly on Web.
 
+- Work of a quarantined backlog run is kept for 14 days in `refs/backup/quarantine-<run>` before its checkout is removed; a takeover chat can restore it. Checkouts with changed Git files, secrets or unsafe files are never copied and stay on disk.
+
+- The release pool retries an entry that lost the release slot at most twice, then asks the user with one card.
+
+- Two identical verification environment failures in a row pause the project's backlog queue without using attempts, until the Overview event is resolved.
+
+- A quarantined run closes by itself only when the remote base branch provably has its changes; local refs no longer count.
+
 - Antigravity sub-agents that were stopped no longer return as running when the agent lists them after its process restarts.
 
 - Stop on a sub-agent or background task that has already stopped no longer shows an error in the web app.

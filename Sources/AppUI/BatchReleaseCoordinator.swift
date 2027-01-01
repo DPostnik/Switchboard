@@ -60,6 +60,8 @@ extension BatchPoolEntry {
     var failureLogsRoot: URL = AutonomyVerificationRunner.defaultCacheRoot().appendingPathComponent("batch-pool-failures", isDirectory: true)
     static let maximumFailureLogs = 30
     static let queueWaitLimit: TimeInterval = 60 * 60, urgentLook: TimeInterval = 5, manualLiveLimit: TimeInterval = 30 * 60, publishLimit: TimeInterval = 45 * 60, planWaitLimit: TimeInterval = 60 * 60
+    /// How often an entry that lost the release slot tries again by itself.
+    static let maximumSlotDisplacedRetries = 2, slotDisplacedExhaustedCode = "slot_displaced_exhausted"
 
     private unowned let model: WorkspaceModel
     /// The batch under way and the entries of its project, as the ledger has them.
@@ -745,10 +747,11 @@ extension BatchPoolEntry {
     /// Nothing was installed. A busy queue or a moved base may pass; any other failure gets a second try, then the user decides.
     private func buildFailed(_ error: any Error, _ attempted: BatchRelease, _ project: Project) async {
         let failure = error as? AutonomyVerificationFailure, building = release?.id == attempted.id ? members : attempted.entryIDs.compactMap(entry)
-        let left = building.filter { [.ready, .waitingForQueue, .building].contains($0.status) }
+        var left = building.filter { [.ready, .waitingForQueue, .building].contains($0.status) }
         AppLog.lifecycle.error("Release pool: the build ended: \(failure?.code ?? "failed", privacy: .public)")
         // After the end of the app nothing is stored; the next start returns the entries.
         guard !isStopping else { return }
+        if failure == .slotDisplaced { left = await settleDisplacement(left) }
         guard !left.isEmpty else { return await close() }
         if case .commandFailed(_, let log) = failure, left.count == 1 {
             await leave(left[0], .failed, code: "build_failed", failure: .parseFailure(code: "build_failed", stage: .swiftBuild, log: log))
@@ -771,6 +774,16 @@ extension BatchPoolEntry {
         _ = await store(waiting)
     }
 
+    /// Another build took the slot. The entries that may try again; each other one goes to the user.
+    private func settleDisplacement(_ entries: [BatchPoolEntry]) async -> [BatchPoolEntry] {
+        var left: [BatchPoolEntry] = []
+        for entry in entries {
+            if await mayTry("batch-pool-slot-displaced", entry.entryID.uuidString, limit: Self.maximumSlotDisplacedRetries) { left.append(entry) } else {
+                await leave(entry, .needsAttention, code: Self.slotDisplacedExhaustedCode)
+            }
+        }
+        return left
+    }
     private func discard(_ nonce: String?, _ batch: String?, _ reason: String, _ project: Project, trainState: String = "cancelled") async {
         if let nonce { watchdog.discard(nonce) }
         guard let batch, let release else { return }
@@ -781,14 +794,15 @@ extension BatchPoolEntry {
     /// The build is of no use any more and nothing is wrong with the entries, so they wait for another one.
     private func returnToPool(_ reason: String) async {
         guard let release, let project = model.project(release.projectID) else { return }
+        let waiting = reason == "slot_displaced" ? await settleDisplacement(members) : members
         AppLog.lifecycle.notice("Release pool: the build is discarded: \(reason, privacy: .public)")
         if release.phase == .building { await runner.discardTrain(release.trainID, state: "cancelled") }
-        await discard(release.bootNonce, release.batchID, reason, project)
+        await discard(release.phase == .publishing ? nil : release.bootNonce, release.batchID, reason, project)
         // The next build of the same changes is as urgent as this one.
-        if release.skipsIdleWindow == true { flushIDs.formUnion(release.entryIDs) }
-        for member in members { await move(member.entryID, to: .ready, detail: reason) }
+        if release.skipsIdleWindow == true { flushIDs.formUnion(waiting.map(\.entryID)) }
+        for member in waiting { await move(member.entryID, to: .ready, detail: reason) }
         await close()
-        needsAnotherPass = true
+        if !waiting.isEmpty { needsAnotherPass = true }
     }
 
     // MARK: - Restart
@@ -946,14 +960,20 @@ extension BatchPoolEntry {
         let observed = deployment.observed(nonce, healthyAt: healthyAt, host: executor.hostProject, isSoakOver: isOver)
         if let code = deployment.blamedIncident(observed) { return code }
         if isOver { return await deployment.worksWithoutTurns(observed) ? nil : "not_working" }
-        _ = await keepsSlot(release)
+        _ = await holdSlot(release)
         return nil
     }
-    private func keepsSlot(_ release: BatchRelease) async -> Bool {
-        guard let batch = release.batchID, let project = model.project(release.projectID) else { return false }
+    private enum SlotHold { case kept, displaced, unusable }
+    private func holdSlot(_ release: BatchRelease) async -> SlotHold {
+        guard let batch = release.batchID, let project = model.project(release.projectID) else { return .displaced }
         switch await deployment.slot(.renew, batch, release.baseSHA, project) {
-        case .done, .unsupported, .failed: return true
-        case .displaced, .unusable: return await deployment.slot(.claim, batch, release.baseSHA, project) == .done
+        case .done, .unsupported, .failed: return .kept
+        case .displaced, .unusable: break
+        }
+        return switch await deployment.slot(.claim, batch, release.baseSHA, project) {
+        case .done: .kept
+        case .unusable: .unusable
+        case .displaced, .failed, .unsupported: .displaced
         }
     }
     private func finishSoak() async {
@@ -1069,9 +1089,10 @@ extension BatchPoolEntry {
         case .appCode: return await recombine(project, isInstalled: true)
         }
         guard await executor.runningBundleSHA256() == hash else { return await leaveUnpublished(members, "bundle_not_running") }
-        guard await keepsSlot(release) else {
-            if isLate { await leaveUnpublished(members, "slot_displaced") }
-            return
+        switch await holdSlot(release) {
+        case .kept: break
+        case .displaced where !isLate: return
+        case .displaced, .unusable: return await returnToPool("slot_displaced")
         }
         let candidates = members.map { AutonomyCandidate(incidentID: $0.entryID, baseSHA: release.baseSHA, tree: release.treeSHA, title: $0.title) }
         guard let first = candidates.first, !isStopping else { return }

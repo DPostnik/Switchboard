@@ -253,7 +253,8 @@ extension WorkspaceModel {
     /// codes, the plain identifiers of `AutonomyStackFailure` and the path of the redacted log. False when no chat can take it.
     func wakePoolAuthor(_ entry: BatchPoolEntry, code: String, failure: AutonomyStackFailure? = nil, logPath: String? = nil) -> Bool {
         guard let chat = poolChats(of: entry.ownerID).last else { return false }
-        let next = entry.status == .conflict || code.hasSuffix("conflict") ? "Rebase the branch on origin/main, run the affected tests" : "Find the cause, commit a fix, run the affected tests"
+        let next = code == BatchReleaseCoordinator.slotDisplacedExhaustedCode ? "Other builds kept taking the release slot, so the commit itself is not at fault. Wait until the verification queue is free"
+            : entry.status == .conflict || code.hasSuffix("conflict") ? "Rebase the branch on origin/main, run the affected tests" : "Find the cause, commit a fix, run the affected tests"
         var details = ""
         if let failure {
             func list(_ names: [String]) -> String { names.map { "\"\($0)\"" }.joined(separator: ", ") }
@@ -305,6 +306,7 @@ extension WorkspaceModel {
     func resolveAutonomyOverviewEvent(_ event: OverviewAutonomyEvent) {
         autonomyIntake.resolveOverviewEvent(id: event.id)
         if event.kind == .batchFailure { batchReleases.acknowledgeFailures(toldBy: event.episodeKey) }
+        if let id = event.projectID, event.episodeKey == AutonomyBacklogExecutor.environmentPauseEpisode(id) { autonomyBacklogExecutor.resumeAfterEnvironmentFailurePause(projectID: id) }
     }
     /// "Build batch" (`BatchReleaseCoordinator.flushNow`).
     func flushBatchPool(projectPath: String, expectedPoolDigest: String) async -> BatchReleaseCoordinator.FlushResult {

@@ -352,6 +352,8 @@ enum ReleasePoolText {
         case "build_failed": L10n.text("Сборка не удалась", "The build failed")
         case "merge_conflict", "build_conflict", "unresolved_conflict": L10n.text("Конфликт изменений", "The changes conflict")
         case "stale_base", "main_keeps_moving": L10n.text("Ветка main изменилась", "The main branch changed")
+        case "slot_displaced": L10n.text("Очередь выпуска заняла другая сборка", "Another build took the release slot")
+        case BatchReleaseCoordinator.slotDisplacedExhaustedCode: L10n.text("Другие сборки трижды занимали очередь выпуска. Передай ветку ещё раз", "Other builds took the release slot three times. Park the branch again")
         case "restart_failed": L10n.text("Перезапуск не удался", "The restart failed")
         case "not_working": L10n.text("Новая сборка не работает", "The new build does not work")
         case "live_check_timed_out": L10n.text("Проверка в приложении не выполнена вовремя", "The check in the app was not done in time")

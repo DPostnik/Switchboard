@@ -72,7 +72,8 @@ const poolPhases = new Map<string, StringKey>([
 const poolErrors = new Map<string, StringKey>([
   ['verification_queue_busy', 'poolErrorQueue'], ['remote_unreachable', 'poolErrorRemote'], ['tests_failed', 'poolErrorTests'], ['every_change_failed', 'poolErrorTests'],
   ['build_failed', 'poolErrorBuild'], ['merge_conflict', 'poolErrorConflict'], ['build_conflict', 'poolErrorConflict'], ['unresolved_conflict', 'poolErrorConflict'],
-  ['stale_base', 'poolErrorBase'], ['main_keeps_moving', 'poolErrorBase'], ['restart_failed', 'poolErrorRestart'], ['not_working', 'poolErrorNotWorking'],
+  ['stale_base', 'poolErrorBase'], ['main_keeps_moving', 'poolErrorBase'], ['slot_displaced', 'poolErrorSlot'], ['slot_displaced_exhausted', 'poolErrorSlotExhausted'],
+  ['restart_failed', 'poolErrorRestart'], ['not_working', 'poolErrorNotWorking'],
   ['live_check_timed_out', 'poolErrorLiveCheck'], ['push_uncertain', 'poolErrorPush'], ['timed_out', 'poolErrorTime'],
   ['restart_pending', 'poolErrorRestartPending'], ['starting_up', 'poolErrorStartingUp'], ['autonomy_paused', 'poolErrorAutonomyPaused'], ['missing_release_access', 'poolErrorMissingAccess'],
 ])

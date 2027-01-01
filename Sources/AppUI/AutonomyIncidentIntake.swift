@@ -38,7 +38,11 @@ import Observation
         diagnostics.setHandler { [weak self] diagnostic in
             Task { @MainActor in self?.receive(diagnostic) }
         }
-        write { try await $0.returnTriaging(); try await $0.sweep() }
+        let swept = write { try await $0.returnTriaging(); try await $0.sweep() }
+        Task { [weak self] in
+            _ = await swept.value
+            await self?.model?.autonomyBacklogExecutor.sweepBackupRefs()
+        }
     }
     /// Waits for every accepted signal.
     func settle() async { await lastWrite?.value }

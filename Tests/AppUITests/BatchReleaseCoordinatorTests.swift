@@ -987,6 +987,51 @@ import Testing
         await fixture.finish()
     }
 
+    @Test(arguments: [true, false]) func aLostSlotBeforeTheRestartIsRetriedTwice(isParkedAgain: Bool) async throws {
+        let fixture = try await Fixture(), model = fixture.model, ledger = model.autonomyIntake.ledger
+        model.autonomyDeployment.slot = { step, _, _, _ in step == .claim ? .unusable : .done }
+        let entry = try await fixture.park("A", ["Sources/App/A.swift": "let a = 1\n"]), key = BatchReleaseCoordinator.entryEpisodeKey(entry.entryID)
+        fixture.later = 31 * 60
+        try await fixture.look()
+        try await fixture.eventually { try await fixture.status(entry) == .needsAttention && fixture.pool.release == nil && fixture.pool.isSettled }
+        #expect(try await fixture.stored(entry).detail == "slot_displaced_exhausted")
+        #expect(fixture.verifier.count("build") == 3 && fixture.restarts.isEmpty && model.batchPoolStatus.errorCode == "slot_displaced_exhausted")
+        try await fixture.look()
+        #expect(fixture.verifier.count("build") == 3)
+        try await fixture.expectWaits(key, .batchFailure)
+        #expect(model.needsYouCount == 1)
+
+        fixture.isAway = false
+        if isParkedAgain { _ = try await fixture.parkAgain("A", ["Sources/App/A.swift": "let a = 2\n"]) } else {
+            #expect(try await ledger.updateBatchPoolStatus(entry.entryID, from: .needsAttention, to: .withdrawn))
+            fixture.pool.resolveEntryEvents(for: try await fixture.stored(entry))
+        }
+        try await fixture.look()
+        try await fixture.expectSettled(key)
+        #expect(model.needsYouCount == 0)
+        await fixture.finish()
+    }
+
+    @Test func aLostSlotBeforeThePublicationIsRetriedTwice() async throws {
+        let fixture = try await Fixture(), model = fixture.model
+        model.autonomyDeployment.slot = { [weak fixture] step, _, _, _ in
+            fixture?.pool.release?.phase == .publishing && (step == .claim || step == .renew) ? .unusable : .done
+        }
+        let entry = try await fixture.park("A", ["Sources/App/A.swift": "let a = 1\n"])
+        fixture.later = 31 * 60
+        try await fixture.look()
+        for restart in 1...3 {
+            try await fixture.eventually { fixture.restarts.count == restart && fixture.pool.release?.phase == .restartIssued && fixture.pool.isSettled }
+            await model.autonomyDeployment.deploymentHealthy(try #require(fixture.pool.release?.bootNonce))
+        }
+        try await fixture.eventually { try await fixture.status(entry) == .needsAttention && fixture.pool.release == nil && fixture.pool.isSettled }
+        #expect(try await fixture.stored(entry).detail == "slot_displaced_exhausted")
+        #expect(fixture.verifier.count("publish") == 0 && fixture.restarts.count == 3)
+        try await fixture.expectWaits(BatchReleaseCoordinator.entryEpisodeKey(entry.entryID), .batchFailure)
+        #expect(model.needsYouCount == 1)
+        await fixture.finish()
+    }
+
     @Test func anEntryThatEndsKeepsTheSharedEventForTheOthers() async throws {
         let fixture = try await Fixture(), ledger = fixture.model.autonomyIntake.ledger, entries = try await fixture.park("A", "B")
         let shared = BatchReleaseCoordinator.unpublishedEpisodeKey(UUID())
