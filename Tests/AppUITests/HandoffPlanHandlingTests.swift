@@ -1424,20 +1424,21 @@ actor PlanModelTestAgent: AgentIntegration {
     await agAgent.setModels([neon])
     await model.refreshModels(agConn)
 
-    // 3. No model given -> a normal chat on the default agent is remembered; the coordinator's own model never is.
+    // 3. No model given -> neither an ordinary chat (even on `xhigh`) nor the coordinator leaks its own model/effort;
+    // both inherit the target project/app default (`model: nil, effort: nil`). Effort-only overrides apply on top of the project default model.
     var normalChat = Chat(session: .init(connection: claudeConn, nativeID: "normal-1"), projectID: project.id, title: "Normal", model: "claude-opus-5-6")
-    normalChat.effort = "medium"
+    normalChat.effort = "xhigh"
     model.state.chats.append(normalChat)
     let noModelProposal = HandoffProposal(
         id: "prop-default", sourceChatID: normalChat.id, targetProjectID: project.id, targetProjectName: project.name,
         title: "Default task", prompt: "Do default"
     )
     let defaultSel = model.resolvedHandoffProposalSelection(for: noModelProposal)
-    #expect(defaultSel.agent == claudeConn)
-    #expect(defaultSel.model == "claude-opus-5-6")
-    #expect(defaultSel.effort == "medium")
-    #expect(defaultSel.isSuggested == false)
-    #expect(defaultSel.issue == nil)
+    #expect(defaultSel == ResolvedHandoffSelection(agent: claudeConn, model: nil, effort: nil, issue: nil, isSuggested: false))
+    var effortOnlyProposal = noModelProposal
+    effortOnlyProposal.effort = "low"
+    let effortOnlySel = model.resolvedHandoffProposalSelection(for: effortOnlyProposal)
+    #expect(effortOnlySel == ResolvedHandoffSelection(agent: claudeConn, model: nil, effort: "low", issue: nil, isSuggested: true))
     var coordinatorProposal = noModelProposal
     coordinatorProposal.sourceChatID = coordinatorChat.id
     #expect(model.resolvedHandoffProposalSelection(for: coordinatorProposal)

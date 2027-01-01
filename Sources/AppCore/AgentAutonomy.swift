@@ -211,7 +211,7 @@ public enum AgentAutonomy {
             let launching = capabilities.coordinator
                 ? "Cards and plans do not launch on their own: launch requested work yourself with `launch_handoff` or `launch_plan` in the same turn, unless the user asked only to prepare it."
                 : "Handoffs and plans show a confirmation card and launch nothing on their own."
-            rules.append("When the user names a model or effort, pass `model` (aliases like `neon`, `opus`, `sol` work) and `effort`; otherwise leave them empty and do not choose a model for the user. \(launching) A `switchboard-chat:<UUID>` link is attached automatically\(reader).")
+            rules.append("Leave `model` empty (uses project default) unless the user names one or a standing routing rule applies (aliases `neon`, `opus`, `sol` work); never switch models/providers on your own. Omit `effort` for project default (`medium`), or set per task complexity: `low` (mechanical/scripts), `medium` (standard), `high` (complex core/architecture); `xhigh` only if the user asks. \(launching) A `switchboard-chat:<UUID>` link is attached automatically\(reader).")
             let header = compact ? "Handoff to a new chat:" : "Handoff to a new chat (\(names.joined(separator: ", "))):"
             sections.append(header + "\n- " + rules.joined(separator: compact ? " " : "\n- "))
         }

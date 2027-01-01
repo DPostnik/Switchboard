@@ -67,11 +67,11 @@ const emptyModelsProject: RemoteProject = {
 }
 
 describe('handoffModelSelection', () => {
-  it('initializes from saved approval, else current chat on same agent, else project default', () => {
-    const chatOnNeonHigh: Pick<RemoteChat, 'agent' | 'settings'> = {
+  it('initializes from saved approval or suggestion, else project default (never inheriting source chat)', () => {
+    const chatOnNeonXHigh: Pick<RemoteChat, 'agent' | 'settings'> = {
       agent: 'antigravity',
       settings: {
-        options: { model: 'gemini-4-neon', effort: 'high' },
+        options: { model: 'gemini-4-neon', effort: 'xhigh' },
         projectAccess: 'standard',
         canEdit: true,
       },
@@ -81,55 +81,55 @@ describe('handoffModelSelection', () => {
     expect(initialHandoffSelection({
       targetProject: projectA,
       fallbackProject: projectA,
-      chat: chatOnNeonHigh,
+      chat: chatOnNeonXHigh,
       savedAgent: 'claude',
       savedModel: 'claude-fable-5-2',
       savedEffort: 'low',
       hasSavedApproval: true,
     })).toEqual({ agent: 'claude', model: 'claude-fable-5-2', effort: 'low' })
 
-    // 2. Saved approval with project default stays '' / '' rather than overriding with chat settings.
+    // 2. Saved approval with project default stays '' / ''.
     expect(initialHandoffSelection({
       targetProject: projectA,
       fallbackProject: projectA,
-      chat: chatOnNeonHigh,
+      chat: chatOnNeonXHigh,
       savedAgent: 'antigravity',
       savedModel: null,
       savedEffort: null,
       hasSavedApproval: true,
     })).toEqual({ agent: 'antigravity', model: '', effort: '' })
 
-    // 3. No saved approval + same agent as current chat -> pre-fills chat model & effort (Gemini Neon High).
+    // 3. No saved approval + same agent as current chat -> still inherits project default ('' / ''), never source chat xhigh.
     expect(initialHandoffSelection({
       targetProject: projectA,
       fallbackProject: projectA,
-      chat: chatOnNeonHigh,
+      chat: chatOnNeonXHigh,
       savedAgent: 'antigravity',
       hasSavedApproval: false,
-    })).toEqual({ agent: 'antigravity', model: 'gemini-4-neon', effort: 'high' })
+    })).toEqual({ agent: 'antigravity', model: '', effort: '' })
 
-    // 4. No saved approval + different agent -> inherits project default ('' / '').
+    // 4. Effort-only override keeps project default model ('') with explicit effort.
     expect(initialHandoffSelection({
       targetProject: projectA,
       fallbackProject: projectA,
-      chat: chatOnNeonHigh,
+      chat: chatOnNeonXHigh,
+      savedAgent: 'antigravity',
+      savedModel: null,
+      savedEffort: 'low',
+      hasSuggestedSelection: true,
+    })).toEqual({ agent: 'antigravity', model: '', effort: 'low' })
+
+    // 5. No saved approval + different agent -> inherits project default ('' / '').
+    expect(initialHandoffSelection({
+      targetProject: projectA,
+      fallbackProject: projectA,
+      chat: chatOnNeonXHigh,
       savedAgent: 'claude',
       hasSavedApproval: false,
     })).toEqual({ agent: 'claude', model: '', effort: '' })
-
-    // 5. Suggested selection flag prevents copying parent chat's model/effort even when defaultModel is empty (e.g. issue).
-    expect(initialHandoffSelection({
-      targetProject: projectA,
-      fallbackProject: projectA,
-      chat: chatOnNeonHigh,
-      savedAgent: 'antigravity',
-      savedModel: null,
-      savedEffort: null,
-      hasSuggestedSelection: true,
-    })).toEqual({ agent: 'antigravity', model: '', effort: '' })
   })
 
-  it.each(['claude', 'codex', 'antigravity'])('never keeps the own model of a coordinator on %s', (agent) => {
+  it.each(['claude', 'codex', 'antigravity'])('never inherits the own model or effort of any chat on %s', (agent) => {
     const model = { ...neonModel, id: `${agent}-model`, agent }
     const targetProject: RemoteProject = { ...projectA, newChatModels: [model] }
     const chat: Pick<RemoteChat, 'agent' | 'settings' | 'coordinator'> = {
@@ -137,7 +137,7 @@ describe('handoffModelSelection', () => {
       settings: { options: { model: model.id, effort: 'high' }, projectAccess: 'standard', canEdit: true },
     }
     const params = { targetProject, fallbackProject: targetProject, savedAgent: agent }
-    expect(initialHandoffSelection({ ...params, chat })).toEqual({ agent, model: model.id, effort: 'high' })
+    expect(initialHandoffSelection({ ...params, chat })).toEqual({ agent, model: '', effort: '' })
     expect(initialHandoffSelection({ ...params, chat: { ...chat, coordinator: true } })).toEqual({ agent, model: '', effort: '' })
   })
 

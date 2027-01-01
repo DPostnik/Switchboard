@@ -2036,32 +2036,68 @@ private actor HandoffTestAgent: AgentIntegration {
     let step1Prop = try #require(loadedProposals.first { $0.id == step1PropID })
     #expect(step1Prop.model == "neon" && step1Prop.effort == "high")
 
-    // Unnamed handoffs: a normal chat on the default provider is remembered; the coordinator's own model never is.
-    #expect(r2["selection_source"] as? String == "source_chat")
-    func unnamed(_ extra: [String] = [], coordinator: Bool = false, projectDefault: String? = nil) async throws -> [String: Any] {
+    // Unnamed handoffs: both ordinary chats and the coordinator resolve from target project / app default, never `source_chat`.
+    #expect(r2["selection_source"] as? String == "app_default")
+    func unnamed(_ extra: [String] = [], coordinator: Bool = false, projectDefault: String? = nil,
+                 sourceEffort: String = "xhigh", effort: String? = nil) async throws -> [String: Any] {
+        for item in (try? FileManager.default.contentsOfDirectory(at: inbox, includingPropertiesForKeys: nil)) ?? [] where item.pathExtension == "json" {
+            try? FileManager.default.removeItem(at: item)
+        }
         var state = state, snapshot = snapshot
         state.chats[0].coordinator = coordinator ? true : nil
-        state.chats[0].effort = "high"
+        state.chats[0].effort = sourceEffort
         try await store.save(state)
         snapshot.projects?[0].defaultProvider = projectDefault
         snapshot.projects?[0].defaultModels?["codex"] = "gpt-6.2-sol"
+        snapshot.projects?[0].defaultEfforts?["antigravity"] = "medium"
         try ChatDirectory.write(snapshot, to: snapshotFile)
-        let arguments = ["project": project.name, "title": "Unnamed", "prompt": "Do it"]
+        var arguments: [String: Any] = ["project": project.name, "title": "Unnamed", "prompt": "Do it"]
+        if let effort { arguments["effort"] = effort }
         return text(try serve([["jsonrpc": "2.0", "id": 1, "method": "tools/call",
                                 "params": ["name": "prepare_handoff", "arguments": arguments]]], arguments: args + extra)[1])
     }
-    for reply in [try await unnamed(coordinator: true), try await unnamed(["--coordinator"])] {
+    // Ordinary non-coordinator chat on `xhigh` does not leak `xhigh` into unnamed handoffs or plans.
+    for reply in [try await unnamed(coordinator: false), try await unnamed(coordinator: true), try await unnamed(["--coordinator"])] {
         #expect(reply["provider_id"] as? String == "claude-code")
         #expect(reply["effort"] as? String == "medium")
         #expect(reply["selection_source"] as? String == "app_default")
     }
-    let projectReply = try await unnamed(coordinator: true, projectDefault: "antigravity")
+    let projectReply = try await unnamed(coordinator: false, projectDefault: "antigravity")
     #expect(projectReply["provider_id"] as? String == "antigravity")
     #expect(projectReply["model"] as? String == "gemini-4-neon")
+    #expect(projectReply["effort"] as? String == "medium")
     #expect(projectReply["selection_source"] as? String == "project_default")
     #expect(projectReply["selection_issue"] == nil)
+    // Effort-only override on top of the resolved project default model.
+    let effortOnly = try await unnamed(coordinator: false, projectDefault: "antigravity", effort: "low")
+    #expect(effortOnly["provider_id"] as? String == "antigravity")
+    #expect(effortOnly["model"] as? String == "gemini-4-neon")
+    #expect(effortOnly["effort"] as? String == "low")
+    #expect(effortOnly["selection_source"] as? String == "requested")
+    #expect(effortOnly["selection_issue"] == nil)
+    // Plan created from an ordinary `xhigh` chat: empty step uses project default (`medium`), effort-only step overrides effort only.
+    let xhighPlanReply = text(try serve([[
+        "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+        "params": ["name": "create_handoff_plan", "arguments": [
+            "title": "XHigh source plan",
+            "steps": [
+                ["project": project.name, "title": "Default step", "prompt": "Standard work"],
+                ["project": project.name, "title": "Mechanical step", "prompt": "Run script", "effort": "low"],
+            ]
+        ]]
+    ]], arguments: args)[1])
+    let xhighPlanSteps = try #require(xhighPlanReply["steps"] as? [[String: Any]])
+    #expect(xhighPlanSteps.count == 2)
+    #expect(xhighPlanSteps[0]["provider_id"] as? String == "antigravity")
+    #expect(xhighPlanSteps[0]["model"] as? String == "gemini-4-neon")
+    #expect(xhighPlanSteps[0]["effort"] as? String == "medium")
+    #expect(xhighPlanSteps[0]["selection_source"] as? String == "project_default")
+    #expect(xhighPlanSteps[1]["provider_id"] as? String == "antigravity")
+    #expect(xhighPlanSteps[1]["model"] as? String == "gemini-4-neon")
+    #expect(xhighPlanSteps[1]["effort"] as? String == "low")
+    #expect(xhighPlanSteps[1]["selection_source"] as? String == "requested")
     // A disconnected default keeps its place and reports why it cannot run.
-    let offline = try await unnamed(coordinator: true, projectDefault: "codex")
+    let offline = try await unnamed(coordinator: false, projectDefault: "codex")
     #expect(offline["provider_id"] as? String == "codex")
     #expect(offline["model"] as? String == "gpt-6.2-sol")
     #expect(offline["selection_issue_code"] as? String == "providerNotConnected")

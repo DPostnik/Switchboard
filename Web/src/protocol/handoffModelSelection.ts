@@ -158,7 +158,7 @@ export function handoffSelectionIssueText(code: string): string {
   }
 }
 
-/** Computes initial `(agent, model, effort)`: saved/approved selection -> current chat (same agent, never the coordinator) -> project default. */
+/** Computes initial `(agent, model, effort)`: saved/approved/suggested selection -> project default. */
 export function initialHandoffSelection(params: {
   targetProject: RemoteProject | undefined
   fallbackProject: RemoteProject | undefined
@@ -169,11 +169,10 @@ export function initialHandoffSelection(params: {
   hasSavedApproval?: boolean
   hasSuggestedSelection?: boolean
 }): HandoffModelSelection {
-  const { targetProject, fallbackProject, chat, savedAgent, savedModel, savedEffort, hasSavedApproval, hasSuggestedSelection } = params
+  const { targetProject, fallbackProject, savedAgent, savedModel, savedEffort, hasSavedApproval, hasSuggestedSelection } = params
   const agents = availableHandoffAgents(targetProject, fallbackProject, savedAgent)
   const preferredAgent = normalizeSelection(savedAgent).toLowerCase()
   const agent = agents.some((item) => item.id === preferredAgent) ? preferredAgent : (agents[0]?.id ?? 'codex')
-  const agentModels = modelsForHandoffAgent(targetProject, fallbackProject, agent)
 
   const explicitModel = normalizeSelection(savedModel)
   const explicitEffort = normalizeSelection(savedEffort)
@@ -184,16 +183,6 @@ export function initialHandoffSelection(params: {
       fallbackProject,
       agents,
     )
-  }
-
-  const chatAgent = normalizeSelection(chat?.agent).toLowerCase()
-  if (chatAgent && chatAgent === agent && chat?.settings?.options && !chat.coordinator) {
-    const chatModel = normalizeSelection(chat.settings.options.model)
-    const validChatModel = chatModel && agentModels.some((item) => item.id === chatModel) ? chatModel : ''
-    const { efforts } = effortsForHandoffModel(targetProject, agentModels, validChatModel)
-    const chatEffort = normalizeSelection(chat.settings.options.effort)
-    const validChatEffort = chatEffort && efforts.includes(chatEffort) ? chatEffort : ''
-    return { agent, model: validChatModel, effort: validChatEffort }
   }
 
   return { agent, model: '', effort: '' }

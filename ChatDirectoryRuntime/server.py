@@ -775,18 +775,17 @@ PREPARE_HANDOFF_TOOL = {
                    "the user or the Overview coordinator launches it. A `switchboard-chat:<UUID>` reference to this parent chat is "
                    "attached automatically so the new chat can inspect extra context via `inspect_chat`. Pass `project` from "
                    "`list_projects` (never a raw path), a short `title`, a self-contained `prompt`, and optionally `worktree: true` "
-                   "for a separate git branch. When the user names a model or reasoning effort, pass `model` (ID or alias such as "
-                   "`neon`, `opus`, `sol`; the provider follows from it) and `effort`; otherwise leave them empty and do not "
-                   "choose a model for the user. The result reports the selected provider, model and effort, and "
-                   "`selection_issue` when they cannot run: tell the user. To correct this chat's unlaunched card or plan, pass its ID "
-                   "as `replaces`. `open_cards` lists cards still waiting here.",
+                   "for a separate git branch. Omit `model` (project default) unless user-named or required by a routing rule "
+                   "(`neon`, `opus`, `sol`; provider follows). Omit `effort` (project default `medium`) or set by complexity: "
+                   "`low` (mechanical), `medium`, `high` (complex core); `xhigh` only if asked. Result reports selection and any "
+                   "`selection_issue`: tell the user. Pass an unlaunched card/plan ID as `replaces` to replace it; `open_cards` lists waiting cards.",
     "inputSchema": {"type": "object", "properties": {
         "project": {"type": "string", "description": "Registered Switchboard project: name or UUID from list_projects, folder name or absolute path"},
         "title": {"type": "string", "minLength": 1, "maxLength": HANDOFF_MAX_TITLE, "description": "Short title for the new chat"},
         "prompt": {"type": "string", "minLength": 1, "description": "Complete self-contained handoff prompt for the new chat"},
         "worktree": {"type": "boolean", "default": False, "description": "Create a separate git worktree branch for the new chat"},
-        "model": {"type": "string", "description": "Model the user named: ID or alias such as neon, opus, sol (<= 128 UTF-8 bytes)"},
-        "effort": {"type": "string", "description": "Reasoning effort the user named (e.g. low, medium, high, xhigh; <= 32 UTF-8 bytes)"},
+        "model": {"type": "string", "description": "ID/alias (neon, opus, sol; <= 128 B) if user-named or routing-rule; omit for project default"},
+        "effort": {"type": "string", "description": "Omit for project default (medium), or low/medium/high by complexity (xhigh only if asked; <= 32 B)"},
         "replaces": HANDOFF_REPLACES},
         "required": ["project", "title", "prompt"], "additionalProperties": False},
     "annotations": {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False},
@@ -803,9 +802,9 @@ CREATE_HANDOFF_PLAN_TOOL = {
     "name": "create_handoff_plan",
     "description": "Create a sequential multi-step handoff plan (1-15 steps) and stage a confirmation card for Step 1 in this chat. "
                    "Never launches chats or auto-advance: the user or coordinator launches it (`launch_plan` auto-advances). "
-                   "When the user names a model or effort for a step, pass its `model` (ID or alias such as `neon`, `opus`, `sol`) and "
-                   "`effort`; otherwise leave them empty and do not choose a model for the user. The result reports each step's "
-                   "provider, model, effort and any `selection_issue`: tell the user about issues. `replaces` and `open_cards` work "
+                   "Omit `model` (project default) unless user-named or required by a routing rule (`neon`, `opus`, `sol`). "
+                   "Omit `effort` (project default `medium`) or set per step by complexity (`low`/`medium`/`high`; `xhigh` only if asked). "
+                   "Result reports each step's selection and any `selection_issue`: tell the user. `replaces` and `open_cards` work "
                    "as in `prepare_handoff`; a partly run plan qualifies while no step is running.",
     "inputSchema": {
         "type": "object",
@@ -824,8 +823,8 @@ CREATE_HANDOFF_PLAN_TOOL = {
                         "prompt": {"type": "string", "minLength": 1, "description": "Self-contained step prompt (<= 16 KiB)"},
                         "worktree": {"type": "boolean", "default": False, "description": "Run step in a separate git worktree branch"},
                         "acceptance_criteria": {"type": "string", "description": "Optional verification criteria (<= 4 KiB)"},
-                        "model": {"type": "string", "description": "Model the user named for this step: ID or alias such as neon, opus, sol (<= 128 UTF-8 bytes); user UI selection takes precedence"},
-                        "effort": {"type": "string", "description": "Reasoning effort the user named for this step (e.g. low, medium, high, xhigh; <= 32 UTF-8 bytes); user UI selection takes precedence"},
+                        "model": {"type": "string", "description": "ID/alias (neon, opus, sol; <= 128 B) if user-named or routing-rule; omit for project default; UI wins"},
+                        "effort": {"type": "string", "description": "Omit for project default (medium), or low/medium/high by complexity (xhigh only if asked; <= 32 B); UI wins"},
                         "skip_verify_build": {"type": "boolean", "default": False, "description": "Optional opt-out from verify build for Switchboard steps; only set when explicitly requested by the user"},
                         "release_checkpoint": {"type": "boolean", "description": "plan_branch only: this step publishes the branch (default: last step only)"},
                     },

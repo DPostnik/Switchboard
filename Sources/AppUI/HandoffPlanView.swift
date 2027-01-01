@@ -1099,31 +1099,17 @@ private struct HandoffPlanAutoAdvanceReviewSheet: View {
         let firstResolved = remaining.first.map { model.resolvedHandoffStepConfig(for: $0, control: control) }
         let initialAgent = firstResolved?.agent ?? model.defaultHandoffAgent(for: firstProjectID)
 
-        let fallbackModel: String
-        let fallbackEffort: String
-        if let firstResolved, (firstResolved.model != nil || firstResolved.effort != nil || firstResolved.hasManualModelOverride || firstResolved.hasManualEffortOverride) {
-            fallbackModel = firstResolved.model ?? ""
-            fallbackEffort = firstResolved.effort ?? ""
-        } else {
-            let remembered = model.rememberedHandoffSelection(from: chat, agent: initialAgent, project: firstProjectID)
-            fallbackModel = remembered.model ?? ""
-            fallbackEffort = remembered.effort ?? ""
-        }
+        let fallbackModel = firstResolved?.model ?? ""
+        let fallbackEffort = firstResolved?.effort ?? ""
 
         var drafts: [String: HandoffPlanStepReviewDraft] = [:]
         for step in remaining {
             let key = step.id.lowercased()
             let resolved = model.resolvedHandoffStepConfig(for: step, control: control)
-            let hasStepPreference = resolved.hasManualModelOverride
-                || resolved.hasManualEffortOverride
-                || control.approvedSteps[key] != nil
-                || step.model != nil
-                || step.effort != nil
-            let remembered = model.rememberedHandoffSelection(from: chat, agent: resolved.agent, project: step.targetProjectID)
             drafts[key] = HandoffPlanStepReviewDraft(
                 agent: resolved.agent,
-                model: (hasStepPreference ? resolved.model : remembered.model) ?? "",
-                effort: (hasStepPreference ? resolved.effort : remembered.effort) ?? "",
+                model: resolved.model ?? "",
+                effort: resolved.effort ?? "",
                 roleAddOns: resolved.effectiveRoleAddOns,
                 hasExplicitAddOns: resolved.roleAddOns != nil,
                 skipVerifyBuild: resolved.skipVerifyBuild

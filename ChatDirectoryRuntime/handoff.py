@@ -170,19 +170,7 @@ def _connection_provider(connection):
     return agent.get("rawValue") if isinstance(agent, dict) else agent
 
 
-def _source_chat_choice(app, chat_id):
-    """Provider ID, model and effort of the calling chat; empty for the coordinator, whose settings are never inherited."""
-    for chat in (app.get("chats") or []) if isinstance(app, dict) else []:
-        if isinstance(chat, dict) and chat.get("id") == chat_id:
-            if chat.get("coordinator") is True:
-                break
-            session = chat.get("nativeSession")
-            connection = session.get("connection") if isinstance(session, dict) else None
-            return _connection_provider(connection), chat.get("model") or "", chat.get("effort") or ""
-    return None, "", ""
-
-
-def _resolve_selection(options, project_id, raw_model, raw_effort, app=None, snapshot=None, remembers_chat=True, provider_id=None):
+def _resolve_selection(options, project_id, raw_model, raw_effort, snapshot=None, provider_id=None):
     """What the card preselects, resolved against the app's snapshot the way `WorkspaceModel.resolvedHandoffProposalSelection` does.
 
     `provider_id` is the provider the user chose for the step; without it the project's default wins over the app's.
@@ -216,22 +204,10 @@ def _resolve_selection(options, project_id, raw_model, raw_effort, app=None, sna
         if provider is None:
             return result
         result.update(provider=provider["name"], provider_id=provider["id"])
-        source_id, chat_model, chat_effort = None, "", ""
-        if remembers_chat and not getattr(options, "coordinator", False):
-            if app is None and options.root:
-                app = state_value(options.root, "app")
-            source_id, chat_model, chat_effort = _source_chat_choice(app, options.chat)
         issue = _provider_issue(provider)
-        if source_id == provider["id"] and any(m["id"] == chat_model for m in provider["models"]):
-            model = chat_model
-            if not effort:
-                result["selection_source"] = "source_chat"
-                listed = next(m for m in provider["models"] if m["id"] == model)["efforts"]
-                result["effort"] = chat_effort if chat_effort in listed else None
-        else:
-            model = (project.get("defaultModels") or {}).get(provider["id"])
-            if not effort:
-                result["selection_source"] = "project_default" if project_provider else "app_default"
+        model = (project.get("defaultModels") or {}).get(provider["id"])
+        if not effort:
+            result["selection_source"] = "project_default" if project_provider else "app_default"
     entry = next((m for m in provider["models"] if m["id"] == model), None)
     result.update(model=model, model_title=entry["title"] if entry else model)
     if issue is None and raw_model and entry is None:
@@ -246,12 +222,12 @@ def _resolve_selection(options, project_id, raw_model, raw_effort, app=None, sna
     return {**result, **(issue or {})}
 
 
-def _resolve_step_selections(options, steps, app):
+def _resolve_step_selections(options, steps):
     snapshot = (load(options.snapshot) if options.snapshot else None) or {}
-    return [_resolve_selection(options, step["targetProjectID"], step.get("model"), step.get("effort"), app, snapshot) for step in steps]
+    return [_resolve_selection(options, step["targetProjectID"], step.get("model"), step.get("effort"), snapshot=snapshot) for step in steps]
 
 
-def _next_step_selection(options, step, control, app):
+def _next_step_selection(options, step, control):
     if step is None:
         return {}
     chosen = {}
@@ -269,8 +245,7 @@ def _next_step_selection(options, step, control, app):
     if override.get("hasEffortOverride"):
         effort = override.get("effort")
     provider_id = _connection_provider(override.get("agent") or (approved or {}).get("agent"))
-    selection = _resolve_selection(options, step["targetProjectID"], model, effort, app,
-                                   remembers_chat=approved is None and not override, provider_id=provider_id)
+    selection = _resolve_selection(options, step["targetProjectID"], model, effort, provider_id=provider_id)
     if provider_id or approved is not None or override.get("hasModelOverride") or override.get("hasEffortOverride"):
         selection["selection_source"] = "user"
     return {"next_step_" + key: value for key, value in selection.items()}
@@ -959,7 +934,7 @@ def create_handoff_plan(options, arguments):
         with _exclusive_file_lock(plan_lock):
             _write_replacing(inbox, replaced, plan_id, first_proposal, (plans_dir / f"{plan_id}.json", encoded_plan))
 
-    selections = _resolve_step_selections(options, steps, app)
+    selections = _resolve_step_selections(options, steps)
     missing_video_guide = _looks_like_ui_feature_plan(title, steps) and not _has_video_guide_step(steps)
     result = {
         "created": True,
@@ -1165,7 +1140,7 @@ def complete_handoff_step(options, arguments):
                 "next_step_dismissed": next_dismissed,
                 "next_step_already_launched": next_already_launched,
                 "plan_finished": next_step is None,
-                **_next_step_selection(options, next_step, control, app),
+                **_next_step_selection(options, next_step, control),
             }
 
         # First completion: check pending card limit and 1 MiB plan budget BEFORE mutating plan.json.
@@ -1216,7 +1191,7 @@ def complete_handoff_step(options, arguments):
         "next_step_dismissed": next_dismissed,
         "next_step_already_launched": next_already_launched,
         "plan_finished": next_step is None,
-        **_next_step_selection(options, next_step, control, app),
+        **_next_step_selection(options, next_step, control),
     }
     if next_step is None:
         response["plan_summary_hint"] = (

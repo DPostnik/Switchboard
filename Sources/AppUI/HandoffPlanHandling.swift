@@ -106,7 +106,7 @@ struct ResolvedHandoffSelection: Equatable {
     var model: String?
     var effort: String?
     var issue: HandoffSuggestedSelectionIssue?
-    /// False when nobody named a model or effort and the values are remembered from the source chat.
+    /// False when nobody named a model or effort and the target project's or app's default applies.
     var isSuggested: Bool
 }
 
@@ -571,20 +571,8 @@ enum HandoffModelValidationOutcome: Equatable {
         return ResolvedHandoffSelection(agent: fallback, model: token, effort: effort, issue: .unknownModel(model: token), isSuggested: true)
     }
 
-    /// Model and effort an unnamed handoff keeps from its source chat when that chat runs on `agent`. The Overview
-    /// coordinator's own settings say nothing about the task, so they are never kept.
-    func rememberedHandoffSelection(from sourceChat: Chat?, agent: AgentConnectionID, project: UUID?) -> (model: String?, effort: String?) {
-        guard let sourceChat, !sourceChat.isCoordinator, sourceChat.nativeSession?.connection == agent else { return (nil, nil) }
-        let model = HandoffPlanAutoAdvance.normalizedSelection(sourceChat.model).flatMap { candidate in
-            handoffModelOptions(for: agent).contains(where: { $0.id == candidate }) ? candidate : nil
-        }
-        let efforts = allowedHandoffEfforts(for: agent, modelID: model ?? resolvedDefaultModel(agent, project: project))
-        let effort = HandoffPlanAutoAdvance.normalizedSelection(sourceChat.effort).flatMap { efforts.contains($0) ? $0 : nil }
-        return (model, effort)
-    }
-
     /// Selection a handoff card starts with: approval or manual override of the plan step, then the named model or effort,
-    /// then the default provider with `rememberedHandoffSelection`.
+    /// then the target project's or app's default provider and settings.
     func resolvedHandoffProposalSelection(for proposal: HandoffProposal, project: UUID? = nil,
                                           fallbackAgent: AgentConnectionID? = nil) -> ResolvedHandoffSelection {
         let projectID = project ?? proposal.targetProjectID
@@ -607,19 +595,13 @@ enum HandoffModelValidationOutcome: Equatable {
                                                 issue: resolved.issue, isSuggested: true)
             }
             agent = resolved.agent
-        } else if HandoffPlanAutoAdvance.normalizedSelection(proposal.model) != nil {
+        } else if HandoffPlanAutoAdvance.normalizedSelection(proposal.model) != nil
+                    || HandoffPlanAutoAdvance.normalizedSelection(proposal.effort) != nil {
             return resolveSuggestedHandoffSelection(model: proposal.model, effort: proposal.effort, project: projectID, fallbackAgent: agent)
         }
-        let remembered = rememberedHandoffSelection(from: chat(proposal.sourceChatID), agent: agent, project: projectID)
-        guard !proposal.isPlanStep, HandoffPlanAutoAdvance.normalizedSelection(proposal.effort) != nil else {
-            return ResolvedHandoffSelection(agent: agent, model: remembered.model, effort: remembered.effort,
-                                            issue: handoffSelectionIssue(agent: agent, model: nil, effort: nil, project: projectID),
-                                            isSuggested: false)
-        }
-        var suggested = resolveSuggestedHandoffSelection(model: nil, effort: proposal.effort, project: projectID,
-                                                         fallbackAgent: agent, contextModel: remembered.model)
-        suggested.model = remembered.model
-        return suggested
+        return ResolvedHandoffSelection(agent: agent, model: nil, effort: nil,
+                                        issue: handoffSelectionIssue(agent: agent, model: nil, effort: nil, project: projectID),
+                                        isSuggested: false)
     }
 
     func handoffEffortOptions(for agent: AgentConnectionID, model: String?, project: UUID?) -> [HandoffSelectionOption] {
