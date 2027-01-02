@@ -130,8 +130,9 @@ actor ACPGenerationRunner {
     /// A plan review or an assistant investigation inside a planned external boundary, with the project folder read-only and
     /// `switchboard_chats` behind the relay.
     struct ReadOnlyReview: Sendable {
-        /// Antigravity batches multiple parallel `read_file` calls in one model turn; ACP reports individual calls rather than turns.
-        static let toolCallsPerTurn = 4
+        /// Antigravity has no grep tool in read-only mode and batches 6–8 parallel `read_file` calls per model turn;
+        /// ACP reports individual calls rather than turns and cannot soft-refuse `read_file` without aborting the round.
+        static let toolCallsPerTurn = 10
         static func toolCallBudget(maxTurns: Int) -> Int { max(1, maxTurns) * toolCallsPerTurn }
 
         let directory: URL

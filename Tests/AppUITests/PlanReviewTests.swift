@@ -767,6 +767,7 @@ import AgentContract
         #expect(closed.hasPrefix(PlanReview.instructions(readOnlyTools: false)) && closed.contains("Do not call any tools"))
         #expect(open.hasPrefix(PlanReview.instructions(readOnlyTools: true)) && !open.contains("Do not call any tools"))
         #expect(open.contains("Do not search the web or spawn subagents."))
+        #expect(open.contains("under 20 read_file calls total"))
         for text in [closed, open] { #expect(text.contains("at most 3000 words") && text.hasSuffix(line)) }
     }
 

@@ -245,7 +245,7 @@ public enum PlanReview {
     /// For an engine without structured output: the findings are the whole answer, not a JSON field.
     public static func plainTextInstructions(language: AppLanguage, readOnlyTools: Bool = false) -> String {
         let access = readOnlyTools
-            ? "Do not search the web or spawn subagents."
+            ? "Do not search the web or spawn subagents. You have no grep tool here: inspect only the cited files and line ranges (aim for under 20 read_file calls total, never read large files end-to-end in chunks), then write your findings."
             : "Do not call any tools, read files, run commands, search the web or spawn subagents: everything you may use is in the JSON."
         return instructions(readOnlyTools: readOnlyTools) + "\n" + """
         \(access)
