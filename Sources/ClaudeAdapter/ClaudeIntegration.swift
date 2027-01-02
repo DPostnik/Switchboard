@@ -497,7 +497,7 @@ public actor ClaudeIntegration: AgentIntegration {
                                                    projectInstructions: ProjectInstructions.prompt(projectPath: record.cwd),
                                                    projectAgents: ProjectAgents.argument(projectPath: record.cwd), browserServer: server,
                                                    projectServers: projectServers, home: home, userChrome: userChrome, userChromeServer: chromeServer, mailServer: mailServer,
-                                                   skills: skills, projectSkills: projectSkills, cwd: record.cwd, boundary: boundary != nil,
+                                                   memoryServer: memoryServer, skills: skills, projectSkills: projectSkills, cwd: record.cwd, boundary: boundary != nil,
                                                    sshTargets: boundary?.plan.activeSSHTargets ?? [])
                 var environment = ClaudeProfile.environment(home: home).merging(Self.sessionEnvironment) { _, new in new }
                 // Every descendant of this CLI (also after `setsid`) carries the chat label for the orphan sweeper.
@@ -505,7 +505,7 @@ public actor ClaudeIntegration: AgentIntegration {
                 // Where the agent may leave a settings proposal for the user (`settingsProposalInstructions`): its own folder.
                 if let inbox { environment[SettingsProposalInbox.environmentKey] = inbox.path }
                 // Same startup/tool limits as the Codex MCP entry (30 s / 90 s).
-                if server != nil || policy.connectors || policy.userChrome || !projectServers.isEmpty { environment.merge(Self.browserEnvironment) { _, new in new } }
+                if server != nil || memoryServer != nil || policy.connectors || policy.userChrome || !projectServers.isEmpty { environment.merge(Self.browserEnvironment) { _, new in new } }
                 if policy.connectors { environment.merge(Self.connectorEnvironment) { _, new in new } }
                 // Skill plugins replace `--safe-mode`, which also kept CLAUDE.md files out.
                 if skills != nil { environment["CLAUDE_CODE_DISABLE_CLAUDE_MDS"] = "1" }
@@ -715,7 +715,8 @@ public actor ClaudeIntegration: AgentIntegration {
             hostLog: chatCaps?.hostLog ?? false,
             hostRestart: chatCaps?.hostRestart ?? false,
             hasSettingsProposalInbox: proposals != nil,
-            claudeBoundary: policy.boundary
+            claudeBoundary: policy.boundary,
+            memoryAttached: appMemory != nil
         ))
         args += ["--append-system-prompt", ([autonomy, delegation, appChrome != nil ? BrowserGuidance.userChrome(style: .standard) : nil, sandboxRules, proposals,
                                              boundary ? SSHTargetRule.agentInstructions(targets: sshTargets) : nil,

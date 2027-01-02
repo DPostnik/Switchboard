@@ -203,7 +203,7 @@ public actor CodexClient {
         params["config"] = try relayed(params["config"] ?? .object([:]))
         params["cwd"] = .string(projectPath)
         params["modelProvider"] = .string(route.providerID)
-        let guidance = developerGuidance(permissions: permissions, scheduled: scheduled, userChromeGrant: userChromeGrant, chatDirectory: chatDirectory)
+        let guidance = developerGuidance(permissions: permissions, scheduled: scheduled, userChromeGrant: userChromeGrant, memoryGrant: memoryGrant, chatDirectory: chatDirectory)
         params["developerInstructions"] = .string(guidance)
         if !model.isEmpty { params["model"] = .string(model) }
         let result = try await transport.request("thread/start", params: .object(params))
@@ -238,7 +238,7 @@ public actor CodexClient {
         params["config"] = try relayed(params["config"] ?? .object([:]))
         params["cwd"] = .string(projectPath)
         params["modelProvider"] = .string(route.providerID)
-        let guidance = developerGuidance(permissions: permissions, scheduled: scheduled, userChromeGrant: userChromeGrant, chatDirectory: chatDirectory)
+        let guidance = developerGuidance(permissions: permissions, scheduled: scheduled, userChromeGrant: userChromeGrant, memoryGrant: memoryGrant, chatDirectory: chatDirectory)
         params["developerInstructions"] = .string(guidance)
         // The reply is not read. Without turns it stays small: a long chat's full history can exceed the line limit.
         params["excludeTurns"] = .bool(true)
@@ -391,19 +391,21 @@ public actor CodexClient {
         }
     }
 
-    private func developerGuidance(permissions: AgentPermissionProfile, scheduled: Bool, userChromeGrant: AgentUserChromeGrant?, chatDirectory: [String]?) -> String {
+    private func developerGuidance(permissions: AgentPermissionProfile, scheduled: Bool, userChromeGrant: AgentUserChromeGrant?,
+                                   memoryGrant: AgentMemoryGrant?, chatDirectory: [String]?) -> String {
         let userChromeAttached = UserChromeConfiguration.allowed(enabled: userChromeEnabled, permissions: permissions, scheduled: scheduled, grant: userChromeGrant)
         let shellEnabled = permissions.effective.shell == .on
         let browserAttached = browserResources != nil && permissions.effective.browser != .off
         let chatCaps = chatDirectory.map { ChatDirectory.Capabilities.from(serverArguments: $0) }.flatMap { $0.isEmpty ? nil : $0 }
+        let memoryAttached = SwitchboardMCPServers.memoryArguments(resources: diagnosticsResources, grant: scheduled ? nil : memoryGrant) != nil
         return Self.developerGuidance(boundary: boundary != nil, shellEnabled: shellEnabled, scheduled: scheduled,
                                       browserAttached: browserAttached, userChromeAttached: userChromeAttached, chatDirectory: chatCaps,
-                                      sshTargets: boundary?.plan.activeSSHTargets ?? [])
+                                      memoryAttached: memoryAttached, sshTargets: boundary?.plan.activeSSHTargets ?? [])
     }
 
     static func developerGuidance(boundary: Bool, shellEnabled: Bool, scheduled: Bool, browserAttached: Bool,
                                   userChromeAttached: Bool, chatDirectory chatCaps: ChatDirectory.Capabilities?,
-                                  sshTargets: [AgentPermissionProfile.SSHTarget] = []) -> String {
+                                  memoryAttached: Bool = false, sshTargets: [AgentPermissionProfile.SSHTarget] = []) -> String {
         let autonomyContext = AgentAutonomy.Context(
             shellEnabled: shellEnabled,
             externalBoundary: boundary,
@@ -415,7 +417,8 @@ public actor CodexClient {
             hostLog: chatCaps?.hostLog ?? false,
             hostRestart: chatCaps?.hostRestart ?? false,
             hasSettingsProposalInbox: boundary,
-            claudeBoundary: false
+            claudeBoundary: false,
+            memoryAttached: memoryAttached
         )
         return AgentAutonomy.instructions(autonomyContext)
             + (userChromeAttached ? "\n" + BrowserGuidance.userChrome(style: .standard) : "")

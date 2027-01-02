@@ -372,6 +372,19 @@ public enum AntigravityToolGuidance {
         return specs
     }
 
+    public static let memorySpecs: [ToolSpec] = [
+        ToolSpec(
+            tool: "memory_recall",
+            required: ["query"],
+            enums: ["block_type": ["text", "thinking", "tool_use", "tool_result"], "role": ["user", "assistant", "tool", "system"]],
+            // `k`, not `limit`: the server refuses unknown arguments.
+            shape: #"memory_recall: {"query*":"full question","k":5,"since":"YYYY-MM-DD","until":"YYYY-MM-DD"}"#
+        ),
+        ToolSpec(tool: "memory_get", required: ["session_id"], shape: #"memory_get: {"session_id*":"from a recall hit","from":0,"to":10}"#),
+        ToolSpec(tool: "memory_sessions", shape: #"memory_sessions: {"since":"YYYY-MM-DD","limit":20,"offset":0}"#),
+        ToolSpec(tool: "memory_status", shape: "memory_status: {}"),
+    ]
+
     private static func render(_ specs: [ToolSpec]) -> String {
         specs.map { "- \($0.shape)" }.joined(separator: "\n")
     }
@@ -406,6 +419,14 @@ public enum AntigravityToolGuidance {
         return """
             Mail `switchboard_mail` (skip JSON reads; `*` = required):
             \(sheet)
+            """
+    }
+
+    /// Antigravity cheat sheet for `switchboard_memory` (`<= 420` chars).
+    public static func antigravityMemory() -> String {
+        """
+            Memory `switchboard_memory` (skip JSON reads; `*` = required; omit unused filters):
+            \(render(memorySpecs))
             """
     }
 }

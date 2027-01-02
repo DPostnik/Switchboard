@@ -328,6 +328,23 @@ private func assertBidirectionalMatch(liveTools: [[String: Any]], specs: [Antigr
     }
 }
 
+@Test func memoryCheatSheetMatchesLiveServerBidirectionally() throws {
+    let script = repoRoot.appendingPathComponent("FunesRuntime/server.py")
+    let liveTools = try fetchLiveTools(script: script, arguments: ["--bin", "/tmp/unused", "--funes-home", "/tmp/unused-scope",
+                                                                   "--hf-home", "/tmp/unused-hf", "--scope", "personal"])
+    let specs = AntigravityToolGuidance.memorySpecs, sheet = AntigravityToolGuidance.antigravityMemory()
+    try assertBidirectionalMatch(liveTools: liveTools, specs: specs, rendered: sheet, allKnownTools: specs.map(\.tool))
+    #expect(sheet.count <= 420, "switchboard_memory sheet length \(sheet.count) > 420")
+    // The server refuses unknown arguments, so every argument in a shape must exist in the live schema.
+    for spec in specs {
+        let tool = try #require(liveTools.first { $0["name"] as? String == spec.tool })
+        let properties = try #require((tool["inputSchema"] as? [String: Any])?["properties"] as? [String: Any])
+        let json = spec.shape.dropFirst(spec.tool.count + 2).replacingOccurrences(of: "*\"", with: "\"")
+        let shape = try #require(JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any])
+        #expect(Set(shape.keys).isSubset(of: Set(properties.keys)), "\(spec.tool)")
+    }
+}
+
 @Test func handoffPlanToolsRejectAutoAdvanceAndExtraFields() throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)

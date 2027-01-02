@@ -8,6 +8,10 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 - Turning semantic memory on now installs what it needs by itself before the first indexing, and an app update replaces an outdated copy the same way.
 
+- Claude chats now really get semantic memory: before, the memory tools were missing from the started process.
+
+- Claude, Codex and Antigravity now search semantic memory first for questions about past decisions and for "search memory", and fall back to the regular chat search when memory has no answer.
+
 - Add a "Handed off" end state for autonomous runs: writing in the chat of a stopped or finished run makes the work yours, and the app keeps its chat and checkout.
 
 - Take over a stopped run or a finished branch in a new chat on its imported branch, in a warm worktree slot where the project has them.

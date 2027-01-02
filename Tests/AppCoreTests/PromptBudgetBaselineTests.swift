@@ -48,7 +48,7 @@ private enum PromptBudgetMeasurement {
     )
 
     static func claudeAppSystemPrompt(roleID: String, scheduled: Bool, userChrome: Bool, projectSkills: Bool,
-                                      chatCaps: ChatDirectory.Capabilities?) -> String {
+                                      chatCaps: ChatDirectory.Capabilities?, memory: Bool = false) -> String {
         var profile = AgentPermissionSupport.claudeRestrictedFiles(enforcesAuditRoles: true)
             .running(AgentRoleCatalog.preset(roleID).profile)
         if userChrome { profile.browser = .appAndUserChrome }
@@ -66,7 +66,8 @@ private enum PromptBudgetMeasurement {
             userChromeAttached: chromeText != nil,
             chatDirectory: chatCaps,
             hasSettingsProposalInbox: proposals != nil,
-            claudeBoundary: policy.boundary
+            claudeBoundary: policy.boundary,
+            memoryAttached: memory
         ))
         return [autonomy, delegation, chromeText, proposals, skillsText]
             .compactMap { $0 }
@@ -74,9 +75,9 @@ private enum PromptBudgetMeasurement {
     }
 
     static func codexRawGuidance(boundary: Bool, shellEnabled: Bool, scheduled: Bool, browserAttached: Bool,
-                                 userChrome: Bool, chatCaps: ChatDirectory.Capabilities?) -> String {
+                                 userChrome: Bool, chatCaps: ChatDirectory.Capabilities?, memory: Bool = false) -> String {
         CodexClient.developerGuidance(boundary: boundary, shellEnabled: shellEnabled, scheduled: scheduled, browserAttached: browserAttached,
-                                      userChromeAttached: userChrome, chatDirectory: chatCaps)
+                                      userChromeAttached: userChrome, chatDirectory: chatCaps, memoryAttached: memory)
     }
 
     static func codexChunkedStats(_ guidance: String) throws -> (chunks: Int, valuesBytes: Int, jsonBytes: Int) {
@@ -198,17 +199,17 @@ private enum PromptBudgetMeasurement {
         let agyDev = PromptBudgetMeasurement.bytes(ACPIntegration.systemPromptAppend(.init(
             boundary: true, shellEnabled: true, scheduled: false, browserAttached: true, userChromeAttached: true,
             chatDirectory: PromptBudgetMeasurement.developerNormalChatCaps,
-            mail: .init(allowWrites: true)
+            mail: .init(allowWrites: true), memoryAttached: true
         )))
         let agyDevAll = PromptBudgetMeasurement.bytes(ACPIntegration.systemPromptAppend(.init(
             boundary: true, shellEnabled: true, scheduled: false, browserAttached: true, userChromeAttached: true,
             chatDirectory: .all,
-            mail: .init(allowWrites: true)
+            mail: .init(allowWrites: true), memoryAttached: true
         )))
         let agyReader = PromptBudgetMeasurement.bytes(ACPIntegration.systemPromptAppend(.init(
             boundary: true, shellEnabled: false, scheduled: false, browserAttached: true, userChromeAttached: false,
             chatDirectory: PromptBudgetMeasurement.readerChatCaps,
-            mail: nil
+            mail: nil, memoryAttached: true
         )))
         let agyRoutine = PromptBudgetMeasurement.bytes(ACPIntegration.systemPromptAppend(.init(
             boundary: true, shellEnabled: true, scheduled: true, browserAttached: true, userChromeAttached: false,
@@ -218,7 +219,7 @@ private enum PromptBudgetMeasurement {
         let agyEditor = PromptBudgetMeasurement.bytes(ACPIntegration.systemPromptAppend(.init(
             boundary: true, shellEnabled: false, scheduled: false, browserAttached: false, userChromeAttached: false,
             chatDirectory: PromptBudgetMeasurement.editorChatCaps,
-            mail: nil
+            mail: nil, memoryAttached: true
         )))
 
         #expect(agyDev <= ceiling.agyDev, "Antigravity Dev [\(tag)] \(agyDev) > \(ceiling.agyDev)")
@@ -230,16 +231,16 @@ private enum PromptBudgetMeasurement {
         // Claude (with enforcesAuditRoles: true matching active external boundary)
         let claudeDev = PromptBudgetMeasurement.bytes(PromptBudgetMeasurement.claudeAppSystemPrompt(
             roleID: AgentRoleID.developer, scheduled: false, userChrome: true, projectSkills: true,
-            chatCaps: PromptBudgetMeasurement.developerNormalChatCaps))
+            chatCaps: PromptBudgetMeasurement.developerNormalChatCaps, memory: true))
         let claudeReader = PromptBudgetMeasurement.bytes(PromptBudgetMeasurement.claudeAppSystemPrompt(
             roleID: AgentRoleID.reader, scheduled: false, userChrome: false, projectSkills: false,
-            chatCaps: PromptBudgetMeasurement.readerChatCaps))
+            chatCaps: PromptBudgetMeasurement.readerChatCaps, memory: true))
         let claudeRoutine = PromptBudgetMeasurement.bytes(PromptBudgetMeasurement.claudeAppSystemPrompt(
             roleID: AgentRoleID.routineOperator, scheduled: true, userChrome: false, projectSkills: false,
             chatCaps: PromptBudgetMeasurement.routineOperatorChatCaps))
         let claudeEditor = PromptBudgetMeasurement.bytes(PromptBudgetMeasurement.claudeAppSystemPrompt(
             roleID: AgentRoleID.editor, scheduled: false, userChrome: false, projectSkills: false,
-            chatCaps: PromptBudgetMeasurement.editorChatCaps))
+            chatCaps: PromptBudgetMeasurement.editorChatCaps, memory: true))
 
         #expect(claudeDev <= ceiling.claudeDev, "Claude Dev [\(tag)] \(claudeDev) > \(ceiling.claudeDev)")
         #expect(claudeReader <= ceiling.claudeReader, "Claude Reader [\(tag)] \(claudeReader) > \(ceiling.claudeReader)")
@@ -249,16 +250,16 @@ private enum PromptBudgetMeasurement {
         // Codex (raw developerGuidance + chunked applicationGuidance)
         let codexDevRaw = PromptBudgetMeasurement.codexRawGuidance(
             boundary: true, shellEnabled: true, scheduled: false, browserAttached: true, userChrome: true,
-            chatCaps: PromptBudgetMeasurement.developerNormalChatCaps)
+            chatCaps: PromptBudgetMeasurement.developerNormalChatCaps, memory: true)
         let codexReaderRaw = PromptBudgetMeasurement.codexRawGuidance(
             boundary: true, shellEnabled: false, scheduled: false, browserAttached: true, userChrome: false,
-            chatCaps: PromptBudgetMeasurement.readerChatCaps)
+            chatCaps: PromptBudgetMeasurement.readerChatCaps, memory: true)
         let codexRoutineRaw = PromptBudgetMeasurement.codexRawGuidance(
             boundary: true, shellEnabled: true, scheduled: true, browserAttached: true, userChrome: false,
             chatCaps: PromptBudgetMeasurement.routineOperatorChatCaps)
         let codexEditorRaw = PromptBudgetMeasurement.codexRawGuidance(
             boundary: true, shellEnabled: false, scheduled: false, browserAttached: false, userChrome: false,
-            chatCaps: PromptBudgetMeasurement.editorChatCaps)
+            chatCaps: PromptBudgetMeasurement.editorChatCaps, memory: true)
         let codexDevChunk = try PromptBudgetMeasurement.codexChunkedStats(codexDevRaw)
         let codexReaderChunk = try PromptBudgetMeasurement.codexChunkedStats(codexReaderRaw)
         let codexRoutineChunk = try PromptBudgetMeasurement.codexChunkedStats(codexRoutineRaw)
@@ -395,12 +396,13 @@ private enum PromptLeak {
     }
 
     /// Names in `prompt` that do not exist in a chat with `capabilities`.
-    static func leaks(_ prompt: String, _ capabilities: ChatDirectory.Capabilities?, proposals: Bool, userChrome: Bool = false) -> [String] {
+    static func leaks(_ prompt: String, _ capabilities: ChatDirectory.Capabilities?, proposals: Bool, userChrome: Bool = false, memory: Bool = false) -> [String] {
         let enabled = Set(AntigravityToolGuidance.chatDirectorySpecs(for: capabilities ?? .init()).map(\.tool))
         var absent = chatTools.filter { !enabled.contains($0) }
         if capabilities?.hostRestart != true { absent += hostOnly }
         if !proposals { absent += ["SWITCHBOARD_SETTINGS_PROPOSALS", "settings proposal", "addFolders"] }
         if !userChrome { absent.append("switchboard_user_chrome") }
+        if !memory { absent += ["switchboard_memory"] + AntigravityToolGuidance.memorySpecs.map(\.tool) }
         return absent.filter(prompt.contains)
     }
 
@@ -449,6 +451,35 @@ private enum PromptLeak {
             }
         }
     }
+}
+
+@Test func memoryRuleReachesEveryAdapterOnlyWithTheMemoryServer() throws {
+    let memory = ["-I", "/memory.py"], chats = PromptLeak.serverArguments(host: false, chats: true)
+    for arguments in [chats, nil] {
+        let caps = arguments.map { ChatDirectory.Capabilities.from(serverArguments: $0) }
+        for attached in [true, false] {
+            let claude = try ClaudeIntegration.arguments(id: "memory", resumed: false, permissions: AgentRoleCatalog.preset(AgentRoleID.developer).profile,
+                                                         model: "", effort: nil, chatDirectory: arguments, memoryServer: attached ? memory : nil, cwd: "/tmp", boundary: true)
+            let servers: [String: ExternalSandboxServer] = attached ? [SwitchboardMCPServers.memory: .init(command: "/usr/bin/python3", arguments: memory)] : [:]
+            #expect(ACPIntegration.promptContext(boundary: true, servers: servers, mailGrant: nil).memoryAttached == attached)
+            let prompts = [
+                ("Claude", claude[try #require(claude.firstIndex(of: "--append-system-prompt")) + 1]),
+                ("Codex", CodexClient.developerGuidance(boundary: true, shellEnabled: true, scheduled: false, browserAttached: false,
+                                                        userChromeAttached: false, chatDirectory: caps, memoryAttached: attached)),
+                ("Antigravity", ACPIntegration.systemPromptAppend(.init(boundary: true, browserAttached: false, userChromeAttached: false,
+                                                                        chatDirectory: caps, memoryAttached: attached))),
+            ]
+            for (adapter, prompt) in prompts {
+                #expect(prompt.contains("call `memory_recall` first") == attached, "\(adapter)")
+                // Without the chat directory the rule must not name its search.
+                #expect(PromptLeak.leaks(prompt, caps, proposals: true, memory: attached) == [], "\(adapter)")
+            }
+        }
+    }
+    // A scheduled Claude run drops the server even when it gets one.
+    let scheduled = try ClaudeIntegration.arguments(id: "memory", resumed: false, permissions: AgentRoleCatalog.preset(AgentRoleID.developer).profile,
+                                                    model: "", effort: nil, scheduled: true, memoryServer: memory, cwd: "/tmp", boundary: true)
+    #expect(!scheduled.contains { $0.contains("switchboard_memory") })
 }
 
 @Test func promptsWithoutAProposalFolderNeverSuggestAProposal() throws {

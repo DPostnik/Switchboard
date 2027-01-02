@@ -105,7 +105,7 @@ private func interactiveFixture(_ root: URL) throws -> URL {
         if mode=='error':
             print(json.dumps({'type':'result','subtype':'error_during_execution','is_error':True,'result':'boom','usage':usage,'permission_denials':[]})); sys.exit(1)
         print(json.dumps({'type':'result','subtype':'success','is_error':False,'result':json.dumps(value),'structured_output':value,'usage':usage,'permission_denials':[]})); sys.exit(0)
-    browser='--mcp-config' in sys.argv and 'switchboard_browser' in sys.argv[sys.argv.index('--mcp-config')+1]
+    browser='--mcp-config' in sys.argv and any(s in sys.argv[sys.argv.index('--mcp-config')+1] for s in ['switchboard_browser','switchboard_memory'])
     full=sys.argv[sys.argv.index('--permission-mode')+1]=='bypassPermissions'
     twice=False
     sandboxed=False
@@ -424,11 +424,11 @@ private func waitForJSON(_ file: URL) async throws -> JSONValue {
 private func interactiveRequest(context: AgentContext, root: URL, session: AgentSessionReference? = nil, prompt: String = "hello", id: UUID = UUID(),
                                 fullAccess: Bool = false, kind: AgentExecutionRequest.Kind = .interactive, model: String = "",
                                 effort: String? = nil, role: AgentPermissionProfile? = nil, userChromeGrant: AgentUserChromeGrant? = nil,
-                                useSubagents: Bool? = nil) -> AgentExecutionRequest {
+                                memoryGrant: AgentMemoryGrant? = nil, useSubagents: Bool? = nil) -> AgentExecutionRequest {
     .init(id: id, conversation: ConversationID(), session: session, kind: kind, prompt: prompt, projectPath: root.path,
           permissions: role.map { .profile($0, root: root.path) } ?? (fullAccess ? .unrestricted(approval: .never) : .workspaceWrite(root: root.path, network: false, approval: .ask)),
           model: .init(context: context, model: model, effort: effort), route: .direct,
-          userChromeGrant: userChromeGrant, useSubagents: useSubagents)
+          userChromeGrant: userChromeGrant, memoryGrant: memoryGrant, useSubagents: useSubagents)
 }
 
 @Test func claudeEditorWritesInsideTheProjectWithoutAsking() async throws {
@@ -2979,6 +2979,56 @@ func claudeBoundaryStartupFailsBeforeInitialize(_ mode: String) async throws {
     #expect(ClaudeIntegration.userChromeServer(resources: fixture.resources, grant: stray) == nil)
     #expect(ClaudeIntegration.userChromeServer(resources: fixture.root.appendingPathComponent("none"), grant: grant("a")) == nil)
     #expect(ClaudeIntegration.userChromeServer(resources: fixture.resources, grant: grant("a"))?.suffix(2) == ["--capability-file", grant("a").capabilityFile.path])
+    await adapter.disconnect()
+}
+
+/// The started process, not only the launch identity, must carry the memory server.
+@Test func claudeProcessStartsWithTheMemoryServerAndItsRuleOnlyWithAGrant() async throws {
+    let fixture = try boundaryFixture()
+    defer { try? FileManager.default.removeItem(at: fixture.root) }
+    let runtime = fixture.resources.appendingPathComponent("FunesRuntime")
+    try FileManager.default.createDirectory(at: runtime, withIntermediateDirectories: true)
+    try Data().write(to: runtime.appendingPathComponent("server.py"))
+    let grant = AgentMemoryGrant(scopeID: "personal", binaryPath: fixture.root.appendingPathComponent("funes"),
+                                 funesHome: fixture.root.appendingPathComponent("scope"), hfHome: fixture.root.appendingPathComponent("hf"))
+    let adapter = ClaudeIntegration(boundary: fixture.runtime), events = ClaudeEvents()
+    let reader = Task { for await event in adapter.events { await events.append(event) } }
+    defer { reader.cancel() }
+    let descriptor = try await adapter.connect(.init(executable: fixture.binary, home: fixture.home, resources: fixture.resources)).value()
+    let developer = AgentRoleCatalog.preset(AgentRoleID.developer).profile(for: Project(path: fixture.root.path))
+    let session = try await adapter.prepare(interactiveRequest(context: descriptor.context, root: fixture.root, role: developer)).value()
+    // Memory off, on (an existing chat gets the server and the rule), unchanged, off again.
+    for (index, step) in [nil, grant, grant, nil].enumerated() {
+        _ = try await adapter.submit(interactiveRequest(context: descriptor.context, root: fixture.root, session: session, role: developer, memoryGrant: step)).value()
+        try await waitFor { await events.completionCount() == index + 1 }
+        let launch = try #require(fixture.launches().last)
+        let server = launch["mcp"]["mcpServers"][SwitchboardMCPServers.memory]
+        #expect((server != .null) == (step != nil), "step \(index)")
+        #expect(launch["prompt"].string?.contains("`memory_recall` first") == (step != nil), "step \(index)")
+    }
+    #expect(fixture.launches().count == 3)
+    await adapter.disconnect()
+}
+
+@Test func claudeProcessWithOnlyTheMemoryServerGetsTheToolTimeout() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let binary = try interactiveFixture(root), home = root.appendingPathComponent("home"), resources = root.appendingPathComponent("resources")
+    let runtime = resources.appendingPathComponent("FunesRuntime")
+    try FileManager.default.createDirectory(at: runtime, withIntermediateDirectories: true)
+    try Data().write(to: runtime.appendingPathComponent("server.py"))
+    let grant = AgentMemoryGrant(scopeID: "personal", binaryPath: root.appendingPathComponent("funes"),
+                                 funesHome: root.appendingPathComponent("scope"), hfHome: root.appendingPathComponent("hf"))
+    let adapter = ClaudeIntegration(), events = ClaudeEvents()
+    let reader = Task { for await event in adapter.events { await events.append(event) } }
+    defer { reader.cancel() }
+    let descriptor = try await adapter.connect(.init(executable: binary, home: home, resources: resources)).value()
+    let session = try await adapter.prepare(interactiveRequest(context: descriptor.context, root: root)).value()
+    _ = try await adapter.submit(interactiveRequest(context: descriptor.context, root: root, session: session, memoryGrant: grant)).value()
+    try await waitFor { await events.completion() != nil }
+    let launch = try JSONDecoder().decode(JSONValue.self, from: Data(contentsOf: home.appendingPathComponent("submitted")))
+    #expect(launch["env"]["MCP_TOOL_TIMEOUT"].string == "90000")
+    #expect(launch["args"].array.compactMap(\.string).contains { $0.contains("switchboard_memory") && $0.contains("mcpServers") })
     await adapter.disconnect()
 }
 

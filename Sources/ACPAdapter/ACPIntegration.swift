@@ -1533,6 +1533,7 @@ public actor ACPIntegration: AgentIntegration {
         let userChromeAttached: Bool
         let chatDirectory: ChatDirectory.Capabilities?
         let mail: AntigravityToolGuidance.MailCapability?
+        let memoryAttached: Bool
         let sshTargets: [AgentPermissionProfile.SSHTarget]
 
         init(boundary: Bool, shellEnabled: Bool = true, readOnly: Bool = false, scratchFolder: String? = nil,
@@ -1540,6 +1541,7 @@ public actor ACPIntegration: AgentIntegration {
              browserAttached: Bool, userChromeAttached: Bool,
              chatDirectory: ChatDirectory.Capabilities? = nil,
              mail: AntigravityToolGuidance.MailCapability? = nil,
+             memoryAttached: Bool = false,
              sshTargets: [AgentPermissionProfile.SSHTarget] = []) {
             self.boundary = boundary
             self.shellEnabled = shellEnabled
@@ -1550,6 +1552,7 @@ public actor ACPIntegration: AgentIntegration {
             self.userChromeAttached = userChromeAttached
             self.chatDirectory = chatDirectory
             self.mail = mail
+            self.memoryAttached = memoryAttached
             self.sshTargets = sshTargets
         }
     }
@@ -1574,6 +1577,7 @@ public actor ACPIntegration: AgentIntegration {
                                    userChromeAttached: servers[Self.userChromeServerName] != nil,
                                    chatDirectory: chatCaps,
                                    mail: mailCap,
+                                   memoryAttached: servers[SwitchboardMCPServers.memory] != nil,
                                    sshTargets: sshTargets)
     }
 
@@ -1592,7 +1596,8 @@ public actor ACPIntegration: AgentIntegration {
             hostLog: context.chatDirectory?.hostLog ?? false,
             hostRestart: context.chatDirectory?.hostRestart ?? false,
             hasSettingsProposalInbox: context.boundary,
-            claudeBoundary: false
+            claudeBoundary: false,
+            memoryAttached: context.memoryAttached
         )
         var parts = [AgentAutonomy.instructions(autonomyContext)]
         if let limits = Self.roleLimitsGuidance(readOnly: context.readOnly, scratchFolder: context.scratchFolder, shellEnabled: context.shellEnabled) {
@@ -1610,6 +1615,7 @@ public actor ACPIntegration: AgentIntegration {
         if let mail = context.mail {
             parts.append(AntigravityToolGuidance.antigravityMail(mail))
         }
+        if context.memoryAttached { parts.append(AntigravityToolGuidance.antigravityMemory()) }
         return parts.joined(separator: "\n\n")
     }
 
