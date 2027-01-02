@@ -2046,6 +2046,9 @@ public actor ClaudeIntegration: AgentIntegration {
                 input = request.historicalInput
                 instructions = CoordinatorTakeoverTriage.instructions(language: language)
                 schema = CoordinatorTakeoverTriage.schema
+            case .assistantInvestigatorV1:
+                guard let access = environment.assistantInvestigation, let answer = access.validatedOutputSchema() else { return .rejected(.invalidInput) }
+                input = request.historicalInput; instructions = access.instructions(language: language); schema = answer
             case .archiveSummaryV1:
                 guard let directory = environment.recipeDirectory else { return .rejected(.invalidInput) }
                 let fragments = try JSONDecoder().decode([AgentSummaryFragment].self, from: Data(request.historicalInput.utf8))
@@ -2062,7 +2065,7 @@ public actor ClaudeIntegration: AgentIntegration {
             guard try await probeAccount(allowCache: true).value().authenticated, request.model.context == context else { return .rejected(.staleContext) }
             if let source = request.source {
                 _ = try peek(source.nativeID)
-            } else if ![.planReviewV1, .archiveSummaryV1, .turnTriageV1, .coordinatorDigestV1, .coordinatorAccessTriageV1, .autonomyIncidentTriageV1, .autonomyFixEvaluateV1, .autonomyBacklogGroomV1, .coordinatorWakeupTriageV1, .coordinatorTakeoverTriageV1].contains(request.recipe) { return .rejected(.wrongConnection) }
+            } else if ![.planReviewV1, .archiveSummaryV1, .turnTriageV1, .coordinatorDigestV1, .coordinatorAccessTriageV1, .autonomyIncidentTriageV1, .autonomyFixEvaluateV1, .autonomyBacklogGroomV1, .coordinatorWakeupTriageV1, .coordinatorTakeoverTriageV1, .assistantInvestigatorV1].contains(request.recipe) { return .rejected(.wrongConnection) }
         } catch { return failed(error) }
         guard let effort = Self.generationEffort(for: request) else { return .rejected(.invalidInput) }
         let runner = ClaudeGenerationRunner()
@@ -2076,7 +2079,8 @@ public actor ClaudeIntegration: AgentIntegration {
             try await self.checkGeneration(id, context: epoch)
         }
         do {
-            let timeout = Self.generationTimeout(for: request.recipe)
+            var timeout = Self.generationTimeout(for: request.recipe)
+            var maxOutputBytes = ClaudeGenerationRunner.maxOutputBytes, maxStructuredOutputBytes: Int?
             var review: ClaudeReadOnlyReview?
             if request.recipe == .planReviewV1, let access = environment.readOnlyProject {
                 let open = PlanReview.instructions(readOnlyTools: true) + "\nWrite in " + languageLine
@@ -2084,13 +2088,35 @@ public actor ClaudeIntegration: AgentIntegration {
                                               arguments: try ClaudeGenerationRunner.arguments(model: request.model.model, instructions: open, schema: schema,
                                                                                               effort: effort, readOnly: access))
                 if review != nil { instructions = open }
+            } else if request.recipe == .assistantInvestigatorV1, let access = environment.assistantInvestigation {
+                guard let boundaryRuntime else {
+                    return .failed(.init(delivery: .notSent, diagnostic: AgentAssistantInvestigationAccess.boundaryRequiredMessage(
+                        L10n.text("она выключена", "it is off"))))
+                }
+                timeout = access.timeoutSeconds
+                // The result envelope repeats the answer as escaped text and adds usage data.
+                maxOutputBytes = max(access.maxOutputBytes * 8, 256 * 1024); maxStructuredOutputBytes = access.maxOutputBytes
+                do {
+                    review = try await ClaudeReadOnlyReview.prepare(access, runtime: boundaryRuntime, home: home, executable: executable,
+                        resources: environment.resources ?? resources,
+                        arguments: ClaudeGenerationRunner.arguments(model: request.model.model, instructions: instructions, schema: schema,
+                                                                    effort: effort, investigation: access))
+                } catch {
+                    let reason = switch error as? ClaudeBoundaryFallback {
+                    case .token(.expiring): L10n.text("срок входа в Claude истекает, обновить его не удалось", "the Claude sign-in expires soon and could not be renewed")
+                    case let fallback?: fallback.description()
+                    case nil: error.localizedDescription
+                    }
+                    return .failed(.init(delivery: .notSent, diagnostic: AgentAssistantInvestigationAccess.boundaryRequiredMessage(reason)))
+                }
             }
             let output: ClaudeGenerationRunner.Output
             do {
-                output = try await withTaskCancellationHandler { [review, instructions] in
+                output = try await withTaskCancellationHandler { [review, instructions, timeout, maxOutputBytes, maxStructuredOutputBytes] in
                     try await runner.run(executable: executable, home: home, workspace: environment.workspace, input: input,
                                          instructions: instructions, schema: schema, model: request.model.model,
-                                         effort: effort, timeout: timeout, review: review, willStart: start)
+                                         effort: effort, timeout: timeout, maxOutputBytes: maxOutputBytes,
+                                         maxStructuredOutputBytes: maxStructuredOutputBytes, review: review, willStart: start)
                 } onCancel: { Task { await runner.stop() } }
                 await review?.finish()
             } catch { await review?.finish(); throw error }
@@ -2125,6 +2151,8 @@ public actor ClaudeIntegration: AgentIntegration {
                 case .coordinatorTakeoverTriageV1:
                     return .success(.coordinatorTakeoverTriage(try CoordinatorTakeoverTriage.validate(output.text),
                                                                usage: output.usage.map { .init(input: $0.input, cachedInput: $0.cached, output: $0.output) }))
+                case .assistantInvestigatorV1:
+                    return .success(.assistantInvestigator(output.text, usage: output.usage.map { .init(input: $0.input, cachedInput: $0.cached, output: $0.output) }))
                 case .archiveSummaryV1:
                     guard let recipe, let chunk else { return .rejected(.invalidInput) }
                     let content = try recipe.validate(output.text, chunk: chunk)
@@ -2162,11 +2190,11 @@ public actor ClaudeIntegration: AgentIntegration {
         cancelledGenerations.insert(id)
         await generations[id]?.stop()
     }
-    /// Resolves the reasoning effort for isolated generation: `.planReviewV1` honors an explicit valid effort
-    /// (defaulting to `.high` when unset) and rejects unknown values; other recipes stay `.low`.
+    /// Resolves the reasoning effort for isolated generation: `.planReviewV1` (default `.high`) and
+    /// `.assistantInvestigatorV1` (default `.medium`) honor an explicit valid effort and reject unknown values; other recipes stay `.low`.
     public static func generationEffort(for request: AgentGenerationRequest) -> ClaudeEffort? {
-        guard request.recipe == .planReviewV1 else { return .low }
-        guard let configured = request.model.effort, !configured.isEmpty else { return .high }
+        guard [.planReviewV1, .assistantInvestigatorV1].contains(request.recipe) else { return .low }
+        guard let configured = request.model.effort, !configured.isEmpty else { return request.recipe == .planReviewV1 ? .high : .medium }
         return ClaudeEffort.accepted(configured)
     }
     /// Wall-clock timeout per isolated generation recipe (titles stay short; high-effort plan reviews get 10 min).
@@ -2176,7 +2204,7 @@ public actor ClaudeIntegration: AgentIntegration {
         case .coordinatorAccessTriageV1: 25
         case .autonomyIncidentTriageV1, .autonomyBacklogGroomV1, .coordinatorWakeupTriageV1, .coordinatorTakeoverTriageV1: 90
         case .planReviewV1: 600
-        case .archiveSummaryV1, .autonomyFixEvaluateV1: 180
+        case .archiveSummaryV1, .autonomyFixEvaluateV1, .assistantInvestigatorV1: 180
         }
     }
     private func failed<T: Sendable>(_ error: any Error, uncertain: Bool = false) -> AgentResult<T> { .failed(.init(delivery: uncertain ? .uncertain : .notSent, diagnostic: error.localizedDescription)) }

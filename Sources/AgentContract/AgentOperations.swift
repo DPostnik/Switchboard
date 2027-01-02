@@ -89,7 +89,7 @@ public struct AgentExecutionRequest: Sendable {
 /// Deliberately closed recipes; JSON schemas and native tool-disabling flags live in adapters.
 public struct AgentGenerationRequest: Sendable {
     public static let maximumInputBytes = 128 * 1024
-    public enum Recipe: String, Sendable { case chatTitleV1, archiveSummaryV1, planReviewV1, turnProgressV1, turnTriageV1, coordinatorDigestV1, coordinatorAccessTriageV1, autonomyIncidentTriageV1, autonomyFixEvaluateV1, autonomyBacklogGroomV1, coordinatorWakeupTriageV1, coordinatorTakeoverTriageV1 }
+    public enum Recipe: String, Sendable { case chatTitleV1, archiveSummaryV1, planReviewV1, turnProgressV1, turnTriageV1, coordinatorDigestV1, coordinatorAccessTriageV1, autonomyIncidentTriageV1, autonomyFixEvaluateV1, autonomyBacklogGroomV1, coordinatorWakeupTriageV1, coordinatorTakeoverTriageV1, assistantInvestigatorV1 }
     public let id: UUID
     /// A Codex archive summary can receive bounded excerpts from another adapter without a Codex session.
     public let source: AgentSessionReference?
@@ -129,6 +129,8 @@ public enum AgentGenerationOutput: Sendable {
     case coordinatorWakeupTriage(AgentWakeupVerdict, usage: AgentUsage?)
     /// What to do about one open text question in an idle chat. Never free text: only an offered option index, a fixed template, or escalate.
     case coordinatorTakeoverTriage(AgentTakeoverVerdict, usage: AgentUsage?)
+    /// The JSON object of a read-only project investigation, in the schema its caller asked for. Untrusted data.
+    case assistantInvestigator(String, usage: AgentUsage?)
 }
 
 /// What a model without tools chose for one idle chat waiting on a text question. Never carries free text for the target chat;

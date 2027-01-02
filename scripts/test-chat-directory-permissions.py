@@ -279,6 +279,144 @@ class ScheduledToolGateTests(unittest.TestCase):
 
 
 
+class AssistantInvestigatorTests(unittest.TestCase):
+    """`--assistant-investigator`: one project, no tool that writes, and the git relay."""
+    OWN, FOREIGN = "A1111111-2222-4333-8444-555555555555", "B2222222-2222-4333-8444-555555555555"
+    GIT = ["git_readonly_status", "git_readonly_log", "git_readonly_show", "git_readonly_diff"]
+    CHATS = {"own": "aaaaaaaa-0000-4000-8000-000000000001", "foreign": "aaaaaaaa-0000-4000-8000-000000000002", "unknown": "aaaaaaaa-0000-4000-8000-000000000003"}
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name).resolve()
+        self.folder = self.root / "investigator"
+        self.folder.mkdir(mode=0o700)
+        self.write_scope({"version": 1, "projectID": self.OWN, "projectName": "App"})
+        owners = {"own": self.OWN, "foreign": self.FOREIGN, "unknown": None}
+        # The `own` entry has no project here, so the app's record decides; `unknown` has none anywhere.
+        snapshot = {"chats": [{"id": chat, "title": name, "project": "App", "state": "idle", "messages": [{"role": "user", "text": "needle"}],
+                               **({"projectID": self.FOREIGN} if name == "foreign" else {})} for name, chat in self.CHATS.items()]}
+        (self.root / "snapshot.json").write_text(json.dumps(snapshot))
+        database = sqlite3.connect(self.root / "metadata.sqlite")
+        with database:
+            database.execute("CREATE TABLE state (key TEXT PRIMARY KEY, value BLOB)")
+            database.execute("INSERT INTO state VALUES ('app', ?)", (json.dumps({
+                "projects": [{"id": self.OWN, "name": "App", "path": str(self.root)}, {"id": self.FOREIGN, "name": "Other", "path": "/other"}],
+                "chats": [{"id": chat, "title": name, **({"projectID": owners[name]} if owners[name] else {})} for name, chat in self.CHATS.items()]}).encode(),))
+        database.close()
+        index = sqlite3.connect(self.root / "index.sqlite")
+        with index:
+            index.execute("CREATE TABLE chats (id TEXT PRIMARY KEY, project_id TEXT, project TEXT, project_path TEXT, title TEXT, agent TEXT, archived INTEGER,"
+                          " updated REAL, summary TEXT, content_updated REAL, started REAL, message_count INTEGER, first_request TEXT)")
+            index.execute("CREATE VIRTUAL TABLE messages USING fts5(chat_id UNINDEXED, position UNINDEXED, role UNINDEXED, date UNINDEXED, text, origin UNINDEXED)")
+            for name, chat in self.CHATS.items():
+                index.execute("INSERT INTO chats VALUES (?, ?, 'App', '/p', ?, 'Claude', 0, 1, '', 1, 1, 1, 'needle')", (chat, owners[name] or "", name))
+                index.execute("INSERT INTO messages VALUES (?, 0, 'user', 1, 'needle', NULL)", (chat,))
+        index.close()
+        self.arguments = ["--assistant-investigator", str(self.folder), "--snapshot", str(self.root / "snapshot.json"), "--index", str(self.root / "index.sqlite"),
+                          "--root", str(self.root)]
+
+    def write_scope(self, scope):
+        (self.folder / "scope.json").write_text(scope if isinstance(scope, str) else json.dumps(scope))
+
+    def texts(self, calls, arguments=None):
+        return [(reply["content"][0]["text"], bool(reply.get("isError"))) for reply in run_mcp(arguments or self.arguments, calls)[1]]
+
+    def test_no_flag_brings_back_a_tool_that_writes(self):
+        flags = ["--handoff-inbox", "--handoff-plans", "--cross-review-inbox", "--plan-review", "--backlog-project", "--backlog-hub", "--schedule-control",
+                 "--coding-worker", "--chat-archive", "--auto-archive-control", "--chat-control", "--chat-control-token-file", "--autonomy-self-check", "--batch-pool"]
+        extra = [value for flag in flags for value in (flag, str(self.root))] + ["--chat", "own", "--app-state", "--backlog-allow-writes"]
+        for more in ([], ["--coordinator"]):
+            tools = list_tools(self.arguments + extra + more)
+            self.assertEqual([tool["name"] for tool in tools], CROSS_CHAT + ["list_backlog"] + self.GIT)
+            self.assertTrue(all(tool["annotations"]["readOnlyHint"] for tool in tools))
+            self.assertTrue(all(tool["inputSchema"]["additionalProperties"] is False for tool in tools))
+        refused = ["prepare_handoff", "create_handoff_plan", "start_cross_review", "add_backlog_item", "list_scheduled_jobs", "create_scheduled_job", "run_coding_worker",
+                   "archive_chat", "configure_auto_archive", "send_chat_message", "park_branch", "run_autonomy_self_check", "request_app_restart", "git_readonly_push"]
+        self.assertEqual(self.texts([(name, {}) for name in refused], self.arguments + extra), [("Unknown tool", True)] * len(refused))
+        self.assertEqual(self.texts([("review_plan", {"round": 1})], self.arguments + extra), [("Plan review is inactive", True)])
+        # An ordinary chat has none of the git tools.
+        names, replies = run_mcp(self.arguments[2:], [(self.GIT[0], {})])
+        self.assertEqual((names, replies[0]["content"][0]["text"]), (CROSS_CHAT, "Unknown tool"))
+
+    def test_a_missing_or_invalid_scope_stops_the_server(self):
+        def start(folder):
+            return subprocess.run(["/usr/bin/python3", "-I", str(SERVER), *self.arguments[2:], "--assistant-investigator", folder],
+                                  input="", text=True, capture_output=True, timeout=45)
+        self.assertEqual(start(str(self.folder)).returncode, 0)
+        for scope in ("", "[]", {"version": 2, "projectID": self.OWN}, {"version": True, "projectID": self.OWN}, {"version": 1}, {"version": 1, "projectID": "App"},
+                      {"version": 1, "projectID": self.OWN + "\n"}, {"version": 1, "projectID": self.OWN, "projectName": "x" * 4096}):
+            self.write_scope(scope)
+            self.assertNotEqual(start(str(self.folder)).returncode, 0, scope)
+        self.write_scope({"version": 1, "projectID": self.OWN})
+        (self.folder / "scope.json").rename(self.root / "scope.json")
+        self.assertNotEqual(start(str(self.folder)).returncode, 0, "missing")
+        (self.folder / "scope.json").symlink_to(self.root / "scope.json")
+        self.assertNotEqual(start(str(self.folder)).returncode, 0, "symlink")
+        self.assertNotEqual(start("").returncode, 0, "empty")
+
+    def test_chats_of_other_projects_do_not_exist(self):
+        own, hidden = self.CHATS["own"], [self.CHATS["foreign"], self.CHATS["unknown"]]
+        listed, searched, found = self.texts([("list_chats", {"filter": "all"}), ("search_chats", {}), ("search_chats", {"query": "needle", "project_id": self.OWN.lower()})])
+        for text, failed in (listed, searched, found):
+            self.assertFalse(failed, text)
+            self.assertIn(own, text)
+            for chat in hidden:
+                self.assertNotIn(chat, text)
+        readers = [("read_chat", "chat_id"), ("chat_outline", "chat_id"), ("read_messages", "chat_id"), ("inspect_chat", "id")]
+        for chat in [own] + hidden:
+            for (name, _), (text, failed) in zip(readers, self.texts([(name, {key: chat}) for name, key in readers])):
+                self.assertEqual(failed, chat != own, (name, text))
+        foreign, prefix = self.texts([("search_chats", {"project_id": self.FOREIGN}), ("inspect_chat", {"id": "aaaaaaaa"})])
+        self.assertTrue(foreign[1])
+        # An ambiguous prefix would name the other chats.
+        self.assertEqual((prefix[1], json.loads(prefix[0])["chat_id"]), (False, own))
+        # Without the flag every chat is readable.
+        for text, failed in self.texts([("read_chat", {"chat_id": hidden[0]}), ("inspect_chat", {"id": hidden[0]})], self.arguments[2:]):
+            self.assertFalse(failed, text)
+
+    def test_invalid_git_arguments_leave_no_request(self):
+        revisions = ["", " ", "-p", "^HEAD", "a..b", "HEAD:a", "a//b", "HEAD@{1}", "a b", "a\n", "a\u0000", "\ud800", "x" * 201, 1, None]
+        paths = ["a", [1], [""], ["/a"], ["../a"], ["a/./b"], ["a//b"], ["a\n"], ["x" * 1025], ["a"] * 51, ["x" * 1000] * 20]
+        calls = [("git_readonly_status", {"rev": "HEAD"}), ("git_readonly_show", {}), ("git_readonly_diff", {}), ("git_readonly_show", {"rev": "HEAD", "projectID": self.FOREIGN})]
+        calls += [("git_readonly_show", {"rev": value}) for value in revisions] + [("git_readonly_log", {"paths": value}) for value in paths]
+        calls += [("git_readonly_log", {"limit": value}) for value in (0, 51, True, "5", 1.5)] + [("git_readonly_log", {"include_patch": "yes"})]
+        for call, (text, failed) in zip(calls, self.texts(calls)):
+            self.assertTrue(failed, call)
+            self.assertNotIn("Switchboard", text, call)
+        self.assertEqual([path.name for path in self.folder.iterdir()], ["scope.json"])
+
+    def test_git_mailbox_roundtrip(self):
+        requests = []
+
+        def host_app():
+            answers = [{"ok": True, "output": "## main", "truncated": False, "omittedSecretFiles": [".env"], "untrustedData": True},
+                       {"ok": False, "error": "This reference is not available: x"}, {"ok": "yes", "output": "leak"}]
+            deadline = time.monotonic() + 30
+            while answers and time.monotonic() < deadline:
+                for request in self.folder.glob("*.request.json"):
+                    requests.append(json.loads(request.read_text()))
+                    request.unlink()
+                    reply = self.folder / f"{requests[-1]['id']}.response.json"
+                    partial = reply.with_suffix(".tmp")
+                    partial.write_text(json.dumps(answers.pop(0)))
+                    os.replace(partial, reply)
+                time.sleep(0.02)
+
+        app = threading.Thread(target=host_app)
+        app.start()
+        replies = self.texts([("git_readonly_log", {"rev": "HEAD~1", "limit": 5, "paths": ["a b/"], "include_patch": True}),
+                              ("git_readonly_diff", {"base_rev": "x", "head_rev": "y"}), ("git_readonly_status", {})])
+        app.join()
+        self.assertEqual(json.loads(replies[0][0]), {"output": "## main", "truncated": False, "omitted_secret_files": [".env"], "untrusted_data": True})
+        self.assertEqual(replies[1:], [("This reference is not available: x", True), ("git is unavailable", True)])
+        self.assertTrue(all(request["version"] == 1 and request["expiresAt"] <= time.time() + 20 for request in requests))
+        own = [{key: value for key, value in request.items() if key not in ("id", "version", "expiresAt")} for request in requests]
+        project = self.OWN.lower()
+        self.assertEqual(own, [{"projectID": project, "operation": "log", "rev": "HEAD~1", "limit": 5, "paths": ["a b/"], "includePatch": True},
+                               {"projectID": project, "operation": "diff", "baseRev": "x", "headRev": "y"}, {"projectID": project, "operation": "status"}])
+
+
 class PlanDeliveryTests(unittest.TestCase):
     """`delivery_policy` and `release_checkpoint` of `create_handoff_plan`."""
 

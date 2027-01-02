@@ -186,12 +186,14 @@ def _is_checkpointed_wal_without_shm(resolved):
 class RuntimeContext:
     """Long-lived read-only SQLite connection cache and data_version-validated state['app'] cache."""
 
-    def __init__(self, root=None, index=None, max_observation_bytes=None, app_state=False, coordinator=False):
+    def __init__(self, root=None, index=None, max_observation_bytes=None, app_state=False, coordinator=False, project_scope_id=None):
         self.root = str(root) if root else None
         self.index = str(index) if index else None
         self.max_observation_bytes = max_observation_bytes
         self.app_state = bool(app_state)
         self.coordinator = bool(coordinator)
+        # The only project whose chats this server shows; None for every project.
+        self.project_scope_id = str(project_scope_id).lower() if project_scope_id is not None else None
         self._conns = {}  # resolved_path -> (sqlite3.Connection, identity_tuple, is_immutable)
         self._app_cache_conn = None
         self._app_cache_version = None
@@ -352,6 +354,35 @@ class RuntimeContext:
             return json.loads(decode_state_blob(row["value"]))
         except ValueError:
             return None
+
+
+def project_in_scope(ctx, project_id):
+    """False for a record of another project, or without a project, when `ctx` is limited to one."""
+    scope = ctx.project_scope_id if ctx is not None else None
+    return scope is None or isinstance(project_id, str) and project_id.lower() == scope
+
+
+def chat_in_scope(ctx, chat_id, project_id=None):
+    """`project_in_scope` for a chat; an unknown project comes from the app's own record, then from the chat index."""
+    if ctx is None or ctx.project_scope_id is None:
+        return True
+    return project_in_scope(ctx, project_id or _stored_project_id(ctx, chat_id))
+
+
+def _stored_project_id(ctx, chat_id):
+    if not isinstance(chat_id, str) or not chat_id:
+        return None
+    if ctx.root:
+        for chat in (ctx.state_value("app") or {}).get("chats", []):
+            if chat.get("id") == chat_id:
+                return chat.get("projectID")
+    if ctx.index:
+        try:
+            row = ctx.connect_ro(ctx.index, label="chat-index.sqlite").execute("SELECT project_id FROM chats WHERE id = ?", [chat_id]).fetchone()
+        except (StoreError, sqlite3.Error):
+            return None
+        return row["project_id"] if row is not None else None
+    return None
 
 
 def short(text, limit=TEXT_LIMIT):

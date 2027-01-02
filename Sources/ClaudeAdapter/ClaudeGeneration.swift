@@ -11,7 +11,8 @@ struct ClaudeGenerationFailure: LocalizedError, Sendable {
     var errorDescription: String? { message }
 }
 
-/// A plan review prepared to run inside the external boundary, with the project read-only and `list_backlog` behind the relay.
+/// A plan review or an assistant investigation prepared to run inside the external boundary, with the project read-only and
+/// `switchboard_chats` behind the relay.
 struct ClaudeReadOnlyReview: Sendable {
     let directory: URL
     let executable: URL
@@ -34,13 +35,40 @@ struct ClaudeReadOnlyReview: Sendable {
         return input
     }
 
+    /// Like the review, but only the model's own domains are reachable.
+    static func boundaryInput(_ access: AgentAssistantInvestigationAccess, home: URL, executable: URL, resources: URL?, userHome: URL) -> ExternalSandboxPlanner.Input {
+        let role = AgentPermissionProfile(filesystem: .readOnly, network: false, webSearch: false, shell: .off,
+                                          browser: .off, connectors: .off, approvals: .blocked)
+        var input = ExternalSandboxPlanner.Input(project: access.projectDirectory.path, profile: role, providerHome: home,
+                                                 providerExecutable: executable, resources: resources, workflowDirectories: [], home: userHome)
+        input.attachmentDirectories = []
+        input.includeSharedSkills = false
+        input.modelDomains = ClaudeIntegration.modelDomains
+        return input
+    }
+
     /// Plans the boundary, gets a token that outlives the review and starts the relay host. Sends nothing to the model, so
     /// the caller can fall back to the review without tools after any error.
     static func prepare(_ access: AgentReadOnlyProjectAccess, runtime: ClaudeBoundaryRuntime, home: URL, executable: URL, resources: URL?,
                         arguments: [String], timeout: TimeInterval) async throws -> Self {
+        try await prepare(boundaryInput(access, home: home, executable: executable, resources: resources, userHome: runtime.home),
+                          directory: access.projectDirectory, runtime: runtime, home: home, executable: executable, resources: resources,
+                          arguments: arguments, timeout: timeout)
+    }
+
+    /// An error here refuses the investigation: it has no mode without the boundary.
+    static func prepare(_ access: AgentAssistantInvestigationAccess, runtime: ClaudeBoundaryRuntime, home: URL, executable: URL, resources: URL?,
+                        arguments: [String]) async throws -> Self {
+        try await prepare(boundaryInput(access, home: home, executable: executable, resources: resources, userHome: runtime.home),
+                          directory: access.projectDirectory, runtime: runtime, home: home, executable: executable, resources: resources,
+                          arguments: arguments, timeout: access.timeoutSeconds)
+    }
+
+    private static func prepare(_ input: ExternalSandboxPlanner.Input, directory: URL, runtime: ClaudeBoundaryRuntime, home: URL, executable: URL,
+                                resources: URL?, arguments: [String], timeout: TimeInterval) async throws -> Self {
         let helper = runtime.helper()
         let plan: ExternalSandboxPlan
-        switch ExternalSandboxPlanner.plan(boundaryInput(access, home: home, executable: executable, resources: resources, userHome: runtime.home), helper: helper) {
+        switch ExternalSandboxPlanner.plan(input, helper: helper) {
         case .success(let planned): plan = planned
         case .failure(let reason): throw ClaudeBoundaryFallback.planner(reason)
         }
@@ -63,7 +91,7 @@ struct ClaudeReadOnlyReview: Sendable {
             environment["MCP_TOOL_TIMEOUT"] = "90000"
             // Without `--safe-mode` the CLI would load the project's CLAUDE.md files as instructions.
             environment["CLAUDE_CODE_DISABLE_CLAUDE_MDS"] = "1"
-            return Self(directory: access.projectDirectory, executable: command.executable, arguments: command.arguments,
+            return Self(directory: directory, executable: command.executable, arguments: command.arguments,
                         environment: boundary.environment(base: environment, scopes: token.scopes), token: token, plan: plan, host: host)
         } catch {
             await host.stop()
@@ -91,27 +119,29 @@ actor ClaudeGenerationRunner {
     /// No built-in tools, MCP servers, settings files, skills, slash commands, browser or saved session.
     /// Structured output is the CLI's own schema-validated result, not an agent tool.
     /// `readOnly` (only for a launch inside the external boundary) adds the file reading tools and `list_backlog`; it leaves
-    /// out `--safe-mode`, which would drop the MCP server.
+    /// out `--safe-mode`, which would drop the MCP server. `investigation` has the same limits and names each allowed tool.
     static func arguments(model: String, instructions: String, schema: JSONValue, effort: ClaudeEffort = .low,
-                          readOnly: AgentReadOnlyProjectAccess? = nil) throws -> [String] {
+                          readOnly: AgentReadOnlyProjectAccess? = nil, investigation: AgentAssistantInvestigationAccess? = nil) throws -> [String] {
         let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys]
         var access = ["--tools", "", "--safe-mode"], servers: [String: JSONValue] = [:]
-        if let readOnly {
+        let open = investigation.map { (server: Optional($0.investigatorServerArguments), tools: AgentAssistantInvestigationAccess.allowedMCPTools, maxTurns: $0.maxTurns) }
+            ?? readOnly.map { (server: $0.backlogServerArguments, tools: ["list_backlog"], maxTurns: $0.maxTurns) }
+        if let open {
             let tools = "Read,Glob,Grep"
-            var allowed = tools
-            if let backlog = SwitchboardMCPServers.chatDirectoryArguments(readOnly.backlogServerArguments) {
-                allowed += ",mcp__\(SwitchboardMCPServers.chats)__list_backlog"
+            var allowed = [tools]
+            if let server = SwitchboardMCPServers.chatDirectoryArguments(open.server) {
+                allowed += open.tools.map { "mcp__\(SwitchboardMCPServers.chats)__\($0)" }
                 servers[SwitchboardMCPServers.chats] = .object(["type": .string("stdio"), "command": .string(SwitchboardMCPServers.pythonExecutable),
-                                                                "args": .array(backlog.map(JSONValue.string))])
+                                                                "args": .array(server.map(JSONValue.string))])
             }
-            access = ["--tools", tools, "--allowedTools", allowed, "--max-turns", String(readOnly.maxTurns)]
+            access = ["--tools", tools, "--allowedTools", allowed.joined(separator: ","), "--max-turns", String(open.maxTurns)]
         }
         let config = String(decoding: try encoder.encode(JSONValue.object(["mcpServers": .object(servers)])), as: UTF8.self)
         return ["--print", "--output-format", "json", "--no-session-persistence"] + access
              + ["--setting-sources", "", "--strict-mcp-config", "--mcp-config", config,
                 "--disable-slash-commands", "--no-chrome", "--permission-mode", "dontAsk",
                 "--model", model, "--effort", effort.rawValue,
-                "--system-prompt", (readOnly == nil ? baseInstructions : readOnlyInstructions) + "\n\n" + instructions,
+                "--system-prompt", (open == nil ? baseInstructions : readOnlyInstructions) + "\n\n" + instructions,
                 "--json-schema", String(decoding: try encoder.encode(schema), as: UTF8.self)]
     }
 
@@ -140,7 +170,7 @@ actor ClaudeGenerationRunner {
 
     func run(executable: URL, home: URL, workspace: URL, input: String, instructions: String, schema: JSONValue,
              model: String, effort: ClaudeEffort = .low, timeout: TimeInterval = defaultTimeout,
-             maxOutputBytes: Int = maxOutputBytes, review: ClaudeReadOnlyReview? = nil,
+             maxOutputBytes: Int = maxOutputBytes, maxStructuredOutputBytes: Int? = nil, review: ClaudeReadOnlyReview? = nil,
              willStart: @Sendable () async throws -> Void) async throws -> Output {
         var dispatched = false
         func fail(_ message: String, delivery: AgentFailure.Delivery? = nil) -> ClaudeGenerationFailure {
@@ -234,7 +264,11 @@ actor ClaudeGenerationRunner {
             throw failure
         }
         let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys]
-        return Output(text: String(decoding: try encoder.encode(value["structured_output"]), as: UTF8.self),
+        let structured = try encoder.encode(value["structured_output"])
+        if let maxStructuredOutputBytes, structured.count > maxStructuredOutputBytes {
+            throw fail(Self.limitMessage(for: .outputTooLarge), delivery: .confirmed)
+        }
+        return Output(text: String(decoding: structured, as: UTF8.self),
                       usage: ClaudeUsageMeter.counters(value["usage"]), seconds: Date().timeIntervalSince(started))
     }
 

@@ -159,6 +159,19 @@ private func assertBidirectionalMatch(liveTools: [[String: Any]], specs: [Antigr
     let script = repoRoot.appendingPathComponent("ChatDirectoryRuntime/server.py")
     let host = ChatDirectory.HostApplication(executable: executable.path, subsystem: ChatDirectory.logSubsystem)
     let allKnown = AntigravityToolGuidance.chatDirectorySpecs(for: .all).map(\.tool)
+        + AntigravityToolGuidance.chatDirectorySpecs(for: .init(assistantInvestigator: true)).map(\.tool)
+    let investigator = root.appendingPathComponent("investigator")
+    try HostGitReadOnlyMailbox.writeScope(.init(projectID: UUID(), projectName: "demo"), to: investigator)
+    let investigatorArguments = ChatDirectory.assistantInvestigatorArguments(
+        script: script.path, investigatorDir: investigator.path, snapshot: root.appendingPathComponent("snap.json").path,
+        index: root.appendingPathComponent("idx.sqlite").path, root: root.path, projectPath: root.path, projectName: "demo", host: host)
+    let investigatorCapabilities = ChatDirectory.Capabilities(coreChats: true, search: true, inspect: true, diagnostics: true, hostLog: true,
+                                                              backlogRead: true, assistantInvestigator: true)
+    // The server's command line has no flag for a tool that writes.
+    #expect(Set(investigatorArguments.filter { $0.hasPrefix("--") }) == [
+        "--snapshot", "--chat", "--index", "--root", "--diagnostics-project", "--language", "--host-app", "--log-subsystem", "--no-restart",
+        "--backlog-project", "--backlog-project-name", "--assistant-investigator", "--max-observation-bytes"])
+    #expect(!ChatDirectory.Capabilities.all.assistantInvestigator)
 
     let cases: [(name: String, args: [String], expected: ChatDirectory.Capabilities)] = [
         (
@@ -258,6 +271,29 @@ private func assertBidirectionalMatch(liveTools: [[String: Any]], specs: [Antigr
             ChatDirectory.serverArguments(script: script.path, snapshot: root.appendingPathComponent("snap.json").path, chat: "c1", root: root.path,
                                           coordinator: true),
             ChatDirectory.Capabilities(coreChats: true, inspect: true, coordinator: true)
+        ),
+        ("assistant-investigator", investigatorArguments, investigatorCapabilities),
+        (
+            "assistant-investigator-ignores-every-write-flag",
+            ChatDirectory.serverArguments(script: script.path, snapshot: root.appendingPathComponent("snap.json").path,
+                                          chat: "c1", index: root.appendingPathComponent("idx.sqlite").path,
+                                          root: root.path, diagnosticsProject: root.path, host: host,
+                                          handoffInbox: root.appendingPathComponent("inbox").path,
+                                          handoffPlans: root.appendingPathComponent("plans").path,
+                                          crossReviewInbox: root.appendingPathComponent("cross-review-requests").path,
+                                          backlog: .init(projectPath: root.path, projectName: "demo", allowWrites: true),
+                                          appState: true,
+                                          scheduleControl: root.appendingPathComponent("schedule-control").path,
+                                          codingWorkerDir: root.appendingPathComponent("coding-worker").path,
+                                          chatArchiveDir: root.appendingPathComponent("chat-archive").path,
+                                          autoArchiveControlDir: root.appendingPathComponent("auto-archive-control").path,
+                                          chatControl: (root.appendingPathComponent("control").path, root.appendingPathComponent("control/.token").path),
+                                          coordinator: true,
+                                          autonomySelfCheckDir: root.appendingPathComponent("autonomy-self-check").path,
+                                          batchPoolDir: root.appendingPathComponent("batch-pool").path,
+                                          assistantInvestigatorDir: investigator.path)
+                + [ChatDirectory.Flag.planReview, planReviewDir.path],
+            investigatorCapabilities
         ),
     ]
 

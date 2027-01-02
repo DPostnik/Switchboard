@@ -280,6 +280,12 @@ public enum AntigravityToolGuidance {
                 shape: #"park_branch: {"title*":"","needs_manual_live":false,"verify_hint":""}"#
             ))
         }
+        if capabilities.assistantInvestigator {
+            specs.append(ToolSpec(tool: "git_readonly_status", shape: "git_readonly_status: {}"))
+            specs.append(ToolSpec(tool: "git_readonly_log", shape: #"git_readonly_log: {"rev":"HEAD","limit":10,"paths":[""],"include_patch":false}"#))
+            specs.append(ToolSpec(tool: "git_readonly_show", required: ["rev"], shape: #"git_readonly_show: {"rev*":""}"#))
+            specs.append(ToolSpec(tool: "git_readonly_diff", required: ["base_rev"], shape: #"git_readonly_diff: {"base_rev*":"","head_rev":"HEAD","paths":[""]}"#))
+        }
         if capabilities.chatControl {
             specs.append(ToolSpec(
                 tool: "send_chat_message",

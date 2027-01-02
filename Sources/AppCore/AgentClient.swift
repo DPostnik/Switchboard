@@ -373,4 +373,52 @@ public actor AgentGenerationRunner {
             Task { await integration.cancelGeneration(request.id) }
         }
     }
+    /// One isolated read-only investigation of `environment.assistantInvestigation`'s project. Cancelling the calling task stops it.
+    public func assistantInvestigate(input: String, model: String, effort: String? = nil, route: RequestRoute = .direct,
+                                     environment: AgentGenerationEnvironment,
+                                     language: AppLanguage = L10n.language) async throws -> (text: String, usage: AgentUsage?) {
+        let context = try await integration.descriptor().value().context
+        let request = AgentGenerationRequest(source: nil, recipe: .assistantInvestigatorV1, historicalInput: input,
+            model: .init(context: context, model: model, effort: effort), route: route.agentRoute, language: language.rawValue)
+        try Task.checkCancellation()
+        active = request.id; defer { active = nil }
+        return try await withTaskCancellationHandler {
+            let result = await integration.generate(request, environment: environment, willStart: { try Task.checkCancellation() })
+            try Task.checkCancellation()
+            guard case .assistantInvestigator(let text, let usage) = try result.value() else {
+                throw AgentOperationFailure(rejection: .invalidResponse, failure: nil)
+            }
+            return (text, usage)
+        } onCancel: { [integration] in
+            Task { await integration.cancelGeneration(request.id) }
+        }
+    }
+}
+
+extension AgentAssistantInvestigationAccess {
+    /// The answer's schema, or nil when this access must be refused: no server, no budget, or a schema that is not a JSON object.
+    public func validatedOutputSchema() -> JSONValue? {
+        guard !investigatorServerArguments.isEmpty, maxTurns > 0, timeoutSeconds > 0, maxOutputBytes > 0,
+              let schema = try? JSONDecoder().decode(JSONValue.self, from: Data((outputSchemaJSON ?? Self.defaultOutputSchemaJSON).utf8)),
+              case .object = schema else { return nil }
+        return schema
+    }
+    /// The JSON object of an answer given as text, without a Markdown fence; nil when there is none or it is over the limit.
+    public static func answer(from text: String, maxOutputBytes: Int) -> String? {
+        let object = TurnProgress.extractJSONObject(from: text)
+        guard object.utf8.count <= maxOutputBytes,
+              case .object? = try? JSONDecoder().decode(JSONValue.self, from: Data(object.utf8)) else { return nil }
+        return object
+    }
+    public static func invalidAnswerMessage(language: AppLanguage = L10n.language) -> String {
+        L10n.text("Модель не вернула JSON-объект допустимого размера; запрос не повторён.",
+                  "The model returned no JSON object within the size limit; the request was not retried.", language: language)
+    }
+    public static func boundaryRequiredMessage(_ reason: String, language: AppLanguage = L10n.language) -> String {
+        L10n.text("Проверка проекта работает только под внешней границей, а она недоступна: \(reason). Ничего не отправлено.",
+                  "A project investigation runs only inside the external boundary, which is unavailable: \(reason). Nothing was sent.", language: language)
+    }
+    public func instructions(language: AppLanguage) -> String {
+        (instructions ?? Self.defaultInstructions) + "\nWrite in " + (language == .russian ? "Russian." : "English.")
+    }
 }

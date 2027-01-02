@@ -4,24 +4,30 @@ import AppCore
 
 public struct SummaryRunFailure: LocalizedError, Sendable {
     public let uncertain: Bool
+    /// The failure came before the request was sent to the model.
+    public let notDispatched: Bool
     public let message: String
     public let usageLimit: AgentUsageLimitStop?
     public let stopReason: AgentStopReason?
     public var errorDescription: String? { message }
 
-    init(uncertain: Bool, message: String, usageLimit: AgentUsageLimitStop? = nil, stopReason: AgentStopReason? = nil) {
-        self.uncertain = uncertain; self.message = message
+    init(uncertain: Bool, notDispatched: Bool = false, message: String, usageLimit: AgentUsageLimitStop? = nil, stopReason: AgentStopReason? = nil) {
+        self.uncertain = uncertain; self.notDispatched = notDispatched; self.message = message
         self.usageLimit = usageLimit; self.stopReason = stopReason
     }
 }
 
-/// A plan review prepared to run inside the external boundary, with the project read-only and `list_backlog` behind the relay.
+/// A plan review or an assistant investigation prepared to run inside the external boundary, with the project read-only and
+/// `switchboard_chats` behind the relay.
 struct CodexReadOnlyReview: Sendable {
     let directory: URL
     let launch: ExternalSandboxLaunch
     /// The sandboxed end of the relay to `switchboard_chats`; nil attaches no MCP server.
     let server: JSONValue?
     let maxToolCalls: Int
+    let allowedMCPTools: Set<String>
+    /// The limit of the model's text; nil leaves it to the caller's validation.
+    let maxOutputBytes: Int?
     private let host: ExternalSandboxHost
 
     static func boundaryInput(_ access: AgentReadOnlyProjectAccess, home: URL, executable: URL, resources: URL?) -> ExternalSandboxPlanner.Input {
@@ -34,23 +40,53 @@ struct CodexReadOnlyReview: Sendable {
         return input
     }
 
+    /// Like the review, but only the model's own domains are reachable.
+    static func boundaryInput(_ access: AgentAssistantInvestigationAccess, home: URL, executable: URL, resources: URL?) -> ExternalSandboxPlanner.Input {
+        let role = AgentPermissionProfile(filesystem: .readOnly, network: false, webSearch: false, shell: .off,
+                                          browser: .off, connectors: .off, approvals: .blocked)
+        var input = CodexIntegration.boundaryInput(project: access.projectDirectory.path, permissions: role, home: home, executable: executable,
+                                                   resources: resources, workflowDirectories: [], inbox: nil)
+        input.attachmentDirectories = []
+        input.includeSharedSkills = false
+        input.denyShellExecution = true
+        return input
+    }
+
     /// Plans the boundary and starts the relay host. Sends nothing to the model, so the caller can fall back to the review
     /// without tools after any error.
     static func prepare(_ access: AgentReadOnlyProjectAccess, home: URL, executable: URL, resources: URL?,
                         helper: () -> Result<ExternalSandboxHelper, ExternalSandboxHelper.Failure>) async throws -> Self {
-        let launch = try CodexIntegration.boundaryDecision(boundaryInput(access, home: home, executable: executable, resources: resources), helper: helper).get()
+        try await prepare(boundaryInput(access, home: home, executable: executable, resources: resources), directory: access.projectDirectory,
+                          serverArguments: access.backlogServerArguments, maxToolCalls: access.maxTurns, resources: resources, helper: helper)
+    }
+
+    /// An error here refuses the investigation: it has no mode without the boundary or without the server.
+    static func prepare(_ access: AgentAssistantInvestigationAccess, home: URL, executable: URL, resources: URL?,
+                        helper: () -> Result<ExternalSandboxHelper, ExternalSandboxHelper.Failure>) async throws -> Self {
+        guard !access.investigatorServerArguments.isEmpty else { throw ExternalSandboxPlanner.Ineligible.resourcesMissing }
+        return try await prepare(boundaryInput(access, home: home, executable: executable, resources: resources), directory: access.projectDirectory,
+                                 serverArguments: access.investigatorServerArguments, maxToolCalls: access.maxTurns,
+                                 allowedMCPTools: Set(AgentAssistantInvestigationAccess.allowedMCPTools), maxOutputBytes: access.maxOutputBytes,
+                                 resources: resources, helper: helper)
+    }
+
+    private static func prepare(_ input: ExternalSandboxPlanner.Input, directory: URL, serverArguments: [String]?, maxToolCalls: Int,
+                                allowedMCPTools: Set<String> = ["list_backlog"], maxOutputBytes: Int? = nil, resources: URL?,
+                                helper: () -> Result<ExternalSandboxHelper, ExternalSandboxHelper.Failure>) async throws -> Self {
+        let launch = try CodexIntegration.boundaryDecision(input, helper: helper).get()
         guard let resources else { throw ExternalSandboxPlanner.Ineligible.resourcesMissing }
         let plan = launch.plan, host = ExternalSandboxHost(plan: plan, resources: resources)
         do {
             try SandboxSharedFiles.write { try plan.materialize() }
             var server: JSONValue?
-            if let backlog = SwitchboardMCPServers.chatDirectoryArguments(access.backlogServerArguments) {
+            if let arguments = SwitchboardMCPServers.chatDirectoryArguments(serverArguments) {
                 let name = SwitchboardMCPServers.chats
-                try plan.writeServers([name: .init(command: SwitchboardMCPServers.pythonExecutable, arguments: backlog)])
+                try plan.writeServers([name: .init(command: SwitchboardMCPServers.pythonExecutable, arguments: arguments)])
                 server = SwitchboardMCPServers.codexEnabledEntry(arguments: plan.relayCommand(for: name).arguments, required: true, toolTimeoutSeconds: 90)
             }
             try await host.start()
-            return Self(directory: access.projectDirectory, launch: launch, server: server, maxToolCalls: access.maxTurns, host: host)
+            return Self(directory: directory, launch: launch, server: server, maxToolCalls: maxToolCalls, allowedMCPTools: allowedMCPTools,
+                        maxOutputBytes: maxOutputBytes, host: host)
         } catch {
             await host.stop()
             plan.removeWorkerFolder()
@@ -63,11 +99,11 @@ struct CodexReadOnlyReview: Sendable {
         launch.plan.removeWorkerFolder()
     }
 
-    /// Only `list_backlog`. The app-server protocol has no read-only file or search item: Codex reads files through
+    /// Only `allowedMCPTools`. The app-server protocol has no read-only file or search item: Codex reads files through
     /// `commandExecution`, and the shell stays off.
     func allows(_ item: JSONValue) -> Bool {
         server != nil && item["type"].string == "mcpToolCall" && item["id"].string?.isEmpty == false
-            && item["server"].string == SwitchboardMCPServers.chats && item["tool"].string == "list_backlog"
+            && item["server"].string == SwitchboardMCPServers.chats && item["tool"].string.map(allowedMCPTools.contains) == true
     }
 }
 
@@ -215,7 +251,7 @@ public actor ArchiveSummaryRunner {
         } catch {
             await connection.stop(); active = nil
             if let failure = error as? SummaryRunFailure { throw failure }
-            throw SummaryRunFailure(uncertain: dispatched && !completed, message: error.localizedDescription)
+            throw SummaryRunFailure(uncertain: dispatched && !completed, notDispatched: !dispatched, message: error.localizedDescription)
         }
     }
 
@@ -225,7 +261,7 @@ public actor ArchiveSummaryRunner {
                                 review: CodexReadOnlyReview?) async throws -> Output {
         try await withThrowingTaskGroup(of: Output.self) { group in
             group.addTask {
-                var text = "", tokens: TokenCounters?, toolCalls = Set<String>()
+                var text = "", textBytes = 0, tokens: TokenCounters?, toolCalls = Set<String>()
                 for await event in connection.events {
                     try Task.checkCancellation()
                     let method = event["method"].string ?? "", params = event["params"]
@@ -252,7 +288,13 @@ public actor ArchiveSummaryRunner {
                         tokens = CodexDecoding.tokenCounters(params["tokenUsage"]["total"])
                     }
                     if method == "item/completed", params["turnId"].string == turnID,
-                       params["item"]["type"].string == "agentMessage" { text = params["item"]["text"].string ?? "" }
+                       params["item"]["type"].string == "agentMessage" {
+                        text = params["item"]["text"].string ?? ""
+                        textBytes += text.utf8.count
+                        if let limit = review?.maxOutputBytes, textBytes > limit {
+                            throw SummaryRunFailure(uncertain: false, message: L10n.text("Ответ модели превысил допустимый размер; запрос не повторён.", "Model output exceeded the size limit; the request was not retried."))
+                        }
+                    }
                     if method == "turn/completed", params["turn"]["id"].string == turnID {
                         guard params["turn"]["status"].string == "completed", params["turn"]["error"] == .null else {
                             // After a tool call the limit is an ordinary failure: another provider must not repeat the turn.

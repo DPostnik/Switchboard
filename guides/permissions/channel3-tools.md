@@ -50,6 +50,7 @@ All channel 3 servers run outside the external boundary behind the MCP relay (`S
 | `--coordinator` | Overview coordinator chat | Short defaults in `list_backlog` and `inspect_chat` (`12 000` B ceiling) |
 | `--autonomy-self-check` | Interactive built-in `Developer`/`Operator` with `--host-app` (`autonomySelfCheckAllowed`; never with `--no-restart`, `--references` or `--coordinator`) | `run_autonomy_self_check` (`autonomy-self-check/` mailbox outside sandbox) |
 | `--batch-pool` | Interactive built-in `Developer`/`Operator` in a project with `scripts/verify-project.py` (`batchPoolAllowed`; never with `--references` or `--coordinator`) | `park_branch` (`batch-pool-requests/` mailbox outside sandbox) |
+| `--assistant-investigator` | Server of an assistant that investigates one project only (`assistantInvestigatorArguments`); no ordinary chat gets it. The folder must hold `scope.json`, or the server does not start | `git_readonly_status`, `git_readonly_log`, `git_readonly_show`, `git_readonly_diff` (`HostGitReadOnlyMailbox` outside sandbox); removes every tool that writes or controls, and limits the chat tools to the project |
 
 Transport and formatting flags (excluded from functional gate checks): `--chat`, `--language`, `--max-observation-bytes`.
 
@@ -283,6 +284,22 @@ Transport and formatting flags (excluded from functional gate checks): `--chat`,
   (invariant 13) and checks the calling chat again like `configure_auto_archive`. The coordinator needs a turn of
   the user for every action except `status`. `run` is refused without a connected Google Drive and an exported
   recovery key; local files go only after a verified upload, and the next message restores the session.
+- **Assistant investigator (`--assistant-investigator`, `git_readonly.py`, `HostGitReadOnlyHandler.swift`, 2027-01-01):**
+  read-only and one project. The app writes the project to `scope.json` (`0600` in `0700`); the agent cannot name
+  another one, and the server resets every option outside `INVESTIGATOR_OPTIONS`. `list_chats`, `read_chat`,
+  `search_chats`, `chat_outline`, `read_messages` and `inspect_chat` refuse a chat of another or an unknown project;
+  the backlog comes without the hub. The app removes a request before acting (invariant 13), checks its project again
+  and runs hardened git without a shell: single commits only (no ranges, trees, blobs, `refs/replace/` or backup refs),
+  an optional integrity check of a clone, no external diff or textconv. Secret files, and both sides of a rename or
+  copy that touches one, are left out and named in `omitted_secret_files`; the rest is redacted, then cut to 16 384
+  bytes, and is untrusted data.
+  An adapter runs the investigation as one isolated request (`.assistantInvestigatorV1`,
+  `AgentAssistantInvestigationAccess`) and only inside the external boundary: project `readOnly`, shell `.off`,
+  network `false` plus the provider's own `modelDomains`, approvals `.blocked`, no attachments, shared skills or
+  workflow folders. `switchboard_chats` is the only server, behind the relay, and every allowed tool is named in
+  `allowedMCPTools`. Limits: 12 turns (Claude) or tool calls (Codex, Antigravity), 180 s and 32 KiB of output.
+  It fails closed: without nono, `SandboxRuntime`, a sign-in token or the server nothing is sent, and there is no
+  mode without tools (unlike a plan review).
 - **Release pool (`park_branch`, `batch_pool.py`, `BatchPoolHandling.swift`, 2026-12-31):** the agent gives
   only `title`, `needs_manual_live` and `verify_hint`; a commit, folder or branch is refused as an argument.
   The app removes the request (`0600` in `0700`, no symlinks) before acting (invariant 13), checks the

@@ -1797,6 +1797,37 @@ private func seatbeltAllows(_ operation: String, _ path: String, rules: [String]
 }
 
 /// Shell executables are denied only when the adapter asks for it and the role has no shell.
+/// The shape of `AgentAssistantInvestigationAccess` in every adapter.
+@Test(.tags(.critical)) func readOnlyShellOffProfileWithoutNetworkReachesOnlyTheModelDomains() throws {
+    let root = try fixtureProject()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let helper = try helperFromFixture()
+    let profile = AgentPermissionProfile(filesystem: .readOnly, network: false, webSearch: false, shell: .off,
+                                         browser: .off, connectors: .off, approvals: .blocked)
+    var input = ExternalSandboxPlanner.Input(project: root.appendingPathComponent("project").path, profile: profile,
+                                             providerHome: root.appendingPathComponent("codex-home"), providerExecutable: root.appendingPathComponent("codex"),
+                                             resources: root.appendingPathComponent("resources"), workerID: "invest", home: root.appendingPathComponent("home"))
+    input.attachmentDirectories = []; input.includeSharedSkills = false; input.denyShellExecution = true
+    // Without a reachable model there is nothing to run.
+    #expect(ExternalSandboxPlanner.eligibility(profile) == .networkOff)
+    guard case .failure(.networkOff) = ExternalSandboxPlanner.plan(input, helper: .success(helper)) else { Issue.record("Planned without network"); return }
+
+    input.modelDomains = ["api.anthropic.com"]
+    #expect(ExternalSandboxPlanner.eligibility(profile, modelDomains: input.modelDomains) == nil)
+    let plan = try ExternalSandboxPlanner.plan(input, helper: .success(helper)).get(), document = plan.policyDocument()
+    #expect(plan.readOnlyProject && plan.grants.contains(.init(.read, plan.project)))
+    #expect(plan.allowedDomains == ["api.anthropic.com"])
+    #expect((document["network"] as? [String: [String]])?["allow_domain"] == ["api.anthropic.com"])
+    #expect(plan.denyShellExecution && plan.commands.isEmpty)
+
+    let package = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+    let nono = package.appendingPathComponent(".build/nono/nono").path
+    if FileManager.default.isExecutableFile(atPath: nono) {
+        let (code, stdout, stderr) = try runPinnedNono(nono, ["profile", "validate", "/dev/stdin"], document: document, fixture: root)
+        #expect(code == 0 && (stdout + stderr).contains("Result: valid"), "\(stdout + stderr)")
+    }
+}
+
 @Test func shellExecutionIsDeniedOnlyForAShellOffRoleThatAsksForIt() throws {
     let root = try fixtureProject()
     defer { try? FileManager.default.removeItem(at: root) }

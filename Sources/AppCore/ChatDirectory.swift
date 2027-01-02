@@ -81,11 +81,13 @@ public enum ChatDirectory {
         public var messages: [Message]
         /// Running background tasks and sub-agents as `id: title`; nil when none run.
         public var runningBackgroundTasks: [String]? = nil
+        /// `Project.id`; a server limited to one project (`Flag.assistantInvestigator`) shows only chats that have its ID here.
+        public var projectID: String? = nil
         public init(id: String, title: String, project: String, agent: String, state: String, detail: String?, activity: String?,
-                    updated: Date, messages: [Message], runningBackgroundTasks: [String]? = nil) {
+                    updated: Date, messages: [Message], runningBackgroundTasks: [String]? = nil, projectID: String? = nil) {
             self.id = id; self.title = title; self.project = project; self.agent = agent; self.state = state
             self.detail = detail; self.activity = activity; self.updated = updated; self.messages = messages
-            self.runningBackgroundTasks = runningBackgroundTasks
+            self.runningBackgroundTasks = runningBackgroundTasks; self.projectID = projectID
         }
     }
 
@@ -225,6 +227,8 @@ public enum ChatDirectory {
         public static let autonomySelfCheck = "--autonomy-self-check"
         public static let batchPool = "--batch-pool"
         public static let settingsProposalsDir = "--settings-proposals-dir"
+        /// Limits the server to one project and to reading, and adds the `git_readonly_*` tools. Its folder is a `HostGitReadOnlyMailbox`.
+        public static let assistantInvestigator = "--assistant-investigator"
     }
 
     /// Cross-agent coding worker (`--coding-worker`) is limited to interactive Antigravity chats in writable
@@ -328,6 +332,8 @@ public enum ChatDirectory {
         public var batchPool: Bool
         /// `propose_settings_change`.
         public var settingsProposals: Bool
+        /// `git_readonly_status`, `git_readonly_log`, `git_readonly_show` and `git_readonly_diff`; no tool that writes goes with them.
+        public var assistantInvestigator: Bool
 
         public init(coreChats: Bool = false, search: Bool = false, inspect: Bool = false,
                     diagnostics: Bool = false, hostTools: Bool = false, hostLog: Bool? = nil,
@@ -337,7 +343,7 @@ public enum ChatDirectory {
                     appState: Bool = false, scheduleWrite: Bool = false,
                     codingWorker: Bool = false, chatArchive: Bool = false, chatControl: Bool = false,
                     coordinator: Bool = false, autonomySelfCheck: Bool = false, autoArchiveControl: Bool = false, coldOffloadControl: Bool = false,
-                    batchPool: Bool = false, settingsProposals: Bool = false) {
+                    batchPool: Bool = false, settingsProposals: Bool = false, assistantInvestigator: Bool = false) {
             self.coreChats = coreChats
             self.search = search
             self.inspect = inspect
@@ -361,8 +367,10 @@ public enum ChatDirectory {
             self.autonomySelfCheck = autonomySelfCheck
             self.batchPool = batchPool
             self.settingsProposals = settingsProposals
+            self.assistantInvestigator = assistantInvestigator
         }
 
+        /// Every tool of an ordinary chat; `assistantInvestigator` replaces most of them, so it is not here.
         public static let all = Capabilities(coreChats: true, search: true, inspect: true,
                                              diagnostics: true, hostTools: true,
                                              handoff: true, handoffPlan: true, crossReviewStart: true,
@@ -373,7 +381,7 @@ public enum ChatDirectory {
                                              batchPool: true, settingsProposals: true)
 
         public var isEmpty: Bool {
-            !(coreChats || search || inspect || diagnostics || hostLog || hostRestart || handoff || handoffPlan || crossReviewStart || planReview || backlogRead || backlogWrite || appState || scheduleWrite || codingWorker || chatArchive || autoArchiveControl || coldOffloadControl || chatControl || autonomySelfCheck || batchPool || settingsProposals)
+            !(coreChats || search || inspect || diagnostics || hostLog || hostRestart || handoff || handoffPlan || crossReviewStart || planReview || backlogRead || backlogWrite || appState || scheduleWrite || codingWorker || chatArchive || autoArchiveControl || coldOffloadControl || chatControl || autonomySelfCheck || batchPool || settingsProposals || assistantInvestigator)
         }
 
         /// Derives enabled capabilities from `ChatDirectoryRuntime/server.py` argv (including `--plan-review`).
@@ -407,6 +415,11 @@ public enum ChatDirectory {
             let hasAutonomySelfCheck = hasHost && !args.contains(Flag.noRestart) && !hasReferences && !args.contains(Flag.coordinator)
                 && value(after: Flag.autonomySelfCheck) != nil
             let hasBatchPool = value(after: Flag.batchPool) != nil && hasChat && !hasReferences && !args.contains(Flag.coordinator)
+            // The server ignores every other flag then, and does not start without the folder.
+            if args.contains(Flag.assistantInvestigator) {
+                return Capabilities(coreChats: hasSnapshot, search: hasIndex, inspect: hasRoot, diagnostics: hasDiagnostics, hostLog: hasHost,
+                                    backlogRead: hasBacklogRead, assistantInvestigator: value(after: Flag.assistantInvestigator) != nil)
+            }
             return Capabilities(coreChats: hasSnapshot, search: hasIndex, inspect: hasRoot,
                                 diagnostics: hasDiagnostics,
                                 hostTools: hasHost && !args.contains(Flag.noRestart) && !args.contains(Flag.poolNoRestart), hostLog: hasHost,
@@ -443,6 +456,7 @@ public enum ChatDirectory {
     /// `poolNoRestart` removes `request_app_restart` and keeps the autonomy self-check;
     /// `autonomySelfCheckDir` adds `run_autonomy_self_check` next to the host tools, never with `noRestart`;
     /// `batchPoolDir` adds `park_branch`, never for the coordinator or with `references`;
+    /// `assistantInvestigatorDir` makes the server read-only for one project (use `assistantInvestigatorArguments`);
     /// `coordinator` gives that chat short defaults in `list_backlog` and `inspect_chat`, and its role in the system prompt.
     public static func serverArguments(script: String, snapshot: String?, chat: String, index: String? = nil, recipe: String? = nil,
                                        root: String? = nil, references: String? = nil, diagnosticsProject: String? = nil,
@@ -459,6 +473,7 @@ public enum ChatDirectory {
                                        autonomySelfCheckDir: String? = nil,
                                        batchPoolDir: String? = nil,
                                        settingsProposalsDir: String? = nil,
+                                       assistantInvestigatorDir: String? = nil,
                                        maxObservationBytes: Int? = nil) -> [String] {
         var diagnostics: [String] = []
         if let diagnosticsProject {
@@ -485,7 +500,18 @@ public enum ChatDirectory {
             + (coordinator ? [Flag.coordinator] : [])
             + (includeSelfCheck ? autonomySelfCheckDir.map { [Flag.autonomySelfCheck, $0] } ?? [] : [])
             + (references == nil && !coordinator ? batchPoolDir.map { [Flag.batchPool, $0] } ?? [] : [])
+            + (assistantInvestigatorDir.map { [Flag.assistantInvestigator, $0] } ?? [])
             + (maxObservationBytes.map { [Flag.maxObservationBytes, String($0)] } ?? [])
+    }
+
+    /// The server of an assistant that investigates one project: it reads that project's chats, backlog, log and git history
+    /// and has no tool that writes. The backlog comes without the hub, which holds other projects.
+    public static func assistantInvestigatorArguments(script: String, investigatorDir: String, snapshot: String, index: String, root: String,
+                                                      projectPath: String, projectName: String, host: HostApplication? = nil,
+                                                      maxObservationBytes: Int = coordinatorObservationBudgetBytes) -> [String] {
+        serverArguments(script: script, snapshot: snapshot, chat: "", index: index, root: root, diagnosticsProject: projectPath,
+                        host: host, noRestart: true, backlog: .init(projectPath: projectPath, projectName: projectName),
+                        assistantInvestigatorDir: investigatorDir, maxObservationBytes: maxObservationBytes)
     }
 
     /// The running app as the diagnostics server sees it: its executable and log subsystem. Present only when the app

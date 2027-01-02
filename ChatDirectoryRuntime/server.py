@@ -9,7 +9,8 @@ chats the user named in the calling chat. `--inspect ID` prints one inspect_chat
 With --diagnostics-project it adds project_diagnostics; when the app also passes --host-app (the running app's
 executable, inside that project) and --log-subsystem, it adds app_log and request_app_restart; --no-restart
 (scheduled runs) keeps only app_log. --autonomy-self-check adds run_autonomy_self_check beside the host tools. --pool-no-restart removes only
-request_app_restart; --batch-pool adds park_branch. These values come from the app, never from the agent. Standard library only.
+request_app_restart; --batch-pool adds park_branch. --assistant-investigator limits the server to the project in that folder's
+scope.json, removes every tool that writes and adds git_readonly_*. These values come from the app, never from the agent. Standard library only.
 """
 import sys
 
@@ -180,8 +181,8 @@ def load(path):
         return None
 
 
-ALLOWED_MODULES = ("_common", "chats", "jobs", "projects", "usage", "ledger", "host_tools", "handoff", "backlog", "archive", "chat_control", "limits", "ui_actions", "host_resources", "host_locks", "self_check", "auto_archive", "cold_offload", "batch_pool", "settings_proposals")
-STANDALONE_MODULES = ("_common", "host_tools", "handoff", "backlog", "archive", "chat_control", "host_resources", "host_locks", "self_check", "auto_archive", "cold_offload", "batch_pool", "settings_proposals")
+ALLOWED_MODULES = ("_common", "chats", "jobs", "projects", "usage", "ledger", "host_tools", "handoff", "backlog", "archive", "chat_control", "limits", "ui_actions", "host_resources", "host_locks", "self_check", "auto_archive", "cold_offload", "batch_pool", "settings_proposals", "git_readonly")
+STANDALONE_MODULES = ("_common", "host_tools", "handoff", "backlog", "archive", "chat_control", "host_resources", "host_locks", "self_check", "auto_archive", "cold_offload", "batch_pool", "settings_proposals", "git_readonly")
 _SIBLING_CACHE = {}
 
 
@@ -461,6 +462,7 @@ def _runtime_context(options):
         max_observation_bytes=getattr(options, "max_observation_bytes", None),
         app_state=app_state_available(options),
         coordinator=getattr(options, "coordinator", False),
+        project_scope_id=getattr(options, "project_scope_id", None),
     )
     try:
         options._runtime_ctx = ctx
@@ -1064,6 +1066,27 @@ def batch_pool_available(options):
                 and options.chat and CHAT_ID.fullmatch(options.chat))
 
 
+def investigator_available(options):
+    return bool(getattr(options, "assistant_investigator", None) and getattr(options, "project_scope_id", None))
+
+
+# What a server for one project keeps of its command line. Every other option goes back to its default, so a flag that
+# is added later cannot give this server a tool that writes.
+INVESTIGATOR_OPTIONS = frozenset({
+    "assistant_investigator", "chat", "language", "snapshot", "index", "root", "references", "max_observation_bytes",
+    "diagnostics_project", "host_app", "log_subsystem", "backlog_project", "backlog_project_name",
+    "inspect", "events", "before", "message_chars",
+})
+
+
+def restrict_to_investigator(options, parser):
+    for name in vars(options):
+        if name not in INVESTIGATOR_OPTIONS:
+            setattr(options, name, parser.get_default(name))
+    options.no_restart = True
+    options.project_scope_id = load_sibling("git_readonly").load_scope(options.assistant_investigator)
+
+
 def restart_available(options):
     return bool(getattr(options, "host", None) and not getattr(options, "no_restart", False) and not getattr(options, "pool_no_restart", False))
 
@@ -1440,6 +1463,7 @@ def handle(request, options):
                 + ([load_sibling("cold_offload").TOOL] if cold_offload_control_available(options) else [])
                 + ([load_sibling("settings_proposals").TOOL] if settings_proposals_available(options) else [])
                 + ([load_sibling("batch_pool").TOOL] if batch_pool_available(options) else [])
+                + (load_sibling("git_readonly").TOOLS if investigator_available(options) else [])
                 + (CHAT_CONTROL_TOOLS if chat_control_available(options) else [])}
     if method == "tools/call":
         name, arguments = params.get("name"), params.get("arguments")
@@ -1477,6 +1501,11 @@ def handle(request, options):
                 if not batch_pool_available(options):
                     raise ValueError("Unknown tool")
                 result = load_sibling("batch_pool").call(options, arguments, load_sibling("archive").exchange)
+            elif isinstance(name, str) and name.startswith("git_readonly_"):
+                git = load_sibling("git_readonly") if investigator_available(options) else None
+                if git is None or name not in git.NAMES:
+                    raise ValueError("Unknown tool")
+                result = git.call(options, name, arguments, load_sibling("archive").exchange)
             elif name in CHAT_CONTROL_NAMES:
                 if not chat_control_available(options):
                     raise ValueError("Unknown tool")
@@ -1661,7 +1690,15 @@ def main():
     parser.add_argument("--chat-control", help="owner-only folder for the chat-control tools (current Overview coordinator only)")
     parser.add_argument("--chat-control-token-file", help="file with the token that authenticates chat-control requests")
     parser.add_argument("--autonomy-self-check", help="owner-only folder for run_autonomy_self_check (interactive Developer/Operator, own project)")
+    parser.add_argument("--assistant-investigator",
+                        help="owner-only folder with scope.json: only that project, no tool that writes, and git_readonly_*")
     options = parser.parse_args()
+    options.project_scope_id = None
+    if options.assistant_investigator is not None:
+        try:
+            restrict_to_investigator(options, parser)
+        except ValueError as error:
+            parser.error(str(error))
     if options.max_observation_bytes is not None and options.max_observation_bytes < 512:
         parser.error("--max-observation-bytes must be >= 512")
     options.host = None
@@ -1675,7 +1712,8 @@ def main():
         try:
             result = inspect_chat(options.root or default_root(), options.chat, options.references,
                                   {"id": options.inspect, "events": options.events, "before": options.before,
-                                   "message_chars": options.message_chars})
+                                   "message_chars": options.message_chars},
+                                  ctx=_runtime_context(options) if options.project_scope_id else None)
         except (ValueError, TypeError, OSError, RuntimeError, subprocess.SubprocessError, plistlib.InvalidFileException) as error:
             sys.exit(str(error))
         print(json.dumps(result, ensure_ascii=False, indent=1))

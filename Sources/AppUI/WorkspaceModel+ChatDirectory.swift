@@ -135,6 +135,26 @@ import AgentContract
                                              settingsProposalsDir: appState ? SettingsProposalInbox.ensureChatFolder(forChatID: id, directory: settingsProposalDirectory)?.path : nil,
                                              maxObservationBytes: coordinatorObservationBytes(coordinator && !scheduled, agent: agent)) + (crossReviews[id]?.arguments ?? [])
     }
+    /// The read-only server of an assistant that investigates one project. `investigatorDir` must already hold the project's
+    /// scope (`HostGitReadOnlyMailbox.writeScope`), or the server does not start.
+    func assistantInvestigatorDirectoryArguments(for projectID: UUID, investigatorDir: URL,
+                                                 script: URL? = Bundle.main.resourceURL?.appendingPathComponent("ChatDirectoryRuntime/server.py")) -> [String]? {
+        guard let project = state.projects.first(where: { $0.id == projectID && !$0.isRemoved }),
+              let script, FileManager.default.fileExists(atPath: script.path) else { return nil }
+        return ChatDirectory.assistantInvestigatorArguments(
+            script: script.path, investigatorDir: investigatorDir.path, snapshot: chatDirectoryFile.path, index: chatSearchIndexFile.path,
+            root: Locations.root.path, projectPath: project.path, projectName: project.name,
+            host: ChatDirectory.hostApplication(bundle: hostBundle.bundle, executable: hostBundle.executable, project: project.path))
+    }
+    /// What an assistant investigation of one project may read; nil refuses it. Adapters run it only inside the external boundary.
+    func assistantInvestigatorAccess(for projectID: UUID, investigatorDir: URL, instructions: String? = nil, outputSchemaJSON: String? = nil,
+                                     script: URL? = Bundle.main.resourceURL?.appendingPathComponent("ChatDirectoryRuntime/server.py")) -> AgentAssistantInvestigationAccess? {
+        guard let project = project(projectID),
+              let arguments = assistantInvestigatorDirectoryArguments(for: projectID, investigatorDir: investigatorDir, script: script) else { return nil }
+        return .init(projectID: projectID, projectDirectory: URL(fileURLWithPath: project.path, isDirectory: true),
+                     investigatorServerArguments: arguments, instructions: instructions, outputSchemaJSON: outputSchemaJSON)
+    }
+
     /// Antigravity adds its own lower ceiling to every chat (`SwitchboardMCPServers.chatDirectoryArguments`).
     private func coordinatorObservationBytes(_ isCoordinator: Bool, agent: AgentConnectionID?) -> Int? {
         isCoordinator && agent?.agent != .antigravity ? ChatDirectory.coordinatorObservationBudgetBytes : nil
@@ -205,7 +225,7 @@ import AgentContract
                                  state: ChatDirectory.state(chatState(chat, context), unread: chat.hasUnreadResponse), detail: attentionDetail(chat),
                                  activity: running ? runActivity(threadID: chat.id).status : nil, updated: chat.updated,
                                  messages: messages.map { .init(role: $0.kind, text: $0.text, origin: $0.origin) },
-                                 runningBackgroundTasks: runningBackgroundTaskLabels(for: chat.id)))
+                                 runningBackgroundTasks: runningBackgroundTaskLabels(for: chat.id), projectID: chat.projectID.uuidString))
         }
         let projectEntries = state.projects.filter { !$0.isRemoved }.map {
             handoffProjectEntry($0)

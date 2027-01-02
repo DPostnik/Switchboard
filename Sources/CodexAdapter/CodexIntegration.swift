@@ -819,6 +819,30 @@ public actor CodexIntegration: AgentIntegration {
                         output = .coordinatorTakeoverTriage(try CoordinatorTakeoverTriage.validate(answer.text),
                                                             usage: answer.tokens.map { .init(input: $0.input, cachedInput: $0.cached, output: $0.output) })
                     } catch { throw SummaryRunFailure(uncertain: false, message: error.localizedDescription) }
+                case .assistantInvestigatorV1:
+                    guard let access = environment.assistantInvestigation, let schema = access.validatedOutputSchema() else { return .rejected(.invalidInput) }
+                    let investigation: CodexReadOnlyReview
+                    do {
+                        investigation = try await CodexReadOnlyReview.prepare(access, home: environment.home, executable: executable,
+                                                                              resources: environment.resources ?? resources, helper: boundaryHelper)
+                    } catch {
+                        let reason = (error as? ExternalSandboxPlanner.Ineligible)?.description() ?? error.localizedDescription
+                        throw SummaryRunFailure(uncertain: false, notDispatched: true, message: AgentAssistantInvestigationAccess.boundaryRequiredMessage(reason))
+                    }
+                    let answer: ArchiveSummaryRunner.Output
+                    do {
+                        answer = try await runner.structured(input: request.historicalInput,
+                            instructions: access.instructions(language: AppLanguage(rawValue: request.language) ?? .english),
+                            schema: schema, model: request.model.model, route: route,
+                            effort: request.model.effort.flatMap { $0.isEmpty ? nil : $0 } ?? "medium", responseTimeout: .seconds(access.timeoutSeconds),
+                            executable: executable, home: environment.home, workspace: environment.workspace,
+                            providerArguments: [], review: investigation, willStart: start)
+                        await investigation.finish()
+                    } catch { await investigation.finish(); throw error }
+                    guard let text = AgentAssistantInvestigationAccess.answer(from: answer.text, maxOutputBytes: access.maxOutputBytes) else {
+                        throw SummaryRunFailure(uncertain: false, message: AgentAssistantInvestigationAccess.invalidAnswerMessage())
+                    }
+                    output = .assistantInvestigator(text, usage: answer.tokens.map { .init(input: $0.input, cachedInput: $0.cached, output: $0.output) })
                 case .archiveSummaryV1:
                     guard let directory = environment.recipeDirectory else { return .rejected(.invalidInput) }
                     let fragments = try JSONDecoder().decode([AgentSummaryFragment].self, from: Data(request.historicalInput.utf8))
@@ -838,7 +862,8 @@ public actor CodexIntegration: AgentIntegration {
             } onCancel: { Task { await runner.stop() } }
         } catch {
             if let failure = error as? SummaryRunFailure {
-                return .failed(.init(delivery: failure.uncertain ? .uncertain : .confirmed, diagnostic: failure.message,
+                let notSent = failure.notDispatched && request.recipe == .assistantInvestigatorV1
+                return .failed(.init(delivery: notSent ? .notSent : failure.uncertain ? .uncertain : .confirmed, diagnostic: failure.message,
                                      stopReason: failure.stopReason, usageLimit: failure.usageLimit))
             }
             return failure(error, delivery: .notSent)
@@ -872,7 +897,7 @@ public actor CodexIntegration: AgentIntegration {
         case .coordinatorAccessTriageV1: .seconds(25)
         case .autonomyIncidentTriageV1, .autonomyBacklogGroomV1, .coordinatorWakeupTriageV1, .coordinatorTakeoverTriageV1: .seconds(90)
         case .planReviewV1: .seconds(600)
-        case .archiveSummaryV1, .autonomyFixEvaluateV1: .seconds(180)
+        case .archiveSummaryV1, .autonomyFixEvaluateV1, .assistantInvestigatorV1: .seconds(180)
         }
     }
 }

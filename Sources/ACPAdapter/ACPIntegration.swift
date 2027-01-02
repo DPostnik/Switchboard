@@ -2089,6 +2089,7 @@ public actor ACPIntegration: AgentIntegration {
         case .autonomyBacklogGroomV1: purpose = .autonomyBacklogGroom
         case .coordinatorWakeupTriageV1: purpose = .coordinatorWakeupTriage
         case .coordinatorTakeoverTriageV1: purpose = .coordinatorTakeoverTriage
+        case .assistantInvestigatorV1: purpose = .assistantInvestigator
         default: return .rejected(.unsupported(.isolatedGeneration))
         }
         guard case .success(let desc) = descriptor() else { return .unavailable }
@@ -2103,7 +2104,7 @@ public actor ACPIntegration: AgentIntegration {
         }
         let epoch = request.model.context
         let language = AppLanguage(rawValue: request.language) ?? .english
-        let resources = purpose == .planReview ? environment.resources ?? self.resources : self.resources
+        let resources = [.planReview, .assistantInvestigator].contains(purpose) ? environment.resources ?? self.resources : self.resources
         var review: ACPGenerationRunner.ReadOnlyReview?
         if purpose == .planReview, let access = environment.readOnlyProject, profile.supportsExternalBoundary, let boundaryHelper {
             switch ACPGenerationRunner.ReadOnlyReview.plan(access, home: home, executable: executable, resources: resources, helper: boundaryHelper) {
@@ -2112,8 +2113,23 @@ public actor ACPIntegration: AgentIntegration {
                 ExternalSandboxLog.logger.notice("\(self.profile.productName, privacy: .public) plan review runs without tools: \(reason.description(language: .english), privacy: .public)")
             }
         }
+        var investigationInstructions = "", investigationMaxOutputBytes = purpose.maxOutputBytes
+        if purpose == .assistantInvestigator {
+            guard let access = environment.assistantInvestigation, let schema = access.validatedOutputSchema() else { return .rejected(.invalidInput) }
+            guard profile.supportsExternalBoundary, let boundaryHelper else { return .rejected(.unsupported(.planReview)) }
+            switch ACPGenerationRunner.ReadOnlyReview.plan(access, home: home, executable: executable, resources: resources, helper: boundaryHelper) {
+            case .success(let planned): review = planned
+            case .failure(let reason):
+                return .failed(.init(delivery: .notSent, diagnostic: AgentAssistantInvestigationAccess.boundaryRequiredMessage(reason.description())))
+            }
+            // ACP has no structured output parameter.
+            investigationInstructions = access.instructions(language: language)
+                + "\nAnswer with one JSON object that matches this JSON Schema, without other text:\n" + schema.display
+            investigationMaxOutputBytes = access.maxOutputBytes
+        }
         let instructions: String, defaultEffort: String
         switch purpose {
+        case .assistantInvestigator: (instructions, defaultEffort) = (investigationInstructions, AntigravityProfile.defaultEffort)
         case .turnProgress: (instructions, defaultEffort) = (TurnProgress.instructions(language: language), AntigravityProfile.progressSummaryEffort)
         case .planReview: (instructions, defaultEffort) = (PlanReview.plainTextInstructions(language: language, readOnlyTools: review != nil), "high")
         case .autonomyIncidentTriage: (instructions, defaultEffort) = (AutonomyIncidentTriage.instructions(language: language), AntigravityProfile.defaultEffort)
@@ -2158,6 +2174,8 @@ public actor ACPIntegration: AgentIntegration {
             case .autonomyBacklogGroom: return .success(.autonomyBacklogGroom(try ACPGenerationRunner.grooming(text), usage: nil))
             case .coordinatorWakeupTriage: return .success(.coordinatorWakeupTriage(try ACPGenerationRunner.wakeupVerdict(text), usage: nil))
             case .coordinatorTakeoverTriage: return .success(.coordinatorTakeoverTriage(try ACPGenerationRunner.takeoverVerdict(text), usage: nil))
+            case .assistantInvestigator:
+                return .success(.assistantInvestigator(try ACPGenerationRunner.investigation(text, maxOutputBytes: investigationMaxOutputBytes), usage: nil))
             }
         } catch is CancellationError {
             return .failed(.init(delivery: .uncertain, diagnostic:

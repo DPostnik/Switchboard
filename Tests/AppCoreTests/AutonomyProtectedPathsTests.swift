@@ -17,7 +17,7 @@ struct AutonomyProtectedPathsTests {
         let redTypes: Set = ["ExternalSandboxPlan", "AgentPermissionProfile", "AccessPreset", "ProjectSecretFiles", "ProcessGroupTerminator",
                              "CapabilityLedger", "CoordinatorApprovalClassifier", "SettingsProposal", "AppStore", "TranscriptBlobCodec", "RcloneGoogleDriveTransport",
                              "SessionArchive", "ColdSessionOffloadManager", "AutonomyWatchdog",
-                             "AutonomyProtectedPaths", "AutonomyPathZonePolicy", "AutonomyLedger", "AutonomyLaunchGate", "HostResourceConfig"]
+                             "AutonomyProtectedPaths", "AutonomyPathZonePolicy", "AutonomyLedger", "AutonomyLaunchGate", "HostResourceConfig", "HostGitReadOnlyHandler"]
         // `CodingWorkerRedaction` currently lives inside `CodingWorker.swift` (Yellow); extracting it to `CodingWorkerRedaction*.swift` promotes it to Red.
         let yellowTypes: Set = ["GitRunner", "CodingWorkerRedaction"]
         let types = redTypes.union(yellowTypes)

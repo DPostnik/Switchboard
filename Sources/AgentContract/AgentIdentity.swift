@@ -112,13 +112,14 @@ public struct AgentDescriptor: Sendable {
     public func validate(_ request: AgentGenerationRequest) -> AgentRejection? {
         guard version == Self.contractVersion else { return .incompatibleContract }
         guard request.model.context == context else { return .staleContext }
+        if request.recipe == .assistantInvestigatorV1, request.source != nil || request.route != .direct { return .wrongConnection }
         if let source = request.source {
             guard source.connection == context.connection else { return .wrongConnection }
         } else {
             let canReview = request.recipe == .planReviewV1 && request.route == .direct
             let canSummarize = [.archiveSummaryV1, .turnTriageV1, .coordinatorDigestV1, .coordinatorAccessTriageV1].contains(request.recipe)
                 && (context.connection.agent == .codex || context.connection.agent == .claudeCode)
-            let canDiagnose = [.autonomyIncidentTriageV1, .autonomyFixEvaluateV1, .autonomyBacklogGroomV1, .coordinatorWakeupTriageV1, .coordinatorTakeoverTriageV1].contains(request.recipe) && request.route == .direct
+            let canDiagnose = [.autonomyIncidentTriageV1, .autonomyFixEvaluateV1, .autonomyBacklogGroomV1, .coordinatorWakeupTriageV1, .coordinatorTakeoverTriageV1, .assistantInvestigatorV1].contains(request.recipe) && request.route == .direct
                 && [.codex, .claudeCode, .antigravity].contains(context.connection.agent)
             guard canReview || canSummarize || canDiagnose else { return .wrongConnection }
         }
@@ -126,7 +127,7 @@ public struct AgentDescriptor: Sendable {
         case .turnProgressV1: .liveProgressSummary
         case .planReviewV1: .planReview
         // Antigravity runs isolated requests only as one-shot workers inside the external boundary, which `planReview` stands for.
-        case .autonomyIncidentTriageV1, .autonomyFixEvaluateV1, .autonomyBacklogGroomV1, .coordinatorWakeupTriageV1, .coordinatorTakeoverTriageV1: context.connection.agent == .antigravity ? .planReview : .isolatedGeneration
+        case .autonomyIncidentTriageV1, .autonomyFixEvaluateV1, .autonomyBacklogGroomV1, .coordinatorWakeupTriageV1, .coordinatorTakeoverTriageV1, .assistantInvestigatorV1: context.connection.agent == .antigravity ? .planReview : .isolatedGeneration
         case .chatTitleV1, .archiveSummaryV1, .turnTriageV1, .coordinatorDigestV1, .coordinatorAccessTriageV1: .isolatedGeneration
         }
         guard capabilities.contains(requiredCapability) else { return .unsupported(requiredCapability) }

@@ -16,10 +16,11 @@ struct ACPGenerationRejection: Error, Sendable {
 /// Runs inside a minimal `nono` external boundary when available (empty `0o700` workspace, no project access,
 /// no shell, no MCP servers, no Keychain) and fails closed on any tool call or permission prompt. A plan review with
 /// `ReadOnlyReview` reads the project and `list_backlog` inside the same boundary; every other call or prompt still stops it.
+/// An assistant investigation always has a `ReadOnlyReview`, with its own tool list, and never runs without one.
 actor ACPGenerationRunner {
     /// What the worker generates: limits, output contract and user-facing wording.
     enum Purpose: Sendable {
-        case turnProgress, planReview, autonomyIncidentTriage, autonomyFixEvaluate, autonomyBacklogGroom, coordinatorWakeupTriage, coordinatorTakeoverTriage
+        case turnProgress, planReview, autonomyIncidentTriage, autonomyFixEvaluate, autonomyBacklogGroom, coordinatorWakeupTriage, coordinatorTakeoverTriage, assistantInvestigator
 
         /// One worker, one session and exactly the requested model for one request.
         var isOneShot: Bool { self != .turnProgress }
@@ -28,6 +29,7 @@ actor ACPGenerationRunner {
             case .turnProgress: .seconds(45)
             case .planReview: .seconds(600)
             case .autonomyFixEvaluate: .seconds(180)
+            case .assistantInvestigator: .seconds(AgentAssistantInvestigationAccess.defaultTimeoutSeconds)
             case .autonomyIncidentTriage, .autonomyBacklogGroom, .coordinatorWakeupTriage, .coordinatorTakeoverTriage: .seconds(90)
             }
         }
@@ -40,6 +42,7 @@ actor ACPGenerationRunner {
             case .autonomyBacklogGroom: AutonomyBacklogGroomer.maximumOutputBytes
             case .coordinatorWakeupTriage: CoordinatorWakeupTriage.maximumOutputBytes
             case .coordinatorTakeoverTriage: CoordinatorTakeoverTriage.maximumOutputBytes
+            case .assistantInvestigator: AgentAssistantInvestigationAccess.defaultMaxOutputBytes
             }
         }
         /// The input's heading in the prompt, with and without the instructions in the system prompt.
@@ -52,6 +55,7 @@ actor ACPGenerationRunner {
             case .autonomyBacklogGroom: ("Prepare the backlog item in the following block and answer with the required JSON object only:", "Backlog item block:")
             case .coordinatorWakeupTriage: ("Choose the next step for the failure in the following evidence block and answer with the required JSON object only:", "Failure evidence:")
             case .coordinatorTakeoverTriage: ("Evaluate the open question in the following evidence block and answer with the required JSON object only:", "Question evidence:")
+            case .assistantInvestigator: ("Investigate the request in the following block and answer with the required JSON object only:", "Investigation request:")
             }
         }
         var ru: (name: String, genitive: String) {
@@ -63,6 +67,7 @@ actor ACPGenerationRunner {
             case .autonomyBacklogGroom: ("Подготовка задачи", "подготовки задачи")
             case .coordinatorWakeupTriage: ("Разбор остановки", "разбора остановки")
             case .coordinatorTakeoverTriage: ("Перехват вопроса", "перехвата вопроса")
+            case .assistantInvestigator: ("Проверка проекта", "проверки проекта")
             }
         }
         var en: (name: String, inline: String) {
@@ -74,9 +79,10 @@ actor ACPGenerationRunner {
             case .autonomyBacklogGroom: ("Backlog grooming", "backlog grooming")
             case .coordinatorWakeupTriage: ("Wakeup triage", "wakeup triage")
             case .coordinatorTakeoverTriage: ("Idle takeover triage", "idle takeover triage")
+            case .assistantInvestigator: ("Project investigation", "project investigation")
             }
         }
-        func validate(_ text: String) throws {
+        func validate(_ text: String, maxOutputBytes: Int? = nil) throws {
             switch self {
             case .turnProgress: _ = try TurnProgress.validate(text)
             case .planReview: _ = try PlanReview.validatedFindings(text)
@@ -85,6 +91,7 @@ actor ACPGenerationRunner {
             case .autonomyBacklogGroom: _ = try ACPGenerationRunner.grooming(text)
             case .coordinatorWakeupTriage: _ = try ACPGenerationRunner.wakeupVerdict(text)
             case .coordinatorTakeoverTriage: _ = try ACPGenerationRunner.takeoverVerdict(text)
+            case .assistantInvestigator: _ = try ACPGenerationRunner.investigation(text, maxOutputBytes: maxOutputBytes ?? self.maxOutputBytes)
             }
         }
     }
@@ -105,6 +112,12 @@ actor ACPGenerationRunner {
     static func takeoverVerdict(_ text: String) throws -> CoordinatorTakeoverVerdict {
         try CoordinatorTakeoverTriage.validate(TurnProgress.extractJSONObject(from: text))
     }
+    static func investigation(_ text: String, maxOutputBytes: Int) throws -> String {
+        guard let answer = AgentAssistantInvestigationAccess.answer(from: text, maxOutputBytes: maxOutputBytes) else {
+            throw ACPGenerationFailure(delivery: .confirmed, message: AgentAssistantInvestigationAccess.invalidAnswerMessage())
+        }
+        return answer
+    }
 
     static let defaultIdleTimeout: Duration = .seconds(180)
     static let defaultSessionIdleTTL: Duration = .seconds(180)
@@ -114,12 +127,17 @@ actor ACPGenerationRunner {
     static let defaultMaxSessionReuses = 8
     private static let maxReleasedTombstones = 256
 
-    /// A plan review inside a planned external boundary, with the project folder read-only and `list_backlog` behind the relay.
+    /// A plan review or an assistant investigation inside a planned external boundary, with the project folder read-only and
+    /// `switchboard_chats` behind the relay.
     struct ReadOnlyReview: Sendable {
         let directory: URL
         let launch: ExternalSandboxLaunch
         let servers: [String: ExternalSandboxServer]
         let maxToolCalls: Int
+        var allowedMCPTools: Set<String> = ["list_backlog"]
+        /// Nil keeps the purpose's own limits.
+        var timeout: Duration?
+        var maxOutputBytes: Int?
 
         static func plan(_ access: AgentReadOnlyProjectAccess, home: URL, executable: URL, resources: URL?,
                          helper: () -> Result<ExternalSandboxHelper, ExternalSandboxHelper.Failure>) -> Result<Self, ExternalSandboxPlanner.Ineligible> {
@@ -132,18 +150,31 @@ actor ACPGenerationRunner {
             }
         }
 
-        /// File reads, listings and searches, and `list_backlog`. A call without a recognized kind is refused.
+        /// Without the server there is no investigation.
+        static func plan(_ access: AgentAssistantInvestigationAccess, home: URL, executable: URL, resources: URL?,
+                         helper: () -> Result<ExternalSandboxHelper, ExternalSandboxHelper.Failure>) -> Result<Self, ExternalSandboxPlanner.Ineligible> {
+            guard let server = SwitchboardMCPServers.chatDirectoryArguments(access.investigatorServerArguments) else { return .failure(.resourcesMissing) }
+            let input = investigationBoundaryInput(project: access.projectDirectory, home: home, executable: executable, resources: resources)
+            return ACPIntegration.boundaryDecision(input, helper: helper).map { launch in
+                Self(directory: access.projectDirectory, launch: launch,
+                     servers: [SwitchboardMCPServers.chats: .init(command: SwitchboardMCPServers.pythonExecutable, arguments: server)],
+                     maxToolCalls: access.maxTurns, allowedMCPTools: Set(AgentAssistantInvestigationAccess.allowedMCPTools),
+                     timeout: .seconds(access.timeoutSeconds), maxOutputBytes: access.maxOutputBytes)
+            }
+        }
+
+        /// File reads, listings and searches, and `allowedMCPTools`. A call without a recognized kind is refused.
         func allows(_ call: ACPTurn.ACPToolState) -> Bool {
             switch call.kind {
             case "read", "search": true
-            default: isBacklogCall(call)
+            default: isAllowedMCPCall(call)
             }
         }
 
         /// The exact structured MCP call, never a shell command. The only call whose permission request is granted.
-        func isBacklogCall(_ call: ACPTurn.ACPToolState) -> Bool {
+        func isAllowedMCPCall(_ call: ACPTurn.ACPToolState) -> Bool {
             ACPIntegration.attachedMCPServer(call, attachedServers: Set(servers.keys)) == SwitchboardMCPServers.chats
-                && call.rawInput?["ToolName"].string == "list_backlog"
+                && call.rawInput?["ToolName"].string.map(allowedMCPTools.contains) == true
         }
     }
 
@@ -240,6 +271,14 @@ actor ACPGenerationRunner {
         return input
     }
 
+    /// Like `isolationBoundaryInput` for the project folder, but only the model's own domains are reachable.
+    static func investigationBoundaryInput(project: URL, home: URL, executable: URL, resources: URL?) -> ExternalSandboxPlanner.Input {
+        var input = isolationBoundaryInput(workspace: project, home: home, executable: executable, resources: resources)
+        input.profile = AgentPermissionProfile(filesystem: .readOnly, network: false, webSearch: false, shell: .off,
+                                               browser: .off, connectors: .off, approvals: .blocked)
+        return input
+    }
+
     /// Selects the requested model if offered, else the first offered Antigravity lightweight fallback.
     static func resolvedModel(_ requested: String, in option: ACPConfigOption,
                               fallbacks: [String] = AntigravityProfile.progressSummaryModels) -> String? {
@@ -265,6 +304,10 @@ actor ACPGenerationRunner {
         willStart: @Sendable () async throws -> Void
     ) async throws -> String {
         guard !cancelledIDs.contains(id) else { throw CancellationError() }
+        guard purpose != .assistantInvestigator || review != nil else {
+            throw ACPGenerationFailure(delivery: .notSent,
+                                       message: AgentAssistantInvestigationAccess.boundaryRequiredMessage(L10n.text("доступ не подготовлен", "the access was not prepared")))
+        }
         guard !busy else {
             throw ACPGenerationFailure(delivery: .notSent,
                                        message: L10n.text("\(purpose.ru.name) уже выполняется.", "\(purpose.en.name) is already running."))
@@ -356,7 +399,7 @@ actor ACPGenerationRunner {
         active = ActivePrompt(id: id, sessionID: sessionID, scopeKey: effectiveScopeKey, review: review)
         earlyResponses.removeAll()
         var dispatched = false
-        let timeout = purpose.timeout
+        let timeout = review?.timeout ?? purpose.timeout
         let deadlineTask = Task { [weak self] in
             do { try await Task.sleep(for: timeout) } catch { return }
             await self?.timeoutActive(id: id)
@@ -378,7 +421,7 @@ actor ACPGenerationRunner {
                 Task { await self.cancel(id: id) }
             }
             // Validate strictly at the adapter boundary before returning or caching the session.
-            try purpose.validate(rawText)
+            try purpose.validate(rawText, maxOutputBytes: review?.maxOutputBytes)
             if purpose.isOneShot {
                 // The caller stops this one-shot worker next; delete the session with the submitted text before that.
                 sessionSettled = true
@@ -703,15 +746,16 @@ actor ACPGenerationRunner {
         }
     }
 
-    /// The allow-once option for a `list_backlog` call of the active review within its budget; nil refuses the request.
-    private func backlogPermission(_ params: JSONValue) -> String? {
+    /// The allow-once option and the tool of an allowed MCP call of the active review within its budget; nil refuses the request.
+    private func mcpPermission(_ params: JSONValue) -> (option: String, tool: String)? {
         guard let request = ACPPermissionRequest(json: params), var current = active, current.settled == nil,
               current.sessionID == request.sessionId, let review = current.review,
               let option = request.options.first(where: { $0.kind == "allow_once" }) else { return nil }
         let state = current.observe(request.toolCall)
-        guard review.isBacklogCall(state), current.tools.count <= review.maxToolCalls else { return nil }
+        guard review.isAllowedMCPCall(state), let tool = state.rawInput?["ToolName"].string,
+              current.tools.count <= review.maxToolCalls else { return nil }
         active = current
-        return option.optionId
+        return (option.optionId, tool)
     }
 
     private func receive(_ event: ACPConnection.Event, from source: ACPConnection) async {
@@ -740,9 +784,9 @@ actor ACPGenerationRunner {
             let method = raw["method"].string ?? ""
             let requestID = raw["id"]
             if requestID != .null {
-                if method == "session/request_permission", let option = backlogPermission(raw["params"]) {
-                    ExternalSandboxLog.logger.notice("\(self.profile.productName, privacy: .public) plan review: allowed list_backlog once")
-                    try? await source.respond(id: requestID, result: ACPPermissionOutcome.selected(option))
+                if method == "session/request_permission", let allowed = mcpPermission(raw["params"]) {
+                    ExternalSandboxLog.logger.notice("\(self.profile.productName, privacy: .public) \(self.purpose.en.inline, privacy: .public): allowed \(allowed.tool, privacy: .public) once")
+                    try? await source.respond(id: requestID, result: ACPPermissionOutcome.selected(allowed.option))
                     return
                 }
                 // Fail closed on every other agent request (other permission prompts and elicitations).
@@ -765,7 +809,7 @@ actor ACPGenerationRunner {
             case "agent_message_chunk":
                 let chunk = ACPTurn.chunkText(update)
                 guard !chunk.isEmpty else { return }
-                if current.text.utf8.count + chunk.utf8.count > purpose.maxOutputBytes {
+                if current.text.utf8.count + chunk.utf8.count > current.review?.maxOutputBytes ?? purpose.maxOutputBytes {
                     settleActive(.failure(ACPGenerationFailure(delivery: .confirmed,
                         message: L10n.text("Ответ \(purpose.ru.genitive) превысил допустимый размер.", "\(purpose.en.name) output exceeded the size limit."))))
                     await abortWorker(sessionID: sessionID)

@@ -199,7 +199,7 @@ def list_chats(snapshot, own, arguments, ctx=None):
     names = {str(p["name"]).lower() for p in _registered_matches(ctx, arguments["project"])} if project else set()
     rows = []
     for chat in snapshot.get("chats", []):
-        if chat.get("id") == own:
+        if chat.get("id") == own or not common.chat_in_scope(ctx, chat.get("id"), chat.get("projectID")):
             continue
         state = chat.get("state", "idle")
         if wanted == "waiting" and state not in common.STATES[:4] or wanted == "working" and state != "working":
@@ -238,6 +238,8 @@ def read_chat(snapshot, arguments, ctx=None, index=None):
     count = max(1, min(int(arguments.get("last_n", 8)), 8))
     for chat in snapshot.get("chats", []):
         if chat.get("id") in (raw_chat_id, norm_chat_id):
+            if not common.chat_in_scope(ctx, chat.get("id"), chat.get("projectID")):
+                raise ValueError("Unknown chat id")
             result = {
                 "snapshotAgeSeconds": common.age(snapshot),
                 "title": chat.get("title"),
@@ -252,8 +254,8 @@ def read_chat(snapshot, arguments, ctx=None, index=None):
         active_ctx, owned = _with_ctx(ctx, index=index)
         try:
             db = _open_index(index, active_ctx)
-            row = db.execute("SELECT id, title, archived FROM chats WHERE id = ?", [norm_chat_id]).fetchone()
-            if row is not None:
+            row = db.execute("SELECT id, title, archived, project_id FROM chats WHERE id = ?", [norm_chat_id]).fetchone()
+            if row is not None and common.project_in_scope(ctx, row["project_id"]):
                 items = db.execute(
                     "SELECT role, text, " + _origin_column(db) + " FROM messages WHERE chat_id = ? ORDER BY position DESC LIMIT ?",
                     [row["id"], count],
@@ -403,6 +405,11 @@ def search_chats(index, own, arguments, ctx=None):
                 raise ValueError("project_id must be a non-empty string")
             filters.append("LOWER(chats.project_id) = LOWER(?)")
             values.append(project_id.strip())
+            if not common.project_in_scope(active_ctx, project_id.strip()):
+                raise ValueError("project_id names another project; this chat reads only its own")
+        if active_ctx.project_scope_id is not None:
+            filters.append("LOWER(chats.project_id) = ?")
+            values.append(active_ctx.project_scope_id)
         agent_raw = arguments.get("agent")
         if agent_raw is not None:
             if not isinstance(agent_raw, str) or not agent_raw.strip():
@@ -514,7 +521,7 @@ def chat_outline(index, arguments, ctx=None):
         db = _open_index(index, active_ctx)
         try:
             row = db.execute("SELECT * FROM chats WHERE id = ?", [chat_id]).fetchone()
-            if row is None:
+            if row is None or not common.project_in_scope(active_ctx, row["project_id"]):
                 raise ValueError("Unknown chat id")
             requests = db.execute("SELECT position, date, text FROM messages WHERE chat_id = ? AND role = 'user' ORDER BY position",
                                   [row["id"]]).fetchall()
@@ -553,8 +560,8 @@ def read_messages(index, arguments, ctx=None):
         max_chars = max(100, min(int(arguments.get("max_chars", 3000)), common.MAX_MESSAGE_LIMIT))
         db = _open_index(index, active_ctx)
         try:
-            row = db.execute("SELECT id, title, message_count FROM chats WHERE id = ?", [chat_id]).fetchone()
-            if row is None:
+            row = db.execute("SELECT id, title, message_count, project_id FROM chats WHERE id = ?", [chat_id]).fetchone()
+            if row is None or not common.project_in_scope(active_ctx, row["project_id"]):
                 raise ValueError("Unknown chat id")
             items = db.execute("SELECT position, role, date, text, " + _origin_column(db) + " FROM messages "
                                "WHERE chat_id = ? AND position >= ? ORDER BY position LIMIT ?",
@@ -607,7 +614,8 @@ def resolve_prefix(root, prefix, allowed, ctx=None):
         if owned:
             active_ctx.close()
     starts = (prefix, "web:" + prefix, "mobile:" + prefix)
-    matches = [chat for chat in app.get("chats", []) if chat.get("id", "").lower().startswith(starts)]
+    matches = [chat for chat in app.get("chats", []) if chat.get("id", "").lower().startswith(starts)
+               and _common().project_in_scope(ctx, chat.get("projectID"))]
     if len(matches) > 1 and allowed is not None:
         matches = [chat for chat in matches if chat["id"].lower() in allowed]
     if len(matches) > 1:
@@ -1070,7 +1078,7 @@ def inspect_chat(root, own, references, arguments, ctx=None):
         allowed = allowed_chats(references, own)
         chat, matched, app = (resolve(root, match.group(0), ctx=active_ctx) if match
                               else resolve_prefix(root, prefix.group(1).lower(), allowed, ctx=active_ctx))
-        if chat is None:
+        if chat is None or not common.project_in_scope(active_ctx, chat.get("projectID")):
             raise ValueError("No Switchboard chat has this ID as its chat, agent session or turn ID")
         if allowed is not None and chat["id"].lower() not in allowed:
             raise ValueError("This chat may inspect only chats the user named in its own messages (switchboard-chat:<ID>). "
