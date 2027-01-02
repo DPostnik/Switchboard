@@ -174,11 +174,22 @@ export function CategoryTile({ category, count, detail, onOpen }: { category: Ov
     <button type="button" className={`overview-tile tone-${category}`} onClick={onOpen}>
       <span className="overview-tile-head">
         <span className="overview-tile-count">{count}</span>
-        {category === 'working' && <span className="spinner small" aria-hidden="true" />}
         <Icon name="chevronRight" size={14} className="overview-tile-chevron" />
       </span>
       <span className="overview-tile-title">{s(categoryTitles[category])}</span>
       <span className="overview-tile-detail">{detail}</span>
+    </button>
+  )
+}
+
+/** One line that opens a list on its own page. */
+export function CountLink({ title, count, detail, className, onOpen }: { title: string; count: number; detail?: ReactNode; className: string; onOpen: () => void }) {
+  return (
+    <button type="button" className={`button small overview-page-link ${className}`} onClick={onOpen}>
+      <span>{title}</span>
+      <span className="attention-count">{count}</span>
+      {detail && <span className="overview-page-link-detail">{detail}</span>}
+      <Icon name="chevronRight" size={12} />
     </button>
   )
 }

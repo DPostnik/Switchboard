@@ -22,8 +22,8 @@ const project = '33333333-3333-4333-8333-333333333333'
 const [d1, d2] = ['1'.repeat(64), '2'.repeat(64)]
 
 /** Opens the page of one tile of the Overview in `container`. */
-const openTile = (container: HTMLElement, category: string) => act(async () => container.querySelector<HTMLButtonElement>(`.overview-tile.tone-${category}`)!.click())
-const tileCount = (container: HTMLElement, category: string) => container.querySelector(`.overview-tile.tone-${category} .overview-tile-count`)?.textContent
+const openTile = (container: HTMLElement, category: string) => act(async () => container.querySelector<HTMLButtonElement>(`:is(.overview-tile, .overview-page-link).tone-${category}`)!.click())
+const tileCount = (container: HTMLElement, category: string) => container.querySelector(`.overview-tile.tone-${category} .overview-tile-count, .overview-page-link.tone-${category} .attention-count`)?.textContent
 
 describe('actions of a project card', () => {
   let stored: Map<string, RemoteCommand>, card: RemoteOverviewCard, engine: Engine, root: Root, container: HTMLElement
@@ -209,7 +209,7 @@ describe('auto-ready section and wakeupAudit chat links', () => {
       snapshot: { version: 1, chats: [], projects: [{ id: project, name: 'Shop' }] },
     }
     await mountWith(emptyDevice)
-    expect(container.querySelector('.overview-tile')).toBeNull()
+    expect(container.querySelector('.overview-tile, .overview-page-link')).toBeNull()
 
     const populatedDevice: RemoteDevice = {
       id: deviceID, owner, name: 'Mac', seen: '', revision: 2, projects: [project],
@@ -1345,17 +1345,17 @@ describe('structured backlog item cards on Overview', () => {
     const capability = { remoteCapabilities: ['backlog_cards_v1'] }
     for (const value of [device(capability, {}), device({}, capability)]) {
       await render(value)
-      expect(container.querySelector('.backlog-tile')?.textContent).toBe('4Backlogneed a decision: 2')
+      expect(container.querySelector('.backlog-link')?.textContent).toBe('Backlog4need a decision: 2')
       expect(container.querySelector('.backlog-item-card')).toBeNull()
       expect(container.textContent).not.toContain('More backlog items are on the Mac')
     }
-    await act(async () => container.querySelector<HTMLButtonElement>('.backlog-tile')!.click())
+    await act(async () => container.querySelector<HTMLButtonElement>('.backlog-link')!.click())
     expect(container.querySelector('.backlog-page input[type=search]')).not.toBeNull()
     await act(async () => container.querySelector<HTMLButtonElement>('.overview-back')!.click())
-    expect(container.querySelector('.backlog-tile')).not.toBeNull()
+    expect(container.querySelector('.backlog-link')).not.toBeNull()
 
     await render(device({}, {}))
-    expect(container.querySelector('.backlog-tile')).toBeNull()
+    expect(container.querySelector('.backlog-link')).toBeNull()
     expect(container.querySelector('.backlog-item-card')?.textContent).toContain('Old card')
   })
 })
@@ -1378,7 +1378,7 @@ describe('load of the Mac', () => {
     expect([2, 5, 11, 21].map(jobs)).toEqual(['2 тяжёлые задачи', '5 тяжёлых задач', '11 тяжёлых задач', '21 тяжёлая задача'])
   })
 
-  it('shows one line above the notices while the Mac is online', async () => {
+  it('shows small text in the page header while the Mac is online', async () => {
     ;(globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true
     setLanguage('en')
     const device: RemoteDevice = { id: deviceID.toUpperCase(), owner, name: 'Mac', seen: '', revision: 1, projects: [project],
@@ -1390,7 +1390,8 @@ describe('load of the Mac', () => {
     const line = () => container.querySelector('.overview-host-load')
     await render(true, new Map([[deviceID, load]]))
     expect(line()?.textContent).toBe(formatHostLoadText(load))
-    expect(line()?.nextElementSibling?.className).toBe('overview-notices')
+    expect(line()?.closest('.toolbar-subtitle')?.textContent).toBe('Mac · ' + formatHostLoadText(load))
+    expect(container.querySelector('.attention-page')!.textContent).not.toContain('CPU')
     await render(true, new Map())
     expect(line()).toBeNull()
     await render(false, new Map([[deviceID, load]]))
@@ -1444,13 +1445,15 @@ describe('the page of a Mac with the assistant', () => {
 
   it('replaces only the tiles that need the user, and offers a release once', async () => {
     await render(['backlog_cards_v1', 'assistant_briefing_v1'])
-    expect(cards()).toEqual(['app', 'one', 'two', 'Shipped it'])
+    expect(cards()).toEqual(['app', 'one', 'two'])
     expect(container.querySelector('.overview-tile.tone-notices, .pool-banner')).toBeNull()
-    expect(container.querySelector('.backlog-tile .overview-tile-count')!.textContent).toBe('4')
-    expect(container.querySelector('.overview-routines-link')).not.toBeNull()
+    expect(container.querySelector('.shipped-link .attention-count')!.textContent).toBe('1')
+    expect(container.querySelector('.backlog-link .attention-count')!.textContent).toBe('4')
+    expect([...container.querySelectorAll('.overview-main h2')].map((item) => item.textContent)).not.toContain('Right now')
+    expect([...container.querySelectorAll('.overview-main button')].filter((item) => item.textContent!.includes('Routines'))).toEqual([])
     expect(container.querySelector('.overview-host-load')).not.toBeNull()
     expect(container.querySelector('aside.overview-coordinator')).not.toBeNull()
-    await act(async () => container.querySelector<HTMLButtonElement>('.backlog-tile')!.click())
+    await act(async () => container.querySelector<HTMLButtonElement>('.backlog-link')!.click())
     expect(container.querySelector('.assistant-briefing')).toBeNull()
     expect(container.querySelector('.toolbar-title')!.textContent).toBe(s('backlogSection'))
   })
@@ -1462,14 +1465,15 @@ describe('the page of a Mac with the assistant', () => {
     const options = [...document.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]')]
     expect(options.map((option) => option.textContent)).toEqual(['All projects (3)', 'Shop (1)', 'Lab (1)'])
     await act(async () => options[2]!.click())
-    expect(cards()).toEqual(['two', 'Shipped it'])
+    expect(cards()).toEqual(['two'])
+    expect(container.querySelector('.shipped-link')).not.toBeNull()
     expect(container.textContent).toContain('Weekly')
     expect(badge()!.textContent).toBe('2 more elsewhere')
     await act(async () => setLanguage('ru'))
     await render(['assistant_briefing_v1'])
     expect(badge()!.textContent).toBe('Ещё ждут: 2')
     await act(async () => badge()!.click())
-    expect(cards()).toHaveLength(4)
+    expect(cards()).toHaveLength(3)
     expect(badge()).toBeNull()
   })
 

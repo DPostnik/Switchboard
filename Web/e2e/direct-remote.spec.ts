@@ -426,8 +426,6 @@ test('routines: filters the list and loads one with its history', async ({ page,
   await expect(page.locator('.routine-row')).toHaveCount(3)
   await expectRoutinesFit(page)
   await captureScreen(page, testInfo, 'routines-list')
-  await page.goto(origin + '/#/overview')
-  await page.locator('.overview-routines-link').click()
   await page.getByRole('button', { name: 'Paused 1' }).click()
   await expect(page.locator('.routine-row')).toHaveCount(1)
   await page.getByRole('button', { name: 'Active 2' }).click()

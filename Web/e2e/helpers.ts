@@ -52,7 +52,7 @@ export async function captureScreen(page: Page, testInfo: TestInfo, name: string
 
 /** Opens a category of Overview by its tile. */
 export async function openCategory(page: Page, category: 'questions' | 'decisions' | 'attention' | 'merge' | 'working'): Promise<void> {
-  await page.locator(`.overview-tile.tone-${category}`).click()
+  await page.locator(`.attention-page button.tone-${category}`).click()
   await expect(page.locator('.overview-back')).toBeVisible()
 }
 

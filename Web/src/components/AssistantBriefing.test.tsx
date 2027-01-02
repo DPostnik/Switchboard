@@ -46,6 +46,8 @@ describe('the briefing of the assistant', () => {
   })
   const block = (title: string) => [...container.querySelectorAll('.briefing-block')].find((item) => item.querySelector('h2')!.textContent === title)!
   const titles = (parent: ParentNode) => [...parent.querySelectorAll('.briefing-card h3')].map((item) => item.textContent)
+  const openShipped = () => act(async () => container.querySelector<HTMLButtonElement>('.shipped-link')!.click())
+  const back = () => act(async () => container.querySelector<HTMLButtonElement>('.overview-back')!.click())
   const card = (title: string) => container.querySelector<HTMLElement>(`.briefing-card[aria-label="${title}"]`)!
   const button = (parent: ParentNode, label: string) => [...parent.querySelectorAll('button')].find((item) => item.textContent === label)
   const click = (parent: ParentNode, label: string) => act(async () => button(parent, label)!.click())
@@ -71,9 +73,9 @@ describe('the briefing of the assistant', () => {
   afterEach(() => { act(() => root.unmount()); container.remove(); style.remove(); setLanguage('en'); setViewport(1024); vi.unstubAllGlobals() })
 
   it.each([
-    ['en', ['Truly needs you', 'Shipped', 'Decisions made', 'Fixed in background'], 'Last 7 days', 'Redo queued'],
-    ['ru', ['Нужно от тебя', 'Вышло', 'Принятые решения', 'Исправлено в фоне'], 'Последние 7 дн.', 'Переделка в очереди'],
-  ] as const)('shows what waits first and then the three blocks in %s', async (lang, heads, window, redo) => {
+    ['en', ['Truly needs you', 'Decisions made', 'Fixed in background'], 'Last 7 days', 'Redo queued', 'Shipped'],
+    ['ru', ['Нужно от тебя', 'Принятые решения', 'Исправлено в фоне'], 'Последние 7 дн.', 'Переделка в очереди', 'Вышло'],
+  ] as const)('shows what waits first and then the blocks, with what was shipped on its own page, in %s', async (lang, heads, window, redo, shippedTitle) => {
     setLanguage(lang)
     await render({
       trulyNeedsYou: [need('n', 'of_tomorrow', 3)], shipped: [shipped('s', { shippedSHA: '0123456789abcdef', detail: 'What changed' })],
@@ -81,10 +83,19 @@ describe('the briefing of the assistant', () => {
     })
     expect([...container.querySelectorAll('.briefing-block h2')].map((item) => item.textContent)).toEqual(heads)
     expect(container.querySelector('.briefing-window')!.textContent).toContain(window)
-    expect([...card('s').querySelectorAll('.item-chip, .item-detail')].map((item) => item.textContent)).toEqual(['01234567', 'Published', 'What changed'])
     expect([...card('d').querySelectorAll('.item-chip, .item-detail')].map((item) => item.textContent)).toEqual([redo, 'Because'])
     expect(card('f').textContent).toContain('Conflict')
     expect(card('n').querySelector('.item-chip:not(.briefing-priority)')!.textContent).toBe(s('actionRequired'))
+    expect(card('s')).toBeNull()
+    expect(container.querySelector('.shipped-link')!.textContent).toBe(shippedTitle + '1')
+    await openShipped()
+    expect(container.querySelector('.toolbar-title')!.textContent).toBe(shippedTitle + ' · 1')
+    expect(titles(container)).toEqual(['s'])
+    expect([...card('s').querySelectorAll('.item-chip, .item-detail')].map((item) => item.textContent)).toEqual(['01234567', 'Published', 'What changed'])
+    await render({})
+    expect(container.querySelector('.overview-calm')!.textContent).toContain(s('categoryEmpty'))
+    await back()
+    expect(container.querySelector('.toolbar-title')!.textContent).toBe(s('overview'))
   })
 
   it('shows a calm page when nothing happened', async () => {
@@ -107,8 +118,13 @@ describe('the briefing of the assistant', () => {
   it('closes one entry by its own name and everything seen, in all projects or in one', async () => {
     const entries = { shipped: [shipped('s')], decisionsMade: [decided('d')], fixedInBackground: [done('f')] }
     await render(entries)
-    for (const id of ['s', 'd', 'f']) await click(card(id), 'Dismiss')
-    await click(block('Shipped'), 'Clear seen')
+    await openShipped()
+    await click(card('s'), 'Dismiss')
+    await back()
+    for (const id of ['d', 'f']) await click(card(id), 'Dismiss')
+    await openShipped()
+    await click(container, 'Clear seen')
+    await back()
     await click(container, 'Clear seen in all blocks')
     const action = 'assistant_briefing_dismiss'
     expect(sent()).toEqual([
@@ -372,6 +388,7 @@ describe('the briefing of the assistant', () => {
     let links = 0
     const fetched = stubFetch(() => Response.json({ url: signed(++links), expiresAt: at }))
     await render({ shipped: [guide] })
+    await openShipped()
     expect(recap()).toEqual(['One', 'Two', 'Three'])
     expect(card('s').querySelector('.briefing-video-hint, video')).toBeNull()
     expect(fetched).not.toHaveBeenCalled()
@@ -395,6 +412,7 @@ describe('the briefing of the assistant', () => {
   ])('plays nothing after %s', async (_, answer) => {
     stubFetch(answer)
     await render({ shipped: [guide] })
+    await openShipped()
     await click(card('s'), 'Watch the video guide')
     expect(card('s').querySelector('video')).toBeNull()
     expect(card('s').textContent).toContain(s('videoFailed'))
@@ -404,6 +422,7 @@ describe('the briefing of the assistant', () => {
     setLanguage(lang)
     const fetched = stubFetch(() => Response.json({}))
     await render({ shipped: [guide] }, { direct: false })
+    await openShipped()
     expect(recap()).toEqual(['One', 'Two', 'Three'])
     expect(card('s').querySelector('.briefing-video-hint')!.textContent).toBe(hint)
     expect(card('s').querySelector('video, .briefing-video')).toBeNull()
@@ -412,6 +431,7 @@ describe('the briefing of the assistant', () => {
 
   it('shows no recap or video that the Mac did not name', async () => {
     await render({ shipped: [shipped('s', { recapBullets: null, hasVideoGuide: true, videoGuideID: null })] })
+    await openShipped()
     expect(card('s').querySelector('.briefing-recap, .briefing-video, .briefing-video-hint')).toBeNull()
   })
 

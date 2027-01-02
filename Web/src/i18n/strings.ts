@@ -997,7 +997,7 @@ export const strings = {
   back: ['Назад', 'Back'],
   forward: ['Вперёд', 'Forward'],
   neededFromYou: ['Нужно от тебя', 'Needed from you'],
-  rightNow: ['Сейчас', 'Right now'],
+  otherLists: ['Другие списки', 'Other lists'],
   noProject: ['без проекта', 'no project'],
   answerCard: ['Ответить', 'Answer'],
   readInFull: ['Читать полностью', 'Read in full'],

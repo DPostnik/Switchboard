@@ -4,6 +4,14 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Web Overview is more compact: the Mac's load is small text in the page header, and the "Finished and stuck tasks" bar is thinner.
+
+- "Shipped" on Web Overview is a counter that opens a page with all published changes.
+
+- Web Overview no longer has the "Right now" block: In progress, Done and Backlog open from one row of small links.
+
+- Web Overview no longer repeats the Routines link; Routines open from the sidebar.
+
 - Web project settings show one section at a time in tabs; a search still looks through every section.
 
 - Removed the read-only "Project configuration" block from the web project settings.

@@ -15,7 +15,7 @@ import { BacklogSource, unlistedFiles, useBacklogDetail } from './DecisionsModal
 import { DirectConfirmDialog, useDirectActions } from './DirectActionsContext'
 import type { EngineLike } from './engineLike'
 import { formatFullDateTime, formatRelative } from './format'
-import { backlogActionLabel, BacklogNote, Calm, CopyChatLink, DiscardConfirmation, ExpandButton, FileList, ItemDetails, Section, SiteLink, type OverviewItem, type Progress } from './OverviewCards'
+import { backlogActionLabel, BacklogNote, Calm, CopyChatLink, CountLink, DiscardConfirmation, ExpandButton, FileList, ItemDetails, Section, SiteLink, type OverviewItem, type Progress } from './OverviewCards'
 import { ShadowReviewBar } from './ShadowReviewBar'
 
 type Base = { owner: string; device: string; project: string }
@@ -50,6 +50,8 @@ export interface BriefingHost {
   /** The card of the same matter that the one-by-one review can show. */
   reviewItemOf: (need: Need) => OverviewItem | undefined
   review: (item: OverviewItem) => void
+  /** Opens the page of `ShippedList`. */
+  openShipped: () => void
 }
 
 export interface Confirmation { action: DirectDangerousAction; target: string; title: string; danger?: boolean }
@@ -95,16 +97,10 @@ export function AssistantBriefing({ briefing, status, host }: { briefing: Remote
       ) : <Calm title={s('nothingNeedsYou')} text={s('nothingNeedsYouHint')} />}
       {filled > 0 && (
         <div className="briefing-window">
-          <span>{t(`Последние ${briefing.windowDays} дн.`, `Last ${briefing.windowDays} days`)}</span>
+          <span>{windowText(briefing.windowDays)}</span>
+          {shipped.length > 0 && <CountLink className="shipped-link" title={s('briefingShipped')} count={shipped.length} onOpen={host.openShipped} />}
           {filled > 1 && <ClearButton scope="allViewed" label="briefingClearAll" host={host} />}
         </div>
-      )}
-      {shipped.length > 0 && (
-        <Block title={s('briefingShipped')} items={shipped} action={<ClearButton scope="shipped" host={host} />} render={(item) => (
-          <DoneCard key={item.id} item={item} text={item.summary} detail={item.detail} host={host} scope="item" chips={item.shippedSHA && <code className="item-chip plain">{item.shippedSHA.slice(0, 8)}</code>}>
-            <Recap item={item} />
-          </DoneCard>
-        )} />
       )}
       {decisionsMade.length > 0 && (
         <Block title={s('briefingDecisions')} items={decisionsMade} action={<ClearButton scope="decisionsMade" host={host} />} render={(item) => (
@@ -121,6 +117,25 @@ export function AssistantBriefing({ briefing, status, host }: { briefing: Remote
         <DirectConfirmDialog action={confirmation.action} target={confirmation.target} title={confirmation.title} danger={confirmation.danger} confirmLabel={confirmation.title}
           onClose={() => setConfirmation(null)} onSuccess={(response) => setResult(resultText(response.message))} />
       )}
+    </div>
+  )
+}
+
+const windowText = (days: number) => t(`Последние ${days} дн.`, `Last ${days} days`)
+
+/** The page of everything published in the briefing's window. */
+export function ShippedList({ items, windowDays, host }: { items: RemoteAssistantBriefingShippedItem[]; windowDays: number; host: BriefingHost }) {
+  if (items.length === 0) return <Calm title={s('categoryEmpty')} />
+  return (
+    <div className="assistant-briefing">
+      <div className="briefing-window"><span>{windowText(windowDays)}</span><ClearButton scope="shipped" host={host} /></div>
+      <div className="briefing-grid">
+        {items.map((item) => (
+          <DoneCard key={item.id} item={item} text={item.summary} detail={item.detail} host={host} scope="item" chips={item.shippedSHA && <code className="item-chip plain">{item.shippedSHA.slice(0, 8)}</code>}>
+            <Recap item={item} />
+          </DoneCard>
+        ))}
+      </div>
     </div>
   )
 }

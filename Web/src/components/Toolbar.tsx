@@ -65,7 +65,7 @@ export function DirectChatActions({ chatID, onOpenFiles }: { chatID: string; onO
 }
 
 /** The window toolbar of the Mac app: sidebar toggle while it is needed, then the title with the project as subtitle. */
-export function Toolbar({ title, subtitle, leading, children }: { title: string; subtitle?: string | null; leading?: ReactNode; children?: ReactNode }) {
+export function Toolbar({ title, subtitle, leading, children }: { title: string; subtitle?: ReactNode; leading?: ReactNode; children?: ReactNode }) {
   const shell = useContext(ShellContext)
   const panel = useContext(PanelContext)
   return (

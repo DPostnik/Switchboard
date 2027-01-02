@@ -545,7 +545,7 @@ describe('Renders limited to what changed', () => {
     expect(commits).toBe(0)
 
     act(() => handle.setState({ ...handle.engine.getState(), devices: [withChat({ title: 'Renamed' })] }))
-    act(() => container.querySelector<HTMLButtonElement>('.overview-tile')!.click())
+    act(() => container.querySelector<HTMLButtonElement>('.overview-tile, .overview-page-link')!.click())
     expect(container.querySelector('.attention-page')!.textContent).toContain('Renamed')
   })
 
