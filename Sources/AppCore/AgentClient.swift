@@ -5,6 +5,15 @@ public struct AgentOperationFailure: LocalizedError, Sendable {
     public let rejection: AgentRejection?
     public let failure: AgentFailure?
     public var uncertain: Bool { failure?.delivery == .uncertain }
+    public var isQuotaExhausted: Bool { failure?.isQuotaExhausted == true }
+    /// Whether a call without tools may go to the next provider: nothing was sent, or the account's limit refused it.
+    public var allowsNextProvider: Bool {
+        switch failure?.delivery {
+        case nil, .notSent: true
+        case .confirmed: isQuotaExhausted
+        case .uncertain: false
+        }
+    }
     public var errorDescription: String? {
         if let diagnostic = failure?.diagnostic { return diagnostic }
         switch rejection {

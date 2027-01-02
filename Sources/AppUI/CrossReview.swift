@@ -157,6 +157,12 @@ import AppCore
         return candidate
     }
 
+    /// An unlocked review goes on with another reviewer; later rounds keep it.
+    func fallBack(to reviewer: PlanReviewer) {
+        guard !reviewerModelLocked else { return }
+        activeReviewer = reviewer
+    }
+
     func claimWakeDelivery(for round: Int) -> Bool {
         claimedWakeRounds.insert(round).inserted
     }
@@ -591,78 +597,95 @@ extension WorkspaceModel {
                      maxTurns: PlanReview.maxReadOnlyTurns)
     }
 
+    /// Whether the reviewer's agent offers the model and effort.
+    private func offersPlanReviewer(_ reviewer: PlanReviewer) -> Bool {
+        if let catalog = modelCatalog(reviewer.connection) {
+            return catalog.runnable.contains { $0.id == reviewer.model } && catalog.efforts.contains { $0.id == reviewer.effort }
+        }
+        let models = agentState(reviewer.connection).models
+        // No session has listed the models yet; the adapter checks the exact model and effort before it sends anything.
+        if traits(reviewer.connection).contains(.sessionModels), models.isEmpty { return true }
+        return models.contains { $0.id == reviewer.model && $0.efforts.contains(reviewer.effort) }
+    }
+
+    /// The next default reviewer of another provider that is ready and has quota; nil when none can take over. Only for an
+    /// unlocked reviewer. An effort that the user or the author named stays.
+    private func nextPlanReviewer(after current: PlanReviewer, author: AgentConnectionID, tried: Set<AgentConnectionID>,
+                                  keepsEffort: Bool) async -> PlanReviewer? {
+        let directory = AgentIntegrationFactory.planReview
+        let spec = keepsEffort ? PlanReview.ModelSpec(effort: current.effort) : nil
+        for fallback in directory.defaultReviewers(for: author)
+        where fallback.connection != author && !tried.contains(fallback.connection) && isRegistered(fallback.connection) {
+            if !agentState(fallback.connection).connected { await connect(fallback.connection) }
+            let status = agentState(fallback.connection)
+            guard status.connected, status.authenticated,
+                  let candidate = try? directory.resolveReviewer(for: author, spec: spec, base: fallback, models: { self.agentState($0).models }),
+                  offersPlanReviewer(candidate) else { continue }
+            if case .low = await freshCoordinatorQuota(candidate.connection, model: candidate.model, now: coordinatorAutomation.clock()) { continue }
+            return candidate
+        }
+        return nil
+    }
+
+    private func logPlanReviewFallback(chatID: String, from current: PlanReviewer, to next: PlanReviewer) {
+        AppLog.lifecycle.notice("Cross-review in chat \(chatID, privacy: .public) falls back from \(current.model, privacy: .public) to \(next.model, privacy: .public): low quota")
+        ChatEventLog.append(chat: chatID, kind: "plan-review", text: "Reviewer fallback: \(current.model) has low quota; using \(next.model), effort \(next.effort)")
+    }
+
+    /// `current`, or its fallback when the account has little quota left. Only for an unlocked reviewer.
+    func planReviewerWithQuota(_ current: PlanReviewer, author: AgentConnectionID, keepsEffort: Bool, chatID: String) async -> PlanReviewer {
+        guard case .low = await freshCoordinatorQuota(current.connection, model: current.model, now: coordinatorAutomation.clock()),
+              let next = await nextPlanReviewer(after: current, author: author, tried: [current.connection], keepsEffort: keepsEffort) else { return current }
+        logPlanReviewFallback(chatID: chatID, from: current, to: next)
+        return next
+    }
+
     func runPlanReview(_ request: CrossReview.RoundRequest, author: AgentConnectionID, authorContext: AgentContext?,
                        chatID: String, review: CrossReview) async throws -> CrossReview.RoundResponse {
         do {
-            let resolved = try review.resolveRoundReviewer(overrideModel: request.reviewer, overrideEffort: request.effort,
+            var reviewer = try review.resolveRoundReviewer(overrideModel: request.reviewer, overrideEffort: request.effort,
                                                            author: author, models: { self.agentState($0).models })
-            let target = resolved.connection
-            let model = resolved.model
-            let effort = resolved.effort
-            updateCrossReviewState(for: chatID) { state in
-                guard state.id == review.reviewID else { return }
-                state.markDraftSubmitted(round: request.round, material: request.rawMaterial,
-                                         explicitSummary: request.summary,
-                                         explicitFeedbackSummary: request.feedbackSummary,
-                                         reviewerModel: model, reviewerEffort: effort,
-                                         requestArtifact: "\(request.round).request")
+            func markSubmitted() {
+                updateCrossReviewState(for: chatID) { state in
+                    guard state.id == review.reviewID else { return }
+                    state.markDraftSubmitted(round: request.round, material: request.rawMaterial,
+                                             explicitSummary: request.summary,
+                                             explicitFeedbackSummary: request.feedbackSummary,
+                                             reviewerModel: reviewer.model, reviewerEffort: reviewer.effort,
+                                             requestArtifact: "\(request.round).request")
+                }
             }
+            markSubmitted()
             if request.round > 1 {
                 removeQueuedCrossReviewWakeups(chatID: chatID, reviewID: review.reviewID, beforeRound: request.round)
             }
-            if !agentState(target).connected {
-                await connect(target)
+            if !agentState(reviewer.connection).connected {
+                await connect(reviewer.connection)
             }
-            let available: Bool
-            if let catalog = modelCatalog(target) {
-                available = catalog.runnable.contains { $0.id == model } && catalog.efforts.contains { $0.id == effort }
-            } else if traits(target).contains(.sessionModels), agentState(target).models.isEmpty {
-                // No session has listed the models yet; the adapter checks the exact model and effort before it sends anything.
-                available = true
-            } else {
-                available = agentState(target).models.contains { $0.id == model && $0.efforts.contains(effort) }
+            // A reviewer named by the command or for this round never changes.
+            let mayFallBack = !review.reviewerModelLocked && request.reviewer == nil
+            let keepsEffort = review.reviewerEffortLocked || request.effort != nil
+            var tried: Set = [reviewer.connection]
+            func use(_ next: PlanReviewer) {
+                reviewer = next
+                tried.insert(next.connection)
+                review.fallBack(to: next)
+                markSubmitted()
             }
-            let reviewer = agentState(target)
-            guard available, reviewer.connected, reviewer.authenticated, let client = client(target),
-                  let context = reviewer.descriptor?.context else {
-                throw ClientFailure(L10n.text("Ревьюер \(model) (\(effort)) недоступен. Проверь модель, уровень усилий и вход в аккаунт.",
-                                              "Reviewer \(model) (\(effort)) is unavailable. Check model, effort availability, and sign-in."))
+            if mayFallBack {
+                let ready = await planReviewerWithQuota(reviewer, author: author, keepsEffort: keepsEffort, chatID: chatID)
+                if ready != reviewer { use(ready) }
             }
-            if let established = review.targetContexts[target], established != context {
-                throw ClientFailure(L10n.text("Подключение для кросс-ревью изменилось. Раунд остановлен.",
-                                              "The cross-review connection changed. The round stopped."))
-            }
-            review.targetContexts[target] = context
-            let generationRequest = AgentGenerationRequest(source: nil, recipe: .planReviewV1, historicalInput: request.input,
-                model: .init(context: context, model: model, effort: effort), route: .direct, language: L10n.language.rawValue)
-            let environment = generationEnvironment(connection: target, workspace: ".plan-review-workspace",
-                                                    readOnlyProject: planReviewProjectAccess(chatID: chatID))
-            let validate: @MainActor @Sendable () throws -> Void = { [self] in
-                try Task.checkCancellation()
-                guard !shuttingDown, crossReviews[chatID] === review, authorContext != nil,
-                      agentState(author).descriptor?.context == authorContext,
-                      chat(chatID)?.nativeSession?.connection == author, chat(chatID)?.isArchived == false,
-                      agentState(target).connected, agentState(target).authenticated,
-                      agentState(target).descriptor?.context == context else {
-                    throw ClientFailure(L10n.text("Подключение для кросс-ревью изменилось. Раунд остановлен.",
-                                                  "The cross-review connection changed. The round stopped."))
+            while true {
+                do {
+                    return try await requestPlanReview(request, reviewer: reviewer, author: author, authorContext: authorContext, chatID: chatID, review: review)
+                } catch let failure as AgentOperationFailure where mayFallBack && failure.isQuotaExhausted && failure.allowsNextProvider {
+                    // The limit refused the request before any tool ran.
+                    guard let next = await nextPlanReviewer(after: reviewer, author: author, tried: tried, keepsEffort: keepsEffort) else { throw failure }
+                    logPlanReviewFallback(chatID: chatID, from: reviewer, to: next)
+                    use(next)
                 }
             }
-            try validate()
-            let result = await client.integration.generate(generationRequest, environment: environment, willStart: {
-                try await validate()
-            })
-            try validate()
-            guard case .planReview(let findings) = try result.value() else {
-                throw ClientFailure(L10n.text("Ревьюер вернул неожиданный ответ.", "The reviewer returned an unexpected response."))
-            }
-            updateCrossReviewState(for: chatID) { state in
-                guard state.id == review.reviewID else { return }
-                state.markReviewCompleted(round: request.round, reviewerModel: model, reviewerEffort: effort,
-                                          findings: findings, resultArtifact: "\(request.round).result")
-            }
-            ChatEventLog.append(chat: chatID, kind: "plan-review", text: "Round \(request.round) completed with \(model), effort \(effort)")
-            return CrossReview.RoundResponse(findings: findings, reviewer: model, effort: effort)
         } catch is CancellationError {
             throw CancellationError()
         } catch {
@@ -672,5 +695,52 @@ extension WorkspaceModel {
             }
             throw error
         }
+    }
+
+    /// One request to one reviewer.
+    private func requestPlanReview(_ request: CrossReview.RoundRequest, reviewer: PlanReviewer, author: AgentConnectionID,
+                                   authorContext: AgentContext?, chatID: String, review: CrossReview) async throws -> CrossReview.RoundResponse {
+        let target = reviewer.connection, model = reviewer.model, effort = reviewer.effort
+        let status = agentState(target)
+        guard offersPlanReviewer(reviewer), status.connected, status.authenticated, let client = client(target),
+              let context = status.descriptor?.context else {
+            throw ClientFailure(L10n.text("Ревьюер \(model) (\(effort)) недоступен. Проверь модель, уровень усилий и вход в аккаунт.",
+                                          "Reviewer \(model) (\(effort)) is unavailable. Check model, effort availability, and sign-in."))
+        }
+        if let established = review.targetContexts[target], established != context {
+            throw ClientFailure(L10n.text("Подключение для кросс-ревью изменилось. Раунд остановлен.",
+                                          "The cross-review connection changed. The round stopped."))
+        }
+        review.targetContexts[target] = context
+        let generationRequest = AgentGenerationRequest(source: nil, recipe: .planReviewV1, historicalInput: request.input,
+            model: .init(context: context, model: model, effort: effort), route: .direct, language: L10n.language.rawValue)
+        let environment = generationEnvironment(connection: target, workspace: ".plan-review-workspace",
+                                                readOnlyProject: planReviewProjectAccess(chatID: chatID))
+        let validate: @MainActor @Sendable () throws -> Void = { [self] in
+            try Task.checkCancellation()
+            guard !shuttingDown, crossReviews[chatID] === review, authorContext != nil,
+                  agentState(author).descriptor?.context == authorContext,
+                  chat(chatID)?.nativeSession?.connection == author, chat(chatID)?.isArchived == false,
+                  agentState(target).connected, agentState(target).authenticated,
+                  agentState(target).descriptor?.context == context else {
+                throw ClientFailure(L10n.text("Подключение для кросс-ревью изменилось. Раунд остановлен.",
+                                              "The cross-review connection changed. The round stopped."))
+            }
+        }
+        try validate()
+        let result = await client.integration.generate(generationRequest, environment: environment, willStart: {
+            try await validate()
+        })
+        try validate()
+        guard case .planReview(let findings) = try result.value() else {
+            throw ClientFailure(L10n.text("Ревьюер вернул неожиданный ответ.", "The reviewer returned an unexpected response."))
+        }
+        updateCrossReviewState(for: chatID) { state in
+            guard state.id == review.reviewID else { return }
+            state.markReviewCompleted(round: request.round, reviewerModel: model, reviewerEffort: effort,
+                                      findings: findings, resultArtifact: "\(request.round).result")
+        }
+        ChatEventLog.append(chat: chatID, kind: "plan-review", text: "Round \(request.round) completed with \(model), effort \(effort)")
+        return CrossReview.RoundResponse(findings: findings, reviewer: model, effort: effort)
     }
 }

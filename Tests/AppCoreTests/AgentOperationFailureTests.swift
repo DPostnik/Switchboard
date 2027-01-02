@@ -1,5 +1,5 @@
 import AgentContract
-import AppCore
+@testable import AppCore
 import Testing
 
 @Test func unverifiedVersionMessageIsProviderAgnosticInBothLanguages() {
@@ -16,4 +16,18 @@ import Testing
     let ruNoVersion = AgentOperationFailure.versionMessage(nil, language: .russian)
     #expect(enNoVersion.contains("Agent version is unverified"))
     #expect(ruNoVersion.contains("Версия агента не проверена"))
+}
+
+@Test func onlyATypedLimitOpensTheNextProviderAfterAConfirmedDelivery() {
+    func failure(_ delivery: AgentFailure.Delivery, _ text: String? = nil, stop: AgentStopReason? = nil, limit: AgentUsageLimitStop? = nil) -> AgentOperationFailure {
+        .init(rejection: nil, failure: .init(delivery: delivery, diagnostic: text, stopReason: stop, usageLimit: limit))
+    }
+    #expect(failure(.confirmed, stop: .usageLimit).isQuotaExhausted && failure(.confirmed, limit: .init(resetsAt: nil)).isQuotaExhausted)
+    // The text is never read.
+    #expect(!failure(.confirmed, "usageLimitExceeded: rate_limit").isQuotaExhausted && !failure(.confirmed, stop: .failed).isQuotaExhausted)
+    #expect(!AgentOperationFailure(rejection: .routeUnavailable, failure: nil).isQuotaExhausted)
+
+    #expect(failure(.notSent).allowsNextProvider && failure(.confirmed, stop: .usageLimit).allowsNextProvider)
+    #expect(!failure(.confirmed).allowsNextProvider && !failure(.uncertain).allowsNextProvider)
+    #expect(!failure(.uncertain, stop: .usageLimit, limit: .init(resetsAt: nil)).allowsNextProvider)
 }

@@ -10,6 +10,12 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 - Resolve prior `batch-pool-entry` and unshared reverted/escalated release failure events on re-park and sync `autonomyIntake` and coordinator state immediately.
 
+- Turn checks and coordinator digests go to the next provider when a provider's usage limit refuses the call, and try providers with low quota last.
+
+- Archive summaries move from Codex to Claude Haiku when Codex has little quota left and Claude is ready.
+
+- Cross-review in Claude chats falls back from Codex to Gemini 4 Neon on low quota, unless the reviewer is fixed by `--reviewer`.
+
 - Web: a card in Decisions without questions has a "Read in full" button that opens its whole description before you approve, postpone or close it.
 
 - Agents can now read all non-secret app and project settings via `get_project_settings` and propose structured changes via `propose_settings_change`; every proposal requires explicit user confirmation in chat, with Direct Tailscale confirmation (`DirectConfirmationGate`) for boundary-widening changes.

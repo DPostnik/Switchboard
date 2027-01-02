@@ -5,7 +5,14 @@ import AppCore
 public struct SummaryRunFailure: LocalizedError, Sendable {
     public let uncertain: Bool
     public let message: String
+    public let usageLimit: AgentUsageLimitStop?
+    public let stopReason: AgentStopReason?
     public var errorDescription: String? { message }
+
+    init(uncertain: Bool, message: String, usageLimit: AgentUsageLimitStop? = nil, stopReason: AgentStopReason? = nil) {
+        self.uncertain = uncertain; self.message = message
+        self.usageLimit = usageLimit; self.stopReason = stopReason
+    }
 }
 
 /// A plan review prepared to run inside the external boundary, with the project read-only and `list_backlog` behind the relay.
@@ -248,7 +255,10 @@ public actor ArchiveSummaryRunner {
                        params["item"]["type"].string == "agentMessage" { text = params["item"]["text"].string ?? "" }
                     if method == "turn/completed", params["turn"]["id"].string == turnID {
                         guard params["turn"]["status"].string == "completed", params["turn"]["error"] == .null else {
-                            throw SummaryRunFailure(uncertain: false, message: Self.turnFailureMessage(turn: params["turn"]))
+                            // After a tool call the limit is an ordinary failure: another provider must not repeat the turn.
+                            let limit = toolCalls.isEmpty ? CodexDecoding.usageLimitStop(turn: params["turn"]) : nil
+                            throw SummaryRunFailure(uncertain: false, message: Self.turnFailureMessage(turn: params["turn"]),
+                                                    usageLimit: limit, stopReason: limit != nil ? .usageLimit : nil)
                         }
                         return Output(text: text, tokens: tokens)
                     }

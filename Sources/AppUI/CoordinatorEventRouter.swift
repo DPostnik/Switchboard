@@ -298,6 +298,24 @@ import Foundation
         }
         return coordinatorQuota(connection, model: model, now: coordinatorAutomation.clock())
     }
+    /// The quota of the targets of one turn check, read once.
+    struct CoordinatorQuotaSnapshot {
+        var decisions: [TurnTriageTarget: CoordinatorQuotaFloor.Decision] = [:]
+        func isLow(_ target: TurnTriageTarget) -> Bool {
+            if case .low = decisions[target] { true } else { false }
+        }
+    }
+    /// Asks each account for its limits at most once; its other models are decided by the same limits.
+    func coordinatorQuotaSnapshot(_ targets: [TurnTriageTarget]) async -> CoordinatorQuotaSnapshot {
+        let now = coordinatorAutomation.clock()
+        var snapshot = CoordinatorQuotaSnapshot(), asked: Set<AgentConnectionID> = []
+        for target in targets {
+            snapshot.decisions[target] = asked.insert(target.connection).inserted
+                ? await freshCoordinatorQuota(target.connection, model: target.model, now: now)
+                : coordinatorQuota(target.connection, model: target.model, now: now)
+        }
+        return snapshot
+    }
     /// Resumes once, for the limits or the timeout. The provider's request cannot be cancelled, so a task group would wait for it.
     @MainActor final class FirstAnswer {
         var continuation: CheckedContinuation<Void, Never>?
@@ -523,7 +541,7 @@ import Foundation
                                                       environment: generationEnvironment(connection: target.connection, workspace: ".summary-workspace")).text
         }
     }
-    /// The next target is tried only when nothing was sent to the previous one, as in `runTurnTriageTargets`. Nil means that a target has no agent.
+    /// For calls without tools. The next target is tried under the same rule as in `runTurnTriageTargets`. Nil means that a target has no agent.
     func runCoordinatorGeneration<Output>(_ targets: [TurnTriageTarget], attempt: (TurnTriageTarget) async throws -> Output?) async throws -> Output {
         var failure: any Error = ClientFailure(L10n.text("Агент недоступен", "Agent unavailable"))
         for target in targets {
@@ -531,7 +549,7 @@ import Foundation
             catch {
                 failure = error
                 if Task.isCancelled { break }
-                if let delivery = (error as? AgentOperationFailure)?.failure?.delivery, delivery != .notSent { break }
+                if (error as? AgentOperationFailure)?.allowsNextProvider == false { break }
             }
         }
         throw failure

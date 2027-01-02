@@ -837,7 +837,10 @@ public actor CodexIntegration: AgentIntegration {
                 return .success(output)
             } onCancel: { Task { await runner.stop() } }
         } catch {
-            if let failure = error as? SummaryRunFailure { return .failed(.init(delivery: failure.uncertain ? .uncertain : .confirmed, diagnostic: failure.message)) }
+            if let failure = error as? SummaryRunFailure {
+                return .failed(.init(delivery: failure.uncertain ? .uncertain : .confirmed, diagnostic: failure.message,
+                                     stopReason: failure.stopReason, usageLimit: failure.usageLimit))
+            }
             return failure(error, delivery: .notSent)
         }
     }

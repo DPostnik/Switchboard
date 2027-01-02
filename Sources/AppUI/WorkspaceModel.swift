@@ -2708,7 +2708,7 @@ struct ChatRunState: Equatable {
                 let reviewerSpec: PlanReview.ModelSpec? = invocation.reviewer ?? resumingState.map {
                     PlanReview.ModelSpec(model: $0.defaultReviewerModel, effort: $0.defaultReviewerEffort)
                 }
-                let reviewer = try AgentIntegrationFactory.planReview.resolveReviewer(
+                var reviewer = try AgentIntegrationFactory.planReview.resolveReviewer(
                     for: author, spec: reviewerSpec, models: { self.agentState($0).models }
                 )
                 guard let resources = Bundle.main.resourceURL else {
@@ -2720,6 +2720,11 @@ struct ChatRunState: Equatable {
                 }
                 if !agentState(reviewer.connection).connected {
                     await connect(reviewer.connection)
+                }
+                if resumingState?.reviewerModelLocked != true, invocation.reviewer?.model == nil {
+                    reviewer = await planReviewerWithQuota(reviewer, author: author,
+                                                           keepsEffort: resumingState?.reviewerEffortLocked == true || invocation.reviewer?.effort != nil,
+                                                           chatID: reservedChatID)
                 }
                 guard !shuttingDown, !Task.isCancelled, runs[initialKey]?.stopRequested != true else { throw CancellationError() }
                 let effectiveInvocation: PlanReview.Invocation

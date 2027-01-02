@@ -126,6 +126,11 @@ private func fixture(_ root: URL, mode: String = "success", version: String = "0
             if mode=='disconnect':sys.exit(0)
             result={'turn':{'id':'generated'}}
             emit({'id':m['id'],'result':result})
+            if mode in ['quota','overloaded']:
+                info='usageLimitExceeded' if mode=='quota' else 'serverOverloaded'
+                emit({'method':'turn/completed','params':{'threadId':'summary','turn':{'id':'generated','status':'failed',
+                    'error':{'message':'usageLimitExceeded','codexErrorInfo':info}}}})
+                continue
             if mode=='approval':
                 emit({'id':'approval','method':'item/fileChange/requestApproval','params':{'threadId':'summary','turnId':'generated'}})
                 continue
@@ -628,5 +633,57 @@ func chatTitleRunnerPreservesRouteAndIsolation(mode: String) async throws {
     model.setArchiveSummaryModel(nil)
     #expect(model.state.resolvedArchiveSummaryModel == nil)
     #expect(model.summaryConnection(for: chat) == chat.nativeSession?.connection)
+    await model.shutdown()
+}
+
+@Test(arguments: ["quota", "overloaded"]) func codexReportsATypedLimitOfAnIsolatedTurn(mode: String) async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let executable = try fixture(root, mode: mode)
+    let client = CodexClient(transport: CodexConnection())
+    try await client.start(executable: executable, home: root)
+    let integration = CodexIntegration(client: client)
+    let source = try CodexDecoding.summarySource(thread: history())
+    let failure = await #expect(throws: AgentOperationFailure.self) {
+        try await AgentGenerationRunner(integration: integration).summarize(source: nil, chunk: source.chunks[0], model: CodexModelDefaults.model,
+            route: .direct, environment: .init(executable: executable, home: root, workspace: root.appendingPathComponent("work"),
+            recipeDirectory: skills.appendingPathComponent("archive-summary")), language: .english, willStart: {})
+    }
+    #expect(failure?.failure?.delivery == .confirmed && failure?.isQuotaExhausted == (mode == "quota"))
+    await integration.disconnect()
+}
+
+@Test @MainActor func archiveSummariesMoveToClaudeWhenCodexHasNoQuota() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let model = try await quotaFallbackModel(root, agents: [
+        PlanModelTestAgent(connection: .originalCodex, models: [.init(id: "gpt-6.2-sol", displayName: "Sol", efforts: ["low"])]),
+        PlanModelTestAgent(connection: .appClaude, models: [])
+    ])
+    let chat = Chat(session: .init(connection: .originalCodex, nativeID: "n"), projectID: try #require(model.projectID), title: "T", model: "gpt-6.2-sol")
+    var low: Set<AgentConnectionID> = [.originalCodex]
+    model.coordinatorAutomation.quotaOverride = { connection, _ in low.contains(connection) ? .low(until: nil) : .allowed }
+    func target() throws -> ArchiveSummaryModelChoice {
+        let connection = try #require(model.summaryConnection(for: chat))
+        return .init(connection: connection, model: model.summaryModel(for: chat, connection: connection))
+    }
+    let haiku = ArchiveSummaryModelChoice(connection: .appClaude, model: "haiku"), sol = ArchiveSummaryModelChoice(connection: .originalCodex, model: "gpt-6.2-sol")
+
+    // By the chat's agent and by the user's Codex choice.
+    #expect(try target() == haiku)
+    model.state.archiveSummaryModel = sol
+    #expect(try target() == haiku && model.canGenerateSummary(chat))
+    // The user's Claude choice keeps its model.
+    model.state.archiveSummaryModel = .init(connection: .appClaude, model: "claude-opus-5-6")
+    #expect(try target() == model.state.archiveSummaryModel)
+
+    model.state.archiveSummaryModel = sol
+    low = [.originalCodex, .appClaude]
+    #expect(try target() == sol)
+    low = []
+    #expect(try target() == sol)
+    low = [.originalCodex]
+    model.agentStates[.appClaude]?.authenticated = false
+    #expect(try target() == sol)
     await model.shutdown()
 }

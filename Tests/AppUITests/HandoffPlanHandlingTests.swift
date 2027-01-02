@@ -665,7 +665,13 @@ actor PlanModelTestAgent: AgentIntegration {
     func delete(_ session: AgentSessionReference, context: AgentContext) async -> AgentResult<Void> { await onDelete?() ?? .unavailable }
     func stopTasks(_ task: String?, session: AgentSessionReference, context: AgentContext) async -> AgentResult<Void> { await onStopTask?(task) ?? .unavailable }
     func generate(_ request: AgentGenerationRequest, environment: AgentGenerationEnvironment,
-                  willStart: @escaping @Sendable () async throws -> Void) async -> AgentResult<AgentGenerationOutput> { .unavailable }
+                  willStart: @escaping @Sendable () async throws -> Void) async -> AgentResult<AgentGenerationOutput> {
+        generations.append(request)
+        return generateReply
+    }
+    private(set) var generations: [AgentGenerationRequest] = []
+    private var generateReply: AgentResult<AgentGenerationOutput> = .unavailable
+    func setGenerateReply(_ value: AgentResult<AgentGenerationOutput>) { generateReply = value }
     func cancelGeneration(_ id: UUID) async {}
 }
 

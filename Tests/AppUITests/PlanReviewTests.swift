@@ -1045,4 +1045,76 @@ import AgentContract
         #expect(input.profile.extraRoots.isEmpty && input.profile.scratch == nil && input.profile.developmentEnvFiles == nil && input.profile.commandSandbox == nil)
         #expect(input.extraReads.isEmpty && input.extraWrites.isEmpty && input.attachmentDirectories.isEmpty && input.workflowDirectories.isEmpty)
     }
+
+    enum ReviewQuotaCase: CaseIterable {
+        /// Codex is known to have no quota, or refuses the request with a typed limit or with another error.
+        case low, refused, otherFailure
+        case locked, lockedRefused, namedForTheRound, noOtherReviewer
+    }
+
+    @MainActor @Test(arguments: ReviewQuotaCase.allCases)
+    func anUnlockedReviewLeavesAReviewerWithoutQuota(_ mode: ReviewQuotaCase) async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let antigravityID = AgentIntegrationFactory.antigravityProfile.connection, codexID = AgentConnectionID.originalCodex
+        #expect(AgentIntegrationFactory.planReview.defaultReviewers(for: .appClaude)
+            == [.init(connection: codexID, model: "gpt-6.2-astra"), .init(connection: antigravityID, model: "gemini-4-neon")])
+        let claude = PlanModelTestAgent(connection: .appClaude, models: [])
+        let codex = PlanModelTestAgent(connection: codexID, models: [.init(id: "gpt-6.2-astra", displayName: "Astra", efforts: ["high"])])
+        let antigravity = PlanModelTestAgent(connection: antigravityID, models: [.init(id: "gemini-4-neon", displayName: "Neon", efforts: ["high"])])
+        let model = try await quotaFallbackModel(root, agents: [claude, codex, antigravity])
+        let refuses = [.refused, .lockedRefused].contains(mode)
+        model.coordinatorAutomation.quotaOverride = { connection, _ in
+            switch connection {
+            case codexID: refuses || mode == .otherFailure ? .allowed : .low(until: nil)
+            case antigravityID: mode == .noOtherReviewer ? .low(until: nil) : .allowed
+            default: .allowed
+            }
+        }
+        await codex.setGenerateReply(refuses ? .failed(.init(delivery: .confirmed, stopReason: .usageLimit))
+            : mode == .otherFailure ? .failed(.init(delivery: .confirmed, diagnostic: "usageLimitExceeded")) : .success(.planReview("By Codex")))
+        await antigravity.setGenerateReply(.success(.planReview("By Neon")))
+
+        let chat = Chat(session: .init(connection: .appClaude, nativeID: "n"), projectID: try #require(model.projectID), title: "T", model: "claude-opus-5-6")
+        model.state.chats = [chat]
+        let review = try testCrossReview(chatID: chat.id, root: root, reviewerModelLocked: mode == .locked || mode == .lockedRefused)
+        model.crossReviews[chat.id] = review
+        defer { model.stopCrossReview(chat.id) }
+        let request = CrossReview.RoundRequest(round: 1, input: #"{"material":"plan"}"#, rawMaterial: "plan", summary: nil, feedbackSummary: nil,
+                                               reviewer: mode == .namedForTheRound ? "astra" : nil, effort: nil)
+        let context = model.agentState(.appClaude).descriptor?.context
+        let response = try? await model.runPlanReview(request, author: .appClaude, authorContext: context, chatID: chat.id, review: review)
+
+        let fallsBack = mode == .low || mode == .refused
+        switch mode {
+        case .low, .refused: #expect(response == .init(findings: "By Neon", reviewer: "gemini-4-neon", effort: "high"))
+        case .otherFailure, .lockedRefused: #expect(response == nil)
+        case .locked, .namedForTheRound, .noOtherReviewer: #expect(response == .init(findings: "By Codex", reviewer: "gpt-6.2-astra", effort: "high"))
+        }
+        #expect(await codex.generations.count == (mode == .low ? 0 : 1))
+        #expect(await antigravity.generations.count == (fallsBack ? 1 : 0))
+        #expect(review.activeReviewer.connection == (fallsBack ? antigravityID : codexID))
+        #expect(ChatEventLog.events(chat: chat.id).contains { $0.kind == "plan-review" && $0.text.hasPrefix("Reviewer fallback: gpt-6.2-astra") } == fallsBack)
+        await model.shutdown()
+    }
+
+    @Test(arguments: [(#""error":"rate_limit","num_turns":1"#, true), (#""rate_limit_info":{"status":"rejected","resetsAt":1791630000}"#, true),
+                      (#""error":"rate_limit","num_turns":2"#, false), (#""error":"overloaded""#, false), (#""num_turns":1"#, false)])
+    func claudeReportsATypedLimitBeforeItsFirstTurnEnds(_ fields: String, _ limited: Bool) async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let binary = root.appendingPathComponent("claude.py")
+        try Data(#"""
+        #!\#(fixturePython)
+        print('{"type":"result","subtype":"success","is_error":true,"result":"You have hit your limit: rate_limit",\#(fields)}')
+        """#.utf8).write(to: binary)
+        try installFixtureExecutable(at: binary)
+        let failure = await #expect(throws: ClaudeGenerationFailure.self) {
+            try await ClaudeGenerationRunner().run(executable: binary, home: root, workspace: root.appendingPathComponent("work"), input: "{}",
+                                                   instructions: "i", schema: PlanReview.schema, model: "haiku", willStart: {})
+        }
+        #expect(failure?.delivery == .confirmed && (failure?.usageLimit != nil) == limited && (failure?.stopReason == .usageLimit) == limited)
+        #expect(failure?.usageLimit?.resetsAt == (fields.contains("resetsAt") ? Date(timeIntervalSince1970: 1_791_630_000) : nil))
+    }
 }

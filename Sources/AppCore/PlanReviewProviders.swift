@@ -35,6 +35,9 @@ public struct PlanReviewProvider: Sendable {
     public let name: String
     /// Reviews plans written in this provider's chats unless the user names another reviewer; a model of another provider.
     public let defaultReviewer: PlanReviewer
+    /// Take over, in this order, when the account of an unlocked reviewer has little quota left; models of other providers.
+    public let fallbackReviewers: [PlanReviewer]
+    public var defaultReviewers: [PlanReviewer] { [defaultReviewer] + fallbackReviewers }
     /// Lowercased provider names accepted before a slash (`gemini/neon`).
     public let names: Set<String>
     /// Lowercased short names and spellings, by the model ID they mean.
@@ -54,10 +57,12 @@ public struct PlanReviewProvider: Sendable {
 
     public init(connection: AgentConnectionID, name: String, defaultReviewer: PlanReviewer, names: Set<String>,
                 aliases: [String: String], examples: [String], catalog: (@Sendable () -> Catalog)? = nil, modelPrefix: String? = nil,
-                fallbackEfforts: [String] = [], raisesAuthorEffort: Bool = false, titles: [String: String] = [:]) {
+                fallbackEfforts: [String] = [], raisesAuthorEffort: Bool = false, titles: [String: String] = [:],
+                fallbackReviewers: [PlanReviewer] = []) {
         self.connection = connection; self.name = name; self.defaultReviewer = defaultReviewer; self.names = names
         self.aliases = aliases; self.examples = examples; self.catalog = catalog; self.modelPrefix = modelPrefix
         self.fallbackEfforts = fallbackEfforts; self.raisesAuthorEffort = raisesAuthorEffort; self.titles = titles
+        self.fallbackReviewers = fallbackReviewers
     }
 }
 
@@ -68,6 +73,9 @@ public struct PlanReviewDirectory: Sendable {
     public init(providers: [PlanReviewProvider]) { self.providers = providers }
 
     public func defaultReviewer(for author: AgentConnectionID) -> PlanReviewer? { provider(author)?.defaultReviewer }
+
+    /// The default reviewer, then its fallbacks.
+    public func defaultReviewers(for author: AgentConnectionID) -> [PlanReviewer] { provider(author)?.defaultReviewers ?? [] }
 
     public func title(of model: String) -> String? { providers.lazy.compactMap { $0.titles[model] }.first }
 

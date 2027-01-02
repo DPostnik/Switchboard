@@ -1,4 +1,5 @@
 import AgentContract
+import Foundation
 import AppCore
 
 /// Claude as author and reviewer of a cross-review.
@@ -17,5 +18,8 @@ public enum ClaudePlanReview {
         catalog: {
             .init(models: ClaudeModel.catalog.filter { $0.requirementNote() == nil }.map(\.id), efforts: ClaudeEffort.allCases.map(\.rawValue))
         },
-        titles: ["claude-fable-5-2": "Claude Fable 5.2", "claude-opus-4-6": "Claude Opus 4.6"])
+        titles: ["claude-fable-5-2": "Claude Fable 5.2", "claude-opus-4-6": "Claude Opus 4.6"],
+        // The fixed ID of the app's Antigravity connection; the adapters do not import each other.
+        fallbackReviewers: [PlanReviewer(connection: .init(agent: .antigravity, id: UUID(uuidString: "F0362513-6DDA-4E2A-9F74-807F29BCE004")!),
+                                         model: "gemini-4-neon")])
 }

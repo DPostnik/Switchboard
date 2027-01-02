@@ -2135,7 +2135,7 @@ public actor ClaudeIntegration: AgentIntegration {
                 }
             } catch { return .failed(.init(delivery: .confirmed, diagnostic: error.localizedDescription)) }
         } catch let failure as ClaudeGenerationFailure {
-            return .failed(.init(delivery: failure.delivery, diagnostic: failure.message))
+            return .failed(.init(delivery: failure.delivery, diagnostic: failure.message, stopReason: failure.stopReason, usageLimit: failure.usageLimit))
         } catch { return failed(error) }
     }
     /// The review inside the external boundary, or nil for the review without tools: project access never leaves the boundary.

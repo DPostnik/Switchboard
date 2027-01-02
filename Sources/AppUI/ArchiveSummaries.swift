@@ -13,7 +13,7 @@ extension WorkspaceModel {
         !chat.isScheduledRecord && !chat.isWakeupAudit && isRegistered(chat.nativeSession?.connection)
     }
 
-    /// Generation for a chat runs on its own agent connection, never on another agent's account.
+    /// Generation runs on `summaryConnection(for:)`; the chat's own agent reads the history.
     func canGenerateSummary(_ id: String) -> Bool {
         chat(id).map(canGenerateSummary) ?? false
     }
@@ -75,8 +75,31 @@ extension WorkspaceModel {
         return options
     }
 
+    /// The user's choice, else the chat's agent. Codex with little quota left gives way to Claude when Claude is ready and has enough.
     func summaryConnection(for chat: Chat) -> AgentConnectionID? {
+        let selected = selectedSummaryConnection(for: chat)
+        let codex = AgentIntegrationFactory.codexProfile.connection, claude = AgentIntegrationFactory.claudeProfile.connection
+        guard selected == codex else { return selected }
+        let now = coordinatorAutomation.clock(), status = agentState(claude)
+        guard case .low = coordinatorQuota(codex, model: selectedSummaryModel(for: chat), now: now),
+              status.connected, status.authenticated, client(claude) != nil,
+              let light = AgentIntegrationFactory.turnTriageModels(for: claude).first else { return selected }
+        if case .low = coordinatorQuota(claude, model: light, now: now) { return selected }
+        return claude
+    }
+
+    private func selectedSummaryConnection(for chat: Chat) -> AgentConnectionID? {
         state.resolvedArchiveSummaryModel?.connection ?? chat.nativeSession?.connection
+    }
+
+    private func selectedSummaryModel(for chat: Chat) -> String {
+        state.resolvedArchiveSummaryModel?.model ?? generationModel(for: chat)
+    }
+
+    /// The model for `connection`: the selected one, or the light model of an agent that took over, never another agent's model.
+    func summaryModel(for chat: Chat, connection: AgentConnectionID) -> String {
+        connection == selectedSummaryConnection(for: chat) ? selectedSummaryModel(for: chat)
+            : AgentIntegrationFactory.turnTriageModels(for: connection).first ?? ""
     }
 
     func generationRunner(for id: String) -> AgentGenerationRunner? {
@@ -299,8 +322,7 @@ extension WorkspaceModel {
                                      runner: AgentGenerationRunner) async {
         var record = queued
         do {
-            let override = state.resolvedArchiveSummaryModel
-            let model = override?.model ?? generationModel(for: chat)
+            let model = summaryModel(for: chat, connection: connection)
             let route = RequestRoute.direct
             // The original adapter reads history. Another agent receives a bounded excerpt in an isolated turn.
             let sourceSession = try sessionForChat(chat.id)
@@ -353,7 +375,9 @@ extension WorkspaceModel {
             }
             record.status = .ready; record.updatedAt = Date()
             try await saveSummaryProgress(record)
-            if let override { AppLog.lifecycle.info("Archive summary completed using \(override.connection.agent.rawValue, privacy: .public) (\(override.model, privacy: .public))") }
+            if state.resolvedArchiveSummaryModel != nil || sourceSession.connection != connection {
+                AppLog.lifecycle.info("Archive summary completed using \(connection.agent.rawValue, privacy: .public) (\(model, privacy: .public))")
+            }
             // The summary no longer needs the tool bodies of the Claude session file.
             await reduceArchivedActivity(record.threadID)
         } catch {

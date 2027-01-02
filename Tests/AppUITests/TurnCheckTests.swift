@@ -282,3 +282,79 @@ import AgentContract
     #expect(updated.resolvedQuestion == "Добавить 4 пункта в бэклог?")
     #expect(model.chatState(updated, model.chatStateContext()) == .done)
 }
+
+/// The app's own agents with test integrations, connected.
+@MainActor func quotaFallbackModel(_ root: URL, agents: [PlanModelTestAgent]) async throws -> WorkspaceModel {
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    let registrations = agents.map { agent in
+        var profile = AgentIntegrationFactory.profiles.first { $0.connection == agent.connection }!
+        profile.installation = nil
+        return AgentRegistration(profile: profile, integration: agent, home: root, generationHome: root, generationExecutable: nil)
+    }
+    let model = WorkspaceModel(agents: registrations, store: AppStore(file: root.appendingPathComponent("meta.sqlite")),
+                               capabilityLedger: CapabilityLedger(file: root.appendingPathComponent("ledger.sqlite")), summaryResources: nil,
+                               summaryHome: root.appendingPathComponent("summary"), jobStore: JobStore(file: root.appendingPathComponent("jobs.json")))
+    let project = Project(path: root.path)
+    model.state.projects = [project]; model.projectID = project.id
+    for agent in agents { await model.connect(agent.connection) }
+    return model
+}
+
+@Test @MainActor func aTurnCheckMovesToClaudeWhenCodexHasNoQuota() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent("turn-check-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: root) }
+    let codexID = AgentConnectionID.originalCodex, antigravityID = AgentIntegrationFactory.antigravityProfile.connection
+    let codex = PlanModelTestAgent(connection: codexID, models: [.init(id: "gpt-6.2-sol", displayName: "Sol", efforts: ["low"]),
+                                                                 .init(id: "gpt-6-luna", displayName: "Luna", efforts: ["low"])])
+    let claude = PlanModelTestAgent(connection: .appClaude, models: [])
+    let antigravity = PlanModelTestAgent(connection: antigravityID, models: [.init(id: "gemini-4-neon", displayName: "Neon", efforts: ["high"])])
+    let model = try await quotaFallbackModel(root, agents: [codex, claude, antigravity])
+    model.state.archiveSummaryModel = .init(connection: codexID, model: "gpt-6.2-sol")
+    await antigravity.setHistory([.init(id: "t", items: [.init(id: "u", kind: "user", text: "Add it"), .init(id: "a", kind: "assistant", text: "Added.")],
+                                        startedAt: nil, completedAt: nil, duration: nil, isComplete: true)])
+    await claude.setGenerateReply(.success(.turnTriage(waits: false, summary: "By Claude", question: nil, usage: nil)))
+    let projectID = try #require(model.projectID)
+    func check(_ id: String) async -> String? {
+        model.state.chats.append(Chat(session: .init(connection: antigravityID, nativeID: id), projectID: projectID, title: id, model: "gemini-4-neon"))
+        return await model.checkTurn(model.state.chats.last!.id)?.summary
+    }
+
+    // 0% of Codex: even the user's Codex choice goes last, and Claude answers first.
+    model.coordinatorAutomation.quotaOverride = { connection, _ in connection == codexID ? .low(until: nil) : .allowed }
+    #expect(await check("low") == "By Claude")
+    #expect(await codex.generations.isEmpty)
+    #expect(await claude.generations.map(\.model.model) == ["haiku"])
+    let chat = try #require(model.state.chats.last)
+    let targets = model.turnTriageTargets(for: chat, quota: await model.coordinatorQuotaSnapshot(model.turnTriageTargets(for: chat)))
+    #expect(targets.map(\.model) == ["haiku", "gpt-6.2-sol", "gpt-6-luna"] && !targets.contains { $0.connection == antigravityID })
+
+    // The app did not know about the limit: the typed refusal of Codex moves the check to Claude. The other Codex model is refused too.
+    model.coordinatorAutomation.quotaOverride = { _, _ in .allowed }
+    await codex.setGenerateReply(.failed(.init(delivery: .confirmed, stopReason: .usageLimit, usageLimit: .init(resetsAt: nil))))
+    #expect(await check("refused") == "By Claude")
+    #expect(await codex.generations.map(\.model.model) == ["gpt-6.2-sol", "gpt-6-luna"])
+    #expect(await claude.generations.count == 2)
+
+    // Any other confirmed failure, and an uncertain one, end the check: the offline heuristic answers.
+    for failure in [AgentFailure(delivery: .confirmed, diagnostic: "usageLimitExceeded"), AgentFailure(delivery: .uncertain, stopReason: .usageLimit)] {
+        await codex.setGenerateReply(.failed(failure))
+        #expect(await check("other-\(failure.delivery)") == "Added.")
+        #expect(await claude.generations.count == 2)
+    }
+    await model.shutdown()
+}
+
+@Test @MainActor func coordinatorGenerationMovesOnOnlyAfterATypedLimit() async throws {
+    let model = WorkspaceModel(summaryResources: nil)
+    let targets = [WorkspaceModel.TurnTriageTarget(connection: .originalCodex, model: "gpt-6-luna", route: .direct),
+                   .init(connection: .appClaude, model: "haiku", route: .direct)]
+    func answer(_ failure: AgentFailure) async throws -> String {
+        try await model.runCoordinatorGeneration(targets) { target in
+            if target.connection == .originalCodex { throw AgentOperationFailure(rejection: nil, failure: failure) }
+            return target.model
+        }
+    }
+    #expect(try await answer(.init(delivery: .confirmed, stopReason: .usageLimit)) == "haiku")
+    await #expect(throws: AgentOperationFailure.self) { try await answer(.init(delivery: .confirmed, diagnostic: "usageLimitExceeded")) }
+    await #expect(throws: AgentOperationFailure.self) { try await answer(.init(delivery: .uncertain, stopReason: .usageLimit)) }
+}

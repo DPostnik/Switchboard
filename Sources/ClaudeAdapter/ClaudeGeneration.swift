@@ -6,6 +6,8 @@ import AgentContract
 struct ClaudeGenerationFailure: LocalizedError, Sendable {
     let delivery: AgentFailure.Delivery
     let message: String
+    var usageLimit: AgentUsageLimitStop? = nil
+    var stopReason: AgentStopReason? = nil
     var errorDescription: String? { message }
 }
 
@@ -224,7 +226,12 @@ actor ClaudeGenerationRunner {
         guard child.terminationStatus == 0, value["is_error"].bool == false, value["subtype"].string == "success",
               case .object = value["structured_output"] else {
             let detail = value["result"].string ?? value["errors"].array.first?.string ?? ""
-            throw fail(L10n.text("Запрос итога завершился без результата. ", "Summary turn ended without a result. ") + String(detail.prefix(2000)), delivery: .confirmed)
+            var failure = fail(L10n.text("Запрос итога завершился без результата. ", "Summary turn ended without a result. ") + String(detail.prefix(2000)), delivery: .confirmed)
+            // A review with tools, or a call past its first turn, may have done work: another provider must not repeat it.
+            if review == nil, (value["num_turns"].int ?? 0) <= 1, let limit = ClaudeLimitStop.stop(result: value) {
+                failure.usageLimit = limit; failure.stopReason = .usageLimit
+            }
+            throw failure
         }
         let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys]
         return Output(text: String(decoding: try encoder.encode(value["structured_output"]), as: UTF8.self),

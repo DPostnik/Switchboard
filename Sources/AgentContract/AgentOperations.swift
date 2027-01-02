@@ -395,8 +395,14 @@ public struct AgentFailure: Sendable {
     public let delivery: Delivery
     /// Provider diagnostic data. The application owns localized surrounding copy.
     public let diagnostic: String?
-    public init(delivery: Delivery, diagnostic: String? = nil) {
+    /// Set by the adapter from typed protocol fields only, never from the text of `diagnostic`.
+    public let stopReason: AgentStopReason?
+    public let usageLimit: AgentUsageLimitStop?
+    /// The account's limit refused the request before any tool ran, so another provider may take it even after a confirmed delivery.
+    public var isQuotaExhausted: Bool { stopReason == .usageLimit || usageLimit != nil }
+    public init(delivery: Delivery, diagnostic: String? = nil, stopReason: AgentStopReason? = nil, usageLimit: AgentUsageLimitStop? = nil) {
         self.delivery = delivery; self.diagnostic = diagnostic
+        self.stopReason = stopReason; self.usageLimit = usageLimit
     }
 }
 

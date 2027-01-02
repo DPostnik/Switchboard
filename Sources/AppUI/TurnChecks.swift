@@ -5,7 +5,7 @@ import AppCore
 /// Asks a light model whether a finished turn waits for the user and what the chat came to (`TurnTriage`).
 /// The answer is stored with that version of the chat, so each finished turn costs at most one model call.
 extension WorkspaceModel {
-    struct TurnTriageTarget: Equatable {
+    struct TurnTriageTarget: Hashable {
         let connection: AgentConnectionID
         let model: String
         let route: RequestRoute
@@ -100,7 +100,8 @@ extension WorkspaceModel {
         let answer = turns.last?.items.last { $0.kind == "assistant" }?.text
         guard !excerpt.messages.isEmpty, let encoded = try? TurnTriage.encode(excerpt) else { return TurnTriage.heuristic(excerpt, answer: answer) }
         let sourceSession = try? sessionForChat(chat.id)
-        return await runTurnTriageTargets(chatID: chat.id, excerpt: excerpt, answer: answer, targets: turnTriageTargets(for: chat)) { target in
+        let quota = await coordinatorQuotaSnapshot(turnTriageTargets(for: chat))
+        return await runTurnTriageTargets(chatID: chat.id, excerpt: excerpt, answer: answer, targets: turnTriageTargets(for: chat, quota: quota)) { target in
             guard let client = client(target.connection) else {
                 throw ClientFailure(L10n.text("Агент недоступен", "Agent unavailable"))
             }
@@ -119,7 +120,8 @@ extension WorkspaceModel {
         }
     }
 
-    /// The next target is tried only when nothing was sent to the previous one; otherwise the offline heuristic answers.
+    /// The next target is tried only when nothing was sent to the previous one or its limit refused the call
+    /// (`AgentOperationFailure.allowsNextProvider`); otherwise the offline heuristic answers.
     func runTurnTriageTargets(
         chatID: String,
         excerpt: TurnTriage.Excerpt,
@@ -135,14 +137,15 @@ extension WorkspaceModel {
                 AppLog.lifecycle.warning(
                     "Turn check failed for \(chatID, privacy: .public) via \(target.connection.agent.rawValue, privacy: .public)/\(target.model, privacy: .public): \(error.localizedDescription, privacy: .public)"
                 )
-                if let delivery = (error as? AgentOperationFailure)?.failure?.delivery, delivery != .notSent { break }
+                if (error as? AgentOperationFailure)?.allowsNextProvider == false { break }
             }
         }
         return TurnTriage.heuristic(excerpt, answer: answer)
     }
 
     /// The user's archive summary model if one is chosen, then the light model of the chat's agent, Codex and Claude.
-    func turnTriageTargets(for chat: Chat) -> [TurnTriageTarget] {
+    /// With `quota`, a target with little quota left goes after the others, even the user's own choice.
+    func turnTriageTargets(for chat: Chat, quota: CoordinatorQuotaSnapshot? = nil) -> [TurnTriageTarget] {
         let codex = AgentIntegrationFactory.codexProfile.connection
         let claude = AgentIntegrationFactory.claudeProfile.connection
         var targets: [TurnTriageTarget] = []
@@ -166,6 +169,7 @@ extension WorkspaceModel {
         if let own = chat.nativeSession?.connection { append(own, model: light(own)) }
         append(codex, model: light(codex))
         append(claude, model: light(claude))
-        return targets
+        guard let quota else { return targets }
+        return targets.filter { !quota.isLow($0) } + targets.filter(quota.isLow)
     }
 }

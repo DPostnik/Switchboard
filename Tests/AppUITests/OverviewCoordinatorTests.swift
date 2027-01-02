@@ -10,7 +10,7 @@ import TestSupport
 @testable import AppTranscript
 
 /// A cross-review of the chat that nobody has started. Its folders are below `root`, except the exchange folder that `stop()` removes.
-@MainActor func testCrossReview(chatID: String, root: URL) throws -> CrossReview {
+@MainActor func testCrossReview(chatID: String, root: URL, reviewerModelLocked: Bool = false) throws -> CrossReview {
     let repository = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
     let skill = root.appendingPathComponent("Skills/cross-review")
     if !FileManager.default.fileExists(atPath: skill.path) {
@@ -19,7 +19,8 @@ import TestSupport
     }
     return try CrossReview(try #require(PlanReview.Invocation("/cross-review --rounds=1 Check it")),
                            reviewer: try #require(AgentIntegrationFactory.planReview.defaultReviewer(for: .appClaude)),
-                           resources: root, chatID: chatID, artifactsRoot: root.appendingPathComponent("reviews"))
+                           resources: root, reviewerModelLocked: reviewerModelLocked, chatID: chatID,
+                           artifactsRoot: root.appendingPathComponent("reviews"))
 }
 
 @MainActor private struct CoordinatorFixture {

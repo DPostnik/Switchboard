@@ -28,6 +28,16 @@ struct ClaudeLimitStop {
         }
     }
 
+    /// The stop named by the single result object of a `--print --output-format json` call, which streams no events. Reads
+    /// only its typed fields: `"error":"rate_limit"` or a rejected `rate_limit_info`. A result without them is no limit stop.
+    static func stop(result: JSONValue) -> AgentUsageLimitStop? {
+        guard result["type"].string == "result", result["is_error"].bool == true else { return nil }
+        var stop = Self()
+        stop.observe(.object(["type": .string("rate_limit_event"), "rate_limit_info": result["rate_limit_info"]]))
+        if result["error"].string == "rate_limit" { stop.rejected = true }
+        return stop.stop(outcome: .failed)
+    }
+
     /// The stop for a turn that ended with this outcome; only a failed turn stopped on the limit.
     func stop(outcome: AgentExecutionOutcome) -> AgentUsageLimitStop? {
         guard rejected, outcome == .failed else { return nil }
