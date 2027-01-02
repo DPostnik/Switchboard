@@ -547,7 +547,7 @@ struct ProjectAutonomyBlockers: View {
         if !model.state.isCoordinatorLaunchMandateEnabled { result.append(.launchMandateOff) }
         if let breaker = model.state.autonomyCircuitBreaker, breaker.isOpen { result.append(breaker.isCorrupt ? .breakerCorrupt : .breakerOpen) }
         if !project.usesCommandSandbox { result.append(.sandboxOff) }
-        else if AgentRoleCatalog.internalRole(AgentRoleID.autonomyBacklogWorker)?.profile(for: project, catalog: model.roleCatalog) ?? AgentRole.unreadableProfile == AgentRole.unreadableProfile {
+        else if AgentRoleCatalog.internalRole(AutonomyBacklogExecutor.backlogWorkerRole(for: project))?.profile(for: project, catalog: model.roleCatalog) ?? AgentRole.unreadableProfile == AgentRole.unreadableProfile {
             result.append(.roleNotAllowed)
         }
         // The rest needs git or the disk, so only the executor knows it.

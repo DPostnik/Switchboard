@@ -4,6 +4,7 @@ import importlib.util
 import io
 import json
 from pathlib import Path
+import re
 import sqlite3
 import sys
 import tempfile
@@ -275,7 +276,8 @@ class AccessReviewTests(unittest.TestCase):
     def test_coordinator_decisions_have_their_own_section(self):
         rows = [self.row('C1', 'shell', 'rm -rf /work/app/.build', decision=decision, age=60 - i)
                 for i, decision in enumerate(['asked', 'allowed', 'asked', 'denied', 'asked', 'asked'] + ['allowed'] * 8 + ['denied', 'allowed', 'used', 'denied', 'allowed', 'denied', 'allowed', 'denied', 'used',
-                                                                                                                             'allowed', 'allowed', 'denied', 'denied', 'allowed', 'allowed', 'allowed', 'denied', 'denied', 'allowed', 'denied', 'allowed', 'allowed', 'denied', 'allowed', 'allowed'])]
+                                                                                                                             'allowed', 'allowed', 'denied', 'denied', 'allowed', 'allowed', 'allowed', 'denied', 'denied', 'allowed', 'denied', 'allowed', 'allowed', 'denied', 'allowed', 'allowed']
+                                             + ['allowed'] * 6 + ['denied', 'allowed', 'allowed', 'allowed', 'denied', 'allowed', 'allowed', 'denied'])]
         reasons = [(2, 'coordinatorAllowOnce'), (3, 'coordinatorEscalated'), (4, 'coordinatorManualDeny'), (5, 'coordinatorTrialAllow'),
                    (6, 'coordinatorTrialEscalate'), (7, 'coordinatorLaunchHandoff'), (8, 'coordinatorLaunchPlan'), (9, 'coordinatorAdvancePlan'),
                    (10, 'coordinatorPausePlan'), (11, 'coordinatorResumePlan'), (12, 'coordinatorEnableAutoAdvance'),
@@ -289,7 +291,13 @@ class AccessReviewTests(unittest.TestCase):
                    (31, 'autonomyPlanQueueBlocked'), (32, 'autonomyPlanQueueExpired'),
                    (33, 'autonomyBacklogStatusUpdated'), (34, 'autonomyBacklogPromotionRefused'),
                    (35, 'autonomyBacklogGroomed'), (36, 'autonomyBacklogExecLaunched'), (37, 'autonomyBacklogExecQuarantined'),
-                   (38, 'autonomyBacklogExecBranchReady'), (39, 'autonomyBacklogExecPublished')]
+                   (38, 'autonomyBacklogExecBranchReady'), (39, 'autonomyBacklogExecPublished'),
+                   (40, 'autonomyBacklogAutoReadyPromoted'), (41, 'autonomyBacklogAutoReadyCancelled'),
+                   (42, 'autonomyWakeupTriaged'), (43, 'autonomyWakeupParked'), (44, 'autonomyIdleTakeoverTriaged'),
+                   (45, 'autonomyIdleTakeoverDelivered'), (46, 'autonomyIdleTakeoverEscalated'),
+                   (47, 'autonomyAssistantInvestigated'), (48, 'autonomyAssistantShadowLogged'), (49, 'autonomyAssistantDecided'),
+                   (50, 'autonomyAssistantGateRefused'), (51, 'autonomyAssistantRecoveryDispatched'),
+                   (52, 'autonomyAssistantRedoRequested'), (53, 'autonomyBacklogExecNeedsNetwork')]
         extra = [f"UPDATE decisions SET request_id = 'r', turn = 't', source = '{'autonomy' if reason.startswith('autonomy') else 'coordinator'}', reason = '{reason}' WHERE id = {row}" for row, reason in reasons]
         report = self.run_script(rows, LIFECYCLE, extra=extra)
         decisions = report['coordinatorDecisions']
@@ -299,13 +307,23 @@ class AccessReviewTests(unittest.TestCase):
         self.assertEqual([item['reason'] for item in decisions['items']], [reason for _, reason in reversed(reasons)])
         # The agent's request is still one request, and the coordinator's rows add none.
         self.assertEqual((report['requests'], report['records']), (1, 1))
-        markdown = self.run_script(rows, LIFECYCLE, '--format', 'md', extra=extra)
+        # Markdown lists the newest 40 only, so the oldest row needs a shorter ledger.
+        markdown = self.run_script(rows[:20], LIFECYCLE, '--format', 'md', extra=extra[:19])
         self.assertIn('## Coordinator decisions', markdown)
         self.assertIn('coordinatorAllowOnce (allowed): `rm -rf /work/app/.build`', markdown)
         self.assertNotIn('Coordinator decisions', self.run_script(rows[:1], SCHEMA, '--format', 'md'))
         other = self.run_script(rows, LIFECYCLE, '--project', 'demo', extra=extra,
                                 projects=[{'id': 'D', 'name': 'demo', 'path': '/work/demo'}])
         self.assertNotIn('coordinatorDecisions', other)
+
+    def test_every_shared_reason_of_the_app_is_a_coordinator_reason(self):
+        source = (Path(__file__).resolve().parents[1] / 'Sources/AgentContract/AgentRuntimeEvents.swift').read_text()
+        body = re.search(r'public enum Reason \{(.*?)\n    \}', source, re.S).group(1)
+        constants = re.findall(r'static let (\w+) = "(\w+)"', body)
+        self.assertEqual(len(constants), body.count('static let '))
+        self.assertIn(('autonomyBacklogExecNeedsNetwork', 'autonomyBacklogExecNeedsNetwork'), constants)
+        self.assertEqual([name for name, value in constants if name != value], [])
+        self.assertEqual({value for _, value in constants} - set(review.COORDINATOR_REASONS), set())
 
     def test_execution_response_and_audit_do_not_invent_user_interruptions(self):
         base = dict(chat='C1', agent='codex', turn='t1', request_id='request-1', audit=0,

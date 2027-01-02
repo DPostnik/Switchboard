@@ -717,6 +717,21 @@ Transport and formatting flags (excluded from functional gate checks): `--chat`,
     items or proxy credentials starts from `autonomy-no-secrets` instead. `Operator`, unrestricted, audit, unknown, unreadable,
     read-only and shell-off roles and a project without the command sandbox give `AgentRole.unreadableProfile`; a build that does
     not know the role does the same.
+  - **Role `autonomy-backlog-worker-offline` (user decision 2027-01-01):** the same base roles and the same refusals, with
+    the clean set of `fixWorkerProfile`: only the project folder, no network, web search, allowed domains, browser, connectors, cookies, MCP
+    servers, sub-agent role, `.env*`, sockets, Keychain items, proxy credentials, SSH targets, add-ons or shared roots. It drops the `github`,
+    `apple-signing`, `docker` and `vercel` sets and trusted commands that match theirs or `security`, and denies `git push`, `gh` and
+    `codesign` on top of the base role's list.
+    - `Project.allowOfflineBacklogWorker` (absent means off, until the live check) selects it for every backlog run of the project
+      (`AutonomyBacklogExecutor.workerRole`); the run keeps the role in `workerRoleID`. Repairs of incidents stay on `autonomy-fix-worker`.
+    - `AutonomyBacklogClone.create` adds `Web/node_modules` as an APFS clone when both lockfiles are equal
+      (`WorktreeSlotPool.cloneWebNodeModules`), because the worker cannot install packages.
+    - `needs_network`: looked for only when an offline run fails (failed turn, no changes, failed tests, `environmentFailure`) and the ledger
+      has a network refusal of its chat since the run began. It stops that item with a ledger row `autonomyBacklogExecNeedsNetwork` and
+      one Overview decision, and never counts as `environmentFailure` or pauses the queue. A successful run is never stopped for it.
+    - Only the user starts the item again with the standard role: `run_needs_network_standard`, Direct with confirmation
+      (`DirectProjectActionTarget` with the run in `value`), refused as a command on both transports. `useStandardRoleOverride` holds for
+      that one run; an ordinary retry uses the project's setting again.
   - **Claim (`AutonomyLedger.claimBacklogRun`, one transaction):** the row in `backlog_work_items` is `ready` by `userUI`,
     `userCoordinatorTurn`, or eligible `.groomerReadyLight` (`backlogAutoReadyLightEnabled` and `groomedAt >= autoReadyLightEnabledAt`) for this very content and still in its file; the item has no other run
     (`backlog_executions_item_active_unique`, whatever the content); `backlog_completed_tombstones` does not hold the content.
@@ -742,8 +757,12 @@ Transport and formatting flags (excluded from functional gate checks): `--chat`,
       yellow files wait; they do not count toward the limit of unreviewed branches. After a click on an outdated branch it is rebased and checked
       again, then delivered; a conflict ends in `rebaseConflict`, which only the user's click hands to the coordinator. Incident repairs follow these zones too (see the self-healing engine).
   - Capability ledger, `source: autonomy`, tool `autonomy_backlog_exec`: `autonomyBacklogExecLaunched`,
-    `autonomyBacklogExecBranchReady`, `autonomyBacklogExecPublished`, `autonomyBacklogAutoReadyCancelled`, and `denied` `autonomyBacklogExecQuarantined` and
+    `autonomyBacklogExecBranchReady`, `autonomyBacklogExecPublished`, `autonomyBacklogAutoReadyCancelled`, and `denied` `autonomyBacklogExecQuarantined`,
+    `autonomyBacklogExecNeedsNetwork` (an offline run that needs the network) and
     `autonomyCircuitBreakerTripped`. Tool `autonomy_publish`: `autonomyAutoPublishAllowed` before each push of `fullCycle`.
+  - Reserved ledger reasons (`source: autonomy`, 2027-01-01; nothing writes them until Steps 5-7), for the assistant:
+    `autonomyAssistantInvestigated`, `autonomyAssistantShadowLogged`,
+    `autonomyAssistantDecided`, `autonomyAssistantGateRefused`, `autonomyAssistantRecoveryDispatched` and `autonomyAssistantRedoRequested`.
 - **Watchdog, snapshot and protected paths (E2.1, 2026-12-26, `AutonomyWatchdog`, `AutonomyWatchdogHandling`,
   `WatchdogRuntime/switchboard-watchdog.sh`):** the way back from a self-made build. Nothing starts such a restart yet.
   - Only the user's click in Settings installs the script. Its SHA-256 is `SavedState.autonomyWatchdogSHA256`; the app

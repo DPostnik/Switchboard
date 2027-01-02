@@ -68,6 +68,10 @@ public struct Project: Identifiable, Codable, Hashable, Sendable {
     public var autonomyVerifyCommand: String?
     /// Prepares the dependencies of `autonomyVerifyCommand` on the unchanged base commit. Set only by the user.
     public var autonomyVerifyPrepareCommand: String?
+    /// Backlog workers of this project run as `AgentRoleID.autonomyBacklogWorkerOffline`, without network; absent means off.
+    /// shortcut: off by default until the offline worker passes its live check (Step 8 of the assistant plan).
+    public var allowOfflineBacklogWorker: Bool?
+    public var usesOfflineBacklogWorker: Bool { allowOfflineBacklogWorker == true }
     /// Physical semantic memory isolation scope (`funes`); absent defaults to `.isolated` when Semantic Memory is enabled.
     public var memoryScope: SemanticMemoryScope?
     public var resolvedMemoryScope: SemanticMemoryScope { memoryScope ?? .isolated }

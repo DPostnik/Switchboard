@@ -12,7 +12,7 @@ import AgentContract
         guard let chat = chat(id) else { return nil }
         let project = state.projects.first { $0.id == chat.projectID }
         let roleID = project.map { chat.resolvedRole(in: $0, catalog: roleCatalog).id }
-        let isAutonomousWorker = roleID == AgentRoleID.autonomyBacklogWorker
+        let isAutonomousWorker = AgentRoleID.isAutonomousBacklogWorker(roleID)
             || roleID == AgentRoleID.autonomyFixWorker
             || roleID == AgentRoleID.autonomyBatchIntegrator
             || chat.autonomyBacklogItemKey != nil || chat.isBatchIntegrator
@@ -32,7 +32,7 @@ import AgentContract
     func initialMemoryGrant(project: Project, roleID: String? = nil, scheduled: Bool = false,
                             coordinator: Bool = false, autonomousBacklog: Bool = false) -> AgentMemoryGrant? {
         let isAutonomousWorker = autonomousBacklog
-            || roleID == AgentRoleID.autonomyBacklogWorker
+            || AgentRoleID.isAutonomousBacklogWorker(roleID)
             || roleID == AgentRoleID.autonomyFixWorker
             || roleID == AgentRoleID.autonomyBatchIntegrator
         return SemanticMemoryPolicy.grant(

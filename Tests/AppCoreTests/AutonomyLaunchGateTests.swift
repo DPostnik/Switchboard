@@ -315,8 +315,8 @@ import Testing
         var project = Project(path: "/tmp/gate"); project.chatRoleID = AgentRoleID.developer; project.autonomyMode = .branchOnly
         return project
     }
-    private func workerAccess(_ project: Project, boundary: Bool = true, permissions: AgentPermissionSupport? = nil) throws -> AutonomyLaunchGate.RouteAccess {
-        let role = try #require(AgentRoleCatalog.internalRole(AgentRoleID.autonomyBacklogWorker))
+    private func workerAccess(_ project: Project, roleID: String = AgentRoleID.autonomyBacklogWorker, boundary: Bool = true, permissions: AgentPermissionSupport? = nil) throws -> AutonomyLaunchGate.RouteAccess {
+        let role = try #require(AgentRoleCatalog.internalRole(roleID))
         return .init(role: role, baseRoleID: project.chatRoleID, profile: role.profile(for: project), runsUnderExternalBoundary: boundary, permissions: permissions ?? anyRole)
     }
     private func backlogApp(_ project: Project? = nil) throws -> App {
@@ -377,6 +377,28 @@ import Testing
         for role in [AgentRoleID.fullOperator, AgentRoleID.reader] {
             var closed = backlogProject; closed.chatRoleID = role
             #expect(await decide(try backlogApp(closed), closed).refusal == .roleNotAllowed)
+        }
+    }
+
+    @Test func theOfflineWorkerPassesTheGateOnlyWithABaseRoleAProfileAndABoundary() async throws {
+        let offline = try workerAccess(backlogProject, roleID: AgentRoleID.autonomyBacklogWorkerOffline)
+        func decision(_ access: AutonomyLaunchGate.RouteAccess, _ project: Project? = nil) async throws -> AutonomyLaunchGate.Decision {
+            let app = try backlogApp(); for agent in app.access.keys { app.access[agent] = access }
+            return await decide(app, project ?? backlogProject)
+        }
+        let digest = HandoffPlanAutoAdvance.roleProfileDigest(for: offline.role, baseRoleID: AgentRoleID.developer, profile: offline.profile)
+        #expect(try await decision(offline).route == .init(agent: claude, model: "c", effort: "high", roleProfileDigest: digest))
+        #expect(try workerAccess(backlogProject).digest != digest)
+
+        var changed = offline; changed.baseRoleID = nil
+        #expect(try await decision(changed).refusal == .roleNotAllowed)
+        changed = offline; changed.profile = AgentRole.unreadableProfile
+        #expect(try await decision(changed).refusal == .roleNotAllowed)
+        changed = offline; changed.runsUnderExternalBoundary = false
+        #expect(try await decision(changed).refusal == .noExternalBoundary)
+        for base in [AgentRoleID.fullOperator, AgentRoleID.reader, AgentRoleID.routineOperator] {
+            var closed = backlogProject; closed.chatRoleID = base
+            #expect(try await decision(workerAccess(closed, roleID: AgentRoleID.autonomyBacklogWorkerOffline), closed).refusal == .roleNotAllowed, "\(base)")
         }
     }
 

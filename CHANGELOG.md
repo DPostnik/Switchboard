@@ -4,6 +4,14 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Add an offline role for autonomous backlog workers: no network, secrets, outside folders or browser. It is off by default for every project.
+
+- Backlog checkouts get `Web/node_modules` as an APFS clone when the lockfiles match, so Web checks run without an installation.
+
+- A failed offline run that was refused the network stops with its own reason and one Overview decision, and does not pause the queue.
+
+- The Mac can start such a task again with the standard role after a confirmation over the direct connection.
+
 - Clean up orphaned verification trains and standalone `awaiting_live` batches via Swift host directives, with a conservative 24h queue backstop and Direct-only Web `cancel_orphan_train` fallback.
 
 - Rebase stale autonomous backlog runs onto `tip(run.baseBranch)` before checking `mayReplaceInstalledBuild` (capped at 2 automatic rebases, then `rebase_cap_exceeded`).

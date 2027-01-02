@@ -369,8 +369,10 @@ func theBatchIntegratorOnlyParksItsResult(connection: AgentConnectionID) throws 
 }
 
 /// Either the worker's role or the item of the chat is enough, also when the chat has a wider role.
-@Test(arguments: [AgentConnectionID.appClaude, .originalCodex, AgentIntegrationFactory.antigravityProfile.connection], [true, false]) @MainActor
-func theBacklogWorkerControlsNothingAndOnlyReadsTheBacklog(connection: AgentConnectionID, byRole: Bool) throws {
+@Test(arguments: [AgentConnectionID.appClaude, .originalCodex, AgentIntegrationFactory.antigravityProfile.connection],
+      [AgentRoleID.autonomyBacklogWorker, AgentRoleID.autonomyBacklogWorkerOffline, nil]) @MainActor
+func theBacklogWorkerControlsNothingAndOnlyReadsTheBacklog(connection: AgentConnectionID, workerRole: String?) throws {
+    let byRole = workerRole != nil
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
     defer { try? FileManager.default.removeItem(at: root) }
@@ -382,7 +384,7 @@ func theBacklogWorkerControlsNothingAndOnlyReadsTheBacklog(connection: AgentConn
     var project = Project(path: root.path)
     project.chatRoleID = AgentRoleID.developer
     var chat = Chat(session: .init(connection: connection, nativeID: UUID().uuidString), projectID: project.id, title: "Item", model: "")
-    chat.roleID = byRole ? AgentRoleID.autonomyBacklogWorker : AgentRoleID.fullOperator
+    chat.roleID = workerRole ?? AgentRoleID.fullOperator
     chat.autonomyBacklogItemKey = byRole ? nil : "item"
     var plain = Chat(session: .init(connection: connection, nativeID: UUID().uuidString), projectID: project.id, title: "Plain", model: "")
     plain.roleID = AgentRoleID.fullOperator

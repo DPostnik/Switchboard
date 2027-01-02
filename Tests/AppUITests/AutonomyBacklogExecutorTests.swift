@@ -239,6 +239,11 @@ private typealias Failure = AutonomyBacklogExecutor.ActionFailure
         try await settle(sourceLocation: sourceLocation)
         return try #require(executor.runs.first, sourceLocation: sourceLocation)
     }
+    /// What an agent leaves in the ledger when its role refuses it the network.
+    func refuseNetwork(_ run: Run) async throws {
+        let record = AgentCapabilityRecord(tool: "WebFetch", capability: .network, target: "registry.npmjs.org", decision: .denied, turn: "t", reason: "network")
+        await model.capabilityLedger.record(CapabilityDecision(chatID: try #require(run.chatID), runID: nil, projectID: run.projectID, roleID: run.workerRoleID ?? "", agent: "claude", record: record, audit: false))
+    }
     func reasons() async throws -> [String] {
         await model.capabilityLedger.flush()
         return try await model.capabilityLedger.recent(days: 1).compactMap(\.reason)
@@ -1516,6 +1521,7 @@ private typealias Failure = AutonomyBacklogExecutor.ActionFailure
         var repair = Run(itemKey: "k", projectID: UUID(), contentHash: "h", state: .quarantined, baseBranch: "main", baseSHA: "", createdAt: Date())
         repair.incidentTitle = "turnFailed (x)"
         check("repair") { Executor.repairTitle(repair, language: $0) }
+        check("needs network") { Executor.needsNetworkTitle("x", language: $0) }
         check("repair waits") { Executor.repairWaitsTitle(repair, language: $0) }
         check("repair quarantined") { Executor.repairWaitsDetail(repair, language: $0) }
         repair.state = .branchReadyUnverified
@@ -2023,6 +2029,111 @@ private typealias Failure = AutonomyBacklogExecutor.ActionFailure
         #expect(await failure { _ = try await executor.launchManuallyFullAccess(run.runID) } == .unavailable)
         #expect(await failure { _ = try await executor.fixAndMergeWithAgent(run.runID) } == .unavailable)
         #expect(fixture.model.state.chats.isEmpty)
+        await fixture.finish()
+    }
+
+    // MARK: The worker without network
+
+    @Test(arguments: [nil, false, true]) func theProjectPicksTheRoleOfItsWorkers(isOffline: Bool?) async throws {
+        let fixture = try await Fixture(), role = isOffline == true ? AgentRoleID.autonomyBacklogWorkerOffline : AgentRoleID.autonomyBacklogWorker
+        #expect(!Project(path: "/tmp/x").usesOfflineBacklogWorker)
+        fixture.model.state.projects[0].allowOfflineBacklogWorker = isOffline
+        try await fixture.confirm()
+        try await fixture.start()
+        let run = try await fixture.reach(.branchReadyUnverified)
+        #expect(run.workerRoleID == role && run.chatID.flatMap(fixture.model.chat)?.roleID == role)
+        var repair = run
+        repair.runSource = .incident(incidentID: UUID(), severity: .p1)
+        #expect(Executor.workerRole(repair, project: fixture.project) == AgentRoleID.autonomyFixWorker)
+        await fixture.finish()
+    }
+
+    @Test func onlyARefusalOfTheNetworkCounts() {
+        func row(_ capability: AgentCapabilityRecord.Capability, _ decision: AgentCapabilityRecord.Decision, _ reason: String?) -> CapabilityDecision {
+            .init(chatID: "c", runID: nil, projectID: nil, roleID: "r", agent: "claude", record: .init(tool: "t", capability: capability, target: nil, decision: decision, reason: reason), audit: false)
+        }
+        for reason in [nil, "network", "externalBoundary", "nono"] { #expect(Executor.isNetworkDenial(row(.network, .denied, reason)), "\(reason ?? "-")") }
+        #expect(Executor.isNetworkDenial(row(.shell, .hookDenied, "network")))
+        for other in [row(.network, .used, nil), row(.network, .allowed, "network"), row(.network, .denied, "user"), row(.shell, .denied, "externalBoundary"), row(.shell, .denied, nil)] {
+            #expect(!Executor.isNetworkDenial(other))
+        }
+    }
+
+    enum Breakdown: CaseIterable { case turn, noChanges, tests, environment }
+    @Test(arguments: Breakdown.allCases) func aFailedOfflineRunThatNeededTheNetworkWaitsForTheUser(_ breakdown: Breakdown) async throws {
+        let fixture = try await Fixture(["Fix", "Two"]), executor = fixture.executor, model = fixture.model
+        model.state.projects[0].allowOfflineBacklogWorker = true; model.state.projects[0].autonomyVerifyCommand = "make test"
+        fixture.verification.onCheck = { check throws(AutonomyVerificationFailure) in
+            if breakdown == .environment { throw .environmentFailure(status: 134, log: "fatal: no network") }
+            if check.tree != nil { throw .testsFailed(log: "error: no network") }
+        }
+        let first = try await fixture.confirm()
+        fixture.work = { [weak fixture] run in
+            try await fixture?.refuseNetwork(run)
+            if breakdown == .turn { return .failed("turn_failed") }
+            if breakdown != .noChanges { try fixture?.edit(run, run.itemKey == first.itemKey ? "A.swift" : "B.swift") }
+            return .finished
+        }
+        try await fixture.start()
+        try await fixture.reach(.quarantined)
+        // The second failure of the same kind would pause the queue if it counted for the environment.
+        try await fixture.confirm("Two", files: ["B.swift"])
+        executor.reconcile()
+        try await fixture.eventually { executor.runs.count { $0.state == .quarantined } == 2 }
+        try await fixture.settle()
+        #expect(executor.runs.allSatisfy { $0.quarantineReason == .needsNetwork } && fixture.worked.count == 2 && executor.blockers.isEmpty)
+        #expect(try await fixture.ledger.overviewEvent(episodeKey: Executor.environmentPauseEpisode(fixture.project.id)) == nil)
+        #expect(try await fixture.reasons().count { $0 == AgentCapabilityRecord.Reason.autonomyBacklogExecNeedsNetwork } == 2)
+        for run in executor.runs {
+            let event = try #require(try await fixture.ledger.overviewEvent(episodeKey: Executor.needsNetworkEpisode(run.runID)))
+            #expect(event.isOpen && event.kind == .userDecision && event.tone == .warning && event.occurrences == 1 && event.projectID == run.projectID)
+        }
+        let discarded = try #require(executor.runs.first).runID
+        try await executor.discardRun(discarded)
+        try await fixture.eventually { try await fixture.ledger.overviewEvent(episodeKey: Executor.needsNetworkEpisode(discarded))?.isOpen == false }
+        await fixture.finish()
+    }
+
+    @Test func aStandardRunIsNeverStoppedForTheNetwork() async throws {
+        let fixture = try await Fixture()
+        fixture.work = { [weak fixture] run in try await fixture?.refuseNetwork(run); return .failed("turn_failed") }
+        try await fixture.confirm()
+        try await fixture.start()
+        #expect(try await fixture.reach(.quarantined).quarantineReason == .attemptsSpent && fixture.worked.count == 2)
+        await fixture.finish()
+    }
+
+    @Test func aSuccessfulOfflineRunIsNeverStoppedForTheNetwork() async throws {
+        let fixture = try await Fixture()
+        fixture.model.state.projects[0].allowOfflineBacklogWorker = true; fixture.model.state.projects[0].autonomyVerifyCommand = "make test"
+        fixture.work = { [weak fixture] run in try await fixture?.refuseNetwork(run); try fixture?.edit(run); return .finished }
+        try await fixture.confirm()
+        try await fixture.start()
+        let run = try await fixture.reach(.branchReady)
+        #expect(run.quarantineReason == nil && run.workerRoleID == AgentRoleID.autonomyBacklogWorkerOffline)
+        #expect(try await !fixture.reasons().contains(AgentCapabilityRecord.Reason.autonomyBacklogExecNeedsNetwork))
+        #expect(try await fixture.ledger.overviewEvent(episodeKey: Executor.needsNetworkEpisode(run.runID)) == nil)
+        await fixture.finish()
+    }
+
+    @Test func theUserStartsAnItemThatNeedsTheNetworkWithTheStandardRole() async throws {
+        let fixture = try await Fixture(), executor = fixture.executor
+        fixture.model.state.projects[0].allowOfflineBacklogWorker = true
+        fixture.work = { [weak fixture] run in
+            if run.workerRoleID == AgentRoleID.autonomyBacklogWorkerOffline { try await fixture?.refuseNetwork(run); return .failed("turn_failed") }
+            try fixture?.edit(run)
+            return .finished
+        }
+        try await fixture.confirm()
+        try await fixture.start()
+        let stopped = try await fixture.reach(.quarantined)
+        #expect(stopped.quarantineReason == .needsNetwork)
+        try await executor.launchNeedsNetworkWithStandardRole(stopped.runID)
+        let run = try await fixture.reach(.branchReadyUnverified)
+        #expect(run.runID != stopped.runID && run.useStandardRoleOverride == true && run.workerRoleID == AgentRoleID.autonomyBacklogWorker && fixture.worked.count == 2)
+        #expect(run.chatID.flatMap(fixture.model.chat)?.roleID == AgentRoleID.autonomyBacklogWorker)
+        #expect(try await fixture.ledger.overviewEvent(episodeKey: Executor.needsNetworkEpisode(stopped.runID))?.isOpen == false)
+        #expect(await failure { try await executor.launchNeedsNetworkWithStandardRole(run.runID) } == .unavailable)
         await fixture.finish()
     }
 

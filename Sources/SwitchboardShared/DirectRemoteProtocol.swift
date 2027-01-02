@@ -221,6 +221,9 @@ public enum DirectDangerousAction: String, Codable, CaseIterable, Sendable {
     case applySettingsProposal = "apply_settings_proposal"
     /// Ends a verification train that nobody leads or owns; the target is a `DirectProjectActionTarget` with the train in `value`.
     case cancelOrphanTrain = "cancel_orphan_train"
+    /// Starts a backlog item that the offline worker could not finish again with the standard role; the target is a
+    /// `DirectProjectActionTarget` with the run in `value`.
+    case runNeedsNetworkStandard = "run_needs_network_standard"
 
     public static let autonomyTarget = "autonomy", watchdogTarget = "watchdog"
 }
@@ -242,7 +245,7 @@ extension DirectActionTarget {
 /// What a project settings action changes.
 public struct DirectProjectActionTarget: DirectActionTarget, Equatable, Sendable {
     public var project: String
-    /// The ID of a role, an add-on, an access set or a verification train.
+    /// The ID of a role, an add-on, an access set, a verification train or a backlog run.
     public var value: String?
     /// A folder on the Mac.
     public var path: String?

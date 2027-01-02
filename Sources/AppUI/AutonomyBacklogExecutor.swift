@@ -20,6 +20,8 @@ enum AutonomyBacklogClone {
         _ = try await AutonomyGit.run(["init", "-q", "--template=", "--initial-branch=" + branch], in: path)
         _ = try await AutonomyGit.run(["fetch", "-q", "--no-tags", "--no-write-fetch-head", "--depth=\(depth)", URL(fileURLWithPath: repository).absoluteString, baseSHA], in: path, timeout: 600)
         _ = try await AutonomyGit.run(["checkout", "-q", "-B", branch, baseSHA], in: path, timeout: 600)
+        // A worker without network cannot install them.
+        await WorktreeSlotPool.cloneWebNodeModules(into: path, from: repository)
     }
 
     /// Settings that git writes itself or that name an author; every other one could run a program or hide a change.
@@ -719,6 +721,7 @@ extension AutonomyVerificationFailure {
         if changed.isAutoReadyLight == true, old.state == .quarantined, changed.state != .quarantined || changed.quarantineReason == .userTookOver {
             intake.resolveOverviewEvent(episodeKey: Self.autoReadyViolationEpisode(id))
         }
+        if Self.awaitsNetworkDecision(old), !Self.awaitsNetworkDecision(changed) { intake.resolveOverviewEvent(episodeKey: Self.needsNetworkEpisode(id)) }
         await followRun(changed, was: old)
         return true
     }
@@ -957,7 +960,7 @@ extension AutonomyVerificationFailure {
         if !model.state.isCoordinatorLaunchMandateEnabled { found.append(.launchMandateOff) }
         if let breaker = model.state.autonomyCircuitBreaker, breaker.isOpen { found.append(breaker.isCorrupt ? .breakerCorrupt : .breakerOpen) }
         if !project.usesCommandSandbox { found.append(.sandboxOff) }
-        else if AgentRoleCatalog.internalRole(AgentRoleID.autonomyBacklogWorker)?.profile(for: project, catalog: model.roleCatalog) ?? AgentRole.unreadableProfile == AgentRole.unreadableProfile {
+        else if AgentRoleCatalog.internalRole(Self.backlogWorkerRole(for: project))?.profile(for: project, catalog: model.roleCatalog) ?? AgentRole.unreadableProfile == AgentRole.unreadableProfile {
             found.append(.roleNotAllowed)
         }
         var base: String?
@@ -1785,7 +1788,7 @@ extension AutonomyVerificationFailure {
                                 unknownQuotaLaunches: unknownLaunches, maxWorkerCeiling: model.tierMaxWorkers) },
             access: { agent, _ in
                 guard let target = model.project(project.id), let support = model.agentState(agent).descriptor?.permissions,
-                      let role = AgentRoleCatalog.internalRole(Self.workerRole(run)) else { return nil }
+                      let role = AgentRoleCatalog.internalRole(Self.workerRole(run, project: target)) else { return nil }
                 // The boundary itself is proved with the worker's own chat, before anything is sent.
                 return .init(role: role, baseRoleID: isIncident ? nil : target.chatRole(model.roleCatalog).id, profile: role.profile(for: target, catalog: model.roleCatalog), runsUnderExternalBoundary: true, permissions: support)
             },
@@ -1796,11 +1799,20 @@ extension AutonomyVerificationFailure {
         return decision
     }
 
-    private static func workerRole(_ run: Run) -> String { run.source.isIncident ? AgentRoleID.autonomyFixWorker : AgentRoleID.autonomyBacklogWorker }
+    static func backlogWorkerRole(for project: Project) -> String {
+        project.usesOfflineBacklogWorker ? AgentRoleID.autonomyBacklogWorkerOffline : AgentRoleID.autonomyBacklogWorker
+    }
+    static func workerRole(_ run: Run, project: Project) -> String {
+        if run.source.isIncident { return AgentRoleID.autonomyFixWorker }
+        return run.useStandardRoleOverride == true ? AgentRoleID.autonomyBacklogWorker : backlogWorkerRole(for: project)
+    }
     private func workerChat(_ id: UUID, _ project: Project, clone: String, subfolder: String?, connection: AgentConnectionID, model name: String, effort: String?) async throws -> Chat {
-        guard let run = run(id), let role = AgentRoleCatalog.internalRole(Self.workerRole(run)), let client = model.client(connection) else { throw Halt.notPrepared }
-        // The second attempt goes on in the same chat unless another provider takes over.
-        if let known = run.chatID.flatMap(model.chat), known.nativeSession?.connection == connection, !known.isArchived, known.userJoined != true { return known }
+        guard let run = run(id), let role = AgentRoleCatalog.internalRole(Self.workerRole(run, project: project)), let client = model.client(connection) else { throw Halt.notPrepared }
+        // The second attempt goes on in the same chat unless another provider takes over or the project's worker role changed.
+        if let known = run.chatID.flatMap(model.chat), known.nativeSession?.connection == connection, known.roleID == role.id, !known.isArchived, known.userJoined != true {
+            guard await move(id, { $0.workerRoleID = role.id }) else { throw Halt.dropped }
+            return known
+        }
         let worktree = ChatWorktree(path: clone, branch: run.branch, subfolder: subfolder, existing: true), chatID = UUID().uuidString
         let own = WorkspaceModel.accessProject(project, clone: clone), permissions = role.profile(for: own, catalog: model.roleCatalog)
         let session: AgentSessionReference
@@ -1822,7 +1834,7 @@ extension AutonomyVerificationFailure {
         }
         model.tokenTotals[chatID] = .zero
         do { try await model.store.save(model.state) } catch { throw Halt.notPrepared }
-        guard await move(id, { $0.chatID = chatID; $0.connection = connection }) else { throw Halt.dropped }
+        guard await move(id, { $0.chatID = chatID; $0.connection = connection; $0.workerRoleID = role.id }) else { throw Halt.dropped }
         return chat
     }
 
@@ -2051,10 +2063,15 @@ extension AutonomyVerificationFailure {
         if result != .uncertain, !found.zones.redListed.isEmpty { return try await returnRed(id, found.zones.redListed) }
         switch result {
         case .uncertain: throw Halt.quarantine(.uncertainOutcome)
-        case .failed(let reason): return try await retry(id, .init(reason: reason), spent: .attemptsSpent)
+        case .failed(let reason):
+            try await refuseMissingNetwork(run, detail: reason)
+            return try await retry(id, .init(reason: reason), spent: .attemptsSpent)
         case .finished: break
         }
-        guard !found.files.isEmpty else { return try await retry(id, .init(reason: "no_changes", text: "The checkout has no changes."), spent: .attemptsSpent) }
+        guard !found.files.isEmpty else {
+            try await refuseMissingNetwork(run)
+            return try await retry(id, .init(reason: "no_changes", text: "The checkout has no changes."), spent: .attemptsSpent)
+        }
         if !found.strayChangelog.isEmpty {
             await resetFiles(found.strayChangelog, run)
             return try await retry(id, .init(reason: "changelog_edited", text: found.strayChangelog.joined(separator: "\n")), spent: .directChangelogEdit)
@@ -2175,6 +2192,49 @@ extension AutonomyVerificationFailure {
             await move(id, to: .cancelled)
         }
     }
+
+    // MARK: Missing network
+
+    /// A refusal by the role, the command inspection or the external boundary that names the network.
+    static func isNetworkDenial(_ row: CapabilityDecision) -> Bool {
+        guard row.decision == .denied || row.decision == .hookDenied else { return false }
+        return row.reason == "network" || row.capability == .network && [nil, "externalBoundary", "nono"].contains(row.reason)
+    }
+    private static func isOfflineWorkerRun(_ run: Run) -> Bool { run.workerRoleID == AgentRoleID.autonomyBacklogWorkerOffline }
+    /// Asked only after a failure: a run that succeeds despite a refused request needed no network.
+    private func hasOfflineNetworkDenial(for run: Run) async -> Bool {
+        guard Self.isOfflineWorkerRun(run), let chatID = run.chatID else { return false }
+        let rows = try? await model.capabilityLedger.decisions(chatID: chatID, since: run.createdAt)
+        return rows?.contains(where: Self.isNetworkDenial) == true
+    }
+    private func refuseMissingNetwork(_ run: Run, detail: String? = nil) async throws {
+        guard await hasOfflineNetworkDenial(for: run) else { return }
+        if let reason = stops[run.runID] { throw Halt.stopped(reason) }
+        throw detail.map { Halt.quarantineDetail(.needsNetwork, $0) } ?? Halt.quarantine(.needsNetwork)
+    }
+    /// The same after a failed check. True when the run is settled.
+    private func stoppedForNetwork(_ id: UUID, detail: String?) async -> Bool {
+        guard let run = run(id), await hasOfflineNetworkDenial(for: run) else { return false }
+        if let reason = stops.removeValue(forKey: id) { await finishStopped(id, reason) } else { await quarantine(id, .needsNetwork, detail: detail) }
+        return true
+    }
+    /// The run waits for `launchNeedsNetworkWithStandardRole` or its end.
+    static func awaitsNetworkDecision(_ run: Run) -> Bool { run.state == .quarantined && run.quarantineReason == .needsNetwork && !run.source.isIncident }
+    static func needsNetworkEpisode(_ id: UUID) -> String { "backlog-needs-network:" + id.uuidString }
+    static func needsNetworkTitle(_ title: String, language: AppLanguage = L10n.language) -> String {
+        L10n.text("Задаче «\(title)» нужна сеть", "The task \"\(title)\" needs the network", language: language)
+    }
+    private func tellMissingNetwork(_ run: Run) async {
+        await record(run, run.itemKey, .denied, AgentCapabilityRecord.Reason.autonomyBacklogExecNeedsNetwork)
+        // The user may have settled the run meanwhile.
+        guard self.run(run.runID).map(Self.awaitsNetworkDecision) == true else { return }
+        _ = await intake.recordOverviewEvent(.init(
+            episodeKey: Self.needsNetworkEpisode(run.runID), kind: .userDecision, tone: .warning,
+            title: Self.needsNetworkTitle(CodingWorkerRedaction.redact(title(of: run))), detail: Reason.needsNetwork.localizedDescription(),
+            projectID: run.projectID, chatID: run.chatID, needsAttention: true, createdAt: Date()))
+        model.refreshDockBadge()
+    }
+
     private static func autoReadyViolationEpisode(_ id: UUID) -> String { "auto-ready-violation:" + id.uuidString }
     private func quarantine(_ id: UUID, _ reason: Reason, detail: String? = nil) async {
         guard var run = run(id) else { return }
@@ -2193,10 +2253,11 @@ extension AutonomyVerificationFailure {
         }
         if run.state.holdsDeploymentLane { await releaseSlot(run, reason.rawValue) }
         await record(run, reason.rawValue, .denied, AgentCapabilityRecord.Reason.autonomyBacklogExecQuarantined)
+        if reason == .needsNetwork { await tellMissingNetwork(run) }
         // A red stop is a calm card, not a call for attention.
         let isRedStop = (reason == .protectedPathsPredicted || reason == .protectedPathViolation) && isThreeZone(run.projectID)
         // The user may have settled the run meanwhile.
-        if run.isAutoReadyLight == true, !isRedStop, reason != .userTookOver, self.run(id)?.state == .quarantined {
+        if run.isAutoReadyLight == true, !isRedStop, reason != .userTookOver, reason != .needsNetwork, self.run(id)?.state == .quarantined {
             let itemTitle = CodingWorkerRedaction.redact(title(of: run))
             let event = OverviewAutonomyEvent(
                 episodeKey: Self.autoReadyViolationEpisode(id),
@@ -2544,9 +2605,13 @@ extension AutonomyVerificationFailure {
             notBefore[id.uuidString] = Date().addingTimeInterval(retryInterval)
             await move(id, to: .queuedForVerify)
             lookAgain(after: retryInterval)
-        case AutonomyVerificationFailure.testsFailed(let log): await tryAgain(id, .init(reason: "tests_failed", text: log), spent: .testsFailed, detail: AutonomyVerificationFailure.detail(of: log))
+        case AutonomyVerificationFailure.testsFailed(let log):
+            let detail = AutonomyVerificationFailure.detail(of: log)
+            if await !stoppedForNetwork(id, detail: detail) { await tryAgain(id, .init(reason: "tests_failed", text: log), spent: .testsFailed, detail: detail) }
         case AutonomyVerificationFailure.environmentFailure(let status, let log):
             let detail = AutonomyVerificationFailure.detail(of: log) ?? L10n.text("Код завершения \(status)", "Exit status \(status)")
+            // The missing network is no fault of the environment, so it must not count towards the pause of the queue.
+            if await stoppedForNetwork(id, detail: detail) { return }
             if await !pauseAfterRepeatedEnvironmentFailure(id, status: status, log: log, detail: detail) { await quarantine(id, .verificationEnvironmentFailed, detail: detail) }
         case AutonomyVerificationFailure.timedOut: await tryAgain(id, .init(reason: "checks_timed_out"), spent: .verifyTimedOut)
         default:
@@ -4185,8 +4250,15 @@ extension AutonomyVerificationFailure {
         }
     }
 
-    private func performRetryRun(_ id: UUID) async throws {
-        guard let old = run(id), old.state.isRetryable, tasks[id] == nil, let project = activeProject(old.projectID) else { throw ActionFailure.unavailable }
+    /// Starts an item that the offline worker could not finish again, once with the standard role. Only for the user's confirmed click.
+    func launchNeedsNetworkWithStandardRole(_ id: UUID) async throws {
+        guard let run = run(id), Self.awaitsNetworkDecision(run), tasks[id] == nil else { throw ActionFailure.unavailable }
+        // `act` looks at the backlog again when it ends.
+        try await act(id) { try await performRetryRun(id, withStandardRole: true) }
+    }
+
+    private func performRetryRun(_ id: UUID, withStandardRole: Bool = false) async throws {
+        guard let old = run(id), old.state.isRetryable, !withStandardRole || Self.awaitsNetworkDecision(old), tasks[id] == nil, let project = activeProject(old.projectID) else { throw ActionFailure.unavailable }
         if old.source.isIncident {
             guard mayGoOn(old), let incident = try? await requireIncident(old) else { throw ActionFailure.unavailable }
             return try await replace(old, with: Run(incident: incident, projectID: old.projectID, baseBranch: old.baseBranch, baseSHA: old.workerBaseSHA, createdAt: Date()))
@@ -4201,6 +4273,7 @@ extension AutonomyVerificationFailure {
         }
         var next = Run(itemKey: old.itemKey, projectID: old.projectID, contentHash: item.contentHash, baseBranch: old.baseBranch, baseSHA: old.workerBaseSHA, createdAt: Date())
         next.isAutoReadyLight = row.statusProvenance == .groomerReadyLight ? true : nil
+        if withStandardRole { next.useStandardRoleOverride = true }
         try await replace(old, with: next)
     }
     private func replace(_ old: Run, with new: Run) async throws {
@@ -4212,6 +4285,7 @@ extension AutonomyVerificationFailure {
         }
         notBefore[old.itemKey] = nil; refusals[old.itemKey] = nil
         if old.isAutoReadyLight == true { intake.resolveOverviewEvent(episodeKey: Self.autoReadyViolationEpisode(id)) }
+        if Self.awaitsNetworkDecision(old) { intake.resolveOverviewEvent(episodeKey: Self.needsNetworkEpisode(id)) }
         await reload()
         if let stored = run(new.runID) { await followRun(stored, was: old) }
     }

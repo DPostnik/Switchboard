@@ -4786,6 +4786,7 @@ public struct RemoteControl: Codable, Sendable, Equatable {
     public static let confirmManualLive = DirectDangerousAction.confirmManualLive.rawValue
     public static let applySettingsProposal = DirectDangerousAction.applySettingsProposal.rawValue
     public static let cancelOrphanTrain = DirectDangerousAction.cancelOrphanTrain.rawValue
+    public static let runNeedsNetworkStandard = DirectDangerousAction.runNeedsNetworkStandard.rawValue
     public var action: String
     public var job: String?
     public var card: String?

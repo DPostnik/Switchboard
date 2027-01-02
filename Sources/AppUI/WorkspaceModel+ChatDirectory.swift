@@ -21,7 +21,7 @@ import AgentContract
         let review = crossReviews[id]?.arguments ?? revokedReviewArguments[id] ?? []
         let isInteractive = !scheduled && chat.chatSearch != true
         // An autonomous worker controls neither the app nor other chats, whatever else the chat is.
-        let autonomousBacklog = resolvedRole?.id == AgentRoleID.autonomyBacklogWorker || chat.autonomyBacklogItemKey != nil
+        let autonomousBacklog = AgentRoleID.isAutonomousBacklogWorker(resolvedRole?.id) || chat.autonomyBacklogItemKey != nil
         // It hands its result over with `park_branch` and has nothing else of a worker's surroundings.
         let isIntegrator = chat.isBatchIntegrator || resolvedRole?.id == AgentRoleID.autonomyBatchIntegrator
         let isAutonomousWorker = autonomousBacklog || isIntegrator || resolvedRole?.id == AgentRoleID.autonomyFixWorker
@@ -88,7 +88,7 @@ import AgentContract
         // The same scheduled scope as `chatDirectoryArguments`.
         if scheduled, diagnostics == nil { return nil }
         let host = diagnostics.flatMap { ChatDirectory.hostApplication(bundle: hostBundle.bundle, executable: hostBundle.executable, project: $0) }
-        let autonomousBacklog = autonomousBacklog || roleID == AgentRoleID.autonomyBacklogWorker
+        let autonomousBacklog = autonomousBacklog || AgentRoleID.isAutonomousBacklogWorker(roleID)
         let isIntegrator = roleID == AgentRoleID.autonomyBatchIntegrator
         let isAutonomousWorker = autonomousBacklog || isIntegrator || roleID == AgentRoleID.autonomyFixWorker
         let resolvedName = projectName ?? URL(fileURLWithPath: projectPath).lastPathComponent

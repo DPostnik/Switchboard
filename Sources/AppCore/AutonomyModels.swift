@@ -773,6 +773,8 @@ public enum AutonomyBacklogQuarantineReason: String, Codable, Hashable, Sendable
     case trainFailureAttributed, trainReverted, trainEscalated
     /// The base branch moved again after the last rebase that the app may do by itself.
     case rebaseCapExceeded = "rebase_cap_exceeded"
+    /// A failed run of the offline backlog worker that was refused the network; only the user starts it again with the standard role.
+    case needsNetwork = "needs_network"
     /// Also a run that this build cannot read.
     case unknown
     public static var unknownFallback: Self { .unknown }
@@ -809,6 +811,7 @@ public enum AutonomyBacklogQuarantineReason: String, Codable, Hashable, Sendable
         case .trainReverted: L10n.text("Общая сборка нескольких задач не прошла проверку после перезапуска, поэтому возвращена прежняя.", "The shared build of several tasks failed after the restart, so the previous build was restored.", language: language)
         case .trainEscalated: L10n.text("Общая сборка нескольких задач не прошла проверку после перезапуска, а вернуть прежнюю не удалось.", "The shared build of several tasks failed after the restart, and the previous build could not be restored.", language: language)
         case .rebaseCapExceeded: L10n.text("Основная ветка снова изменилась после двух автоматических перебазирований.", "The base branch changed again after two automatic rebases.", language: language)
+        case .needsNetwork: L10n.text("Агенту без сети понадобилась сеть. Запустить задачу со стандартной ролью может только пользователь.", "The offline agent needed the network. Only the user can start the task with the standard role.", language: language)
         case .unknown: L10n.text("Причина остановки неизвестна этой версии Switchboard.", "This version of Switchboard does not know why the work stopped.", language: language)
         }
     }
@@ -934,6 +937,10 @@ public struct AutonomyBacklogRun: Codable, Hashable, Sendable {
     public var incidentTitle: String?
     /// The entry of the release pool that builds, installs and publishes this run; `state` then only follows it.
     public var poolEntryID: UUID?
+    /// The role of the last worker chat; nil in the rows of older builds.
+    public var workerRoleID: String?
+    /// The user started this run with the standard role although the project uses the offline one.
+    public var useStandardRoleOverride: Bool?
     public let createdAt: Date
     public var updatedAt: Date
     public init(runID: UUID = UUID(), itemKey: String, projectID: UUID, contentHash: String, epoch: Int = 0, state: AutonomyBacklogExecutionState = .queued,

@@ -264,7 +264,7 @@ public struct WorktreeSlotPool: Sendable {
             try await git(workers + new, in: site.top)
         }
         try await git(Self.cleanArguments, in: lease.path)
-        await refreshNodeModules(slot: lease.path, top: site.top)
+        await Self.cloneWebNodeModules(into: lease.path, from: site.top)
     }
 
     /// Git still counts the branch of a deleted worktree as checked out. Fails harmlessly for a path that git does not know.
@@ -347,23 +347,23 @@ public struct WorktreeSlotPool: Sendable {
 
     // MARK: Web dependencies
 
-    /// Clones the project's `Web/node_modules` when both lockfiles are equal and the slot has the packages of another one.
-    /// Without them the slot still works, so a failure is only logged.
-    private func refreshNodeModules(slot: String, top: String) async {
-        let web = slot + "/Web", source = top + "/Web/node_modules", target = web + "/node_modules"
-        guard Self.isFolder(web), Self.isFolder(source), !Self.exists(target) || Self.isFolder(target),
-              let lock = Self.digest(web + "/package-lock.json"), lock == Self.digest(top + "/Web/package-lock.json"),
-              (try? String(contentsOfFile: target + "/" + Self.stampName, encoding: .utf8)) != lock else { return }
+    /// Clones the repository's `Web/node_modules` when both lockfiles are equal and the checkout has the packages of another one.
+    /// Without them the checkout still works, so a failure is only logged.
+    public static func cloneWebNodeModules(into checkout: String, from repository: String) async {
+        let web = checkout + "/Web", source = repository + "/Web/node_modules", target = web + "/node_modules"
+        guard isFolder(web), isFolder(source), !exists(target) || isFolder(target),
+              let lock = digest(web + "/package-lock.json"), lock == digest(repository + "/Web/package-lock.json"),
+              (try? String(contentsOfFile: target + "/" + stampName, encoding: .utf8)) != lock else { return }
         let copy = web + "/.node_modules-\(UUID().uuidString)", manager = FileManager.default
         defer { try? manager.removeItem(atPath: copy) }
         do {
             let result = try await GitRunner(executable: "/bin/cp", timeout: 120, passesDirectoryFlag: false).run(["-cR", source, copy], in: web)
             guard result.succeeded else { throw GitWorktrees.Failure(GitWorktrees.message(result, "cp")) }
-            try Data(lock.utf8).write(to: URL(fileURLWithPath: copy + "/" + Self.stampName), options: .atomic)
-            if Self.exists(target) { try manager.removeItem(atPath: target) }
+            try Data(lock.utf8).write(to: URL(fileURLWithPath: copy + "/" + stampName), options: .atomic)
+            if exists(target) { try manager.removeItem(atPath: target) }
             try manager.moveItem(atPath: copy, toPath: target)
         } catch {
-            Self.log.error("Web packages not cloned into \(slot, privacy: .public): \(error.localizedDescription, privacy: .public)")
+            log.error("Web packages not cloned into \(checkout, privacy: .public): \(error.localizedDescription, privacy: .public)")
         }
     }
 

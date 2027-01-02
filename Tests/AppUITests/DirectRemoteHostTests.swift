@@ -538,7 +538,7 @@ import Testing
             RemoteControl.addProject, RemoteControl.deleteProject, RemoteControl.launchPlanStepFullAccess, RemoteControl.widenProjectRole, RemoteControl.enableProjectAddOn,
             RemoteControl.addProjectFolder, RemoteControl.grantProjectFolderWrite, RemoteControl.enableProjectAccessPreset, RemoteControl.relocateProject,
             RemoteControl.runOverviewCardAction, RemoteControl.enableAutonomy, RemoteControl.clearAutonomyPause, RemoteControl.installWatchdog, RemoteControl.raiseProjectAutonomyMode,
-            RemoteControl.confirmManualLive, RemoteControl.applySettingsProposal, RemoteControl.cancelOrphanTrain])
+            RemoteControl.confirmManualLive, RemoteControl.applySettingsProposal, RemoteControl.cancelOrphanTrain, RemoteControl.runNeedsNetworkStandard])
         for action in DirectDangerousAction.allCases {
             var command = RemoteCommand(owner: "o", device: "d", project: project.id.uuidString, chat: "x", kind: RemoteCommand.controlKind)
             command.text = String(decoding: try JSONEncoder().encode(RemoteControl(action: action.rawValue, input: "/tmp", confirmed: true)), as: UTF8.self)
@@ -601,6 +601,52 @@ import Testing
                 #expect(try await refusalCode(rig, action, .init(project: id, path: protected)) == "403 protected_folder", "\(action) \(protected)")
             }
         }
+        await rig.stop()
+    }
+
+    @Test(.tags(.critical)) func aTaskThatNeedsTheNetworkGetsTheStandardRoleOnlyAfterAConfirmation() async throws {
+        let folder = temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let (model, _) = try workspace(chats: 0, in: folder), executor = model.autonomyBacklogExecutor, ledger = model.autonomyIntake.ledger
+        let repository = folder.appendingPathComponent("Shop"), file = repository.appendingPathComponent("BACKLOG.md")
+        try FileManager.default.createDirectory(at: repository, withIntermediateDirectories: true)
+        try Data("- [ ] **Fix** [ready] — text\n- [ ] **Two** [ready] — text\n".utf8).write(to: file)
+        var project = Project(path: repository.path)
+        project.chatRoleID = AgentRoleID.developer; project.autonomyMode = .branchOnly; project.allowOfflineBacklogWorker = true
+        model.state.projects = [project, Project(path: "/tmp/secret-root/other")]
+        model.state.coordinatorAutonomyEnabled = true; model.state.coordinatorLaunchMandateEnabled = true
+        let script = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("../../ChatDirectoryRuntime/backlog.py").standardizedFileURL
+        let snapshot = try await BacklogHostReader(script: script).list(project: project, hub: nil)
+        model.autonomyBacklogGrooming.listOverride = { _ in snapshot }
+        executor.bootSettleDelay = .zero; executor.safetyInterval = .seconds(3600); executor.hostProjectID = { nil }; executor.heavyTasks = { 0 }; executor.remoteMain = { _ in .unreachable("test") }
+        var runs: [AutonomyBacklogRun] = []
+        for (title, reason) in [("Fix", AutonomyBacklogQuarantineReason.needsNetwork), ("Two", .attemptsSpent)] {
+            let item = try #require(snapshot.items.first { $0.title == title })
+            try await ledger.upsertBacklogWorkItem(.init(itemKey: item.itemKey, projectID: project.id, source: item.source, section: item.section, title: title, contentHash: item.contentHash,
+                                                         backlogStatus: .ready, statusProvenance: .userUI, spec: .init(summary: "Do it", predictedFiles: ["A.swift"]), updatedAt: Date()))
+            var run = AutonomyBacklogRun(itemKey: item.itemKey, projectID: project.id, contentHash: item.contentHash, state: .quarantined, baseBranch: "main", baseSHA: "a", createdAt: Date())
+            run.quarantineReason = reason
+            #expect(try await ledger.claimBacklogRun(run) == .claimed)
+            runs.append(run)
+        }
+        executor.start()
+        for _ in 0..<1000 where !executor.isReady { try await Task.sleep(for: .milliseconds(5)) }
+        let rig = try await WebRig(model, folder), id = project.id.uuidString, stopped = runs[0].runID.uuidString, action = DirectDangerousAction.runNeedsNetworkStandard
+
+        #expect(try await refusalCode(rig, action, .init(project: id, value: runs[1].runID.uuidString)) == "409 needs_network_unavailable")
+        #expect(try await refusalCode(rig, action, .init(project: id, value: UUID().uuidString)) == "409 needs_network_unavailable")
+        #expect(try await refusalCode(rig, action, .init(project: model.state.projects[1].id.uuidString, value: stopped)) == "409 needs_network_unavailable")
+        #expect(try await refusalCode(rig, action, .init(project: id, value: "x")) == "400 invalid_target")
+        let confirmed = try await rig.confirm(action, DirectProjectActionTarget(project: id.lowercased(), value: stopped).target)
+        #expect(confirmed.target == DirectProjectActionTarget(project: id, value: stopped).target && confirmed.details?.contains { $0.contains(project.name) } == true)
+        #expect(executor.run(runs[0].runID)?.quarantineReason == .needsNetwork, "A confirmation alone changes nothing")
+        #expect(try await rig.execute(action, confirmed.target, nil).status == 403)
+        let answer = try await rig.execute(action, confirmed.target, confirmed.token)
+        #expect(answer.status == 200, "\(String(decoding: answer.body, as: UTF8.self))")
+        let next = try #require(executor.runs.first { $0.itemKey == runs[0].itemKey })
+        #expect(next.runID != runs[0].runID && next.useStandardRoleOverride == true)
+        #expect(try await refusalCode(rig, action, .init(project: id, value: stopped)) == "409 needs_network_unavailable")
+        await executor.stop()
         await rig.stop()
     }
 

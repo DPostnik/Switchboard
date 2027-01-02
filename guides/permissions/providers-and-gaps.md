@@ -189,9 +189,11 @@ another worktree. Nothing answers a request from this verdict yet.
   - *More power is Direct-only with a confirmation:* `enable_autonomy` and `clear_autonomy_pause` (target
     `autonomy`; the latter resets only the circuit breaker, never budgets or quotas), `install_watchdog`
     (target `watchdog`; only the script of the running build), `raise_project_autonomy_mode`
-    (`DirectProjectActionTarget` with the mode in `value`), and `confirm_manual_live`
+    (`DirectProjectActionTarget` with the mode in `value`), `confirm_manual_live`
     (`DirectConfirmManualLiveTarget` with `installed_unpublished`, for changes whose publication failed, and the
-    `confirmDigest` CAS over the entries and `bundleSHA256`; never over Supabase). The host checks
+    `confirmDigest` CAS over the entries and `bundleSHA256`; never over Supabase), and
+    `run_needs_network_standard` (`DirectProjectActionTarget` with the quarantined `needs_network` run ID
+    in `value`; starts that item once under the standard `autonomy-backlog-worker` role). The host checks
     each again on execution.
   - *Less power works on both transports without one:* `set_autonomy_enabled` only with `enabled: false`,
     `set_project_autonomy_mode` only to the current mode or a lower one. The other direction is refused

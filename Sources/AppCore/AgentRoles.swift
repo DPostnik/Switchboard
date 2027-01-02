@@ -53,6 +53,7 @@ public struct AgentRole: Codable, Hashable, Identifiable, Sendable {
         if id == AgentRoleID.autonomyFixWorker || id == AgentRoleID.autonomyBatchIntegrator { return fixWorkerProfile(for: project) }
         if id == AgentRoleID.autonomyNoSecrets { return noSecretsProfile(for: project, catalog: catalog) }
         if id == AgentRoleID.autonomyBacklogWorker { return backlogWorkerProfile(for: project, catalog: catalog) }
+        if id == AgentRoleID.autonomyBacklogWorkerOffline { return offlineBacklogWorkerProfile(for: project, catalog: catalog) }
         var result = profile
         // Only the SSH add-on of one chat fills the targets (`profile(for:addOns:)`); a stored profile cannot.
         result.commandSandbox?.sshTargets = nil
@@ -86,7 +87,8 @@ public struct AgentRole: Codable, Hashable, Identifiable, Sendable {
             return result
         }
         var result = profile(for: project, sharedRoots: sharedRoots, catalog: catalog)
-        if [AgentRoleID.autonomyFixWorker, AgentRoleID.autonomyNoSecrets, AgentRoleID.autonomyBacklogWorker, AgentRoleID.autonomyBatchIntegrator].contains(id) { return result }
+        if AgentRoleID.isAutonomousBacklogWorker(id)
+            || [AgentRoleID.autonomyFixWorker, AgentRoleID.autonomyNoSecrets, AgentRoleID.autonomyBatchIntegrator].contains(id) { return result }
         for addOn in addOns { addOn.apply(to: &result) }
         if addOns.contains(.ssh), !id.hasPrefix(AgentRoleID.internalPrefix), result.shell == .on, result.network, result.commandSandbox != nil {
             result.commandSandbox?.sshTargets = SSHTargetRule.usable(project.sshTargets ?? [])
@@ -177,6 +179,21 @@ public struct AgentRole: Codable, Hashable, Identifiable, Sendable {
         if result.shell != .on { result.commandSandbox = nil }
         result.commandSandbox?.removeTrusted(Self.fixWorkerExcludedCommands)
         result.commandInspection.deny += Self.workerDeniedCommands.filter { !result.commandInspection.deny.contains($0) }
+        return result
+    }
+
+    /// The backlog worker without network: closed for the same base roles as `backlogWorkerProfile`, and with nothing that
+    /// `fixWorkerProfile` or `noSecretsProfile` takes away, also in a project without secrets.
+    private func offlineBacklogWorkerProfile(for project: Project, catalog: AgentRoleCatalog) -> AgentPermissionProfile {
+        let standard = backlogWorkerProfile(for: project, catalog: catalog)
+        guard standard != Self.unreadableProfile else { return standard }
+        var own = project
+        own.accessPresets = project.accessPresets?.filter { !Self.fixWorkerExcludedPresets.contains($0) }
+        var result = noSecretsProfile(for: own, catalog: catalog)
+        guard result != Self.unreadableProfile else { return result }
+        result.network = false; result.webSearch = false; result.allowedDomains = nil
+        result.commandSandbox?.removeTrusted(Self.fixWorkerExcludedCommands)
+        result.commandInspection = standard.commandInspection
         return result
     }
 
@@ -277,6 +294,9 @@ public enum AgentRoleID {
     public static let autonomyNoSecrets = "autonomy-no-secrets"
     /// Internal: the project's own chat role without a way to push or sign, for one backlog task.
     public static let autonomyBacklogWorker = "autonomy-backlog-worker"
+    /// Internal: `autonomyBacklogWorker` without network, secrets, outside folders and browser (`Project.usesOfflineBacklogWorker`).
+    public static let autonomyBacklogWorkerOffline = "autonomy-backlog-worker-offline"
+    public static func isAutonomousBacklogWorker(_ id: String?) -> Bool { id == autonomyBacklogWorker || id == autonomyBacklogWorkerOffline }
     /// Internal: resolves a conflict between a parked branch and `main`, with the limits of `autonomyFixWorker`.
     public static let autonomyBatchIntegrator = "autonomy-batch-integrator"
     /// Internal roles of any build start with this.
@@ -342,6 +362,15 @@ public struct AgentRoleCatalog: Codable, Hashable, Sendable {
                   summaryRU: "Служебная роль Switchboard: роль проекта без отправки в GitHub, подписи приложений, коннекторов и дополнений.",
                   summaryEN: "Internal Switchboard role: the project's role without pushing to GitHub, app signing, connectors and add-ons.",
                   profile: .init(filesystem: .project(extraRoots: []), network: true, webSearch: true, shell: .on, projectWrites: .silent, browser: .off,
+                                 connectors: .off, cookieImport: .none, approvals: .ask,
+                                 commandInspection: .init(deny: preset(AgentRoleID.developer).profile.commandInspection.deny + AgentRole.workerDeniedCommands,
+                                                          ask: preset(AgentRoleID.developer).profile.commandInspection.ask)),
+                  acceptsExtraRoots: false),
+        // Its rights come from the project's chat role too (`AgentRole.offlineBacklogWorkerProfile`).
+        AgentRole(id: AgentRoleID.autonomyBacklogWorkerOffline, titleRU: "Исполнитель бэклога без сети", titleEN: "Offline backlog worker",
+                  summaryRU: "Служебная роль Switchboard: роль проекта только с его папкой и командами. Без сети, браузера, коннекторов, секретов, GitHub и подписи.",
+                  summaryEN: "Internal Switchboard role: the project's role with only its folder and commands. No network, browser, connectors, secrets, GitHub or signing.",
+                  profile: .init(filesystem: .project(extraRoots: []), network: false, webSearch: false, shell: .on, projectWrites: .silent, browser: .off,
                                  connectors: .off, cookieImport: .none, approvals: .ask,
                                  commandInspection: .init(deny: preset(AgentRoleID.developer).profile.commandInspection.deny + AgentRole.workerDeniedCommands,
                                                           ask: preset(AgentRoleID.developer).profile.commandInspection.ask)),

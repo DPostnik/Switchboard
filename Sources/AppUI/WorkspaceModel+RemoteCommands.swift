@@ -561,7 +561,7 @@ extension RemoteCommand {
              RemoteControl.enableProjectAddOn, RemoteControl.addProjectFolder, RemoteControl.grantProjectFolderWrite,
              RemoteControl.enableProjectAccessPreset, RemoteControl.relocateProject, RemoteControl.runOverviewCardAction,
              RemoteControl.enableAutonomy, RemoteControl.clearAutonomyPause, RemoteControl.installWatchdog, RemoteControl.raiseProjectAutonomyMode,
-             RemoteControl.confirmManualLive, RemoteControl.applySettingsProposal, RemoteControl.cancelOrphanTrain:
+             RemoteControl.confirmManualLive, RemoteControl.applySettingsProposal, RemoteControl.cancelOrphanTrain, RemoteControl.runNeedsNetworkStandard:
             throw refuseWithoutConfirmation(control.action, target: control.input ?? command.project)
         default: throw RemoteFailure.invalidCommand
         }
@@ -1569,6 +1569,7 @@ extension RemoteCommand {
             case .confirmManualLive: try manualLiveSummary(request.target)
             case .applySettingsProposal: try await applySettingsProposalSummary(request.target)
             case .cancelOrphanTrain: try orphanTrain(request.target).summary
+            case .runNeedsNetworkStandard: try needsNetworkRun(request.target).summary
             }
         } catch { return .failure(error) }
         let issued = directConfirmationGate.issue(sessionID: sessionID, action: action.rawValue, target: confirmedSubject(action, summary.target))
@@ -1600,6 +1601,7 @@ extension RemoteCommand {
             case .confirmManualLive: try await confirmDirectManualLive(request.target)
             case .applySettingsProposal: try await applyDirectSettingsProposal(request.target)
             case .cancelOrphanTrain: try await cancelDirectOrphanTrain(request.target)
+            case .runNeedsNetworkStandard: try await launchDirectNeedsNetworkRun(request.target)
             }
             AppLog.remote.notice("Direct action \(action.rawValue, privacy: .public) done")
             return .success(response)
@@ -1624,7 +1626,7 @@ extension RemoteCommand {
             guard let (plan, step) = try? narrowBlockedStep(target) else { return target.lowercased() }
             return [plan.id.lowercased(), step.id.lowercased(), step.targetProjectID.uuidString, step.title, step.prompt].joined(separator: "\n")
         case .widenProjectRole, .enableProjectAddOn, .addProjectFolder, .grantProjectFolderWrite, .enableProjectAccessPreset, .relocateProject, .raiseProjectAutonomyMode,
-             .cancelOrphanTrain:
+             .cancelOrphanTrain, .runNeedsNetworkStandard:
             guard var request = DirectProjectActionTarget(target) else { return target }
             let id = UUID(uuidString: request.project)
             request.project = id?.uuidString ?? request.project
@@ -1865,7 +1867,8 @@ extension RemoteCommand {
                      Self.folderWriteEffect, [projectLine, L10n.text("Папка на Mac: \(path)", "Folder on the Mac: \(path)")]),
                     project, { self.changeProjectAccess(project, extraRoots: changed) })
         case .addProject, .deleteProject, .launchPlanStepFullAccess, .relocateProject, .runOverviewCardAction,
-             .enableAutonomy, .clearAutonomyPause, .installWatchdog, .raiseProjectAutonomyMode, .confirmManualLive, .applySettingsProposal, .cancelOrphanTrain: throw Self.unknownDirectAction
+             .enableAutonomy, .clearAutonomyPause, .installWatchdog, .raiseProjectAutonomyMode, .confirmManualLive, .applySettingsProposal, .cancelOrphanTrain,
+             .runNeedsNetworkStandard: throw Self.unknownDirectAction
         }
     }
     private static var folderWriteEffect: String {
@@ -2080,6 +2083,31 @@ extension RemoteCommand {
     private func cancelDirectOrphanTrain(_ target: String) async throws(DirectActionError) -> DirectExecuteActionResponse {
         let (_, project, id) = try orphanTrain(target)
         guard await verificationObserver.cancelOrphanTrain(id, in: project) else { throw Self.trainNotOrphaned }
+        return DirectExecuteActionResponse(ok: true, projectId: project.id.uuidString)
+    }
+
+    // MARK: run_needs_network_standard
+
+    private static var needsNetworkUnavailable: DirectActionError {
+        directError(409, "needs_network_unavailable", L10n.text("Эта задача больше не ждёт запуска со стандартной ролью.", "This task no longer waits for a start with the standard role."))
+    }
+    /// Checked against the run as it is now, both before the confirmation and before the launch.
+    private func needsNetworkRun(_ target: String) throws(DirectActionError) -> (summary: ActionSummary, project: Project, runID: UUID) {
+        let (project, request) = try projectActionTarget(target)
+        guard let id = request.value.flatMap(UUID.init(uuidString:)), request.path == nil, request.writable == nil else { throw Self.invalidProjectTarget }
+        guard let run = autonomyBacklogExecutor.run(id), run.projectID == project.id, AutonomyBacklogExecutor.awaitsNetworkDecision(run) else { throw Self.needsNetworkUnavailable }
+        let title = autonomyBacklogExecutor.title(of: run)
+        return ((DirectProjectActionTarget(project: project.id.uuidString, value: id.uuidString).target,
+                 L10n.text("Запустить задачу со стандартной ролью?", "Start the task with the standard role?"),
+                 L10n.text("Агент начнёт задачу заново с правами роли проекта, в том числе с её доступом к сети. Это относится только к этому запуску.",
+                           "The agent starts the task again with the rights of the project's role, including its network access. This applies only to this run."),
+                 [L10n.text("Проект: \(project.name)", "Project: \(project.name)"), L10n.text("Задача: \(title)", "Task: \(title)")]), project, id)
+    }
+    private func launchDirectNeedsNetworkRun(_ target: String) async throws(DirectActionError) -> DirectExecuteActionResponse {
+        let (_, project, id) = try needsNetworkRun(target)
+        do { try await autonomyBacklogExecutor.launchNeedsNetworkWithStandardRole(id) } catch {
+            throw Self.directError(409, "not_launched", error.localizedDescription)
+        }
         return DirectExecuteActionResponse(ok: true, projectId: project.id.uuidString)
     }
 

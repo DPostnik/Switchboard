@@ -202,7 +202,7 @@ public enum AutonomyLaunchGate {
     /// The step's role as it is now on one connection.
     public struct RouteAccess: Sendable {
         public var role: AgentRole
-        /// The project role that `role` narrows now; nil unless `role` is `autonomyNoSecrets` or `autonomyBacklogWorker`.
+        /// The project role that `role` narrows now; nil unless `role` is `autonomyNoSecrets` or a backlog worker (`AgentRoleID.isAutonomousBacklogWorker`).
         public var baseRoleID: String?
         /// `role` resolved for the target project.
         public var profile: AgentPermissionProfile
@@ -272,7 +272,7 @@ public enum AutonomyLaunchGate {
             for route in candidates {
                 guard let access = access(route.agent, route.model) else { first = first ?? .routeUnavailable; continue }
                 guard isIncident ? access.role.id == AgentRoleID.autonomyFixWorker && access.baseRoleID == nil
-                    : access.role.id == AgentRoleID.autonomyBacklogWorker && access.baseRoleID != nil else { return .failure(.init(refusal: .roleNotAllowed)) }
+                    : AgentRoleID.isAutonomousBacklogWorker(access.role.id) && access.baseRoleID != nil else { return .failure(.init(refusal: .roleNotAllowed)) }
                 switch refusal(access) {
                 case .roleNotAllowed?: return .failure(.init(refusal: .roleNotAllowed))
                 case let refusal?: first = first ?? refusal
