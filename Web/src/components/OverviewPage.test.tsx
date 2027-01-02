@@ -496,6 +496,15 @@ describe('decisions and the coordinator', () => {
     expect(controls()).toEqual([{ action: 'backlog_action', card: 'one', cardAction: 'close', digest: 'v1' }])
   })
 
+  it('offers to groom an item again when its files could not be read', async () => {
+    await renderBacklog(decision('one', { questions: [], batch: null, actions: ['approve', 'regroom', 'postpone', 'close'], reasonCode: 'needs_code_context_missing_files' }))
+    await openTile(container, 'decisions')
+    expect(container.querySelector('.backlog-reason')?.textContent).toBe(s('backlogReasonMissingFiles'))
+    for (const key of ['backlogApprove', 'backlogPostpone', 'backlogClose'] as const) expect(button(container, s(key)).disabled).toBe(false)
+    await act(async () => button(container, s('backlogRegroom')).click())
+    expect(controls()).toEqual([{ action: 'backlog_action', card: 'one', cardAction: 'regroom', digest: 'v1' }])
+  })
+
   it('dismisses an incident card, with or without a plan to resume', async () => {
     const incident = decision('incident:1', { questions: [], batch: null, digest: 'detected', actions: ['resume', 'dismiss'] })
     await renderBacklog(incident)

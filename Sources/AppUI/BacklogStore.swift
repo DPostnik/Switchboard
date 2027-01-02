@@ -26,6 +26,8 @@ struct BacklogCard: Identifiable, Equatable, Sendable {
     let summary: String?
     /// The groomer has questions with options, and nobody has answered them: the item is approved in Decisions.
     var needsAnswer = false
+    /// Every attempt to prepare the item failed, and only the user can start again.
+    var groomingFailed = false
 
     var isHub: Bool { item.source == "hub" }
     /// What a click may do now, the main action first.
@@ -636,7 +638,8 @@ private struct BacklogInboxReconciler {
                 originCode: row?.statusProvenance.rawValue,
                 pendingInbox: item.pendingClose || row?.userDecision?.pendingAppliedContentHash.map { $0 != item.contentHash } == true || isMarked(item),
                 summary: row?.spec?.summary ?? item.details,
-                needsAnswer: row?.userDecision?.status != .ready && row?.spec?.decisionQuestions.contains { !$0.options.isEmpty } == true
+                needsAnswer: row?.userDecision?.status != .ready && row?.spec?.decisionQuestions.contains { !$0.options.isEmpty } == true,
+                groomingFailed: row?.phase == .failed && item.fileTag == .raw && !item.duplicateTitle && !item.pendingClose && project.resolvedAutonomyMode != .off
             )
         }
         publishCards(model)

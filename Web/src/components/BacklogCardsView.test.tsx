@@ -116,6 +116,28 @@ describe('BacklogCardsView', () => {
     expect(button('Postpone')!.disabled).toBe(false)
   })
 
+  it('retries a failed grooming with one click and loads the page again', async () => {
+    expect(button('Retry grooming')).toBeUndefined()
+    page = { cards: [entry('a', { groomingFailed: true, actions: [] })], offset: 0, total: 1 }
+    raw = 49
+    await render()
+    setLanguage('ru')
+    await render()
+    expect(button('Повторить разбор')).toBeDefined()
+    setLanguage('en')
+    await render()
+    await press('Retry grooming')
+    expect(commands[0]).toMatchObject({ kind: 'control', chat: 'backlog-item:a', project })
+    expect(JSON.parse(commands[0]!.text)).toEqual({ action: 'retry_backlog_grooming', card: 'a', digest: 'digest-a' })
+    expect(button('Retry grooming')!.disabled).toBe(true)
+    expect(container.textContent).not.toContain('Waits for the hub')
+    page = { cards: [entry('a')], offset: 0, total: 1 }
+    await settle('submitted')
+    await render()
+    expect(fetchBacklogCards).toHaveBeenCalledTimes(3)
+    expect(button('Retry grooming')).toBeUndefined()
+  })
+
   it('takes the mark back and loads the page again when the Mac refuses', async () => {
     await press('Postpone')
     await settle('rejected')

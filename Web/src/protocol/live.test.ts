@@ -169,7 +169,7 @@ describe('live text', () => {
   it('parses backlog_cards packets and drops broken cards and fields', () => {
     const packet = { device, project: '', kind: 'backlog_cards', phone: '33333333-3333-4333-8333-333333333333', req: 'r1' }
     const card = { id: 'b-1', project: 'P', title: 'Fix it', source: 'hub', digest: 'd1', actions: ['defer'] }
-    const full = { ...card, summary: 'Why', section: 'Web', file: 'BACKLOG.md', status: 'raw', effort: 'light', zone: 'green', added: '2026-12-01', phase: 'running', provenance: 'user', pendingInbox: true, needsAnswer: true }
+    const full = { ...card, summary: 'Why', section: 'Web', file: 'BACKLOG.md', status: 'raw', effort: 'light', zone: 'green', added: '2026-12-01', phase: 'running', provenance: 'user', pendingInbox: true, needsAnswer: true, groomingFailed: true }
     expect(parseLivePacket({ ...packet, data: JSON.stringify({ cards: [full, null, { ...card, digest: '' }, { ...card, status: 5, pendingInbox: 'yes', actions: ['defer', 7] }], offset: 0, total: 9, nextOffset: 4 }) }))
       .toEqual({ ...packet, detail: { cards: [full, card], offset: 0, total: 9, nextOffset: 4 } })
     expect(parseLivePacket({ ...packet, data: '{"cards":[],"offset":5,"total":5,"nextOffset":5}' })).toEqual({ ...packet, detail: { cards: [], offset: 5, total: 5 } })

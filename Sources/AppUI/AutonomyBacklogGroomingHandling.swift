@@ -16,6 +16,8 @@ struct AutonomyBacklogDecisionEntry: Identifiable, Equatable, Sendable {
     var protection = AutonomyBacklogGroomer.ProtectedPathAssessment.clear
     /// Normalized predicted files that matched `protected-paths.json` (or universal/project protected patterns).
     var protectedFiles: [String] = []
+    /// Grooming left the item without a question, so the user may have it prepared again.
+    var canRegroom = false
     var id: String { item.itemKey }
 }
 
@@ -372,7 +374,7 @@ struct AutonomyAutoReadyEntry: Identifiable, Equatable, Sendable {
                         autoReady.append(AutonomyBacklogDecisionEntry(projectID: project.id, projectName: project.name, item: item, spec: row?.spec, isUnconfirmedReady: false))
                     }
                 case .needsDecision where item.fileTag != nil && !isBeingResolved:
-                    let entry = AutonomyBacklogDecisionEntry(projectID: project.id, projectName: project.name, item: item, spec: row?.spec,
+                    var entry = AutonomyBacklogDecisionEntry(projectID: project.id, projectName: project.name, item: item, spec: row?.spec,
                                                              isUnconfirmedReady: item.fileTag == .ready, protection: protection, protectedFiles: matchedProtected)
                     switch item.fileTag {
                     case .needsDecision: decisions.append(entry)
@@ -381,9 +383,11 @@ struct AutonomyAutoReadyEntry: Identifiable, Equatable, Sendable {
                     // An item that is prepared again stays visible meanwhile.
                     case .raw where row?.phase == .groomed || row?.phase == .grooming:
                         if row?.statusProvenance == .groomerReady && protection != .confirmedProtected { ready.append(entry) }
-                        // The user took it back from auto-ready to decide about it (`demoteAutoReadyBacklogItem`).
-                        // The executor never starts one with protected files, so only the user can.
-                        else if hasQuestions || row?.statusProvenance == .userUI || protection == .confirmedProtected { decisions.append(entry) }
+                        // Also without a question: nothing else would ever move the item on.
+                        else {
+                            entry.canRegroom = !hasQuestions && protection != .confirmedProtected && row?.phase == .groomed && row?.statusProvenance == .fileTag
+                            decisions.append(entry)
+                        }
                     default: break
                     }
                 default: break
@@ -526,6 +530,8 @@ struct AutonomyAutoReadyEntry: Identifiable, Equatable, Sendable {
             guard !Task.isCancelled else { return await recordBacklogGrooming(item, projectID, asked, status: nil, .cancelled) }
             AutonomyDiagnostics.log.warning("Backlog grooming failed: \(error.localizedDescription, privacy: .private)")
             _ = await autonomyIntake.commit { try await $0.failBacklogGrooming(itemKey: key, expectedContentHash: hash) }
+            // The decisions stay the same, but the backlog cards show the failure.
+            runtime.objectWillChange.send()
             await recordBacklogGrooming(item, projectID, asked, status: nil, .failed)
         }
     }
@@ -597,6 +603,23 @@ struct AutonomyAutoReadyEntry: Identifiable, Equatable, Sendable {
         case .deferItem: try await decideBacklogItem(entry, .deferred)
         case .waitingExternal: try await decideBacklogItem(entry, .waitingExternal)
         }
+    }
+
+    /// Prepares a raw item again with new attempts, after its grooming failed or ended without a question. `expectedContentHash` is the content the user saw.
+    func retryBacklogGrooming(projectID: UUID, itemKey: String, expectedContentHash: String) async throws {
+        let runtime = autonomyBacklogGrooming
+        await readBacklog(projectID)
+        let items = runtime.snapshots[projectID]?.items.filter { $0.itemKey == itemKey } ?? []
+        guard groomableProject(projectID) != nil, items.count == 1, let item = items.first, item.contentHash == expectedContentHash,
+              item.fileTag == .raw, !item.duplicateTitle, !item.pendingClose,
+              await autonomyIntake.commit({ try await $0.resetBacklogGrooming(itemKey: itemKey, expectedContentHash: expectedContentHash) }) == true else {
+            throw ClientFailure(L10n.text("Задача изменилась или уже разбирается. Обнови список.", "The item changed or is already being prepared. Refresh the list."))
+        }
+        await refreshBacklogDecisions()
+        reconcileAutonomyBacklogGrooming()
+        await backlogStore.refresh(projectID: projectID, model: self, script: runtime.script)
+        overviewChanges.send()
+        mobileRemote.requestPublication(immediate: true)
     }
 
     /// The click on "Run via Coordinator". The item is marked first, so neither a second click nor the executor starts it as well.

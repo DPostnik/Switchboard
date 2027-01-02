@@ -37,7 +37,7 @@ extension WorkspaceModel {
             RemoteBacklogCardEntry(id: card.id, project: card.projectID.uuidString, title: card.item.title, summary: card.summary, section: card.item.section,
                                    source: card.isHub ? "hub" : "local", file: card.item.file, status: card.effectiveStatus?.rawValue, effort: card.effortCode, zone: card.zoneCode,
                                    added: card.added, phase: card.executionPhase, provenance: card.originCode, pendingInbox: card.pendingInbox, needsAnswer: card.needsAnswer,
-                                   digest: card.item.contentHash, actions: card.actions)
+                                   groomingFailed: card.groomingFailed, digest: card.item.contentHash, actions: card.actions)
         }, offset: start, total: matching.count)
     }
 
@@ -91,6 +91,23 @@ extension WorkspaceModel {
         return "submitted"
     }
 
+    func runRemoteBacklogGroomingRetry(_ command: RemoteCommand, _ control: RemoteControl) async throws -> String {
+        guard !shuttingDown, let id = control.card, !id.isEmpty, command.chat == RemoteControl.backlogCardPrefix + id, let digest = control.digest,
+              state.remoteProjectIDs.contains(command.project),
+              let project = state.projects.first(where: { $0.id.uuidString == command.project && !$0.isRemoved }),
+              let card = backlogStore.cards.first(where: { $0.projectID == project.id && $0.id == id }), card.groomingFailed, card.item.contentHash == digest,
+              backlogStore.beginAction(card) else { throw RemoteFailure.invalidCommand }
+        defer { backlogStore.endAction(card) }
+        AppLog.remote.notice("Remote client retries the grooming of a backlog item")
+        do {
+            try await retryBacklogGrooming(projectID: project.id, itemKey: card.item.itemKey, expectedContentHash: digest)
+        } catch {
+            AppLog.remote.notice("Backlog grooming retry failed: \(error.localizedDescription, privacy: .private)")
+            throw RemoteFailure.invalidCommand
+        }
+        return "submitted"
+    }
+
     func remoteBacklogCards(projectID: UUID) -> [RemoteBacklogCard] {
         let runtime = autonomyBacklogGrooming, language = L10n.language, other: AppLanguage = language == .russian ? .english : .russian
         let decisions = autonomyDecisionItems(projectID: projectID)
@@ -129,9 +146,9 @@ extension WorkspaceModel {
             let effort = entry.spec?.effort.map { [AutonomyDecisionsView.effortTitle($0, language: language)] } ?? []
             return RemoteBacklogCard(id: item.id, category: category, tag: isReady ? L10n.text("Готово к запуску", "Ready to start", language: language) : L10n.text("Нужно решение", "Needs a decision", language: language),
                                      title: entry.item.title, detail: entry.spec?.summary ?? entry.item.details, chips: AutonomyDecisionsView.badges(entry, language: language) + effort,
-                                     questions: questions, digest: entry.item.contentHash, actions: [isProtected ? .coordinator : .approve, .postpone, .close],
+                                     questions: questions, digest: entry.item.contentHash, actions: [isProtected ? .coordinator : .approve] + (entry.canRegroom ? [.regroom] : []) + [.postpone, .close],
                                      batch: entry.protection == .clear && !questions.isEmpty && questions.allSatisfy { $0.recommended != nil } ? true : nil,
-                                     reasonCode: isProtected ? AutonomyBacklogQuarantineReason.protectedPathsPredicted.rawValue : nil,
+                                     reasonCode: isProtected ? AutonomyBacklogQuarantineReason.protectedPathsPredicted.rawValue : entry.canRegroom ? entry.spec?.needsDecisionReason : nil,
                                      matchedFiles: isProtected ? entry.protectedFiles : nil)
         }
     }
@@ -435,6 +452,8 @@ extension WorkspaceModel {
                 return { _ = try await self.runBacklogItemViaCoordinator(entry, note: note) }
             case (.backlog(let entry, _), .postpone): return { try await self.decideBacklogItem(entry, .deferred) }
             case (.backlog(let entry, _), .close): return { try await self.closeBacklogItem(entry) }
+            case (.backlog(let entry, _), .regroom):
+                return { try await self.retryBacklogGrooming(projectID: entry.projectID, itemKey: entry.item.itemKey, expectedContentHash: entry.item.contentHash) }
             case (.incident(let incident), .resume):
                 guard let plan = AutonomyIncidentsView.resumablePlanID(incident, in: self) else { throw RemoteFailure.invalidCommand }
                 return { try AutonomyIncidentsView.resumePlan(plan, in: self) }

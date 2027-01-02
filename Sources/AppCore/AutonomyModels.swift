@@ -605,17 +605,21 @@ public struct AutonomyTaskSpec: Codable, Hashable, Sendable {
     public var effort: String?
     /// The rules that judged the spec. Nil: before version 2, when Switchboard's own list of protected files could be missing.
     public var specVersion: Int?
+    /// Stable code of why the item waits for the user without a question; nil when nothing more is known.
+    public var needsDecisionReason: String?
+    /// The groomer asked for files, and none of them could be read.
+    public static let missingContextFilesReason = "needs_code_context_missing_files"
     public static let currentSpecVersion = 2
     /// Judged by a list with three zones: `touchesProtectedPaths` then means red files only.
     static let threeZoneSpecVersion = 3
     public var isOutdated: Bool { (specVersion ?? 1) < Self.currentSpecVersion }
     public init(summary: String, predictedFiles: [String] = [], touchedModules: [String] = [], decisionQuestions: [AutonomyDecisionQuestion] = [],
                 keychainHints: [AutonomyKeychainHint] = [], requiresDevEnvFiles: Bool = false, touchesProtectedPaths: Bool = false, effort: String? = nil,
-                specVersion: Int? = nil) {
+                specVersion: Int? = nil, needsDecisionReason: String? = nil) {
         self.summary = summary; self.predictedFiles = predictedFiles; self.touchedModules = touchedModules
         self.decisionQuestions = decisionQuestions; self.keychainHints = keychainHints
         self.requiresDevEnvFiles = requiresDevEnvFiles; self.touchesProtectedPaths = touchesProtectedPaths; self.effort = effort
-        self.specVersion = specVersion
+        self.specVersion = specVersion; self.needsDecisionReason = needsDecisionReason
     }
 }
 

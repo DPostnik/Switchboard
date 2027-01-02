@@ -562,6 +562,8 @@ export type RemoteBacklogActionID =
   | 'dismiss'
   /** Closes the backlog item of a decision without starting it. */
   | 'close'
+  /** Prepares the backlog item of a decision again. */
+  | 'regroom'
 
 export interface RemoteBacklogQuestion {
   question: string
@@ -686,6 +688,8 @@ export interface RemoteBacklogCardEntry {
   pendingInbox?: boolean | null
   /** True when the item has questions with options: it is approved in Decisions, with an answer. */
   needsAnswer?: boolean | null
+  /** True when every attempt to prepare the item failed; `retryBacklogGrooming` starts again. */
+  groomingFailed?: boolean | null
   /** The content the user sees. An action names it, and the Mac refuses an older one. */
   digest: string
   /** `RemoteBacklogCardEntryAction`s that the Mac accepts now; an unknown one gets no button. */

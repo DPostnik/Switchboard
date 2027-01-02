@@ -331,12 +331,12 @@ function parseBacklogCard(value: unknown): RemoteBacklogCardEntry | null {
   const row = value as Partial<RemoteBacklogCardEntry> | null
   // An action names the ID, the project and the digest.
   if (![row?.id, row?.project, row?.title, row?.source, row?.digest].every((field) => typeof field === 'string' && field !== '')) return null
-  const { id, project, title, source, digest, actions, pendingInbox, needsAnswer } = row as RemoteBacklogCardEntry
+  const { id, project, title, source, digest, actions, pendingInbox, needsAnswer, groomingFailed } = row as RemoteBacklogCardEntry
   const texts = (['summary', 'section', 'file', 'status', 'effort', 'zone', 'added', 'phase', 'provenance'] as const)
     .flatMap((key) => (typeof row![key] === 'string' && row![key] ? [[key, row![key]]] : []))
   return {
     id, project, title, source, digest, ...Object.fromEntries(texts),
-    ...(pendingInbox === true ? { pendingInbox } : {}), ...(needsAnswer === true ? { needsAnswer } : {}),
+    ...(pendingInbox === true ? { pendingInbox } : {}), ...(needsAnswer === true ? { needsAnswer } : {}), ...(groomingFailed === true ? { groomingFailed } : {}),
     actions: Array.isArray(actions) ? actions.filter((action) => typeof action === 'string') : [],
   }
 }

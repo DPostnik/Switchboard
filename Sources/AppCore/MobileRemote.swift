@@ -1123,6 +1123,8 @@ public struct RemoteBacklogCard: Codable, Identifiable, Sendable, Equatable {
         case dismiss
         /// Closes the backlog item of a decision without starting it.
         case close
+        /// Prepares the backlog item of a decision again.
+        case regroom
     }
 
     public var id: String
@@ -1265,18 +1267,20 @@ public struct RemoteBacklogCardEntry: Codable, Identifiable, Sendable, Equatable
     public var pendingInbox: Bool?
     /// True when the item has questions with options: it is approved in Decisions, with an answer.
     public var needsAnswer: Bool?
+    /// True when every attempt to prepare the item failed: `RemoteControl.retryBacklogGrooming` starts again.
+    public var groomingFailed: Bool?
     /// The content the user sees. An action names it, and the Mac refuses an older one.
     public var digest: String
     /// `Action` raw values that the Mac accepts now.
     public var actions: [String]
     public init(id: String, project: String, title: String, summary: String? = nil, section: String? = nil, source: String, file: String? = nil, status: String? = nil,
                 effort: String? = nil, zone: String? = nil, added: String? = nil, phase: String? = nil, provenance: String? = nil, pendingInbox: Bool = false,
-                needsAnswer: Bool = false, digest: String, actions: [Action] = []) {
+                needsAnswer: Bool = false, groomingFailed: Bool = false, digest: String, actions: [Action] = []) {
         func meta(_ value: String?) -> String? { value.map { String($0.prefix(Self.metaLimit)) } }
         self.id = id; self.project = project; self.title = String(title.prefix(Self.textLimit)); self.summary = summary.map { String($0.prefix(Self.textLimit)) }
         self.section = meta(section); self.source = source; self.file = meta(file); self.status = status; self.effort = meta(effort); self.zone = zone
         self.added = meta(added); self.phase = phase; self.provenance = provenance; self.pendingInbox = pendingInbox ? true : nil
-        self.needsAnswer = needsAnswer ? true : nil; self.digest = digest; self.actions = actions.map(\.rawValue)
+        self.needsAnswer = needsAnswer ? true : nil; self.groomingFailed = groomingFailed ? true : nil; self.digest = digest; self.actions = actions.map(\.rawValue)
     }
 }
 /// On-demand page of open backlog items (`kind: "backlog_cards"`). It never goes to the cloud database.
@@ -4015,6 +4019,11 @@ public struct RemoteCommand: Codable, Identifiable, Sendable {
         try control(RemoteControl(action: RemoteControl.backlogCardAction, card: card, cardAction: action.rawValue, digest: digest, input: input),
                     column: RemoteControl.backlogCardPrefix + card, owner: owner, device: device, project: project)
     }
+    /// Prepares a `RemoteBacklogCardEntry` with `groomingFailed` again.
+    public static func retryBacklogGrooming(owner: String, device: String, project: String, card: String, digest: String) throws -> Self {
+        try control(RemoteControl(action: RemoteControl.retryBacklogGrooming, card: card, digest: digest),
+                    column: RemoteControl.backlogCardPrefix + card, owner: owner, device: device, project: project)
+    }
     /// Dismisses one deliverables event of the page, or all of them with `RemoteControl.allDeliverables`.
     public static func dismissAutonomyEvent(owner: String, device: String, project: String, eventID: String) throws -> Self {
         let control = RemoteControl(action: RemoteControl.dismissAutonomyEvent, eventID: eventID)
@@ -4365,6 +4374,9 @@ public struct RemoteCommand: Codable, Identifiable, Sendable {
                 guard let card = control.card, !card.isEmpty, chat == RemoteControl.backlogCardPrefix + card,
                       control.cardAction.flatMap(RemoteBacklogCardEntry.Action.init) != nil, control.digest?.isEmpty == false,
                       (control.input?.count ?? 0) <= RemoteBacklogCard.answerLimit else { throw RemoteFailure.invalidCommand }
+            case RemoteControl.retryBacklogGrooming:
+                guard let card = control.card, !card.isEmpty, chat == RemoteControl.backlogCardPrefix + card,
+                      control.digest?.isEmpty == false else { throw RemoteFailure.invalidCommand }
             case RemoteControl.narrowProjectAccess:
                 guard chat == RemoteControl.narrowProjectAccessPrefix + project.lowercased(),
                       let operation = control.cardAction, RemoteControl.narrowingOperations.contains(operation),
@@ -4572,6 +4584,8 @@ public struct RemoteControl: Codable, Sendable, Equatable {
     public static let backlogChatPrefix = "backlog-card:"
     /// A click on a `RemoteBacklogCardEntry`: `card`, `cardAction`, `digest`, and for `ask_coordinator` an optional `input`.
     public static let backlogCardAction = "backlog_card_action"
+    /// Prepares a `RemoteBacklogCardEntry` again after its grooming failed: `card` and `digest`.
+    public static let retryBacklogGrooming = "retry_backlog_grooming"
     /// Synthetic chat column prefix, followed by the entry's ID.
     public static let backlogCardPrefix = "backlog-item:"
     /// Removes a deliverables event from Overview.

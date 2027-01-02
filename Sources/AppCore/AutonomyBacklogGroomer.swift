@@ -292,10 +292,11 @@ public enum AutonomyBacklogGroomer {
         let check = verifyPredictedFiles(outcome.predictedFiles, projectRoot: project.path)
         let hints = detectKeychainHints(project: project, title: title, details: details, files: files)
         let isProtected = touchesProtectedPaths(outcome.predictedFiles, protectedPaths)
+        let lacksFiles = outcome.action == .needsCodeContext && files.allSatisfy { $0.content == nil }
         let spec = AutonomyTaskSpec(summary: outcome.summary, predictedFiles: check.valid, touchedModules: outcome.touchedModules,
                                     decisionQuestions: outcome.decisionQuestions.map { .init(question: $0.question, options: $0.options, recommendation: $0.recommendation) },
                                     keychainHints: hints, requiresDevEnvFiles: outcome.requiresDevEnvFiles, touchesProtectedPaths: isProtected, effort: outcome.effort,
-                                    specVersion: specVersion(protectedPaths))
+                                    specVersion: specVersion(protectedPaths), needsDecisionReason: lacksFiles ? AutonomyTaskSpec.missingContextFilesReason : nil)
         let isReady = outcome.action == .groomed && !check.valid.isEmpty && check.rejected.isEmpty && !isProtected && hints.isEmpty
             && !outcome.requiresDevEnvFiles && outcome.decisionQuestions.isEmpty
         let isAutoReadyLightEligible = isReady && outcome.effort == "light" && (1...Self.autoReadyLightMaxFiles).contains(check.valid.count)

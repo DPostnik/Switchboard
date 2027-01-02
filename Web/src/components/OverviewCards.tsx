@@ -287,7 +287,7 @@ export function recommendationText(card: RemoteBacklogCard): string | null {
 const backlogReasonTexts = new Map<string, StringKey>([
   ['yellowProtectedPaths', 'backlogReasonYellow'], ['protectedPathsPredicted', 'backlogReasonPredicted'], ['protectedPathViolation', 'backlogReasonViolation'],
   ['rebaseConflict', 'backlogReasonRebaseConflict'], ['yellowBranchesWaitForUser', 'backlogReasonYellowWait'],
-  ['staged_train_holds_lane', 'backlogReasonFastLaneDeferred'],
+  ['staged_train_holds_lane', 'backlogReasonFastLaneDeferred'], ['needs_code_context_missing_files', 'backlogReasonMissingFiles'],
 ])
 export function backlogReasonText(code: string | null | undefined): string | null {
   return code ? s(backlogReasonTexts.get(code) ?? 'backlogReasonUnknown') : null
@@ -328,6 +328,7 @@ const backlogActionTexts: Record<RemoteBacklogActionID, StringKey> = {
   discard: 'backlogDiscard',
   dismiss: 'backlogDismiss',
   close: 'backlogClose',
+  regroom: 'backlogRegroom',
 }
 
 function backlogActionLabel(card: RemoteBacklogCard, action: RemoteBacklogActionID): string {

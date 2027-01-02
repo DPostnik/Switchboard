@@ -16,6 +16,12 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 - Cross-review in Claude chats falls back from Codex to Gemini 4 Neon on low quota, unless the reviewer is fixed by `--reviewer`.
 
+- Raw backlog items that grooming leaves without a question now appear in Decisions, where you can approve, re-groom, postpone or close them.
+
+- A decision card says when grooming could not read the files it needed.
+
+- The Web backlog page starts the grooming of an item again with one click after every attempt failed.
+
 - New backlog items that agents add without a status are now `raw` instead of `ready`.
 
 - A close note for a backlog item that is already closed goes to the archive by itself; an update note for a closed item is shown with its own reason.

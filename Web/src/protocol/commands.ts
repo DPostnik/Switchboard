@@ -546,6 +546,10 @@ export const commands = {
       text: JSON.stringify({ action: 'backlog_card_action', card: card.id, cardAction: action, digest: card.digest, ...(input ? { input } : {}) }),
     })
   },
+  /** Prepares an open backlog item with `groomingFailed` again. */
+  retryBacklogGrooming(base: Base, card: { id: string; digest: string }): RemoteCommand {
+    return make(base, backlogCardPrefix + card.id, 'control', { text: JSON.stringify({ action: 'retry_backlog_grooming', card: card.id, digest: card.digest }) })
+  },
   /** Removes one deliverables event from Overview, or all of them with `allDeliverables`. */
   dismissAutonomyEvent(base: Base, eventID: string): RemoteCommand {
     return make(base, autonomyEventChatPrefix + eventID, 'control', { text: JSON.stringify({ action: 'dismiss_autonomy_event', eventID }) })

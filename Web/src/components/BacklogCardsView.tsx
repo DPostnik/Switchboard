@@ -50,7 +50,8 @@ const phaseTitles = new Map<string, [ru: string, en: string]>([
 ])
 
 /** The command of the last click on a card. */
-interface Sent { id: string; action: RemoteBacklogCardEntryAction }
+interface Sent { id: string; action: CardAction }
+type CardAction = RemoteBacklogCardEntryAction | 'retry_grooming'
 type Phase = 'idle' | 'busy' | 'submitted' | 'refused'
 
 /** A card's `id` is unique only in its project. */
@@ -133,12 +134,13 @@ export function BacklogCardsView({ engine, state, device, projectID, onAsked }: 
     if (reloads && online) void load()
   })
 
-  const act = async (card: RemoteBacklogCardEntry, action: RemoteBacklogCardEntryAction) => {
+  const act = async (card: RemoteBacklogCardEntry, action: CardAction) => {
     const key = cardKey(card)
     uiActions.record({ element: UIElementID.overviewBacklogAction, action: 'submit', category: 'card', project: card.project, target: action })
     let id = ''
     const command = await engine.perform((owner) => {
-      const made = commands.backlogCardAction({ owner, device: device.id, project: card.project }, card, action)
+      const base = { owner, device: device.id, project: card.project }
+      const made = action === 'retry_grooming' ? commands.retryBacklogGrooming(base, card) : commands.backlogCardAction(base, card, action)
       id = made.id
       setSent((current) => ({ ...current, [key]: { id: made.id, action } }))
       return made
@@ -215,14 +217,14 @@ function BacklogCard({ card, projectName, phase, action, disabled, onAction, chi
   projectName: string | undefined
   phase: Phase
   /** The action of the last click. */
-  action: RemoteBacklogCardEntryAction | undefined
+  action: CardAction | undefined
   disabled: boolean
-  onAction: (action: RemoteBacklogCardEntryAction) => void
+  onAction: (action: CardAction) => void
   children: ReactNode
 }) {
   const working = phase === 'busy' || phase === 'submitted'
   // A change of a hub item goes to the hub's inbox, so the badge need not wait for the Mac.
-  const pending = card.pendingInbox === true || (card.source === 'hub' && working && action !== 'ask_coordinator')
+  const pending = card.pendingInbox === true || (card.source === 'hub' && working && action !== 'ask_coordinator' && action !== 'retry_grooming')
   const zone = card.zone && zoneTitles.get(card.zone), run = card.phase && phaseTitles.get(card.phase)
   const chips = [
     zone ? s(zone) : card.zone, backlogEffortText(card.effort), card.source === 'hub' ? s('backlogSourceHub') : card.source === 'local' ? s('backlogSourceLocal') : card.source,
@@ -240,12 +242,14 @@ function BacklogCard({ card, projectName, phase, action, disabled, onAction, chi
       {card.summary && <p className="item-detail">{card.summary}</p>}
       <div className="item-chips">{chips.map((chip, index) => <span key={index} className="item-chip plain">{chip}</span>)}</div>
       {card.needsAnswer === true && card.status !== 'ready' && <p className="transcript-note">{s('backlogNeedsAnswer')}</p>}
+      {card.groomingFailed === true && <p className="transcript-note">{s('backlogGroomingFailed')}</p>}
       <div className="item-foot">
         {children}
         {phase === 'refused' && <span className="attention-error" role="alert">{s('backlogRefused')}</span>}
         {working && <span className="transcript-note" role="status">{s('backlogWorking')}</span>}
-        {actions.length > 0 && (
+        {(actions.length > 0 || card.groomingFailed === true) && (
           <div className="attention-card-actions">
+            {card.groomingFailed === true && <button type="button" className="button small" disabled={disabled || working} onClick={() => onAction('retry_grooming')}>{s('backlogRetryGrooming')}</button>}
             {actions.map((value) => (
               <button key={value} type="button" className={'button small' + (value === 'approve_ready' ? ' primary' : '')} disabled={disabled || working} onClick={() => onAction(value)}>
                 {s(actionTitles.get(value)!)}

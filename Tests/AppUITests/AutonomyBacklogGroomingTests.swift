@@ -178,6 +178,65 @@ private let everyStatus = """
         await fixture.remove()
     }
 
+    @Test func anItemWhoseFilesAreMissingCanBePreparedAgain() async throws {
+        let fixture = try await Fixture("- [ ] **Fix** [raw]\n"), model = fixture.model, project = fixture.base.project.id
+        fixture.answer { _ in Outcome(action: .needsCodeContext, summary: "Unclear", requestedFiles: ["Missing.swift"]) }
+        try await fixture.enable()
+        #expect(fixture.asked.count == 1)
+        #expect(try await fixture.row("Fix")?.spec?.needsDecisionReason == "needs_code_context_missing_files")
+        let card = try #require(model.remoteBacklogCards(projectID: project).first { $0.title == "Fix" })
+        #expect(card.actions == ["approve", "regroom", "postpone", "close"] && card.reasonCode == "needs_code_context_missing_files" && card.questions.isEmpty)
+        func click(_ digest: String) async throws {
+            _ = try await model.executeRemote(.backlogAction(owner: "o", device: "d", project: project.uuidString, card: card.id, action: .regroom, digest: digest))
+        }
+        await #expect(throws: RemoteFailure.self) { try await click("old") }
+        #expect(fixture.asked.count == 1)
+        fixture.answer { _ in Outcome(action: .groomed, summary: "Do it", predictedFiles: ["A.swift"], effort: "light") }
+        try await click(card.digest)
+        try await fixture.settle()
+        #expect(fixture.asked.count == 2 && fixture.runtime.decisions.isEmpty && fixture.runtime.groomerReady.map(\.item.title) == ["Fix"])
+        #expect(try fixture.text() == "- [ ] **Fix** [raw]\n")
+        await fixture.remove()
+    }
+
+    @Test func aFailedItemIsPreparedAgainOnlyForTheContentOnScreen() async throws {
+        let fixture = try await Fixture("- [ ] **Fix** [raw] — text\n"), model = fixture.model, project = fixture.base.project.id
+        fixture.answer { _ in throw ClientFailure("down") }
+        try await fixture.enable()
+        try await fixture.pass()
+        let failed = try #require(try await fixture.row("Fix"))
+        #expect(failed.phase == .failed && failed.attemptCount == 2)
+        await model.backlogStore.refresh(projectID: project, model: model, script: fixture.runtime.script)
+        let card = try #require(model.remoteBacklogCardsPage(.init(), projects: [project.uuidString], offset: 0).cards.first)
+        #expect(card.groomingFailed == true)
+        func retry(_ digest: String, in owner: UUID? = nil) async throws -> String {
+            try await model.executeRemote(.retryBacklogGrooming(owner: "o", device: "d", project: (owner ?? project).uuidString, card: card.id, digest: digest))
+        }
+        await #expect(throws: RemoteFailure.self) { try await retry("old") }
+        await #expect(throws: RemoteFailure.self) { try await retry(card.digest, in: UUID()) }
+        await #expect(throws: ClientFailure.self) { try await model.retryBacklogGrooming(projectID: project, itemKey: failed.itemKey, expectedContentHash: "old") }
+        #expect(try await fixture.ledger.resetBacklogGrooming(itemKey: failed.itemKey, expectedContentHash: "old") == false)
+        #expect(try await fixture.row("Fix") == failed)
+
+        // Without the autonomy switch nothing is asked, so the reset itself is visible.
+        model.setCoordinatorAutonomyEnabled(false)
+        #expect(try await retry(card.digest) == "submitted")
+        try await fixture.settle()
+        let reset = try #require(try await fixture.row("Fix"))
+        #expect(reset.phase == .pending && reset.attemptCount == 0 && reset.backlogStatus == .raw && reset.statusProvenance == .fileTag && reset.spec == nil && reset.groomedAt == nil)
+        #expect(model.remoteBacklogCardsPage(.init(), projects: [project.uuidString], offset: 0).cards.first?.groomingFailed == nil)
+        await #expect(throws: RemoteFailure.self) { try await retry(card.digest) }
+        fixture.answer { _ in Outcome(action: .groomed, summary: "Do it", predictedFiles: ["A.swift"], effort: "light") }
+        try await fixture.enable()
+        #expect(fixture.asked.count == 3 && fixture.runtime.groomerReady.map(\.item.title) == ["Fix"])
+        await fixture.remove()
+    }
+
+    @Test func aSpecWithoutAReasonIsStillRead() throws {
+        let old = #"{"summary":"S","predictedFiles":[],"touchedModules":[],"decisionQuestions":[],"keychainHints":[],"requiresDevEnvFiles":false,"touchesProtectedPaths":false}"#
+        #expect(try JSONDecoder().decode(AutonomyTaskSpec.self, from: Data(old.utf8)).needsDecisionReason == nil)
+    }
+
     @Test func theFileWinsWhenItStopsWork() async throws {
         let fixture = try await Fixture("- [ ] **Fix** [raw]\n")
         try await fixture.enable()
@@ -384,19 +443,19 @@ private let everyStatus = """
         await fixture.remove()
     }
 
-    @Test func onlyRealQuestionsAreShown() async throws {
+    @Test func aPreparedItemIsShownWithAndWithoutQuestions() async throws {
         let backlog = "- [ ] **Raw** [raw]\n- [ ] **Later** [deferred]\n- [ ] **Outside** [waiting_external]\n"
         let fixture = try await Fixture(backlog)
         fixture.answer { _ in Outcome(action: .needsDecision, summary: "Unclear") }
         try await fixture.pass()
         #expect(fixture.runtime.decisions.isEmpty)
         try await fixture.enable()
-        #expect(fixture.asked.count == 1 && fixture.runtime.decisions.isEmpty && fixture.runtime.groomerReady.isEmpty)
+        #expect(fixture.asked.count == 1 && fixture.runtime.decisions.map(\.canRegroom) == [true] && fixture.runtime.groomerReady.isEmpty)
         // The same content with a question, first `[raw]`, then `[ready]`.
         fixture.answer { _ in Outcome(action: .needsDecision, summary: "Two ways", decisionQuestions: [.init(question: "Which?", options: ["A", "B"], recommendation: "A")]) }
         try fixture.write("- [ ] **Raw** [raw] — new\n")
         try await fixture.pass()
-        #expect(fixture.runtime.decisions.map(\.isUnconfirmedReady) == [false])
+        #expect(fixture.runtime.decisions.map(\.isUnconfirmedReady) == [false] && fixture.runtime.decisions.map(\.canRegroom) == [false])
         try fixture.write("- [ ] **Raw** [ready] — new\n")
         try await fixture.pass()
         #expect(fixture.runtime.decisions.map(\.isUnconfirmedReady) == [true])

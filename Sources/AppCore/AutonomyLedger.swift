@@ -623,6 +623,18 @@ public actor AutonomyLedger {
             """, [raw, .text(AutonomyBacklogPhase.groomed.rawValue), limit, .text(AutonomyBacklogPhase.failed.rawValue),
                   .text(AutonomyBacklogPhase.pending.rawValue), raw, limit, .real(now)])
     }
+    /// The user's retry: a failed or prepared item waits for grooming again, with new attempts. False and unchanged when the content changed,
+    /// a pass has the item, or the user or the coordinator already took it.
+    public func resetBacklogGrooming(itemKey: String, expectedContentHash: String, now: Date = Date()) throws -> Bool {
+        try transaction { db in
+            try Self.run(db, """
+                UPDATE backlog_work_items SET phase = ?, attempt_count = 0, backlog_status = ?, spec_json = NULL, groomed_at = NULL, updated_at = ?
+                WHERE item_key = ? AND content_hash = ? AND phase IN (?, ?) AND status_provenance = ? AND orphaned_at IS NULL AND routed_to_coordinator_at IS NULL
+                """, [.text(AutonomyBacklogPhase.pending.rawValue), .text(AutonomyBacklogStatus.raw.rawValue), .real(now), .text(itemKey), .text(expectedContentHash),
+                      .text(AutonomyBacklogPhase.failed.rawValue), .text(AutonomyBacklogPhase.groomed.rawValue), .text(AutonomyBacklogProvenance.fileTag.rawValue)])
+            return sqlite3_changes(db) > 0
+        }
+    }
     private func finishGrooming(_ itemKey: String, _ contentHash: String, _ assignments: String, _ values: [Value]) throws -> Bool {
         try transaction { db in
             try Self.run(db, "UPDATE backlog_work_items SET \(assignments) WHERE item_key = ? AND content_hash = ? AND phase = ? AND status_provenance = ?",
