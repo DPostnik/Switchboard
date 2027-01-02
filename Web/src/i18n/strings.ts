@@ -1005,6 +1005,7 @@ export const strings = {
   rightNow: ['Сейчас', 'Right now'],
   noProject: ['без проекта', 'no project'],
   answerCard: ['Ответить', 'Answer'],
+  readInFull: ['Читать полностью', 'Read in full'],
   acceptRecommendation: ['Принять рекомендацию', 'Accept recommendation'],
   recommended: ['рекомендация', 'recommended'],
   ownAnswer: ['Свой ответ или условие…', 'Your own answer or a condition…'],

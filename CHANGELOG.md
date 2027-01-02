@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Web: a card in Decisions without questions has a "Read in full" button that opens its whole description before you approve, postpone or close it.
+
 - Agents can now read all non-secret app and project settings via `get_project_settings` and propose structured changes via `propose_settings_change`; every proposal requires explicit user confirmation in chat, with Direct Tailscale confirmation (`DirectConfirmationGate`) for boundary-widening changes.
 
 - Web chat renders settings proposals as a structured Before → After diff card with risk badges, 1-click Apply for safe changes, Direct confirmation for boundary changes, and a Switch-to-Direct hint over Supabase.

@@ -387,6 +387,24 @@ describe('decisions and the coordinator', () => {
     expect(stored.size).toBe(0)
   })
 
+  it.each(['en', 'ru'] as const)('opens a decision without questions to read its whole text before an answer in %s', async (lang) => {
+    setLanguage(lang)
+    Object.assign(engine, { fetchBacklogDetail: async (_: string, __: string, item: string) => ({ project, item, sourceText: `The whole task ${item}` }) })
+    const plain = { questions: [], batch: null, actions: ['approve', 'postpone', 'close'] }
+    await renderBacklog(decision('one', plain), decision('two', { ...plain, detail: 'Short text' }), decision('asks'))
+    await openTile(container, 'decisions')
+    const cards = [...container.querySelectorAll('.item-card')]
+    const label = lang === 'ru' ? 'Читать полностью' : 'Read in full'
+    expect(cards.map((card) => [...card.querySelectorAll('button')].filter((value) => value.textContent === label).length)).toEqual([1, 1, 0])
+    await act(async () => button(cards[1]!, label).click())
+    expect(dialog().querySelector('.decision-title')!.textContent).toBe('two')
+    expect(dialog().querySelector('.decision-detail')!.textContent).toBe('Short text')
+    expect(dialog().querySelector('.backlog-source')!.textContent).toContain('The whole task two')
+    for (const action of ['backlogApprove', 'backlogPostpone', 'backlogClose'] as const) expect(button(dialog(), s(action)).disabled).toBe(false)
+    expect(dialog().textContent).not.toContain(label)
+    expect(controls()).toEqual([])
+  })
+
   it('says when the source of a decision cannot be loaded and hides a failure', async () => {
     Object.assign(engine, { fetchBacklogDetail: async () => { throw new Error('mac_offline') } })
     await renderBacklog(decision('one'), decision('incident:1', { category: 'attention', questions: [], batch: null, actions: ['dismiss'] }))

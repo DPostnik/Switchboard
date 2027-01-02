@@ -437,6 +437,8 @@ export function OverviewPage({ engine, state, device, restart = null, covered = 
           {/* A new version starts with its own recommendations and without the answers to the old one. */}
           <BacklogActions key={card.digest} card={card} review={inReview} unavailable={!online || engine.isBlocked(commandKey)} send={backlogSend(card)}
             onAction={(...click) => void performBacklog(card, owner, ...click)} onReview={onReview}>
+            {/* The card cuts its text. One with questions opens the review with "Answer" instead. */}
+            {!inReview && category === 'decisions' && <button type="button" className="button small" onClick={onReview}>{s('readInFull')}</button>}
             {openButton(card.chatID, card.canRestoreChat === true, owner.id, 'openChat')}
           </BacklogActions>
           <DeliveryNotice engine={engine} state={state} keyValue={commandKey} />
