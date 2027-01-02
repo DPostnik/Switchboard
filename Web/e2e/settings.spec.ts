@@ -17,7 +17,7 @@ test('the sidebar opens Settings, and the theme changes', async ({ page }, testI
   await expectNoOverflowX(page)
   await captureScreen(page, testInfo, 'settings-dark')
 
-  await page.getByRole('switch', { name: 'Match system' }).click()
+  await page.getByRole('button', { name: 'Swiss Zinc' }).click()
   await expect(root).toHaveAttribute('data-theme', 'swiss-zinc')
 })
 
@@ -43,8 +43,8 @@ test('sign out asks the client to end the session', async ({ page }) => {
 })
 
 for (const copy of [
-  { lang: 'en', group: 'Backups', run: 'Back up now', running: 'Backing up…', fresh: 'just now · daily', upload: 'Encrypted R2 / S3 upload', endpoint: 'Endpoint', save: 'Save', invalid: 'Enter an HTTPS origin', missing: 'Access keys missing' },
-  { lang: 'ru', group: 'Резервные копии', run: 'Сделать дамп сейчас', running: 'Идёт дамп…', fresh: 'только что · ежедневный', upload: 'Зашифрованная загрузка в R2 / S3', endpoint: 'Адрес (endpoint)', save: 'Сохранить', invalid: 'Укажи HTTPS-адрес', missing: 'Нет ключей доступа' },
+  { lang: 'en', group: 'Backups', run: 'Back up now', running: 'Backing up…', fresh: 'just now · daily', endpoint: 'Endpoint', save: 'Save', invalid: 'Enter an HTTPS origin', disabled: 'Off' },
+  { lang: 'ru', group: 'Резервные копии', run: 'Сделать дамп сейчас', running: 'Идёт дамп…', fresh: 'только что · ежедневный', endpoint: 'Адрес (endpoint)', save: 'Сохранить', invalid: 'Укажи HTTPS-адрес', disabled: 'Выключено' },
 ] as const) {
   test(`backups run and save the R2 settings (${copy.lang})`, async ({ page }, testInfo) => {
     await openPreview(page, '#/settings', copy.lang)
@@ -64,7 +64,7 @@ for (const copy of [
 
     const save = group.getByRole('button', { name: copy.save, exact: true })
     await expect(save).toBeDisabled()
-    await group.getByRole('switch', { name: copy.upload }).click()
+    await group.getByLabel(copy.endpoint).fill('nope')
     await expect(group.getByRole('alert')).toContainText(copy.invalid)
     await expect(save).toBeDisabled()
     await expectNoOverflowX(page)
@@ -72,7 +72,7 @@ for (const copy of [
     await group.getByLabel('Bucket').fill('switchboard-backups')
     await expect(group.getByRole('alert')).toHaveCount(0)
     await save.click()
-    await expect(group.locator('.backup-remote-status')).toHaveText(copy.missing)
+    await expect(group.locator('.backup-remote-status')).toHaveText(copy.disabled)
     await expect(group.getByLabel(copy.endpoint)).toHaveValue('https://0123456789abcdef0123456789abcdef.r2.cloudflarestorage.com')
     await expect(save).toBeDisabled()
     await expectNoOverflowX(page)

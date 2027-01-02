@@ -155,7 +155,7 @@ function BridgeProblem({ bridge, chatID, onSetup }: { bridge: DirectBridge; chat
 const sshText = new Map<string | undefined, StringKey>([
   ['ssh_connection_refused', 'sshConnectionRefused'], ['ssh_host_key_unknown', 'sshHostKeyUnknown'], ['ssh_auth_failed', 'sshAuthFailed'], ['ssh_timeout', 'sshTimeout'],
 ])
-export const sshProblem = (status: string | undefined): string => s(sshText.get(status) ?? 'sshError')
+const sshProblem = (status: string | undefined): string => s(sshText.get(status) ?? 'sshError')
 
 const noticeKeys = new Map<string, StringKey>([
   ['approval_required', 'bridgeApprovalRequired'], ['denied', 'bridgeDenied'], ['port_denied', 'bridgeDenied'], ['timeout', 'bridgeTimeout'], ['rate_limited', 'bridgeRateLimited'],
@@ -242,7 +242,7 @@ function BridgeSetup({ bridge, onClose }: { bridge: DirectBridge; onClose: () =>
 }
 
 /** A command or a setting to paste elsewhere. */
-export function CopyLine({ text, label }: { text: string; label: StringKey }) {
+function CopyLine({ text, label }: { text: string; label: StringKey }) {
   const [copied, setCopied] = useState(false)
   useEffect(() => {
     if (!copied) return

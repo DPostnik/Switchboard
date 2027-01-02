@@ -1,20 +1,18 @@
 import { useEffect, useId, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { t, tx, type Bilingual, type Language } from '../i18n'
-import { autoArchiveAfter, bridgeConnectedTo, codingWorkerLimits, s, type StringKey } from '../i18n/strings'
+import { codingWorkerLimits, s, type StringKey } from '../i18n/strings'
 import { formatBytes } from '../protocol/attachments'
 import { commands, invalidBackupField, normalizeBackupConfig, type BackupConfigField } from '../protocol/commands'
 import { autonomyTarget, watchdogTarget } from '../protocol/directTransport'
-import { remoteEditors } from '../protocol/remoteEditors'
 import type { BackupProvider, RemoteAppSettingsSummary, RemoteAutonomyState, RemoteBackupConfig, RemoteBackupStatus, RemoteColdOffloadStatus, RemoteCommand, RemoteDevice } from '../protocol/types'
 import type { WebPushController } from '../protocol/webPush'
 import { isRemarqEnabled, setRemarqEnabled, subscribeRemarq } from '../remarq'
 import type { Connection } from '../sync/engine'
 import { uiActions, UIElementID } from '../telemetry/uiActions'
 import { ChoiceMenu, effortLabel } from './ComposerMenus'
-import { CopyLine, sshProblem } from './DevServersStrip'
 import { backupErrorText, coldSessionErrorText } from './backupErrors'
 import { DirectConfirmDialog } from './DirectActionsContext'
-import { useDirectBridge, type DirectBridge } from './DirectBridgeContext'
+import { useDirectBridge } from './DirectBridgeContext'
 import type { EngineLike } from './engineLike'
 import { formatRelative } from './format'
 import { Icon } from './Icon'
@@ -56,15 +54,7 @@ interface Props {
 export function SettingsPage({ engine, lang, theme, push, connection, reason = null, error, device, devices, online, onChooseDevice, onToggleLanguage, onSignOut, onChangeViaChat }: Props) {
   const tone = connection === 'connected' ? 'ok' : ['failed', 'signedOut', 'offline'].includes(connection) ? 'bad' : 'wait'
   const remarqOn = useSyncExternalStore(subscribeRemarq, isRemarqEnabled)
-  const bridge = useDirectBridge()
-  const signOut = (
-    <Row title={s('thisBrowser')} detail={s('signOutHint')}>
-      <button type="button" className="button settings-sign-out" onClick={onSignOut}>
-        <Icon name="signOut" size={14} />
-        {s('signOut')}
-      </button>
-    </Row>
-  )
+  const isDirect = useDirectBridge() !== null
   const backupStatus = device?.snapshot.projects.find((project) => project.backupStatus != null)?.backupStatus
   const autonomous = device?.snapshot.projects.find((project) => project.autonomy != null)
   const appSettings = device?.snapshot.projects.find((project) => project.appSettings != null)?.appSettings
@@ -89,14 +79,6 @@ export function SettingsPage({ engine, lang, theme, push, connection, reason = n
                 ))}
               </div>
             </div>
-            <Row title={s('themeSystem')} detail={s('themeSystemSummary')}>
-              <Switch label={s('themeSystemSummary')} on={theme.preference === 'system'}
-                onClick={() => {
-                  const next = theme.preference === 'system' ? theme.resolved : 'system'
-                  uiActions.record({ element: UIElementID.settingsThemeSelect, action: 'toggle', category: 'navigation', target: next })
-                  theme.setPreference(next)
-                }} />
-            </Row>
             <Row title={s('settingsLanguage')}>
               <div className="segmented" role="group" aria-label={s('settingsLanguage')}>
                 {languages.map((item) => (
@@ -159,45 +141,17 @@ export function SettingsPage({ engine, lang, theme, push, connection, reason = n
             <VersionInfo mac={device?.snapshot.projects.find((project) => project.appVersion)?.appVersion} />
           </Group>
 
-          {bridge ? <DirectSection bridge={bridge}>{signOut}</DirectSection> : <Group title={s('account')}>{signOut}</Group>}
+          <Group title={s(isDirect ? 'settingsDirect' : 'account')}>
+            <Row title={s('thisBrowser')} detail={s('signOutHint')}>
+              <button type="button" className="button settings-sign-out" onClick={onSignOut}>
+                <Icon name="signOut" size={14} />
+                {s('signOut')}
+              </button>
+            </Row>
+          </Group>
         </div>
       </div>
     </section>
-  )
-}
-
-const bridgeText = new Map<string, StringKey>([['bridge_unlinked', 'bridgeUnlinkedNotice'], ['bridge_update_required', 'bridgeUpdateNotice']])
-const portSetting = '{"remote.autoForwardPorts": false}'
-
-/** The direct connection to the Mac: the MacBook's editor and bridge. `children` ends the pairing. */
-function DirectSection({ bridge, children }: { bridge: DirectBridge; children: ReactNode }) {
-  const { linked, sshStatus } = bridge
-  return (
-    <Group title={s('settingsDirect')}>
-      <Row title={s('remoteEditor')} detail={s('remoteEditorHint')}>
-        <div className="segmented" role="group" aria-label={s('remoteEditor')}>
-          {remoteEditors.map(({ id, title }) => <button key={id} type="button" aria-pressed={id === bridge.editor} onClick={() => bridge.setEditor(id)}>{title}</button>)}
-        </div>
-      </Row>
-      <Row title={s('bridgeName')} detail={linked ? undefined : s('bridgeHint')}>
-        <span className="settings-value">
-          <span className={'dot ' + (linked ? 'ok' : bridgeText.has(bridge.bridgeState) ? 'wait' : 'off')} aria-hidden="true" />
-          {linked ? bridgeConnectedTo(linked.deviceName) : s(bridgeText.get(bridge.bridgeState) ?? 'bridgeOffline')}
-        </span>
-      </Row>
-      <Row title={s('sshCheck')} detail={sshStatus && sshStatus !== 'ok' ? sshProblem(sshStatus) : undefined}>
-        <span className="settings-value">
-          <span className={'dot ' + (sshStatus === null ? 'off' : sshStatus === 'ok' ? 'ok' : 'bad')} aria-hidden="true" />
-          {s(sshStatus === null ? 'sshUnchecked' : sshStatus === 'ok' ? 'sshOK' : 'sshFailed')}
-        </span>
-      </Row>
-      <div className="settings-block">
-        <strong>{s('portSetting')}</strong>
-        <p className="settings-hint">{s('portSettingHint')}</p>
-        <CopyLine text={portSetting} label="copyPortSetting" />
-      </div>
-      {children}
-    </Group>
   )
 }
 
@@ -274,19 +228,12 @@ export const onOff = (on: boolean) => s(on ? 'settingOn' : 'settingOff')
 export const modelAndEffort = (model: string | null | undefined, effort: string | null | undefined) =>
   [model, effort && effortLabel(effort)].filter(Boolean).join(' · ')
 
-const selfHealingTexts = new Map<string, StringKey>([['off', 'settingOff'], ['shadow', 'selfHealingShadow'], ['live', 'settingOn']])
-
 /** The app-wide settings that only a chat changes. */
 function AppSettingsSummary({ settings, onChangeViaChat }: { settings: RemoteAppSettingsSummary; onChangeViaChat?: () => void }) {
-  const { codingWorker, visualTaskRouting, autoArchive, sharedRoots } = settings
-  const selfHealing = selfHealingTexts.get(settings.autonomySelfHealing)
+  const { codingWorker, visualTaskRouting, sharedRoots } = settings
   const entries: SummaryEntry[] = [
     { title: s('codingWorker'), value: onOff(codingWorker.enabled), lines: [modelAndEffort(codingWorker.model, codingWorker.effort), codingWorkerLimits(codingWorker.maxTurns, codingWorker.timeoutSeconds)] },
     { title: s('visualTaskRouting'), value: onOff(visualTaskRouting.enabled), lines: [visualTaskRouting.model] },
-    { title: s('autoSummaryTitle'), value: onOff(settings.turnProgressAutoSummary) },
-    { title: s('semanticMemory'), value: onOff(settings.semanticMemory) },
-    { title: s('selfHealing'), value: selfHealing ? s(selfHealing) : settings.autonomySelfHealing },
-    { title: s('autoArchive'), value: autoArchive.enabled ? autoArchiveAfter(autoArchive.timeoutMinutes) : s('settingOff') },
     { title: s('sharedRoots'), value: String(settings.sharedRootsCount), lines: sharedRoots?.map(({ path, writable }) => `${path} · ${s(writable ? 'folderReadWrite' : 'folderReadOnly')}`) },
     {
       title: s('backlogHub'), value: s(settings.backlogHubConfigured ? 'backlogHubConfigured' : 'backlogHubNotConfigured'),
@@ -505,7 +452,6 @@ function BackupSettings({ engine, device, project, enabled, online, status }: Ba
   const invalid = draft ? invalidBackupField(config) : null
   const locked = !enabled || save.busy
   const isDrive = config.remoteProvider === 'google_drive'
-  const remoteTitle = s(isDrive ? 'backupDriveTitle' : 'backupRemoteTitle')
 
   useEffect(() => {
     setDraft((current) => (current && [storedKey, sentKey].includes(JSON.stringify(normalizeBackupConfig(current))) ? null : current))
@@ -533,75 +479,67 @@ function BackupSettings({ engine, device, project, enabled, online, status }: Ba
   )
 
   return (
-    <>
-      <Row title={s('backupLocalTitle')} detail={s('backupLocalHint')}>
-        <Switch label={s('backupLocalTitle')} on={config.localEnabled} disabled={locked} onClick={() => change({ localEnabled: !config.localEnabled })} />
-      </Row>
-      <Row title={remoteTitle} detail={s('backupRemoteHint')}>
-        <Switch label={remoteTitle} on={config.remoteEnabled} disabled={locked} onClick={() => change({ remoteEnabled: !config.remoteEnabled })} />
-      </Row>
-      <form className="settings-block" noValidate onSubmit={(event) => {
-        event.preventDefault()
-        submit()
-      }}>
-        <div className="backup-fields">
-          {config.remoteProvider != null && (
-            <label className="field backup-field-provider">
-              <span>{s('backupProvider')}</span>
-              <select className="field-input" value={config.remoteProvider} disabled={locked} onChange={(event) => change({ remoteProvider: event.target.value as BackupProvider })}>
-                <option value="google_drive">Google Drive (rclone)</option>
-                <option value="s3">S3 / R2</option>
-              </select>
-            </label>
-          )}
-          {isDrive ? (
-            <>
-              {text('googleDriveRootPath', 'backupDriveFolder', 'Switchboard')}
-              <label className="field backup-field-remoteRetentionDays">
-                <span>{s('backupRetentionDays')}</span>
-                <input className="field-input" type="number" inputMode="numeric" min={1} max={3650} disabled={locked} placeholder="14"
-                  value={config.remoteRetentionDays || ''} aria-invalid={invalid === 'remoteRetentionDays'} aria-describedby={invalid === 'remoteRetentionDays' ? id : undefined}
-                  onChange={(event) => change({ remoteRetentionDays: Number(event.target.value) })} />
-              </label>
-            </>
-          ) : (
-            <>
-              {text('endpoint', 'backupEndpoint', 'https://<account>.r2.cloudflarestorage.com')}
-              {text('bucket', 'backupBucket', 'my-backups')}
-              {text('region', 'backupRegion', 'auto')}
-              {text('prefix', 'backupPrefix', 'switchboard-backups/')}
-            </>
-          )}
-          <label className="field">
-            <span>{s('backupHour')}</span>
-            <select className="field-input" value={config.nightlyHour} disabled={locked} onChange={(event) => change({ nightlyHour: Number(event.target.value) })}>
-              {backupHours.map((hour) => <option key={hour} value={hour}>{String(hour).padStart(2, '0')}:00</option>)}
+    <form className="settings-block" noValidate onSubmit={(event) => {
+      event.preventDefault()
+      submit()
+    }}>
+      <div className="backup-fields">
+        {config.remoteProvider != null && (
+          <label className="field backup-field-provider">
+            <span>{s('backupProvider')}</span>
+            <select className="field-input" value={config.remoteProvider} disabled={locked} onChange={(event) => change({ remoteProvider: event.target.value as BackupProvider })}>
+              <option value="google_drive">Google Drive (rclone)</option>
+              <option value="s3">S3 / R2</option>
             </select>
           </label>
-        </div>
-        {offload && (
-          <ColdOffload engine={engine} device={device} project={project} enabled={enabled && online} offload={offload} allowed={offload.canEnable && isDrive}>
-            <div className="cold-offload-line">
-              <span>{s('coldOffloadNightly')}</span>
-              <Switch label={s('coldOffloadNightly')} on={config.coldOffloadEnabled === true} disabled={locked || !((offload.canEnable && isDrive) || config.coldOffloadEnabled)}
-                onClick={() => change({ coldOffloadEnabled: !config.coldOffloadEnabled })} />
-            </div>
-            <label className="field backup-field-coldOffloadInactivityDays">
-              <span>{s('coldOffloadDays')}</span>
-              <input className="field-input" type="number" inputMode="numeric" min={1} max={3650} disabled={locked} placeholder="30"
-                value={config.coldOffloadInactivityDays || ''} aria-invalid={invalid === 'coldOffloadInactivityDays'} aria-describedby={invalid === 'coldOffloadInactivityDays' ? id : undefined}
-                onChange={(event) => change({ coldOffloadInactivityDays: Number(event.target.value) })} />
-            </label>
-          </ColdOffload>
         )}
-        {invalid && <p id={id} className="backup-error" role="alert">{s(backupFieldError[invalid])}</p>}
-        {save.failed && <p className="backup-error" role="alert">{s('backupSaveFailed')}</p>}
-        <button type="submit" className="button backup-save" disabled={locked || !online || !dirty || invalid !== null}>
-          {save.busy && <span className="spinner small" aria-hidden="true" />}
-          {save.busy ? s('backupSaving') : s('save')}
-        </button>
-      </form>
-    </>
+        {isDrive ? (
+          <>
+            {text('googleDriveRootPath', 'backupDriveFolder', 'Switchboard')}
+            <label className="field backup-field-remoteRetentionDays">
+              <span>{s('backupRetentionDays')}</span>
+              <input className="field-input" type="number" inputMode="numeric" min={1} max={3650} disabled={locked} placeholder="14"
+                value={config.remoteRetentionDays || ''} aria-invalid={invalid === 'remoteRetentionDays'} aria-describedby={invalid === 'remoteRetentionDays' ? id : undefined}
+                onChange={(event) => change({ remoteRetentionDays: Number(event.target.value) })} />
+            </label>
+          </>
+        ) : (
+          <>
+            {text('endpoint', 'backupEndpoint', 'https://<account>.r2.cloudflarestorage.com')}
+            {text('bucket', 'backupBucket', 'my-backups')}
+            {text('region', 'backupRegion', 'auto')}
+            {text('prefix', 'backupPrefix', 'switchboard-backups/')}
+          </>
+        )}
+        <label className="field">
+          <span>{s('backupHour')}</span>
+          <select className="field-input" value={config.nightlyHour} disabled={locked} onChange={(event) => change({ nightlyHour: Number(event.target.value) })}>
+            {backupHours.map((hour) => <option key={hour} value={hour}>{String(hour).padStart(2, '0')}:00</option>)}
+          </select>
+        </label>
+      </div>
+      {offload && (
+        <ColdOffload engine={engine} device={device} project={project} enabled={enabled && online} offload={offload} allowed={offload.canEnable && isDrive}>
+          <div className="cold-offload-line">
+            <span>{s('coldOffloadNightly')}</span>
+            <Switch label={s('coldOffloadNightly')} on={config.coldOffloadEnabled === true} disabled={locked || !((offload.canEnable && isDrive) || config.coldOffloadEnabled)}
+              onClick={() => change({ coldOffloadEnabled: !config.coldOffloadEnabled })} />
+          </div>
+          <label className="field backup-field-coldOffloadInactivityDays">
+            <span>{s('coldOffloadDays')}</span>
+            <input className="field-input" type="number" inputMode="numeric" min={1} max={3650} disabled={locked} placeholder="30"
+              value={config.coldOffloadInactivityDays || ''} aria-invalid={invalid === 'coldOffloadInactivityDays'} aria-describedby={invalid === 'coldOffloadInactivityDays' ? id : undefined}
+              onChange={(event) => change({ coldOffloadInactivityDays: Number(event.target.value) })} />
+          </label>
+        </ColdOffload>
+      )}
+      {invalid && <p id={id} className="backup-error" role="alert">{s(backupFieldError[invalid])}</p>}
+      {save.failed && <p className="backup-error" role="alert">{s('backupSaveFailed')}</p>}
+      <button type="submit" className="button backup-save" disabled={locked || !online || !dirty || invalid !== null}>
+        {save.busy && <span className="spinner small" aria-hidden="true" />}
+        {save.busy ? s('backupSaving') : s('save')}
+      </button>
+    </form>
   )
 }
 

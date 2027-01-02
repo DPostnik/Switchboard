@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { beforeEach, describe, expect, it } from 'vitest'
-import { bridgeInstallCommand, editorURL, parseFilePlace, readRemoteEditor, sshForwardCommand, storeRemoteEditor, terminalURL } from './remoteEditors'
+import { bridgeInstallCommand, editorURL, parseFilePlace, readRemoteEditor, sshForwardCommand, terminalURL } from './remoteEditors'
 
 const ssh = { host: 'mac.tail.ts.net', user: 'me' }
 
@@ -9,7 +9,7 @@ describe('remote editors', () => {
 
   it('remembers the editor and starts with VS Code', () => {
     expect(readRemoteEditor()).toBe('vscode')
-    storeRemoteEditor('zed')
+    localStorage.setItem('switchboard.direct.editor', 'zed')
     expect(readRemoteEditor()).toBe('zed')
     localStorage.setItem('switchboard.direct.editor', 'emacs')
     expect(readRemoteEditor()).toBe('vscode')

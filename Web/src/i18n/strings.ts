@@ -1177,7 +1177,6 @@ export const strings = {
   settingsLanguage: ['Язык интерфейса', 'Interface language'],
   settingsNotifications: ['Уведомления', 'Notifications'],
   settingsTools: ['Инструменты', 'Tools'],
-  autoSummaryTitle: ['Автосводка долгих ходов', 'Automatic summary of long turns'],
   settingsAgents: ['Настройки агентов и Mac', 'Agent and Mac settings'],
   changeViaChat: ['Изменить через чат', 'Change via chat'],
   settingsChatPromptApp: [`Измени настройки ${APP_NAME}: `, `Change the ${APP_NAME} settings: `],
@@ -1185,10 +1184,6 @@ export const strings = {
   settingOff: ['Выключено', 'Off'],
   codingWorker: ['Кодер Claude', 'Claude coding worker'],
   visualTaskRouting: ['Визуальные задачи через Claude', 'Visual tasks through Claude'],
-  semanticMemory: ['Семантическая память', 'Semantic memory'],
-  selfHealing: ['Самовосстановление приложения', 'App self-healing'],
-  selfHealingShadow: ['Только наблюдение', 'Shadow mode'],
-  autoArchive: ['Автоархивация чатов', 'Chat auto-archiving'],
   sharedRoots: ['Папки для всех проектов', 'Folders for every project'],
   backlogHub: ['Общий бэклог', 'Central backlog'],
   backlogHubConfigured: ['Настроен', 'Configured'],
@@ -1239,10 +1234,6 @@ export const strings = {
   backupRemoteError: ['Ошибка загрузки', 'Upload failed'],
   backupRemoteUnknown: ['Неизвестное состояние', 'Unknown state'],
   backupReadOnly: ['Чтобы управлять дампами отсюда, обнови Switchboard на Mac.', 'To control backups from here, update Switchboard on the Mac.'],
-  backupLocalTitle: ['Локальные ночные дампы', 'Local nightly backups'],
-  backupLocalHint: ['На Mac хранятся 5 ежедневных и 2 еженедельных', 'The Mac keeps 5 daily + 2 weekly'],
-  backupRemoteTitle: ['Зашифрованная загрузка в R2 / S3', 'Encrypted R2 / S3 upload'],
-  backupRemoteHint: ['Mac шифрует дамп до отправки', 'The Mac encrypts the backup before the upload'],
   backupEndpoint: ['Адрес (endpoint)', 'Endpoint'],
   backupBucket: ['Имя bucket', 'Bucket'],
   backupRegion: ['Регион', 'Region'],
@@ -1267,7 +1258,6 @@ export const strings = {
   backupKeysReplace: ['Заменить ключи доступа', 'Replace the access keys'],
   backupCopyCommand: ['Копировать команду', 'Copy command'],
   backupProvider: ['Облачное хранилище', 'Cloud storage'],
-  backupDriveTitle: ['Зашифрованная загрузка в Google Drive', 'Encrypted Google Drive upload'],
   backupDriveFolder: ['Папка Google Drive', 'Google Drive folder'],
   backupRetentionDays: ['Срок хранения (дней)', 'Retention (days)'],
   backupErrorDriveFolder: ['Папка: до 128 букв, цифр, пробелов и знаков / - _ . без «..» и «//».', 'Folder: up to 128 letters, digits, spaces and / - _ . without ".." or "//".'],
@@ -1484,8 +1474,6 @@ export const strings = {
   devServerQueued: ['в очереди', 'queued'],
   devServerQueuedHint: ['Bridge уже держит максимум портов. Освободи один в меню Bridge.', 'Bridge already forwards the maximum number of ports. Release one in the Bridge menu.'],
   devServerErrorHint: ['Bridge не смог занять порт. Нажми, чтобы попробовать ещё раз.', 'Bridge could not take a port. Click to try again.'],
-  bridgeName: ['Bridge на MacBook', 'Bridge on the MacBook'],
-  bridgeHint: ['Открывает страницы, терминал и редактор одним нажатием.', 'Opens pages, the terminal and the editor in one click.'],
   bridgeLink: ['Связать этот браузер', 'Link this browser'],
   bridgeLinkFailed: ['Связать не удалось. Проверь, что Bridge запущен.', 'Linking failed. Check that Bridge is running.'],
   bridgeUnlinkedNotice: ['Этот браузер не связан с Bridge.', 'This browser is not linked to Bridge.'],
@@ -1563,20 +1551,11 @@ export const strings = {
   openInNewTab: ['Открыть в новой вкладке', 'Open in a new tab'],
   popupBlockedOpen: ['браузер не дал открыть вкладку.', 'the browser blocked the new tab.'],
   settingsDirect: ['Прямой Tailscale', 'Direct Tailscale'],
-  remoteEditor: ['Редактор на MacBook', 'Editor on the MacBook'],
-  remoteEditorHint: ['Открывает файлы Mac через SSH.', 'Opens files of the Mac over SSH.'],
-  sshCheck: ['Вход по SSH', 'SSH sign-in'],
-  sshUnchecked: ['Ещё не проверен: открой терминал из чата', 'Not checked yet: open a terminal from a chat'],
-  sshOK: ['Работает', 'Works'],
-  sshFailed: ['Не работает', 'Does not work'],
   sshConnectionRefused: ['Mac не принимает SSH. Включи «Удалённый вход» в настройках общего доступа.', 'The Mac refuses SSH. Turn on Remote Login in its Sharing settings.'],
   sshHostKeyUnknown: ['Ключ SSH этого Mac не совпал с ожидаемым.', 'The SSH key of this Mac is not the expected one.'],
   sshAuthFailed: ['Mac не принял ключ SSH. Добавь ключ MacBook в authorized_keys на Mac.', 'The Mac did not accept the SSH key. Add the key of the MacBook to authorized_keys on the Mac.'],
   sshTimeout: ['Mac не ответил по SSH. Проверь Tailscale.', 'The Mac did not answer over SSH. Check Tailscale.'],
   sshError: ['Подключиться по SSH не удалось.', 'The SSH connection failed.'],
-  portSetting: ['Порты в VS Code', 'Ports in VS Code'],
-  portSettingHint: ['Добавь это в настройки VS Code для Mac, чтобы порты открывал только Bridge.', 'Add this to the VS Code settings for the Mac, so that only Bridge opens ports.'],
-  copyPortSetting: ['Копировать настройку', 'Copy the setting'],
 } as const satisfies Record<string, readonly [string, string]>
 
 export type StringKey = keyof typeof strings
@@ -1716,12 +1695,8 @@ export function bridgeLinkTo(device: string): string {
   return t(`Связать с «${device}»`, `Link to ${device}`)
 }
 
-export function bridgeConnectedTo(device: string): string {
-  return t(`Подключён: ${device}`, `Connected: ${device}`)
-}
-
 export function editorNotFound(editor: string): string {
-  return t(`${editor} не найден на MacBook. Выбери другой редактор в настройках.`, `${editor} was not found on the MacBook. Choose another editor in Settings.`)
+  return t(`${editor} не найден на MacBook.`, `${editor} was not found on the MacBook.`)
 }
 
 /** Shows the file on this page. */
@@ -1747,11 +1722,6 @@ export function projectSettingsChatPrompt(name: string): string {
 export function codingWorkerLimits(maxTurns: number, timeoutSeconds: number): string {
   const time = timeoutSeconds % 60 === 0 ? t(`${timeoutSeconds / 60} мин`, `${timeoutSeconds / 60} min`) : t(`${timeoutSeconds} с`, `${timeoutSeconds} s`)
   return t(`Лимит ходов: ${maxTurns} · время: ${time}`, `Turn limit: ${maxTurns} · time: ${time}`)
-}
-
-export function autoArchiveAfter(minutes: number): string {
-  const time = minutes % 1440 === 0 ? t(`${minutes / 1440} дн.`, `${minutes / 1440} d`) : minutes % 60 === 0 ? t(`${minutes / 60} ч`, `${minutes / 60} h`) : t(`${minutes} мин`, `${minutes} min`)
-  return t(`Через ${time} простоя`, `After ${time} idle`)
 }
 
 export function trustedCommandsCount(count: number): string {

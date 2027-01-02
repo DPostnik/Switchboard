@@ -1,9 +1,9 @@
 // Links and commands for the MacBook that reach the Mac over SSH. The links match `BridgeLinks` and `BridgeURLRouter` in the bridge.
-import { store, stored } from '../components/storage'
+import { stored } from '../components/storage'
 
 export type RemoteEditor = 'vscode' | 'cursor' | 'zed'
 
-export const remoteEditors: ReadonlyArray<{ id: RemoteEditor; title: string }> = [
+const remoteEditors: ReadonlyArray<{ id: RemoteEditor; title: string }> = [
   { id: 'vscode', title: 'VS Code' }, { id: 'cursor', title: 'Cursor' }, { id: 'zed', title: 'Zed' },
 ]
 
@@ -16,10 +16,6 @@ export function editorTitle(editor: RemoteEditor): string {
 export function readRemoteEditor(): RemoteEditor {
   const value = stored(editorKey)
   return remoteEditors.find((item) => item.id === value)?.id ?? 'vscode'
-}
-
-export function storeRemoteEditor(editor: RemoteEditor): void {
-  store(editorKey, editor)
 }
 
 export interface SSHTarget {

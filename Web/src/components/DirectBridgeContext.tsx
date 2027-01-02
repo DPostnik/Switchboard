@@ -3,7 +3,7 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import type { DirectBridgePortMapping, DirectBridgeSummary } from '../direct'
 import type { DirectBridgeStatus, DirectTailscaleTransport } from '../protocol/directTransport'
 import { localhostURL, type LocalhostLookup, type LocalhostTarget } from '../protocol/localhostLinks'
-import { bridgeWakeURL, editorURL, readRemoteEditor, storeRemoteEditor, terminalURL, type FilePlace, type RemoteEditor } from '../protocol/remoteEditors'
+import { bridgeWakeURL, editorURL, readRemoteEditor, terminalURL, type FilePlace, type RemoteEditor } from '../protocol/remoteEditors'
 
 /** The Mac does not report that a bridge came or went. */
 const refreshMs = 15_000
@@ -34,9 +34,6 @@ export interface DirectBridge extends DirectBridgeStatus {
   mappings: ReadonlyMap<number, DirectBridgePortMapping>
   localhost: LocalhostLookup
   editor: RemoteEditor
-  setEditor: (editor: RemoteEditor) => void
-  /** `DirectSSHPreflightStatus` of the last terminal, null before the first one. */
-  sshStatus: string | null
   busy: boolean
   notice: BridgeNotice | null
   notify: (notice: BridgeNotice | null) => void
@@ -58,8 +55,7 @@ const noMappings: ReadonlyMap<number, DirectBridgePortMapping> = new Map()
 
 export function DirectBridgeProvider({ transport, children }: { transport: BridgeTransport; children: ReactNode }) {
   const status = useSyncExternalStore(transport.subscribeBridge, transport.getBridge)
-  const [editor, setEditorState] = useState(readRemoteEditor)
-  const [sshStatus, setSSHStatus] = useState<string | null>(null)
+  const [editor] = useState(readRemoteEditor)
   const [busy, setBusy] = useState(false)
   const [notice, notify] = useState<BridgeNotice | null>(null)
 
@@ -87,11 +83,6 @@ export function DirectBridgeProvider({ transport, children }: { transport: Bridg
       return isForwarded(mapping) ? mapping.localPort : null
     },
   }), [mappings])
-
-  const setEditor = useCallback((value: RemoteEditor) => {
-    storeRemoteEditor(value)
-    setEditorState(value)
-  }, [])
 
   const latest = useRef({ status, linked, editor })
   latest.current = { status, linked, editor }
@@ -128,8 +119,6 @@ export function DirectBridgeProvider({ transport, children }: { transport: Bridg
         ...(target.kind === 'editor' ? { editor: chosen, ...target.file } : {}),
         ...(target.kind === 'terminal' && target.command ? { command: target.command } : {}),
       })
-      if (target.kind === 'terminal' && result.status === 'opened') setSSHStatus('ok')
-      if (result.status === 'ssh_failed') setSSHStatus(result.sshStatus ?? 'ssh_error')
       if (result.status === 'opened') {
         if (target.kind === 'terminal' && target.command && !result.hasCommand) notify({ chat, status: 'command_skipped', target })
         return
@@ -156,8 +145,8 @@ export function DirectBridgeProvider({ transport, children }: { transport: Bridg
   const archive = useCallback(() => transport.bridgeArchive(), [transport])
 
   const value = useMemo<DirectBridge>(
-    () => ({ ...status, linked, mappings, localhost, editor, setEditor, sshStatus, busy, notice, notify, open, link, archive }),
-    [status, linked, mappings, localhost, editor, setEditor, sshStatus, busy, notice, open, link, archive],
+    () => ({ ...status, linked, mappings, localhost, editor, busy, notice, notify, open, link, archive }),
+    [status, linked, mappings, localhost, editor, busy, notice, open, link, archive],
   )
   return <DirectBridgeContext.Provider value={value}>{children}</DirectBridgeContext.Provider>
 }

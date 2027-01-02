@@ -189,6 +189,14 @@ describe('SettingsPage backups', () => {
     expect(container.querySelector('.backup-remote-status')!.textContent).toBe('Unknown state')
   })
 
+  it('has no switches for the theme of the system or the places of the backups', async () => {
+    for (const status of [backup, drive]) {
+      await show(status)
+      expect([...container.querySelectorAll('[role="switch"]')].map((item) => item.getAttribute('aria-label'))).toEqual(['WebRemarq overlay'])
+      for (const removed of ['Match system', 'Local nightly backups', 'Encrypted']) expect(container.textContent).not.toContain(removed)
+    }
+  })
+
   it('runs a backup once and reports a refusal', async () => {
     await show(backup)
     await act(async () => runButton().click())
@@ -376,7 +384,6 @@ describe('SettingsPage agent settings', () => {
     await show(appSettings)
     expect(rows()).toEqual([
       ['Claude coding worker', 'claude-opus · High', 'Turn limit: 45 · time: 30 min', 'On'], ['Visual tasks through Claude', 'claude-sonnet', 'Off'],
-      ['Automatic summary of long turns', 'Off'], ['Semantic memory', 'On'], ['App self-healing', 'Shadow mode'], ['Chat auto-archiving', 'After 2 d idle'],
       ['Folders for every project', '2'], ['Central backlog', 'Configured'],
     ])
     expect(group()!.querySelector('[role="switch"], input, select')).toBeNull()
@@ -393,6 +400,6 @@ describe('SettingsPage agent settings', () => {
   it('is absent on an older Mac', async () => {
     await show(undefined)
     expect(group()).toBeUndefined()
-    expect(container.textContent).not.toContain(s('autoSummaryTitle'))
+    expect(container.textContent).not.toContain(s('codingWorker'))
   })
 })

@@ -213,21 +213,19 @@ describe('terminal and editor', () => {
     expect(container.querySelectorAll('.turn-actions .icon-button')).toHaveLength(0)
   })
 
-  it('keeps its settings in Direct mode only', async () => {
+  it('names Direct mode in the settings and keeps the chosen editor', async () => {
     const theme = { preference: 'system', resolved: 'swiss-zinc', setPreference: () => {} } as unknown as ThemeController
     const settings = <SettingsPage lang="en" theme={theme} connection="connected" error={null} device={undefined} devices={[]} online={false} onChooseDevice={() => {}} onToggleLanguage={() => {}} onSignOut={() => {}} />
     await act(async () => root.render(settings))
     expect(text()).not.toContain('Tailscale')
     expect(text()).toContain(s('account'))
+    localStorage.setItem('switchboard.direct.editor', 'cursor')
     await show(online([]), <><DirectChatActions chatID={chat} />{settings}</>)
-    expect(text()).toContain('{"remote.autoForwardPorts": false}')
-    expect(text()).toContain('Connected: MacBook')
-    expect(text()).toContain(s('sshUnchecked'))
+    expect(text()).toContain(s('settingsDirect'))
+    for (const removed of ['Editor on the MacBook', 'Bridge on the MacBook', 'SSH sign-in', 'Ports in VS Code', 'remote.autoForwardPorts']) expect(text()).not.toContain(removed)
     expect([...container.querySelectorAll('button')].filter((item) => item.textContent === s('signOut'))).toHaveLength(1)
-    await press('Cursor')
-    expect(localStorage.getItem('switchboard.direct.editor')).toBe('cursor')
     expect(button('Open the chat folder in Cursor')).toBeDefined()
     await press(s('openTerminal'))
-    expect(text()).toContain(s('sshOK'))
+    expect(transport.openOnBridge).toHaveBeenLastCalledWith({ bridgeDeviceId: bridge.id, kind: 'terminal', chatId: chat })
   })
 })

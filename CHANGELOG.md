@@ -4,6 +4,12 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Web Settings no longer shows the "Match system" theme switch or the rows for long-turn summaries, self-healing, semantic memory and chat auto-archiving.
+
+- Web Settings no longer shows the switches for local and encrypted cloud backups; the other backup settings stay.
+
+- Web Settings no longer shows the MacBook editor, Bridge, SSH and VS Code port setup; a previously chosen editor still applies.
+
 - Removed the hardcoded 5-file cap on auto-ready `light` backlog tasks so eligibility and quarantine rely on semantic risk checks (protected paths, secrets, questions, and diff review) instead of file count.
 
 - Recorded the standing agent-first settings policy in `guides/USER_WORKFLOWS.md` and updated `AssistantPolicy` instructions so the investigator checks `AGENTS.md`, `guides/USER_WORKFLOWS.md`, and project ADRs before flagging UX or policy concerns.
