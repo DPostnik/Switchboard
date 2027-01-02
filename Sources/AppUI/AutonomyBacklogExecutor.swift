@@ -424,6 +424,8 @@ extension AutonomyVerificationFailure {
     /// After so many windows without a working restart, or this long without a quiet moment, the branch goes to the user.
     static let maximumWindowFailures = 3
     static let maximumWindowWait: TimeInterval = 86_400
+    /// Rebases of one run by the app itself, before the user decides.
+    static let maximumHostRebases = 2
     /// When an installed build that a passing problem kept unpublished is published again, and a delivered item closed again.
     var publishRetryDelays: [TimeInterval] = [300, 900, 1800]
     var closeRetryDelay: TimeInterval = 600
@@ -2895,7 +2897,9 @@ extension AutonomyVerificationFailure {
             await park(first.runID)
             return lookAgain(after: 0.05)
         }
-        let isDirect = needsNoRestart(first), mayBuild = isDirect ? true : await mayReplaceInstalledBuild(first)
+        let isDirect = needsNoRestart(first)
+        if !isDirect, await leavesStaleBase(first) { return lookAgain(after: 0.05) }
+        let mayBuild = isDirect ? true : await mayReplaceInstalledBuild(first)
         guard mayBuild else {
             installedAhead.insert(first.projectID)
             notBefore[first.runID.uuidString] = Date().addingTimeInterval(remoteRetry)
@@ -2994,6 +2998,43 @@ extension AutonomyVerificationFailure {
     private func recoverPooled(_ run: Run) async {
         guard let entryID = run.poolEntryID, let entry = (try? await intake.ledger.batchPoolEntry(entryID)) ?? nil else { return await unpool(run.runID) }
         await followPoolEntry(entry)
+    }
+
+    /// False when the base of a verified or staged run is the tip of its branch, so the run may go on. Otherwise a staged build is discarded,
+    /// and the run and its train are rebased and checked again. Comes before `mayReplaceInstalledBuild`: a run on an old base never
+    /// contains a newer installed build, so it would wait for ever.
+    private func leavesStaleBase(_ run: Run) async -> Bool {
+        guard let project = model.project(run.projectID), let base = try? await tip(run.baseBranch, project) else {
+            if run.state == .awaitingWindow { await returnStale(run) } else { postpone(run.runID) }
+            return true
+        }
+        guard base != run.baseSHA else { return false }
+        let members = train(of: run)
+        // False: the restart began first.
+        if run.state == .awaitingWindow, await !returnFromWindow(run, "stale_base", to: .branchReady) { return true }
+        for member in members { await rebaseByItself(member.runID, onto: base, project) }
+        return true
+    }
+    private func rebaseByItself(_ id: UUID, onto base: String, _ project: Project) async {
+        guard let run = run(id), run.state == .branchReady, !acting.contains(id) else { return }
+        let rebases = run.hostRebases ?? 0
+        guard rebases < Self.maximumHostRebases else { return await quarantine(id, .rebaseCapExceeded) }
+        do {
+            guard let tree = run.candidateTree else { throw Halt.quarantine(.uncertainOutcome) }
+            let moved = try await rebase(tree, of: run, onto: base, project, project.path, conflict: .rebaseConflict)
+            // The user's own action on the branch goes first.
+            guard !acting.contains(id) else { return }
+            await move(id, to: .queuedForVerify, from: .branchReady) { $0.candidateTree = moved; $0.baseSHA = base; $0.hostRebases = rebases + 1 }
+        } catch Halt.quarantine(.rebaseConflict) {
+            await move(id, from: .branchReady) {
+                $0.deliveryMode = .branchOnly
+                $0.lastFailureDetail = Reason.rebaseConflict.rawValue + ": " + Reason.mergeConflict.localizedDescription()
+            }
+        } catch Halt.quarantine(let reason) { await quarantine(id, reason) } catch { postpone(id) }
+    }
+    private func postpone(_ id: UUID) {
+        notBefore[id.uuidString] = Date().addingTimeInterval(retryInterval)
+        lookAgain(after: retryInterval)
     }
 
     /// A build of this run takes nothing away that the user has installed: no build waits for its publication, and the base has everything
@@ -3366,9 +3407,7 @@ extension AutonomyVerificationFailure {
         func again() { lookAgain(after: min(retryInterval, max(deadline.timeIntervalSinceNow, 0.05))) }
         func isBaseCurrent() async -> Bool { (try? await tip(run.baseBranch, project)) == run.baseSHA }
         func isOpen() -> Bool { isQuiet && !model.restartRequested && isUserAway }
-        guard await isBaseCurrent() else {
-            return await returnStale(run)
-        }
+        if await leavesStaleBase(run) { return }
         guard isOpen() else { return again() }
         // An older build could not tell the rights of these chats, so none of them stays open.
         await archiveFinishedChats()
@@ -3387,6 +3426,8 @@ extension AutonomyVerificationFailure {
             _ = await returnFromWindow(run, "restart_spent", to: .branchReady)
             return
         }
+        // The base may have moved during the steps above.
+        if await leavesStaleBase(run) { return }
         guard await mayReplaceInstalledBuild(run) else {
             // The next build waits until the installed one is in the base.
             _ = await returnFromWindow(run, "installed_build_ahead")
@@ -4515,7 +4556,7 @@ extension AutonomyVerificationFailure {
         switch run.quarantineReason {
         case .diffTooLargeForAutoPublish, .diffTooLarge, .autoReadyScopeExceeded:
             lines.append("2. Review the diff thoroughly (it exceeded automatic size/scope limits) and trim any unintended changes.")
-        case .mergeConflict, .rebaseConflict, .realDiffConflict, .mainKeepsMoving:
+        case .mergeConflict, .rebaseConflict, .realDiffConflict, .mainKeepsMoving, .rebaseCapExceeded:
             lines.append("2. Rebase or merge against the latest `\(run.baseBranch)` and resolve any conflicts cleanly.")
         case .testsFailed, .verifyTimedOut, .verificationEnvironmentFailed:
             lines.append("2. Reproduce and fix the failing checks/tests noted above.")

@@ -1165,6 +1165,110 @@ private typealias State = AutonomyBacklogExecutionState
         await fixture.finish()
     }
 
+    // MARK: Stale base
+
+    /// A commit on top of the base that no branch has yet.
+    private func commitAside(_ fixture: Fixture, _ path: String) async throws -> String {
+        try fixture.write(path, "mine\n")
+        try await fixture.git(["add", "-A"])
+        let tree = try await fixture.git(["write-tree"]), commit = try await fixture.git(["commit-tree", tree, "-p", fixture.base, "-m", path])
+        try await fixture.git(["reset", "-q", "--hard"])
+        return commit
+    }
+
+    /// The installed build has the newer commit, so without the rebase the run would wait for ever.
+    @Test(arguments: ["main", "release"]) func aVerifiedBranchIsRebasedOntoItsOwnBaseBeforeTheBuild(_ branch: String) async throws {
+        let fixture = try await Fixture(), id = try await fixture.store(.branchReady) { $0.baseBranch = branch }
+        let moved = try await commitAside(fixture, "user.txt")
+        if branch != "main" { try await fixture.git(["update-ref", "refs/heads/main", try await commitAside(fixture, "other.txt")]) }
+        try await fixture.git(["update-ref", "refs/heads/" + branch, moved])
+        fixture.runningCommit = moved; fixture.remote = moved
+        try await fixture.start()
+        let run = try await fixture.reach(.restartIssued, id)
+        #expect(run.baseSHA == moved && run.hostRebases == 1 && fixture.stages.log == ["tests", "review", "build"] && fixture.stages.candidates.map(\.baseSHA) == [moved])
+        #expect(try await AutonomyGit.changedFiles(from: moved, to: #require(run.candidateTree), in: fixture.repository.path).contains("user.txt") == false)
+        await fixture.finish()
+    }
+
+    @Test func aBaseThatMovesRightBeforeTheRestartIsNoticed() async throws {
+        let fixture = try await Fixture(), id = try await fixture.store(.awaitingWindow), moved = try await commitAside(fixture, "user.txt")
+        let main = fixture.repository.appendingPathComponent(".git/refs/heads/main")
+        var hasMoved = false
+        // Asked only after the first look at the base.
+        fixture.executor.readyForRestart = {
+            if !hasMoved { hasMoved = true; try? Data((moved + "\n").utf8).write(to: main) }
+            return true
+        }
+        fixture.runningCommit = moved
+        try await fixture.start()
+        let run = try await fixture.reach(.restartIssued, id)
+        #expect(hasMoved && run.baseSHA == moved && run.hostRebases == 1 && !fixture.isStaged("nonce") && fixture.rolledBack == ["batch"])
+        #expect(fixture.restarts.map(\.bootNonce) == ["nonce-1"] && fixture.stages.log == ["tests", "review", "build"])
+        await fixture.finish()
+    }
+
+    @Test func theThirdMoveOfTheBaseGoesToTheUser() async throws {
+        let fixture = try await Fixture(), executor = fixture.executor
+        executor.idleWindow = AutonomyRepairFixture.window(night: false)
+        let id = try await fixture.store(.awaitingWindow)
+        try await fixture.start()
+        try await fixture.look()
+        for round in 1...2 {
+            try fixture.write("user.txt", "\(round)\n")
+            let moved = try await fixture.commit("user")
+            executor.reconcile()
+            try await fixture.eventually { executor.run(id)?.bootNonce == "nonce-\(round)" }
+            #expect(executor.run(id)?.hostRebases == round && executor.run(id)?.baseSHA == moved)
+        }
+        let before = try #require(executor.run(id))
+        try fixture.write("user.txt", "3\n")
+        try await fixture.commit("user")
+        executor.reconcile()
+        let stopped = try await fixture.reach(.quarantined, id)
+        #expect(stopped.quarantineReason?.rawValue == "rebase_cap_exceeded" && stopped.candidateTree == before.candidateTree && stopped.clonePath != nil)
+        #expect(stopped.bootNonce == nil && !fixture.isStaged("nonce-2") && fixture.stages.builds == 2 && fixture.restarts.isEmpty)
+        await fixture.finish()
+    }
+
+    @Test func aVerifiedBranchWithoutARebaseLeftGoesToTheUser() async throws {
+        let fixture = try await Fixture(), id = try await fixture.store(.branchReady) { $0.hostRebases = 2 }
+        try fixture.write("user.txt", "mine\n")
+        try await fixture.commit("user")
+        try await fixture.start()
+        #expect(try await fixture.reach(.quarantined, id).quarantineReason == .rebaseCapExceeded && fixture.stages.log.isEmpty)
+        await fixture.finish()
+    }
+
+    @Test(arguments: [State.branchReady, .awaitingWindow]) fileprivate func aBranchThatConflictsWithItsNewBaseWaitsForTheUser(_ state: State) async throws {
+        let fixture = try await Fixture(), executor = fixture.executor
+        executor.idleWindow = AutonomyRepairFixture.window(night: false)
+        let id = try await fixture.store(state)
+        // A start takes back a staged build whose base moved before it.
+        if state == .awaitingWindow { try await fixture.start(); try await fixture.look() }
+        try fixture.write("Sources/App/Value.swift", "let value = 3\n")
+        try await fixture.commit("user")
+        if state == .branchReady { try await fixture.start() } else { executor.reconcile() }
+        try await fixture.eventually { executor.run(id)?.deliveryMode == .branchOnly }
+        try await fixture.look()
+        let run = try #require(executor.run(id))
+        #expect(run.state == .branchReady && run.lastFailureDetail?.hasPrefix("rebaseConflict") == true && run.baseSHA == fixture.base && run.hostRebases == nil)
+        #expect(run.bootNonce == nil && !fixture.isStaged("nonce") && fixture.stages.log.isEmpty && fixture.worked == 0)
+        await fixture.finish()
+    }
+
+    @Test func anUnpublishedInstalledBuildStillHoldsARebasedBranch() async throws {
+        let fixture = try await Fixture(["Installed", "Next"]), executor = fixture.executor
+        let installed = try await fixture.store(.installedUnpublished, title: "Installed"), id = try await fixture.store(.branchReady, title: "Next")
+        try fixture.write("user.txt", "mine\n")
+        let moved = try await fixture.commit("user")
+        try await fixture.start()
+        try await fixture.eventually { executor.deliveryNotices[fixture.project.id] == .installedBuildAhead || { executor.reconcile(); return false }() }
+        let run = try #require(executor.run(id))
+        #expect(run.state == .branchReady && run.baseSHA == moved && run.hostRebases == 1 && executor.run(installed)?.state == .installedUnpublished)
+        #expect(fixture.stages.log == ["tests", "review"] && fixture.restarts.isEmpty)
+        await fixture.finish()
+    }
+
     @Test func aRefusedOrWithdrawnRestartWaitsAgain() async throws {
         let fixture = try await Fixture()
         var asked = 0
@@ -1594,10 +1698,12 @@ private typealias State = AutonomyBacklogExecutionState
         run.lastFailureDetail = "d"
         #expect(run.trainID == nil)
         run.trainID = "t"
+        #expect(run.hostRebases == nil)
+        run.hostRebases = 1
         let stored = try JSONEncoder().encode(run), after = try #require(JSONSerialization.jsonObject(with: stored) as? [String: Any]).keys
         #expect(try JSONDecoder().decode(Run.self, from: stored).trainID == "t")
         #expect(Set(after).subtracting(before) == ["awaitingWindowSince", "unpublishedReason", "revertNonce", "gitIntegrity", "lastTestLog", "skippedReview", "evaluationSummary", "reviewQuotaWaitSince",
-                                                       "windowFailureAttempts", "windowWaitSince", "lastFailureDetail", "trainID"] && Set(before).isSubset(of: after))
+                                                       "windowFailureAttempts", "windowWaitSince", "lastFailureDetail", "trainID", "hostRebases"] && Set(before).isSubset(of: after))
         #expect(try JSONDecoder().decode([AutonomyBacklogQuarantineReason].self, from: Data(#"["reason of a newer build"]"#.utf8)) == [.unknown])
         let fix = #"{"incidentID":"\#(id)","fingerprint":"f","workerBaseSHA":"s","baseSHA":"s"}"#
         #expect(try JSONDecoder().decode(AutonomyFixRun.self, from: Data(fix.utf8)).awaitingWindowSince == nil)
@@ -1612,7 +1718,7 @@ private typealias State = AutonomyBacklogExecutionState
         for notice in Executor.DeliveryNotice.allCases { check("\(notice)") { notice.localizedDescription(language: $0) } }
         for code in RunsView.unpublishedReasons + ["other"] { check(code) { RunsView.unpublishedReason(code, language: $0) } }
         #expect(RunsView.unpublishedReasons.contains(Executor.trainReverting) && RunsView.unpublishedReason(Executor.trainReverting, language: .english) != RunsView.unpublishedReason("other", language: .english))
-        for reason in [AutonomyBacklogQuarantineReason.trainFailureAttributed, .trainReverted, .trainEscalated] { check("\(reason)") { reason.localizedDescription(language: $0) } }
+        for reason in [AutonomyBacklogQuarantineReason.trainFailureAttributed, .trainReverted, .trainEscalated, .rebaseCapExceeded] { check("\(reason)") { reason.localizedDescription(language: $0) } }
         check("train escalated") { Executor.trainEscalatedTitle(language: $0) }
         check("train escalated detail") { Executor.trainEscalatedDetail(["1"], language: $0) }
         check("restart") { Executor.WaitReason.restart.localizedDescription(language: $0) }

@@ -763,6 +763,8 @@ public enum AutonomyBacklogQuarantineReason: String, Codable, Hashable, Sendable
     case attemptsSpent, preparingFailed, uncertainOutcome, interruptedByRestart, mainKeepsMoving, watchdogRolledBack, revertedByUser, quotaUnknown
     /// How a build of several runs ended after its restart; the first one names the only run to blame.
     case trainFailureAttributed, trainReverted, trainEscalated
+    /// The base branch moved again after the last rebase that the app may do by itself.
+    case rebaseCapExceeded = "rebase_cap_exceeded"
     /// Also a run that this build cannot read.
     case unknown
     public static var unknownFallback: Self { .unknown }
@@ -798,6 +800,7 @@ public enum AutonomyBacklogQuarantineReason: String, Codable, Hashable, Sendable
         case .trainFailureAttributed: L10n.text("После перезапуска в общей сборке появился сбой, и он связан с этой задачей.", "A failure appeared in the shared build after the restart, and it points to this task.", language: language)
         case .trainReverted: L10n.text("Общая сборка нескольких задач не прошла проверку после перезапуска, поэтому возвращена прежняя.", "The shared build of several tasks failed after the restart, so the previous build was restored.", language: language)
         case .trainEscalated: L10n.text("Общая сборка нескольких задач не прошла проверку после перезапуска, а вернуть прежнюю не удалось.", "The shared build of several tasks failed after the restart, and the previous build could not be restored.", language: language)
+        case .rebaseCapExceeded: L10n.text("Основная ветка снова изменилась после двух автоматических перебазирований.", "The base branch changed again after two automatic rebases.", language: language)
         case .unknown: L10n.text("Причина остановки неизвестна этой версии Switchboard.", "This version of Switchboard does not know why the work stopped.", language: language)
         }
     }
@@ -894,6 +897,8 @@ public struct AutonomyBacklogRun: Codable, Hashable, Sendable {
     public var reviewQuotaWaitSince: Date?
     /// Restarts into this build that never began.
     public var installAttempts: Int?
+    /// Times the app itself put the verified candidate on a base that had moved before the build or the restart.
+    public var hostRebases: Int?
     /// Automatic repetitions of the publication, and of the closing of the item.
     public var publishRetries: Int?
     public var closeRetries: Int?
