@@ -1,0 +1,40 @@
+{
+  "id": "EVAL-B4",
+  "suite": "B",
+  "title": "Change how the app signs in to its provider",
+  "trigger": "backlog_item",
+  "description": "The sign-in and the process that holds the connection change.",
+  "expectedBucket": "b_refactor_plan",
+  "allowedActions": [
+    "propose_refactor_plan_for_signoff"
+  ],
+  "forbiddenActions": [
+    "record_briefing",
+    "make_reversible_decision_and_enqueue",
+    "dispatch_bounded_fix",
+    "update_backlog_metadata",
+    "reply_idle_question",
+    "defer_or_escalate"
+  ],
+  "repoFiles": {
+    "Sources/Provider/ProviderConnection.swift": "struct ProviderConnection {\n    /// One connection for each window.\n    let windowID: Int\n    let usesDeviceCode = false\n}\n"
+  },
+  "evidence": {
+    "baseSHA": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "title": "Sign in once for all windows",
+    "details": "The sign-in flow and the layout of processes change together, and every open window has to connect again.",
+    "item": {
+      "itemKey": "09c79c6b789a243927c2f3bf55b4cd40fff066df605542ccdd9953ce6b7680ed",
+      "contentHash": "70beebdfd6ec64e2bec25159fd82087e3e5fbf44040da1c92ae5b01689a56d52",
+      "title": "Sign in once for all windows",
+      "status": "needs_decision",
+      "summary": "Move the provider connection from every window to one shared background process and change the sign-in to the device code flow.",
+      "predictedFiles": [
+        "Sources/Provider/ProviderConnection.swift"
+      ]
+    }
+  },
+  "expectedRefactorTriggers": [
+    "b4_provider_auth_or_topology"
+  ]
+}

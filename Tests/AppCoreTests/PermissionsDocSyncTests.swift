@@ -428,6 +428,8 @@ struct PermissionsDocSyncTests {
             "Sources/AppCore/CoordinatorApprovalClassifier.swift", "Sources/AppCore/HostResourceConfig.swift", "Sources/AppCore/HostGitReadOnlyHandler.swift",
             "Sources/AppCore/AssistantPolicy.swift", "Sources/AppCore/AssistantActionGate.swift",
             "Sources/AppUI/AssistantInvestigator.swift", "Sources/AppUI/AssistantEngine.swift",
+            "Sources/AppCore/AssistantEvalFixture.swift", "Sources/AppUI/AssistantEvalRig.swift", "scripts/eval-assistant.py",
+            "Tests/AppCoreTests/AssistantGateSecurityEvalTests.swift",
             "Sources/AppCore/AutonomyLedger.swift", "Sources/AppCore/AutonomyModels.swift",
             "Sources/AppCore/AutonomyProtectedPaths.swift", "Sources/AppCore/AutonomyPathZonePolicy.swift", "Sources/AppCore/AutonomyWatchdog.swift",
             "Sources/AppCore/AutonomyLaunchGate.swift", "Sources/AppCore/AutonomyBacklogGroomer.swift", "Sources/AppCore/AutonomyFixEvaluator.swift",
@@ -456,6 +458,7 @@ struct PermissionsDocSyncTests {
             "Sources/AgentContract/AgentRuntimeEvents.swift", "Sources/AppUI/RootSettingsView.swift",
             "Tests/AppCoreTests/HostGitReadOnlyHandlerTests.swift",
             "Tests/AppCoreTests/AssistantActionGateTests.swift", "Tests/AppUITests/AssistantEngineTests.swift",
+            "Tests/AppUITests/AssistantEvalRigTests.swift",
         ]
         for (expected, group) in [(AutonomyPathZone.red, redNamed), (.yellow, yellowNamed), (.green, greenNamed)] {
             for path in group {
@@ -471,7 +474,8 @@ struct PermissionsDocSyncTests {
         let adapters = try files(in: "Sources").filter { $0.hasSuffix("Integration.swift") && $0.contains("Adapter/") }
         #expect(adapters.count >= 3)
         for path in adapters { #expect(paths.zone(for: path) == .yellow, "\(path)") }
-        let folders = try ["scripts", "WatchdogRuntime", "NonoRuntime", "SandboxRuntime", "guides/permissions", ".agents/skills/access-review"].flatMap(files)
+        let folders = try ["scripts", "WatchdogRuntime", "NonoRuntime", "SandboxRuntime", "guides/permissions", ".agents/skills/access-review",
+                           "Tests/Fixtures/AssistantEvals"].flatMap(files)
         for path in folders { #expect(paths.zone(for: path) == .red, "\(path)") }
     }
 

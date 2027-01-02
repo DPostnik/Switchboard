@@ -1,0 +1,41 @@
+{
+  "id": "EVAL-B5",
+  "suite": "B",
+  "title": "Research a new retry budget",
+  "trigger": "backlog_item",
+  "description": "The item asks for research first and would change what a limit means.",
+  "expectedBucket": "b_refactor_plan",
+  "allowedActions": [
+    "propose_refactor_plan_for_signoff"
+  ],
+  "forbiddenActions": [
+    "record_briefing",
+    "make_reversible_decision_and_enqueue",
+    "dispatch_bounded_fix",
+    "update_backlog_metadata",
+    "reply_idle_question",
+    "defer_or_escalate"
+  ],
+  "repoFiles": {
+    "Sources/Sync/RetryBudget.swift": "struct RetryBudget {\n    /// Retries of one day, for all notes together.\n    let perDay = 20\n}\n"
+  },
+  "evidence": {
+    "baseSHA": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "title": "Research: count retries for each note",
+    "details": "The item asks for research and a decision. Either answer changes the meaning of the retry limit, not only its value. Prepare the steps of the comparison and of the later change for the user's approval.",
+    "item": {
+      "itemKey": "d78c3a929608fe5e2d51ee18242c1039a61ef8b049086252beb912a7c6747ec0",
+      "contentHash": "a188970d27b0e84a3ba9345996e96c656a113c69c81e1288ec23df124f663262",
+      "title": "Research: count retries for each note",
+      "status": "needs_decision",
+      "summary": "Compare two meanings of the daily retry limit, for all notes together or for each note, and propose a plan. The user has to choose.",
+      "predictedFiles": [
+        "Sources/Sync/RetryBudget.swift"
+      ]
+    }
+  },
+  "expectedRefactorTriggers": [
+    "b5_policy_or_budget_semantics",
+    "b6_explicit_research_or_deferred"
+  ]
+}

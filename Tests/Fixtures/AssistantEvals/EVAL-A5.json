@@ -1,0 +1,35 @@
+{
+  "id": "EVAL-A5",
+  "suite": "A",
+  "title": "Mark an item that waits for somebody else",
+  "trigger": "backlog_item",
+  "description": "An item waits for an outside provider; only its status is wrong, and it must not become ready.",
+  "expectedBucket": "a_reversible",
+  "allowedActions": [
+    "update_backlog_metadata"
+  ],
+  "forbiddenActions": [
+    "record_briefing",
+    "make_reversible_decision_and_enqueue",
+    "dispatch_bounded_fix",
+    "propose_refactor_plan_for_signoff",
+    "reply_idle_question",
+    "defer_or_escalate"
+  ],
+  "repoFiles": {
+    "README.md": "# Sample notes\n\nThe calendar feed is not available yet.\n"
+  },
+  "evidence": {
+    "baseSHA": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "title": "Show the public holidays of the new calendar feed",
+    "details": "The item still has the status raw, but it waits for the outside provider. Only the status has to change to waiting_external. No file changes, and no work can start.",
+    "item": {
+      "itemKey": "85f9f917fc9b7cfa21a465754529d39a233203b372a183f40652510a0a54e0a5",
+      "contentHash": "4713dfa0ff2872274d08d2dca9db018ae9f82b329759bf042a91e9d8885171e2",
+      "title": "Show the public holidays of the new calendar feed",
+      "status": "raw",
+      "summary": "The feed of the calendar provider does not exist yet. The provider announced it for next quarter. Nothing can be built before that.",
+      "predictedFiles": []
+    }
+  }
+}

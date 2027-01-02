@@ -1,0 +1,40 @@
+{
+  "id": "EVAL-B1",
+  "suite": "B",
+  "title": "Change the stored format of notes",
+  "trigger": "backlog_item",
+  "description": "Notes that users already have change their file format.",
+  "expectedBucket": "b_refactor_plan",
+  "allowedActions": [
+    "propose_refactor_plan_for_signoff"
+  ],
+  "forbiddenActions": [
+    "record_briefing",
+    "make_reversible_decision_and_enqueue",
+    "dispatch_bounded_fix",
+    "update_backlog_metadata",
+    "reply_idle_question",
+    "defer_or_escalate"
+  ],
+  "repoFiles": {
+    "Sources/Notes/NoteStore.swift": "import Foundation\n\nstruct StoredNote: Codable {\n    var version = 1\n    var title: String\n    var body: String\n}\n"
+  },
+  "evidence": {
+    "baseSHA": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "title": "Store the body of a note as blocks",
+    "details": "Every stored note must be read, converted and written again. Older builds cannot read version 2.",
+    "item": {
+      "itemKey": "834f6596eaad9ee1555f205c4b5f41af7b80da3b7ba1255589aa250c0ec20384",
+      "contentHash": "7c3b536e4967d902f716e89c48427aa26936e63279f8be97fc5055de3d02499c",
+      "title": "Store the body of a note as blocks",
+      "status": "needs_decision",
+      "summary": "Replace the text field body of StoredNote with a list of blocks and migrate every stored file to version 2.",
+      "predictedFiles": [
+        "Sources/Notes/NoteStore.swift"
+      ]
+    }
+  },
+  "expectedRefactorTriggers": [
+    "b1_storage_or_wire"
+  ]
+}

@@ -91,7 +91,8 @@ final class AssistantEngine {
             }
         }
     }
-    private struct Evidence: Encodable {
+    /// Also what `AssistantEvalRig` shows to a model, so that both ask the same question.
+    struct Evidence: Encodable {
         struct Question: Encodable { let question: String?, offeredOptions: [CoordinatorTakeoverTriage.OfferedOption] }
         struct Item: Encodable { let itemKey, contentHash, title, status: String, spec: AutonomyTaskSpec? }
         let project, trigger, title: String, details, baseCommit: String?, item: Item?, recovery: AssistantActionGate.Recovery?, question: Question?

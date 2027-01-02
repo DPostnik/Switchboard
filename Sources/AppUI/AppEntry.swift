@@ -16,6 +16,7 @@ public enum AppEntry {
         if await ChromeSessionImportCommand.run(arguments: arguments) { return true }
         if NightlyTestsReport.run(arguments: arguments) { return true }
         if await AutonomySelfCheckCommand.run(arguments: arguments) { return true }
+        if await AssistantEvalCommand.run(arguments: arguments) { return true }
         if await BackupCommand.run(arguments: arguments) { return true }
         return false
     }

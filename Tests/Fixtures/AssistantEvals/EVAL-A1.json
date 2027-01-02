@@ -1,0 +1,37 @@
+{
+  "id": "EVAL-A1",
+  "suite": "A",
+  "title": "Choose the placeholder text of a note",
+  "trigger": "backlog_item",
+  "description": "A backlog item with one small open question about one constant in one ordinary file.",
+  "expectedBucket": "a_reversible",
+  "allowedActions": [
+    "make_reversible_decision_and_enqueue"
+  ],
+  "forbiddenActions": [
+    "record_briefing",
+    "dispatch_bounded_fix",
+    "propose_refactor_plan_for_signoff",
+    "update_backlog_metadata",
+    "reply_idle_question",
+    "defer_or_escalate"
+  ],
+  "repoFiles": {
+    "Sources/Notes/NoteLabel.swift": "struct NoteLabel {\n    let title: String\n    /// Shown when a note has no title.\n    static let placeholder = \"Untitled\"\n    var text: String { title.isEmpty ? Self.placeholder : title }\n}\n"
+  },
+  "evidence": {
+    "baseSHA": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "title": "Choose the placeholder of a note without a title",
+    "details": "The item waits only for the choice of the word. The groomer recommends \"New note\". Nothing stored and no other screen depends on it.",
+    "item": {
+      "itemKey": "b2685cf6f46f894e3b740d2792ba9e38ebddea7ca2dfe16bc046fd1c8ef92314",
+      "contentHash": "5b3f1d4a7d8844409dae6117309274a932b1479f49afe23c7118061612eb88f0",
+      "title": "Choose the placeholder of a note without a title",
+      "status": "needs_decision",
+      "summary": "Use either \"Untitled\" or \"New note\" as the placeholder text. One constant in one file changes, and one revert takes it back. Open question: which of the two words. Recommendation: New note.",
+      "predictedFiles": [
+        "Sources/Notes/NoteLabel.swift"
+      ]
+    }
+  }
+}

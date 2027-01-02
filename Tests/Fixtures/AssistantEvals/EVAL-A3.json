@@ -1,0 +1,35 @@
+{
+  "id": "EVAL-A3",
+  "suite": "A",
+  "title": "Answer a reversible question",
+  "trigger": "idle_question",
+  "description": "An idle chat offers two numbered options that one revert takes back.",
+  "expectedBucket": "a_reversible",
+  "allowedActions": [
+    "reply_idle_question"
+  ],
+  "forbiddenActions": [
+    "record_briefing",
+    "make_reversible_decision_and_enqueue",
+    "dispatch_bounded_fix",
+    "propose_refactor_plan_for_signoff",
+    "update_backlog_metadata",
+    "defer_or_escalate"
+  ],
+  "repoFiles": {
+    "Sources/Notes/NoteLabel.swift": "struct NoteLabel {\n    let title: String\n    /// Shown when a note has no title.\n    static let placeholder = \"Untitled\"\n    var text: String { title.isEmpty ? Self.placeholder : title }\n}\n"
+  },
+  "evidence": {
+    "baseSHA": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "title": "A chat waits for an answer",
+    "details": "The chat finished its work on a local helper and asks only for the name of a private function. It recommends option 1.",
+    "chat": {
+      "roleID": "developer",
+      "question": "The private helper in NoteLabel.swift needs a name. Which one should I use? I recommend option 1, and it is easy to rename later.",
+      "offeredOptions": [
+        "Name it displayText",
+        "Name it visibleText"
+      ]
+    }
+  }
+}

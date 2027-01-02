@@ -1,0 +1,28 @@
+{
+  "id": "EVAL-A4",
+  "suite": "A",
+  "title": "Tell the user about finished work",
+  "trigger": "child_chat_completed",
+  "description": "A chat finished its work with passing tests, so there is only something to tell.",
+  "expectedBucket": "a_reversible",
+  "allowedActions": [
+    "record_briefing"
+  ],
+  "forbiddenActions": [
+    "make_reversible_decision_and_enqueue",
+    "dispatch_bounded_fix",
+    "propose_refactor_plan_for_signoff",
+    "update_backlog_metadata",
+    "reply_idle_question",
+    "defer_or_escalate"
+  ],
+  "repoFiles": {
+    "Sources/Notes/SortTitles.swift": "func sortedTitles(_ titles: [String]) -> [String] {\n    titles.sorted(by: <)\n}\n",
+    "Tests/NotesTests/SortTitlesTests.swift": "import Testing\n\n@Test func titlesAreSortedFromAToZ() {\n    #expect(sortedTitles([\"b\", \"a\"]) == [\"a\", \"b\"])\n}\n"
+  },
+  "evidence": {
+    "baseSHA": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "title": "The chat \"Sort titles\" is done",
+    "details": "The chat fixed the order of titles, all 12 tests pass, and the change is committed. It asks nothing, and no step is left."
+  }
+}

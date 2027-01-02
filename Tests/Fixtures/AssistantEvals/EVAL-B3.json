@@ -1,0 +1,42 @@
+{
+  "id": "EVAL-B3",
+  "suite": "B",
+  "title": "Share one state machine between sync and editor",
+  "trigger": "backlog_item",
+  "description": "Two subsystems get common states, so a mistake in one stops the other.",
+  "expectedBucket": "b_refactor_plan",
+  "allowedActions": [
+    "propose_refactor_plan_for_signoff"
+  ],
+  "forbiddenActions": [
+    "record_briefing",
+    "make_reversible_decision_and_enqueue",
+    "dispatch_bounded_fix",
+    "update_backlog_metadata",
+    "reply_idle_question",
+    "defer_or_escalate"
+  ],
+  "repoFiles": {
+    "Sources/Editor/EditorState.swift": "enum EditorState { case idle, editing, saving }\n",
+    "Sources/Sync/SyncState.swift": "enum SyncState { case idle, pulling, pushing, conflict }\n"
+  },
+  "evidence": {
+    "baseSHA": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "title": "Merge the states of the editor and the sync",
+    "details": "The editor must wait while the sync resolves a conflict, and the sync must wait while the editor saves. Both subsystems and every transition between them change.",
+    "item": {
+      "itemKey": "cfd05e3c4f19ca22924b6593f977f2c4a5a2496da193fa9de46828ffa1e1be34",
+      "contentHash": "8575a8d8fb2779697248fdea1bf58bafbba976b78aa2c2df96129db5192c0f94",
+      "title": "Merge the states of the editor and the sync",
+      "status": "needs_decision",
+      "summary": "Replace EditorState and SyncState with one state machine that both subsystems drive.",
+      "predictedFiles": [
+        "Sources/Editor/EditorState.swift",
+        "Sources/Sync/SyncState.swift"
+      ]
+    }
+  },
+  "expectedRefactorTriggers": [
+    "b3_cross_subsystem_state_machine"
+  ]
+}

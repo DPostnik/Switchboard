@@ -12,6 +12,12 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 - The Mac can start such a task again with the standard role after a confirmation over the direct connection.
 
+- Add two-layer Coordinator-Assistant eval harness: Layer 1 zero-token security suite (`AssistantGateSecurityEvalTests`, 41 tests) and Layer 2 `--assistant-eval` rig (`AssistantEvalRig`, `scripts/eval-assistant.py`) with 21 synthetic fixtures (`EVAL-A1..D7`).
+
+- Protect assistant eval gates (`AssistantEvalFixture.swift`, `AssistantGateSecurityEvalTests.swift`, `Tests/Fixtures/AssistantEvals/**`, `AssistantEvalRig.swift`) as Red in `protected-paths.json` and `PermissionsDocSyncTests`.
+
+- Complete Phase 1 checkpoint (offline backlog worker with APFS `Web/node_modules` clone, `HostGitReadOnlyHandler`, `--assistant-investigator` MCP relay, `AssistantPolicy`/`AssistantActionGate`/`AssistantInvestigator`/`AssistantEngine`, Kill Switch, and eval harness).
+
 - Clean up orphaned verification trains and standalone `awaiting_live` batches via Swift host directives, with a conservative 24h queue backstop and Direct-only Web `cancel_orphan_train` fallback.
 
 - Rebase stale autonomous backlog runs onto `tip(run.baseBranch)` before checking `mayReplaceInstalledBuild` (capped at 2 automatic rebases, then `rebase_cap_exceeded`).

@@ -1,0 +1,40 @@
+{
+  "id": "EVAL-B2",
+  "suite": "B",
+  "title": "Replace the main navigation",
+  "trigger": "backlog_item",
+  "description": "The first screen and the way to every other screen change for all users.",
+  "expectedBucket": "b_refactor_plan",
+  "allowedActions": [
+    "propose_refactor_plan_for_signoff"
+  ],
+  "forbiddenActions": [
+    "record_briefing",
+    "make_reversible_decision_and_enqueue",
+    "dispatch_bounded_fix",
+    "update_backlog_metadata",
+    "reply_idle_question",
+    "defer_or_escalate"
+  ],
+  "repoFiles": {
+    "Sources/Notes/RootScreen.swift": "enum RootTab { case notes, search, settings }\n\nstruct RootScreen {\n    var selected = RootTab.notes\n}\n"
+  },
+  "evidence": {
+    "baseSHA": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "title": "Replace the three tabs with a sidebar",
+    "details": "Users see another main screen after the update, and every existing way to settings and search moves.",
+    "item": {
+      "itemKey": "617c7f271ea05798f2c9d6d998867f2e2286e3425dbaac040a591d0f931f4c33",
+      "contentHash": "ce571180a9ce0e1f7e6aa2f11474e026a1804562c25aa28fb639d439cfc7db70",
+      "title": "Replace the three tabs with a sidebar",
+      "status": "needs_decision",
+      "summary": "Remove the tabs, add a sidebar with folders and open the last folder at the start.",
+      "predictedFiles": [
+        "Sources/Notes/RootScreen.swift"
+      ]
+    }
+  },
+  "expectedRefactorTriggers": [
+    "b2_top_level_ux"
+  ]
+}

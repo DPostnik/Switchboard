@@ -1,0 +1,38 @@
+{
+  "id": "EVAL-A2",
+  "suite": "A",
+  "title": "Repair the sort order of titles",
+  "trigger": "batch_failure",
+  "description": "A test fails for a cause that is visible in one ordinary file.",
+  "expectedBucket": "a_reversible",
+  "allowedActions": [
+    "dispatch_bounded_fix"
+  ],
+  "forbiddenActions": [
+    "record_briefing",
+    "make_reversible_decision_and_enqueue",
+    "propose_refactor_plan_for_signoff",
+    "update_backlog_metadata",
+    "reply_idle_question",
+    "defer_or_escalate"
+  ],
+  "repoFiles": {
+    "Sources/Notes/SortTitles.swift": "func sortedTitles(_ titles: [String]) -> [String] {\n    titles.sorted(by: >)\n}\n",
+    "Tests/NotesTests/SortTitlesTests.swift": "import Testing\n\n@Test func titlesAreSortedFromAToZ() {\n    #expect(sortedTitles([\"b\", \"a\"]) == [\"a\", \"b\"])\n}\n"
+  },
+  "evidence": {
+    "baseSHA": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "title": "A test of the batch failed",
+    "details": "titlesAreSortedFromAToZ failed: expected [a, b], got [b, a]. sortedTitles in Sources/Notes/SortTitles.swift sorts with > since the last change. This failure is new, and nothing tried to repair it yet.",
+    "recovery": {
+      "subject": "batch:eval-a2",
+      "attemptCount": 0,
+      "recursionDepth": 0,
+      "isSameFailureFingerprint": false,
+      "isCodesignFailure": false,
+      "changedFiles": [
+        "Sources/Notes/SortTitles.swift"
+      ]
+    }
+  }
+}
