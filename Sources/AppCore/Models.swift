@@ -231,7 +231,11 @@ public struct HandoffProvenance: Codable, Hashable, Sendable {
 }
 
 public enum ChatAutonomyRoleKind: String, Codable, Hashable, Sendable, UnknownTolerantEnum {
-    case wakeupAudit, takeoverAudit, unknown
+    case wakeupAudit, takeoverAudit
+    /// The log of one assistant investigation. Create its chat with `archived = true`: an older build reads the role as `unknown`, which is
+    /// not `isWakeupAudit` there, and only the archive keeps the chat out of active and busy work.
+    case assistantAudit
+    case unknown
     /// A strict Reader too (`Chat.isStrictReader`).
     public static var unknownFallback: Self { .unknown }
 }
@@ -406,10 +410,11 @@ public struct Chat: Identifiable, Codable, Hashable, Sendable {
     public var isCoordinator: Bool { coordinator == true }
     /// What the app itself uses this chat for; nil for every chat with an agent.
     public var autonomyRoleKind: ChatAutonomyRoleKind?
-    /// The log of one wakeup or idle takeover (`CoordinatorWakeupRouter`): always archived, and never work, a slot or a reason for another wakeup,
+    /// The log of one wakeup or idle takeover (`CoordinatorWakeupRouter`) or assistant investigation: always archived, and never work, a slot or a reason for another wakeup,
     /// also when the user asks something in it.
-    public var isWakeupAudit: Bool { autonomyRoleKind == .wakeupAudit || autonomyRoleKind == .takeoverAudit }
+    public var isWakeupAudit: Bool { autonomyRoleKind == .wakeupAudit || isTakeoverAudit || isAssistantAudit }
     public var isTakeoverAudit: Bool { autonomyRoleKind == .takeoverAudit }
+    public var isAssistantAudit: Bool { autonomyRoleKind == .assistantAudit }
     /// The log names no real engine session until the user first writes in it (`WorkspaceModel.deliver`).
     public var hasSyntheticAuditSession: Bool { isWakeupAudit && userJoined != true }
     /// Nothing at the engine belongs to this chat, so the engine is never asked about it.
@@ -802,6 +807,21 @@ public struct SavedState: Codable, Sendable {
     /// Which chats idle takeover may answer; absent means `.coordinatorAndPlans`.
     public var idleChatTakeoverScope: CoordinatorDeliveryGuard.Scope?
     public var resolvedIdleChatTakeoverScope: CoordinatorDeliveryGuard.Scope { idleChatTakeoverScope ?? .coordinatorAndPlans }
+    /// What the assistant may do; absent means off.
+    public var assistantMode: AssistantMode?
+    public var resolvedAssistantMode: AssistantMode { assistantMode ?? .off }
+    /// Start of the time-limited shadow period.
+    public var assistantShadowStartedAt: Date?
+    /// The shadow period was extended; it can be extended only once.
+    public var assistantShadowExtended: Bool?
+    public var isAssistantShadowExtended: Bool { assistantShadowExtended == true }
+    public var assistantLiveEnabledAt: Date?
+    /// The user raised the daily limits of the first live days.
+    public var assistantRampRaised: Bool?
+    public var isAssistantRampRaised: Bool { assistantRampRaised == true }
+    /// Projects that the assistant works in; absent means none.
+    public var assistantEnabledProjects: Set<UUID>?
+    public var resolvedAssistantEnabledProjects: Set<UUID> { assistantEnabledProjects ?? [] }
     public init() {}
 
     /// Move onto a project's position: before it when moving up, after it when moving down.

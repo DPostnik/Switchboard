@@ -194,6 +194,8 @@ struct ColdSessionOffloadTests {
             ("keepActive", { $0.keepActive = true }), ("coordinator", { $0.coordinator = true }), ("handler", { $0.overviewHandler = true }),
             ("record", { $0.scheduledRecord = UUID() }), ("job", { $0.scheduledJobID = UUID() }), ("wakeup", { $0.autonomyRoleKind = .wakeupAudit }),
             ("joined wakeup", { $0.autonomyRoleKind = .takeoverAudit; $0.userJoined = true }), ("integrator", { $0.batchIntegratorBatchID = "b" }),
+            ("assistant audit", { $0.autonomyRoleKind = .assistantAudit }), ("joined assistant audit", { $0.autonomyRoleKind = .assistantAudit; $0.userJoined = true }),
+            ("role of a newer build", { $0.autonomyRoleKind = .unknown }),
             ("turn", { $0.turnInFlightID = "x" }), ("review", { [review] in $0.crossReview = review }), ("no session", { $0.nativeSession = nil }),
         ]
         for (label, change) in excluded { #expect(!isCandidate(chat(change)), "\(label)") }

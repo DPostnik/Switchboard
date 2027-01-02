@@ -10,6 +10,8 @@ public actor AutonomyLedger {
     public static let retention: TimeInterval = 30 * 86_400
     /// A backlog item that left its file keeps its row this long: it may come back, or turn out to be renamed.
     public static let backlogOrphanRetention: TimeInterval = 7 * 86_400
+    /// Decisions of the assistant and the user's feedback to them are kept longer than the runs that made them.
+    public static let assistantDecisionsRetention: TimeInterval = 180 * 86_400
     private let file: URL
     /// Closes the handle when released; dropped after a failure so the next call reopens the file.
     private final class Connection: @unchecked Sendable {
@@ -969,6 +971,172 @@ public actor AutonomyLedger {
         }
     }
 
+    // MARK: - Assistant
+
+    /// Adds a run; false when its episode already has an open one.
+    @discardableResult public func insertAssistantRun(_ run: AssistantRunRecord) throws -> Bool {
+        try transaction { db in
+            try Self.run(db, """
+                INSERT INTO assistant_runs (id, episode_key, project_id, mode, trigger_kind, state, intent_phase, intent_json, interrupted_attempts,
+                    audit_chat_id, created_at, updated_at)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING
+                """, [.text(run.id.uuidString), .text(run.episodeKey), .text(run.projectID.uuidString), .text(run.mode.rawValue), .text(run.trigger),
+                      .text(run.state.rawValue), .text(run.intentPhase), .text(run.intentJSON), .int(run.interruptedAttempts), .text(run.auditChatID),
+                      .real(run.createdAt), .real(run.updatedAt)])
+            return sqlite3_changes(db) > 0
+        }
+    }
+    /// Stores the changed fields of a run; false when it is not in `expected` any more. A state of a newer build never matches.
+    @discardableResult public func updateAssistantRun(_ run: AssistantRunRecord, from expected: AssistantRunState, now: Date = Date()) throws -> Bool {
+        try transaction { db in
+            try Self.run(db, """
+                UPDATE assistant_runs SET state = ?, intent_phase = ?, intent_json = ?, interrupted_attempts = ?, audit_chat_id = ?, updated_at = ?
+                WHERE id = ? AND state = ?
+                """, [.text(run.state.rawValue), .text(run.intentPhase), .text(run.intentJSON), .int(run.interruptedAttempts), .text(run.auditChatID),
+                      .real(now), .text(run.id.uuidString), .text(expected.rawValue)])
+            return sqlite3_changes(db) > 0
+        }
+    }
+    public func assistantRun(_ id: UUID) throws -> AssistantRunRecord? {
+        try withDatabase { try Self.assistantRuns($0, where: "id = ?", [.text(id.uuidString)]).first }
+    }
+    /// Oldest first, also those in a state of a newer build.
+    public func openAssistantRuns() throws -> [AssistantRunRecord] {
+        try withDatabase { try Self.assistantRuns($0, where: "state NOT IN (\(Self.closedAssistantStates)) ORDER BY created_at", []) }
+    }
+    private static func assistantRuns(_ db: OpaquePointer, where condition: String, _ values: [Value]) throws -> [AssistantRunRecord] {
+        let statement = try prepare(db, """
+            SELECT id, episode_key, project_id, mode, trigger_kind, state, intent_phase, intent_json, interrupted_attempts, audit_chat_id, created_at, updated_at
+            FROM assistant_runs WHERE \(condition)
+            """, values)
+        defer { sqlite3_finalize(statement) }
+        func text(_ index: Int32) -> String? { sqlite3_column_text(statement, index).map { String(cString: $0) } }
+        func date(_ index: Int32) -> Date { Date(timeIntervalSince1970: sqlite3_column_double(statement, index)) }
+        func known<Stored: UnknownTolerantEnum>(_ index: Int32) -> Stored { text(index).flatMap(Stored.init(rawValue:)) ?? .unknownFallback }
+        var result: [AssistantRunRecord] = []
+        while true {
+            let step = sqlite3_step(statement)
+            if step == SQLITE_DONE { return result }
+            guard step == SQLITE_ROW, let id = text(0).flatMap(UUID.init(uuidString:)), let episode = text(1),
+                  let project = text(2).flatMap(UUID.init(uuidString:)) else { throw failure }
+            result.append(AssistantRunRecord(
+                id: id, episodeKey: episode, projectID: project, mode: known(3), trigger: text(4) ?? "", state: known(5), intentPhase: text(6), intentJSON: text(7),
+                interruptedAttempts: Int(sqlite3_column_int64(statement, 8)), auditChatID: text(9), createdAt: date(10), updatedAt: date(11)))
+        }
+    }
+
+    /// Adds a decision; one that is already stored stays as it is.
+    public func insertAssistantDecision(_ decision: AssistantDecisionRecord) throws {
+        try transaction { db in
+            try Self.run(db, """
+                INSERT INTO assistant_decisions (id, run_id, episode_key, project_id, mode, action, title, rationale, item_key, chat_id, user_feedback,
+                    override_reason, feedback_at, outcome_status, redo_state, dismissed_at, created_at, updated_at)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING
+                """, [.text(decision.id.uuidString), .text(decision.runID?.uuidString), .text(decision.episodeKey), .text(decision.projectID.uuidString),
+                      .text(decision.mode.rawValue), .text(decision.action), .text(decision.title), .text(decision.rationale), .text(decision.itemKey),
+                      .text(decision.chatID), .text(decision.userFeedback), .text(decision.overrideReason), .double(decision.feedbackAt?.timeIntervalSince1970),
+                      .text(decision.outcomeStatus), .text(decision.redoState), .double(decision.dismissedAt?.timeIntervalSince1970),
+                      .real(decision.createdAt), .real(decision.updatedAt)])
+        }
+    }
+    /// Stores the user's answer to a decision, redacted.
+    @discardableResult public func recordAssistantFeedback(_ id: UUID, feedback: String, overrideReason: String? = nil, now: Date = Date()) throws -> Bool {
+        let limit = AssistantDecisionRecord.textLimit
+        return try updateAssistantDecision(id, "user_feedback = ?, override_reason = ?, feedback_at = ?",
+                                           [.text(AutonomySignal.sanitized(feedback, limit: limit)), .text(AutonomySignal.sanitized(overrideReason, limit: limit)), .real(now)], now: now)
+    }
+    @discardableResult public func setAssistantDecisionOutcome(_ id: UUID, _ status: String, now: Date = Date()) throws -> Bool {
+        try updateAssistantDecision(id, "outcome_status = ?", [.text(status)], now: now)
+    }
+    /// Moves the redo of a decision on; false when it is not in `old` any more, so a repeated request starts nothing twice.
+    @discardableResult public func moveAssistantRedo(_ id: UUID, from old: String?, to new: String, now: Date = Date()) throws -> Bool {
+        try updateAssistantDecision(id, "redo_state = ?", [.text(new)], where: "redo_state IS ?", [.text(old)], now: now)
+    }
+    @discardableResult public func dismissAssistantDecision(_ id: UUID, now: Date = Date()) throws -> Bool {
+        try updateAssistantDecision(id, "dismissed_at = ?", [.real(now)], where: "dismissed_at IS NULL", now: now)
+    }
+    private func updateAssistantDecision(_ id: UUID, _ assignments: String, _ values: [Value], where condition: String = "1", _ conditionValues: [Value] = [],
+                                         now: Date) throws -> Bool {
+        try transaction { db in
+            try Self.run(db, "UPDATE assistant_decisions SET \(assignments), updated_at = ? WHERE id = ? AND \(condition)",
+                         values + [.real(now), .text(id.uuidString)] + conditionValues)
+            return sqlite3_changes(db) > 0
+        }
+    }
+    public func assistantDecision(_ id: UUID) throws -> AssistantDecisionRecord? {
+        try withDatabase { try Self.assistantDecisions($0, where: "id = ?", [.text(id.uuidString)]).first }
+    }
+    /// Newest first, also the dismissed ones; `projectID` nil means every project.
+    public func assistantDecisions(projectID: UUID? = nil, limit: Int = 100) throws -> [AssistantDecisionRecord] {
+        try withDatabase {
+            try Self.assistantDecisions($0, where: "project_id = COALESCE(?, project_id) ORDER BY created_at DESC LIMIT ?", [.text(projectID?.uuidString), .int(limit)])
+        }
+    }
+    private static func assistantDecisions(_ db: OpaquePointer, where condition: String, _ values: [Value]) throws -> [AssistantDecisionRecord] {
+        let statement = try prepare(db, """
+            SELECT id, run_id, episode_key, project_id, mode, action, title, rationale, item_key, chat_id, user_feedback, override_reason, feedback_at,
+                outcome_status, redo_state, dismissed_at, created_at, updated_at
+            FROM assistant_decisions WHERE \(condition)
+            """, values)
+        defer { sqlite3_finalize(statement) }
+        func text(_ index: Int32) -> String? { sqlite3_column_text(statement, index).map { String(cString: $0) } }
+        func date(_ index: Int32) -> Date { Date(timeIntervalSince1970: sqlite3_column_double(statement, index)) }
+        func optionalDate(_ index: Int32) -> Date? { sqlite3_column_type(statement, index) == SQLITE_NULL ? nil : date(index) }
+        func known<Stored: UnknownTolerantEnum>(_ index: Int32) -> Stored { text(index).flatMap(Stored.init(rawValue:)) ?? .unknownFallback }
+        var result: [AssistantDecisionRecord] = []
+        while true {
+            let step = sqlite3_step(statement)
+            if step == SQLITE_DONE { return result }
+            guard step == SQLITE_ROW, let id = text(0).flatMap(UUID.init(uuidString:)), let episode = text(2),
+                  let project = text(3).flatMap(UUID.init(uuidString:)) else { throw failure }
+            result.append(AssistantDecisionRecord(
+                id: id, runID: text(1).flatMap(UUID.init(uuidString:)), episodeKey: episode, projectID: project, mode: known(4), action: text(5) ?? "",
+                title: text(6) ?? "", rationale: text(7), itemKey: text(8), chatID: text(9), userFeedback: text(10), overrideReason: text(11),
+                feedbackAt: optionalDate(12), outcomeStatus: text(13), redoState: text(14), dismissedAt: optionalDate(15), createdAt: date(16), updatedAt: date(17)))
+        }
+    }
+
+    /// Adds an item, or refreshes the texts of the one that its episode already has. A dismissed item stays dismissed.
+    public func saveAssistantBriefingItem(_ item: AssistantBriefingItemRecord) throws {
+        try transaction { db in
+            try Self.run(db, """
+                INSERT INTO assistant_briefing_items (id, kind, episode_key, project_id, title, detail, chat_id, dismissed_at, created_at, updated_at)
+                VALUES (?,?,?,?,?,?,?,?,?,?)
+                ON CONFLICT(kind, episode_key) DO UPDATE SET title = excluded.title, detail = excluded.detail, chat_id = excluded.chat_id, updated_at = excluded.updated_at
+                """, [.text(item.id.uuidString), .text(item.kind.rawValue), .text(item.episodeKey), .text(item.projectID.uuidString), .text(item.title),
+                      .text(item.detail), .text(item.chatID), .double(item.dismissedAt?.timeIntervalSince1970), .real(item.createdAt), .real(item.updatedAt)])
+        }
+    }
+    @discardableResult public func dismissAssistantBriefingItem(_ id: UUID, now: Date = Date()) throws -> Bool {
+        try transaction { db in
+            try Self.run(db, "UPDATE assistant_briefing_items SET dismissed_at = ?, updated_at = ? WHERE id = ? AND dismissed_at IS NULL",
+                         [.real(now), .real(now), .text(id.uuidString)])
+            return sqlite3_changes(db) > 0
+        }
+    }
+    /// Newest first, without the dismissed ones; `projectID` nil means every project.
+    public func assistantBriefingItems(projectID: UUID? = nil, limit: Int = 100) throws -> [AssistantBriefingItemRecord] {
+        try withDatabase { db in
+            let statement = try Self.prepare(db, """
+                SELECT id, kind, episode_key, project_id, title, detail, chat_id, created_at, updated_at FROM assistant_briefing_items
+                WHERE dismissed_at IS NULL AND project_id = COALESCE(?, project_id) ORDER BY created_at DESC LIMIT ?
+                """, [.text(projectID?.uuidString), .int(limit)])
+            defer { sqlite3_finalize(statement) }
+            func text(_ index: Int32) -> String? { sqlite3_column_text(statement, index).map { String(cString: $0) } }
+            func date(_ index: Int32) -> Date { Date(timeIntervalSince1970: sqlite3_column_double(statement, index)) }
+            var result: [AssistantBriefingItemRecord] = []
+            while true {
+                let step = sqlite3_step(statement)
+                if step == SQLITE_DONE { return result }
+                guard step == SQLITE_ROW, let id = text(0).flatMap(UUID.init(uuidString:)), let episode = text(2),
+                      let project = text(3).flatMap(UUID.init(uuidString:)) else { throw Self.failure }
+                result.append(AssistantBriefingItemRecord(
+                    id: id, kind: text(1).flatMap(AssistantBriefingItemKind.init(rawValue:)) ?? .unknownFallback, episodeKey: episode, projectID: project,
+                    title: text(4) ?? "", detail: text(5), chatID: text(6), createdAt: date(7), updatedAt: date(8)))
+            }
+        }
+    }
+
     // MARK: - Release pool
 
     /// Puts a branch into the pool. An earlier entry of the owner that no batch works on is withdrawn in the same transaction, and the events
@@ -1200,6 +1368,10 @@ public actor AutonomyLedger {
             try Self.run(db, "DELETE FROM takeover_triages WHERE decided_at < ?", [cutoff])
             // `reverted` stays: its commit must not be released again.
             try Self.run(db, "DELETE FROM batch_pool WHERE status IN ('shipped', 'withdrawn') AND updated_at < ?", [cutoff])
+            // Also keeps a run in a state, and an item of a kind, that only a newer build knows.
+            try Self.run(db, "DELETE FROM assistant_runs WHERE state IN (\(Self.closedAssistantStates)) AND updated_at < ?", [cutoff])
+            try Self.run(db, "DELETE FROM assistant_briefing_items WHERE kind IN (\(Self.briefingKinds)) AND updated_at < ?", [cutoff])
+            try Self.run(db, "DELETE FROM assistant_decisions WHERE updated_at < ?", [.real(now.addingTimeInterval(-Self.assistantDecisionsRetention))])
         }
         try flush()
     }
@@ -1217,6 +1389,8 @@ public actor AutonomyLedger {
     private static let releasedStates = AutonomyBacklogExecutionState.allCases.filter(\.releasesItem).map { "'\($0.rawValue)'" }.joined(separator: ",")
     private static let supersededStatuses = BatchPoolStatus.allCases.filter { !$0.isIntegrating && !$0.isTerminal }.map { "'\($0.rawValue)'" }.joined(separator: ",")
     private static let integratingStatuses = BatchPoolStatus.allCases.filter(\.isIntegrating).map { "'\($0.rawValue)'" }.joined(separator: ",")
+    private static let closedAssistantStates = AssistantRunState.allCases.filter(\.isClosed).map { "'\($0.rawValue)'" }.joined(separator: ",")
+    private static let briefingKinds = AssistantBriefingItemKind.allCases.map { "'\($0.rawValue)'" }.joined(separator: ",")
     private static let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
     private static var failure: ClientFailure { ClientFailure(L10n.text("Не удалось записать журнал инцидентов", "Could not write the incident ledger")) }
     private enum Value { case text(String?), int(Int), real(Date), double(Double?) }
@@ -1354,6 +1528,19 @@ public actor AutonomyLedger {
             CREATE TABLE IF NOT EXISTS batch_releases (project_id TEXT PRIMARY KEY, release TEXT NOT NULL);
             CREATE INDEX IF NOT EXISTS batch_pool_project_status ON batch_pool(project_id, status);
             CREATE INDEX IF NOT EXISTS batch_pool_owner ON batch_pool(owner_id);
+            CREATE TABLE IF NOT EXISTS assistant_runs (id TEXT PRIMARY KEY, episode_key TEXT NOT NULL, project_id TEXT NOT NULL, mode TEXT NOT NULL,
+                trigger_kind TEXT NOT NULL, state TEXT NOT NULL, intent_phase TEXT, intent_json TEXT, interrupted_attempts INTEGER NOT NULL DEFAULT 0,
+                audit_chat_id TEXT, created_at REAL NOT NULL, updated_at REAL NOT NULL);
+            CREATE UNIQUE INDEX IF NOT EXISTS assistant_runs_episode_open_unique ON assistant_runs(episode_key)
+                WHERE state NOT IN ('completed', 'escalated', 'cancelled', 'cleared_by_kill_switch', 'uncertain_stop', 'expired', 'digest_mismatch', 'dismissed', 'approved');
+            CREATE INDEX IF NOT EXISTS assistant_runs_state ON assistant_runs(state, updated_at);
+            CREATE TABLE IF NOT EXISTS assistant_decisions (id TEXT PRIMARY KEY, run_id TEXT, episode_key TEXT NOT NULL, project_id TEXT NOT NULL,
+                mode TEXT NOT NULL, action TEXT NOT NULL, title TEXT NOT NULL, rationale TEXT, item_key TEXT, chat_id TEXT, user_feedback TEXT,
+                override_reason TEXT, feedback_at REAL, outcome_status TEXT, redo_state TEXT, dismissed_at REAL, created_at REAL NOT NULL, updated_at REAL NOT NULL);
+            CREATE INDEX IF NOT EXISTS assistant_decisions_project ON assistant_decisions(project_id, created_at);
+            CREATE TABLE IF NOT EXISTS assistant_briefing_items (id TEXT PRIMARY KEY, kind TEXT NOT NULL, episode_key TEXT NOT NULL, project_id TEXT NOT NULL,
+                title TEXT NOT NULL, detail TEXT, chat_id TEXT, dismissed_at REAL, created_at REAL NOT NULL, updated_at REAL NOT NULL, UNIQUE (kind, episode_key));
+            CREATE INDEX IF NOT EXISTS assistant_briefing_items_project ON assistant_briefing_items(project_id, created_at);
             """)
         try Self.addColumn(db, "deployments", "backlog_item_key", "TEXT")
         try Self.addColumn(db, "deployments", "boot_session_id", "TEXT")

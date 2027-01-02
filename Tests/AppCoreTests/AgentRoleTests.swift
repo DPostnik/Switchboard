@@ -351,6 +351,47 @@ private func grantedProject(role: String?) -> Project {
     }
 }
 
+@Test func anAssistantAuditIsAStrictReaderAlsoInAnOlderBuild() throws {
+    var chat = Chat(id: "a", projectID: UUID(), title: "", model: "")
+    chat.autonomyRoleKind = .assistantAudit; chat.archived = true
+    let data = try JSONEncoder().encode(chat)
+    #expect(try JSONDecoder().decode(Chat.self, from: data) == chat)
+    #expect(chat.isAssistantAudit && chat.isWakeupAudit && !chat.isTakeoverAudit && chat.hasNoEngineSession && chat.isStrictReader)
+    chat.userJoined = true
+    #expect(chat.isWakeupAudit && !chat.hasNoEngineSession)
+
+    // An older build does not know the role, as this one does not know a later role.
+    let json = String(decoding: data, as: UTF8.self).replacingOccurrences(of: "assistantAudit", with: "fromTheFuture")
+    let older = try JSONDecoder().decode(Chat.self, from: Data(json.utf8))
+    #expect(older.autonomyRoleKind == .unknown && ChatAutonomyRoleKind.unknownFallback == .unknown && !older.isWakeupAudit)
+    #expect(older.isStrictReader && older.isArchived && !older.takesMessages)
+    for chat in [chat, older] { #expect(chat.resolvedRole(in: project(), catalog: catalog).id == AgentRoleID.reader) }
+}
+
+@Test func assistantSettingsAreOffByDefaultAndSurviveOtherBuilds() throws {
+    func expectDefaults(_ state: SavedState) {
+        #expect(state.resolvedAssistantMode == .off && !state.isAssistantShadowExtended && !state.isAssistantRampRaised && state.resolvedAssistantEnabledProjects.isEmpty)
+        #expect(state.assistantShadowStartedAt == nil && state.assistantLiveEnabledAt == nil)
+    }
+    var state = SavedState()
+    expectDefaults(state)
+    let started = Date(timeIntervalSince1970: 1_800_000_000), project = UUID()
+    state.assistantMode = .live; state.assistantShadowStartedAt = started; state.assistantShadowExtended = true
+    state.assistantLiveEnabledAt = started.addingTimeInterval(60); state.assistantRampRaised = true; state.assistantEnabledProjects = [project]
+    let data = try JSONEncoder().encode(state)
+    let decoded = try JSONDecoder().decode(SavedState.self, from: data)
+    #expect(decoded.resolvedAssistantMode == .live && decoded.isAssistantShadowExtended && decoded.isAssistantRampRaised)
+    #expect(decoded.assistantShadowStartedAt == started && decoded.assistantLiveEnabledAt == started.addingTimeInterval(60))
+    #expect(decoded.resolvedAssistantEnabledProjects == [project])
+
+    var stored = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+    stored["assistantMode"] = "fromTheFuture"
+    #expect(try JSONDecoder().decode(SavedState.self, from: JSONSerialization.data(withJSONObject: stored)).assistantMode == .off)
+    let legacy = stored.filter { !$0.key.hasPrefix("assistant") }
+    #expect(legacy.count == stored.count - 6)
+    expectDefaults(try JSONDecoder().decode(SavedState.self, from: JSONSerialization.data(withJSONObject: legacy)))
+}
+
 @Test func theNoSecretsSummaryNamesOnlyWhatIsTakenAway() {
     var project = grantedProject(role: AgentRoleID.developer)
     #expect(AgentRole.strippedExtraRoots(for: project).map(\.path) == ["/Users/me/data", "/Users/me/docs"])

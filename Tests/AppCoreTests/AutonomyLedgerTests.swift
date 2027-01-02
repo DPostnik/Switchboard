@@ -984,4 +984,116 @@ struct AutonomyLedgerTests {
         func debounce(_ value: TimeInterval) -> TimeInterval { AutonomyDeploymentTiming(backlogCooldown: 600, postRestartSoak: 200, batchFlushIdleDebounceSeconds: value).clamped.batchFlushIdleDebounceSeconds }
         #expect(debounce(-1) == 0 && debounce(0) == 0 && debounce(.nan) == 90)
     }
+
+    private func assistantRun(_ episode: String, _ state: AssistantRunState = .queued) -> AssistantRunRecord {
+        .init(episodeKey: episode, projectID: project, mode: .live, trigger: "batch_failure", state: state, createdAt: now)
+    }
+
+    @Test func anOlderLedgerGetsTheAssistantTablesAndAnEpisodeHasOneOpenRun() async throws {
+        try await withLedger { older, file in
+            try await older.record(signal("x", project: project), now: now)
+            for table in ["assistant_runs", "assistant_decisions", "assistant_briefing_items"] { sql(file, "DROP TABLE \(table)") }
+            let ledger = AutonomyLedger(file: file)
+            var run = assistantRun("e")
+            #expect(try await ledger.insertAssistantRun(run))
+            #expect(try await ledger.open().count == 1)
+            #expect(try await !ledger.insertAssistantRun(assistantRun("e")))
+
+            run.state = .acting; run.intentPhase = "before_effect"; run.intentJSON = #"{"action":"park"}"#; run.interruptedAttempts = 1; run.auditChatID = "audit"
+            run.updatedAt = now.addingTimeInterval(5)
+            #expect(try await !ledger.updateAssistantRun(run, from: .validating, now: run.updatedAt))
+            #expect(try await ledger.updateAssistantRun(run, from: .queued, now: run.updatedAt))
+            #expect(try await AutonomyLedger(file: file).assistantRun(run.id) == run)
+            #expect(try await ledger.openAssistantRuns() == [run])
+
+            run.state = .completed
+            #expect(try await ledger.updateAssistantRun(run, from: .acting, now: run.updatedAt))
+            #expect(try await ledger.openAssistantRuns().isEmpty)
+            #expect(try await ledger.insertAssistantRun(assistantRun("e")))
+        }
+    }
+
+    @Test func anAssistantDecisionKeepsTheUsersAnswerAndOneRedo() async throws {
+        try await withLedger { ledger, _ in
+            let decision = AssistantDecisionRecord(runID: UUID(), episodeKey: "e", projectID: project, mode: .live, action: "promote", title: "Title", rationale: "Why",
+                                                   itemKey: "item", chatID: "chat", createdAt: now)
+            try await ledger.insertAssistantDecision(decision)
+            #expect(try await ledger.assistantDecision(decision.id) == decision)
+            let later = now.addingTimeInterval(5)
+            #expect(try await ledger.recordAssistantFeedback(decision.id, feedback: "redo it", overrideReason: "wrong scope", now: later))
+            #expect(try await ledger.setAssistantDecisionOutcome(decision.id, "published", now: later))
+            #expect(try await ledger.moveAssistantRedo(decision.id, from: nil, to: "redo_queued", now: later))
+            #expect(try await !ledger.moveAssistantRedo(decision.id, from: nil, to: "redo_queued", now: later))
+            #expect(try await ledger.moveAssistantRedo(decision.id, from: "redo_queued", to: "redo_running", now: later))
+            #expect(try await ledger.dismissAssistantDecision(decision.id, now: later))
+            #expect(try await !ledger.dismissAssistantDecision(decision.id, now: later))
+            // A repeated insert does not take the answer away.
+            try await ledger.insertAssistantDecision(decision)
+            let stored = try #require(try await ledger.assistantDecisions(projectID: project).first)
+            #expect(stored.userFeedback == "redo it" && stored.overrideReason == "wrong scope" && stored.feedbackAt == later)
+            #expect(stored.outcomeStatus == "published" && stored.redoState == "redo_running" && stored.dismissedAt == later && stored.updatedAt == later)
+            #expect(try await ledger.assistantDecisions().count == 1)
+            #expect(try await ledger.assistantDecisions(projectID: UUID()).isEmpty)
+            #expect(try await !ledger.setAssistantDecisionOutcome(UUID(), "published", now: later))
+        }
+    }
+
+    @Test func aDismissedBriefingItemStaysDismissed() async throws {
+        try await withLedger { ledger, _ in
+            func item(_ kind: AssistantBriefingItemKind, _ title: String) -> AssistantBriefingItemRecord {
+                .init(kind: kind, episodeKey: "e", projectID: project, title: title, detail: "Detail", chatID: "chat", createdAt: now)
+            }
+            let shipped = item(.shipped, "First")
+            try await ledger.saveAssistantBriefingItem(shipped)
+            #expect(try await ledger.assistantBriefingItems(projectID: project) == [shipped])
+            try await ledger.saveAssistantBriefingItem(item(.fixedBackground, "Fixed"))
+            try await ledger.saveAssistantBriefingItem(item(.shipped, "Second"))
+            #expect(try await Set(ledger.assistantBriefingItems().map(\.title)) == ["Second", "Fixed"])
+            #expect(try await ledger.assistantBriefingItems(projectID: UUID()).isEmpty)
+            #expect(try await ledger.dismissAssistantBriefingItem(shipped.id, now: now))
+            try await ledger.saveAssistantBriefingItem(item(.shipped, "Third"))
+            #expect(try await ledger.assistantBriefingItems().map(\.kind) == [.fixedBackground])
+        }
+    }
+
+    @Test func sweepKeepsOpenAssistantRunsAndDecisionsLonger() async throws {
+        try await withLedger { ledger, file in
+            let closed: Set<AssistantRunState> = [.completed, .escalated, .cancelled, .clearedByKillSwitch, .uncertainStop, .expired, .digestMismatch, .dismissed, .approved]
+            #expect(Set(AssistantRunState.allCases.filter(\.isClosed)) == closed)
+            var runs: [AssistantRunState: UUID] = [:]
+            for state in AssistantRunState.allCases {
+                let run = assistantRun(state.rawValue, state)
+                #expect(try await ledger.insertAssistantRun(run))
+                runs[state] = run.id
+                // The states of the unique index are fixed text in the schema.
+                #expect(try await ledger.insertAssistantRun(assistantRun(state.rawValue)) == state.isClosed, "\(state)")
+            }
+            var newer = assistantRun("newer")
+            try await ledger.insertAssistantRun(newer)
+            let decision = AssistantDecisionRecord(episodeKey: "e", projectID: project, mode: .shadow, action: "a", title: "t", createdAt: now)
+            try await ledger.insertAssistantDecision(decision)
+            for key in ["known", "later"] {
+                try await ledger.saveAssistantBriefingItem(.init(kind: .shipped, episodeKey: key, projectID: project, title: key, createdAt: now))
+            }
+            sql(file, "UPDATE assistant_runs SET state = 'from_newer_build' WHERE id = '\(newer.id.uuidString)'")
+            sql(file, "UPDATE assistant_briefing_items SET kind = 'from_newer_build' WHERE episode_key = 'later'")
+
+            try await ledger.sweep(now: now.addingTimeInterval(AutonomyLedger.retention - 1))
+            #expect(try await ledger.assistantRun(#require(runs[.completed])) != nil)
+            #expect(try await ledger.assistantBriefingItems().count == 2)
+            try await ledger.sweep(now: now.addingTimeInterval(AutonomyLedger.retention + 1))
+            for (state, id) in runs { #expect(try await (ledger.assistantRun(id) == nil) == closed.contains(state), "\(state)") }
+            #expect(try await ledger.assistantBriefingItems().map(\.kind) == [.unknown])
+
+            try await ledger.sweep(now: now.addingTimeInterval(AutonomyLedger.assistantDecisionsRetention - 1))
+            #expect(try await ledger.assistantDecision(decision.id) != nil)
+            try await ledger.sweep(now: now.addingTimeInterval(AutonomyLedger.assistantDecisionsRetention + 1))
+            #expect(try await ledger.assistantDecision(decision.id) == nil)
+
+            #expect(try await ledger.assistantRun(newer.id)?.state == .unknown)
+            #expect(try await ledger.openAssistantRuns().contains { $0.id == newer.id })
+            newer.state = .cancelled
+            #expect(try await !ledger.updateAssistantRun(newer, from: .unknown, now: now))
+        }
+    }
 }

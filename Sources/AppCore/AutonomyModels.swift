@@ -1012,3 +1012,129 @@ public enum AutonomyBacklogKey {
         }.joined()
     }
 }
+
+// MARK: - Assistant
+
+public enum AssistantMode: String, Codable, Hashable, Sendable, CaseIterable, UnknownTolerantEnum {
+    case off
+    /// Decisions are only recorded.
+    case shadow
+    case live
+    public static var unknownFallback: Self { .off }
+}
+
+public enum AssistantRunState: String, Codable, Hashable, Sendable, CaseIterable, UnknownTolerantEnum {
+    case queued, investigating, interrupted, validating
+    case budgetWait = "budget_wait", quotaWait = "quota_wait"
+    /// The side effect may have started; the intent was saved before it.
+    case acting
+    case waitingWorker = "waiting_worker", waitingUserPlan = "waiting_user_plan"
+    /// Also the end of a shadow run: `AssistantRunRecord.mode` tells them apart.
+    case completed
+    case escalated, cancelled, expired, dismissed, approved
+    case clearedByKillSwitch = "cleared_by_kill_switch", uncertainStop = "uncertain_stop", digestMismatch = "digest_mismatch"
+    case unknown
+    public static var unknownFallback: Self { .unknown }
+    public var isClosed: Bool {
+        switch self {
+        case .completed, .escalated, .cancelled, .clearedByKillSwitch, .uncertainStop, .expired, .digestMismatch, .dismissed, .approved: true
+        case .queued, .investigating, .interrupted, .validating, .budgetWait, .quotaWait, .acting, .waitingWorker, .waitingUserPlan, .unknown: false
+        }
+    }
+}
+
+/// One episode that the assistant works on.
+public struct AssistantRunRecord: Identifiable, Hashable, Sendable {
+    public let id: UUID
+    /// Stable identity of the matter, never free text. An episode has one open run.
+    public let episodeKey: String
+    public let projectID: UUID
+    public let mode: AssistantMode
+    /// Stable identifier of the event, never free text.
+    public let trigger: String
+    public var state: AssistantRunState
+    /// Saved before the side effect starts, so a restart knows what may have happened.
+    public var intentPhase: String?
+    public var intentJSON: String?
+    /// Investigations that a restart of the app cut off.
+    public var interruptedAttempts: Int
+    public var auditChatID: String?
+    public let createdAt: Date
+    public var updatedAt: Date
+
+    public init(id: UUID = UUID(), episodeKey: String, projectID: UUID, mode: AssistantMode, trigger: String, state: AssistantRunState = .queued,
+                intentPhase: String? = nil, intentJSON: String? = nil, interruptedAttempts: Int = 0, auditChatID: String? = nil,
+                createdAt: Date = Date(), updatedAt: Date? = nil) {
+        self.id = id; self.episodeKey = episodeKey; self.projectID = projectID; self.mode = mode; self.trigger = trigger; self.state = state
+        self.intentPhase = intentPhase; self.intentJSON = intentJSON; self.interruptedAttempts = interruptedAttempts; self.auditChatID = auditChatID
+        self.createdAt = createdAt; self.updatedAt = updatedAt ?? createdAt
+    }
+}
+
+/// What the assistant decided, and what the user and the outcome said about it.
+public struct AssistantDecisionRecord: Identifiable, Hashable, Sendable {
+    public static let titleLimit = 200, textLimit = 2_000
+
+    public let id: UUID
+    public let runID: UUID?
+    public let episodeKey: String
+    public let projectID: UUID
+    public let mode: AssistantMode
+    /// Stable identifier of the action, never free text.
+    public let action: String
+    public let title: String
+    public let rationale: String?
+    public let itemKey: String?
+    public let chatID: String?
+    public let userFeedback: String?
+    public let overrideReason: String?
+    public let feedbackAt: Date?
+    public let outcomeStatus: String?
+    public let redoState: String?
+    public let dismissedAt: Date?
+    public let createdAt: Date
+    public let updatedAt: Date
+
+    /// Redacts the texts.
+    public init(id: UUID = UUID(), runID: UUID? = nil, episodeKey: String, projectID: UUID, mode: AssistantMode, action: String, title: String,
+                rationale: String? = nil, itemKey: String? = nil, chatID: String? = nil, userFeedback: String? = nil, overrideReason: String? = nil,
+                feedbackAt: Date? = nil, outcomeStatus: String? = nil, redoState: String? = nil, dismissedAt: Date? = nil,
+                createdAt: Date = Date(), updatedAt: Date? = nil) {
+        self.id = id; self.runID = runID; self.episodeKey = episodeKey; self.projectID = projectID; self.mode = mode; self.action = action
+        self.title = AutonomySignal.sanitized(title, limit: Self.titleLimit) ?? ""; self.rationale = AutonomySignal.sanitized(rationale, limit: Self.textLimit)
+        self.itemKey = itemKey; self.chatID = chatID; self.userFeedback = AutonomySignal.sanitized(userFeedback, limit: Self.textLimit)
+        self.overrideReason = AutonomySignal.sanitized(overrideReason, limit: Self.textLimit); self.feedbackAt = feedbackAt
+        self.outcomeStatus = outcomeStatus; self.redoState = redoState; self.dismissedAt = dismissedAt
+        self.createdAt = createdAt; self.updatedAt = updatedAt ?? createdAt
+    }
+}
+
+public enum AssistantBriefingItemKind: String, Codable, Hashable, Sendable, CaseIterable, UnknownTolerantEnum {
+    case shipped, fixedBackground = "fixed_background", unknown
+    public static var unknownFallback: Self { .unknown }
+}
+
+/// Finished work that the briefing tells the user about.
+public struct AssistantBriefingItemRecord: Identifiable, Hashable, Sendable {
+    public static let titleLimit = 200, detailLimit = 2_000
+
+    public let id: UUID
+    public let kind: AssistantBriefingItemKind
+    /// Stable identity of the matter, never free text. An episode has one item of each kind.
+    public let episodeKey: String
+    public let projectID: UUID
+    public let title: String
+    public let detail: String?
+    public let chatID: String?
+    public let dismissedAt: Date?
+    public let createdAt: Date
+    public let updatedAt: Date
+
+    /// Redacts the texts.
+    public init(id: UUID = UUID(), kind: AssistantBriefingItemKind, episodeKey: String, projectID: UUID, title: String, detail: String? = nil,
+                chatID: String? = nil, dismissedAt: Date? = nil, createdAt: Date = Date(), updatedAt: Date? = nil) {
+        self.id = id; self.kind = kind; self.episodeKey = episodeKey; self.projectID = projectID
+        self.title = AutonomySignal.sanitized(title, limit: Self.titleLimit) ?? ""; self.detail = AutonomySignal.sanitized(detail, limit: Self.detailLimit)
+        self.chatID = chatID; self.dismissedAt = dismissedAt; self.createdAt = createdAt; self.updatedAt = updatedAt ?? createdAt
+    }
+}

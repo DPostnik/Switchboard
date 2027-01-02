@@ -102,7 +102,7 @@ public actor ColdSessionOffloadManager {
     private static func isInactive(_ chat: Chat, since limit: Date, now: Date) -> Bool {
         guard chat.nativeSession != nil, max(chat.updated, chat.restoredAt ?? .distantPast) < limit,
               !chat.isPinned, !chat.isProtectedFromAutoArchive, !chat.isCoordinator, !chat.isOverviewHandler, !chat.isScheduledRecord,
-              chat.scheduledJobID == nil, !chat.isWakeupAudit, !chat.hasNoEngineSession, !chat.isBatchIntegrator, chat.turnInFlightID == nil,
+              chat.scheduledJobID == nil, !chat.isWakeupAudit, chat.autonomyRoleKind == nil, !chat.hasNoEngineSession, !chat.isBatchIntegrator, chat.turnInFlightID == nil,
               chat.allCodingWorkers.allSatisfy(\.status.isTerminal), chat.crossReview.map({ [.completed, .failed].contains($0.status) }) ?? true else { return false }
         guard let ref = record(of: chat) else { return true }
         return ref.state == .hot && ref.skippedReason == nil && ref.nextRetryAt.map { $0 <= now } ?? true
