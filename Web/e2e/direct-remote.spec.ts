@@ -602,6 +602,28 @@ test('autonomy: a project lowers its mode at once and raises it with a confirmat
   expect(executed(mac)).toEqual([['raise_project_autonomy_mode', JSON.stringify({ project: projectId, value: 'fullCycle' })]])
 })
 
+test('project settings open one section at a time', async ({ page, mac, origin }, testInfo) => {
+  mac.project = {
+    narrowerProjectRoles: [], autonomyMode: 'branchOnly', deliveryBoundary: 'own', allowOfflineBacklogWorker: false,
+    accessPresets: ['node'], accessPresetCatalog: [{ id: 'node', name: 'Node' }],
+    settings: {
+      options: { model: 'm' }, projectAccess: 'standard', canEdit: true, projectRole: 'developer', projectAddOns: ['mail'],
+      roles: [{ id: 'developer', name: 'Developer' }], addOns: [{ id: 'mail', name: 'Mail' }],
+    },
+  }
+  await pair(page, origin)
+  await page.goto(`${origin}/#/project-settings/${projectId}`)
+  const headings = page.locator('.project-settings h2')
+  await expect(headings).toHaveText(['Role for new chats'])
+  await page.getByRole('button', { name: 'Access sets', exact: true }).click()
+  await expect(headings).toHaveText(['Access sets'])
+  await expectNoOverflowX(page)
+  await captureScreen(page, testInfo, 'project-settings-tabs')
+  await page.getByRole('searchbox', { name: 'Search settings' }).fill('o')
+  await expect(headings).toHaveCount(5)
+  await expect(page.locator('.project-settings-tabs')).toHaveCount(0)
+})
+
 test('autonomy: gives the tasks to an agent and changes the agent of the coordinator', async ({ page, mac, origin }, testInfo) => {
   const card = { category: 'merge', tag: 'Verified', chips: ['autonomy/a-branch'], digest: 'v1', questions: [] }
   mac.project = {

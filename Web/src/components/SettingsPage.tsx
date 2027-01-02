@@ -203,7 +203,7 @@ export function Switch({ label, on, disabled = false, onClick }: { label: string
 }
 
 /** One read-only setting. `lines` hold the long values; the user changes it through a chat. */
-export function SummaryRow({ title, value, lines = [], missing }: SummaryEntry) {
+function SummaryRow({ title, value, lines = [] }: SummaryEntry) {
   return (
     <div className="settings-row settings-summary-row">
       <div className="settings-row-text">
@@ -211,21 +211,18 @@ export function SummaryRow({ title, value, lines = [], missing }: SummaryEntry) 
         {lines.map((line, index) => <span key={index}>{line}</span>)}
       </div>
       {value && <span className="settings-value">{value}</span>}
-      {missing && <span className="settings-value project-folder-missing"><span className="dot bad" aria-hidden="true" />{missing}</span>}
     </div>
   )
 }
 
-export interface SummaryEntry {
+interface SummaryEntry {
   title: string
   value?: string
   lines?: readonly string[]
-  /** What is wrong with it on the Mac. */
-  missing?: string
 }
 
-export const onOff = (on: boolean) => s(on ? 'settingOn' : 'settingOff')
-export const modelAndEffort = (model: string | null | undefined, effort: string | null | undefined) =>
+const onOff = (on: boolean) => s(on ? 'settingOn' : 'settingOff')
+const modelAndEffort = (model: string | null | undefined, effort: string | null | undefined) =>
   [model, effort && effortLabel(effort)].filter(Boolean).join(' · ')
 
 /** The app-wide settings that only a chat changes. */

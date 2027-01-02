@@ -77,6 +77,12 @@ const press = (label: string) => act(async () => {
   target.click()
 })
 const titles = () => [...container.querySelectorAll('h2')].map((item) => item.textContent)
+const tabs = () => [...container.querySelectorAll<HTMLButtonElement>('.project-settings-tabs button')]
+const openTab = (title: string) => act(async () => {
+  const tab = tabs().find((item) => item.textContent === title)
+  if (!tab) throw new Error(`No tab: ${title}`)
+  tab.click()
+})
 const search = (value: string) => act(async () => {
   const input = container.querySelector<HTMLInputElement>('input[type="search"]')!
   Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, value)
@@ -123,6 +129,7 @@ afterEach(async () => {
 describe('project autonomy mode', () => {
   it.each([true, false])('offers only lower modes and sends them as a command (direct: %s)', async (direct) => {
     await show(page({ autonomyMode: 'branchOnly' }), direct)
+    await openTab(s('autonomyTitle'))
     const open = async () => {
       await press(`${s('autonomyTitle')}: Work on branches`)
       return [...document.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]')]
@@ -142,6 +149,7 @@ describe('project autonomy mode', () => {
   it('is absent on an older Mac, and has no menu when nothing is lower', async () => {
     await show(page())
     expect(titles()).not.toContain('Autonomy')
+    expect(tabs().map((item) => item.textContent)).not.toContain('Autonomy')
     await show(page({ autonomyMode: 'off' }))
     await search(s('autonomyTitle'))
     expect(titles()).toEqual(['Autonomy'])
@@ -161,6 +169,7 @@ describe('project delivery boundary', () => {
   ] as const)('narrows with a command and widens with a confirmation in %s', async (lang, own, client, hint) => {
     setLanguage(lang)
     await show(page({ deliveryBoundary: 'own' }))
+    await openTab(s('autonomyTitle'))
     await choose(own, own)
     expect(state.commands).toEqual([])
     await choose(own, client)
@@ -182,6 +191,7 @@ describe('project delivery boundary', () => {
 
   it('never widens over the cloud', async () => {
     await show(page({ deliveryBoundary: 'client' }), false)
+    await openTab(s('autonomyTitle'))
     await choose('Client project', 'Own project')
     expect(document.body.textContent).toContain(s('directOnlyAction'))
     expect(state.commands).toEqual([])
@@ -189,6 +199,7 @@ describe('project delivery boundary', () => {
 
   it.each([undefined, null, 'team'])('is absent for %j', async (deliveryBoundary) => {
     await show(page({ autonomyMode: 'off', deliveryBoundary }))
+    await openTab(s('autonomyTitle'))
     expect(titles()).toContain(s('autonomyTitle'))
     expect(container.textContent).not.toContain(s('deliveryBoundary'))
   })
@@ -219,6 +230,7 @@ describe('assistant settings', () => {
   it.each([['en', 'Turn off assistant', '3/15 rated'], ['ru', 'Выключить ассистента', '3/15 оценено']] as const)('shows the state and turns the assistant off at once in %s', async (lang, off, progress) => {
     setLanguage(lang)
     await show(withAssistant({}), false)
+    await openTab(s('assistantTitle'))
     expect(group()!.textContent).toContain(progress)
     expect([...group()!.querySelectorAll('button:not([role="switch"])')].map((item) => item.textContent)).toEqual([off])
     await press(off)
@@ -235,6 +247,7 @@ describe('assistant settings', () => {
     ['shadow', { canEnableEarlyLive: true, shadowEvaluatedCount: 15 }, 'Enable Live', '{"mode":"live"}'],
   ])('raises the mode from %s only after a confirmation: %j', async (mode, patch, label, target) => {
     await show(withAssistant({ mode, ...patch }))
+    await openTab(s('assistantTitle'))
     await press(label)
     expect(sent('/api/v1/confirm')).toEqual([{ action: 'set_assistant_mode', target }])
     await confirm()
@@ -244,6 +257,7 @@ describe('assistant settings', () => {
 
   it('takes the network from backlog tasks at once and gives it back after a confirmation', async () => {
     await show(withAssistant(null, { allowOfflineBacklogWorker: false }))
+    await openTab(s('assistantTitle'))
     await press(s('offlineWorker'))
     expect(sentControl()).toEqual({ chat: 'offline-backlog-worker:' + projectID.toLowerCase(), action: 'set_offline_backlog_worker', enabled: true })
     expect(calls).toEqual([])
@@ -260,6 +274,7 @@ describe('assistant settings', () => {
   ] as const)('leaves the project at once and enters it after a confirmation in %s', async (lang, label, clientHint) => {
     setLanguage(lang)
     await show(withAssistant({ enabledProjectIDs: [projectID.toLowerCase()] }, { deliveryBoundary: 'own' }))
+    await openTab(s('assistantTitle'))
     expect(find(label)!.getAttribute('aria-checked')).toBe('true')
     expect(group()!.textContent).toContain(s('assistantProjectOptInHint'))
     await press(label)
@@ -286,6 +301,7 @@ describe('assistant settings', () => {
     expect(container.textContent).not.toContain(s('projectSettingsNothing'))
     await search('')
     await show(withAssistant(null, { allowOfflineBacklogWorker: true }))
+    await openTab(s('assistantTitle'))
     expect(group()).toBeDefined()
     expect(find(s('assistantProjectOptIn'))).toBeUndefined()
   })
@@ -293,6 +309,7 @@ describe('assistant settings', () => {
   it('is found by the search and absent on an older Mac', async () => {
     await show(page())
     expect(group()).toBeUndefined()
+    expect(tabs().map((item) => item.textContent)).not.toContain(s('assistantTitle'))
     await show(withAssistant({ mode: 'live' }, { allowOfflineBacklogWorker: true }))
     await search('assistant')
     expect(titles()).toEqual(['Assistant'])
@@ -361,7 +378,6 @@ describe('ProjectSettingsPage', () => {
     autonomyHotspots: ['a.ts'], autonomyProtectedPaths: ['b.ts'], extraRootsCount: 2,
   }
   const group = (title: string) => [...container.querySelectorAll('.settings-group')].find((item) => item.querySelector('h2')?.textContent === title)!
-  const rows = () => [...group(s('projectConfiguration')).querySelectorAll('.settings-row')].map((row) => [...row.querySelectorAll('strong, .settings-row-text span, .settings-value')].map((item) => item.textContent))
 
   it('offers only narrower roles', async () => {
     await show(page())
@@ -377,9 +393,11 @@ describe('ProjectSettingsPage', () => {
 
   it('shows a waiting and a refused change', async () => {
     await show(page())
+    await openTab(s('projectAddOns'))
     await press(s('handoffAddOnMail'))
     expect(sentControl()).toMatchObject({ cardAction: 'remove_add_on', input: 'mail' })
     expect(container.textContent).toContain(s('projectSettingsSaving'))
+    await openTab(s('projectAccessSets'))
     expect(find('Xcode')!.disabled).toBe(true)
     await settle('rejected')
     expect(container.querySelector('[role="alert"]')!.textContent).toBe(s('settingNotChanged'))
@@ -394,6 +412,7 @@ describe('ProjectSettingsPage', () => {
     [() => folderRemoveLabel('/Users/me/docs'), 'remove_folder', '/Users/me/docs'],
   ])('takes access away at once: %#', async (label, cardAction, input) => {
     await show(page())
+    await openTab(s(cardAction === 'remove_access_preset' ? 'projectAccessSets' : 'projectExtraFolders'))
     await press(label())
     expect(sentControl()).toMatchObject({ cardAction, input })
     expect(calls).toEqual([])
@@ -401,8 +420,12 @@ describe('ProjectSettingsPage', () => {
 
   it('offers nothing that widens access', async () => {
     await show(page())
-    for (const label of [s('handoffAddOnUserChrome'), 'Docker', folderMakeReadOnlyLabel('/Users/me/docs')]) expect(find(label)).toBeUndefined()
-    for (const item of container.querySelectorAll('[role="switch"]')) expect(item.getAttribute('aria-checked')).toBe('true')
+    expect(tabs()).toHaveLength(4)
+    for (const title of tabs().map((item) => item.textContent!)) {
+      await openTab(title)
+      for (const label of [s('handoffAddOnUserChrome'), 'Docker', folderMakeReadOnlyLabel('/Users/me/docs')]) expect(find(label)).toBeUndefined()
+      for (const item of container.querySelectorAll('[role="switch"]')) expect(item.getAttribute('aria-checked')).toBe('true')
+    }
   })
 
   it('configures the rest through a chat', async () => {
@@ -413,45 +436,84 @@ describe('ProjectSettingsPage', () => {
     expect(find(s('configureViaChat'))).toBeUndefined()
   })
 
-  it('shows the configuration read-only', async () => {
+  /** Every open section and a search for each value: nothing of the configuration is on the page. */
+  const expectNoConfiguration = async (values: string[]) => {
+    const sections = tabs().map((item) => item.textContent!)
+    expect(sections).toEqual([s('projectRole'), s('projectAddOns'), s('projectExtraFolders'), s('projectAccessSets')])
+    for (const title of sections) {
+      await openTab(title)
+      expect(titles()).toEqual([title])
+      for (const value of values) expect(container.querySelector('.project-settings')!.textContent).not.toContain(value)
+    }
+    for (const value of values) {
+      await search(value)
+      expect(titles()).toEqual([])
+      expect(container.textContent).toContain(s('projectSettingsNothing'))
+    }
+  }
+
+  it('shows no configuration of the project', async () => {
     await show(page({ projectSettings: config, models: [{ id: 'claude-opus', name: 'Opus' }], sshTargets: ['ci@build.example.com', ' deploy@web.example.com:2222 ', ' '] }))
-    expect(rows()).toEqual([
-      ['Project folder', '/Users/me/app'], ['Chat models', 'Claude: Opus · High', 'Codex: Low'], ['Claude coding worker', 'Maximum', 'Off'], ['Role for routines', 'Reader'],
-      ['Command sandbox', 'npm test', 'swift test', 'On · trusted commands: 2'], ['Reading development .env files', 'On'], ['Memory group', 'Shared: acedia'],
-      ['Allowed domains', 'a.com, b.com'], ['Cookie import', 'c.com'], ['Keychain items', 'token, sign (me)'], ['Approved MCP servers', 'linear'],
-      ['SSH targets', 'ci@build.example.com, deploy@web.example.com:2222'], ['Check command of autonomous branches', 'make check'], ['Preparation command of the check', 'make deps'],
-      ['Shared files of autonomy', 'a.ts'], ['Protected files of autonomy', 'b.ts'],
+    await expectNoConfiguration([
+      'Project configuration', 'Project folder', '/Users/me/app', 'Chat models', 'Opus', 'Claude coding worker', 'Role for routines', 'Command sandbox', 'npm test', '.env', 'Memory group', 'acedia',
+      'Allowed domains', 'a.com', 'Cookie import', 'c.com', 'Keychain', 'sign (me)', 'MCP', 'linear', 'SSH targets', 'build.example', 'web.example', 'make check', 'make deps', 'a.ts', 'b.ts',
     ])
-    expect(group(s('projectConfiguration')).querySelector('button, input, select')).toBeNull()
   })
 
-  it('shows the defaults of a project without settings of its own', async () => {
+  it('shows no configuration of a project without settings of its own', async () => {
     await show(page({ projectSettings: { jobRole: 'audit', commandSandbox: false, developmentEnvFiles: false, memoryScope: 'isolated', extraRootsCount: 0 } }))
-    expect(rows().slice(1)).toEqual([
-      ['Chat models', 'Default'], ['Claude coding worker', 'Follows app settings'], ['Role for routines', 'audit'], ['Command sandbox', 'Off'], ['Reading development .env files', 'Off'],
-      ['Memory group', 'This project only'],
-    ])
+    await expectNoConfiguration(['Project configuration', 'Chat models', 'Follows app settings', 'Role for routines', 'audit', 'Command sandbox', '.env', 'This project only'])
+  })
+
+  it.each(['en', 'ru'] as const)('opens one section at a time (%s)', async (lang) => {
+    setLanguage(lang)
+    await show(page())
+    const sections = [s('projectRole'), s('projectAddOns'), s('projectExtraFolders'), s('projectAccessSets')]
+    expect(tabs().map((item) => item.textContent)).toEqual(sections)
+    expect(titles()).toEqual([s('projectRole')])
+    for (const title of sections) {
+      await openTab(title)
+      expect(titles()).toEqual([title])
+      expect(tabs().filter((item) => item.getAttribute('aria-pressed') === 'true').map((item) => item.textContent)).toEqual([title])
+    }
+  })
+
+  it('opens the first section when the open one goes away, and has no tabs for a single section', async () => {
+    await show(page())
+    await openTab(s('projectAccessSets'))
+    await show(page({ accessPresets: [] }))
+    expect(titles()).toEqual([s('projectRole')])
+    expect(tabs()).toHaveLength(3)
+    await show(page({ accessPresets: [], settings: { ...project.settings!, projectAddOns: [] } }), false)
+    expect(titles()).toEqual([s('projectRole')])
+    expect(tabs()).toEqual([])
   })
 
   it('searches sections and their items', async () => {
     await show(page({ projectSettings: config, sshTargets: ['ci@build.example.com'] }))
-    expect(titles()).toEqual([s('projectRole'), s('projectAddOns'), s('projectExtraFolders'), s('projectAccessSets'), s('projectConfiguration')])
+    await openTab(s('projectAddOns'))
     await search('xco')
+    expect(tabs()).toEqual([])
     expect(titles()).toEqual([s('projectAccessSets')])
+    await search('o')
+    expect(titles()).toEqual([s('projectRole'), s('projectAddOns'), s('projectExtraFolders'), s('projectAccessSets')])
     await search('me/docs')
     expect(titles()).toEqual([s('projectExtraFolders')])
-    await search('build.example')
-    expect(rows()).toEqual([['SSH targets', 'ci@build.example.com']])
-    await search('zzz')
-    expect(container.textContent).toContain(s('projectSettingsNothing'))
+    for (const missing of ['build.example', 'zzz']) {
+      await search(missing)
+      expect(titles()).toEqual([])
+      expect(container.textContent).toContain(s('projectSettingsNothing'))
+    }
+    await search(' ')
+    expect(titles()).toEqual([s('projectAddOns')])
   })
 
   it.each(['en', 'ru'] as const)('narrows but shows no folders on the cloud site (%s)', async (lang) => {
     setLanguage(lang)
     await show(page({ projectSettings: config, folderMissing: true }), false)
-    expect(rows()[0]).toEqual([s('projectFolder'), s('projectFoldersDirectOnly'), s('projectFolderMissing')])
-    expect(rows().at(-1)).toEqual([s('projectExtraFolders'), s('projectFoldersDirectOnly'), '2'])
+    expect(tabs().map((item) => item.textContent)).toEqual([s('projectRole'), s('projectAddOns'), s('projectAccessSets')])
     expect(container.textContent).not.toContain('/Users/me')
+    await openTab(s('projectAddOns'))
     await press(s('handoffAddOnMail'))
     expect(sentControl()).toMatchObject({ cardAction: 'remove_add_on' })
     expect(calls).toEqual([])
@@ -459,7 +521,13 @@ describe('ProjectSettingsPage', () => {
 
   it('changes nothing offline and on an older Mac', async () => {
     await show(page({}, false))
-    for (const item of container.querySelectorAll<HTMLButtonElement>('.settings-card button')) expect(item.disabled).toBe(true)
+    expect(tabs()).toHaveLength(4)
+    for (const title of tabs().map((item) => item.textContent!)) {
+      await openTab(title)
+      const buttons = [...container.querySelectorAll<HTMLButtonElement>('.settings-card button')]
+      expect(buttons.length).toBeGreaterThan(0)
+      for (const item of buttons) expect(item.disabled).toBe(true)
+    }
     await show(page({ narrowerProjectRoles: undefined }))
     expect(container.textContent).toContain(s('projectSettingsUpdateMac'))
     expect(titles()).toEqual([s('projectSettingsUpdateMac')])

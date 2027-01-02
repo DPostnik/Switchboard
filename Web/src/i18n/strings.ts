@@ -190,6 +190,7 @@ export const strings = {
   deleteProject: ['Удалить проект', 'Delete project'],
   projectSettings: ['Настройки проекта', 'Project settings'],
   projectSettingsSearch: ['Поиск настроек', 'Search settings'],
+  projectSettingsSections: ['Разделы настроек', 'Settings sections'],
   projectSettingsNothing: ['Ничего не найдено', 'Nothing found'],
   projectSettingsMissing: ['Проект не найден', 'Project not found'],
   projectSettingsUpdateMac: [`Обнови ${APP_NAME} на Mac, чтобы менять настройки проекта здесь.`, `Update ${APP_NAME} on the Mac to change project settings here.`],
@@ -197,30 +198,9 @@ export const strings = {
   projectRole: ['Роль новых чатов', 'Role for new chats'],
   projectAddOns: ['Дополнения', 'Add-ons'],
   projectFolders: ['Папки', 'Folders'],
-  projectFolder: ['Папка проекта', 'Project folder'],
-  projectFoldersDirectOnly: ['Папки видны только через прямой Tailscale.', 'Folders are shown only over Direct Tailscale.'],
   projectAccessSets: ['Наборы доступа', 'Access sets'],
-  projectSSHTargets: ['SSH-цели', 'SSH targets'],
   folderMakeReadOnly: ['Только чтение', 'Make read-only'],
-  projectConfiguration: ['Конфигурация проекта', 'Project configuration'],
   configureViaChat: ['Настроить через чат', 'Configure via chat'],
-  projectChatModels: ['Модели чатов', 'Chat models'],
-  settingDefault: ['По умолчанию', 'Default'],
-  settingFollowsApp: ['Как в приложении', 'Follows app settings'],
-  projectJobRole: ['Роль рутин', 'Role for routines'],
-  projectCommandSandbox: ['Песочница команд', 'Command sandbox'],
-  projectEnvFiles: ['Чтение dev-файлов .env', 'Reading development .env files'],
-  projectMemoryScope: ['Группа памяти', 'Memory group'],
-  memoryIsolated: ['Только этот проект', 'This project only'],
-  memoryPersonal: ['Личная', 'Personal'],
-  projectAllowedDomains: ['Разрешённые домены', 'Allowed domains'],
-  projectCookieSites: ['Импорт cookie', 'Cookie import'],
-  projectKeychainItems: ['Записи Keychain', 'Keychain items'],
-  projectMCPServers: ['Разрешённые MCP-серверы', 'Approved MCP servers'],
-  projectVerifyCommand: ['Команда проверки автономных веток', 'Check command of autonomous branches'],
-  projectPrepareCommand: ['Команда подготовки к проверке', 'Preparation command of the check'],
-  projectHotspots: ['Общие файлы автономии', 'Shared files of autonomy'],
-  projectProtectedPaths: ['Защищённые файлы автономии', 'Protected files of autonomy'],
   projectExtraFolders: ['Дополнительные папки', 'Extra folders'],
   folderReadOnly: ['Только чтение', 'Read only'],
   folderReadWrite: ['Чтение и запись', 'Read and write'],
@@ -1725,14 +1705,6 @@ export function projectSettingsChatPrompt(name: string): string {
 export function codingWorkerLimits(maxTurns: number, timeoutSeconds: number): string {
   const time = timeoutSeconds % 60 === 0 ? t(`${timeoutSeconds / 60} мин`, `${timeoutSeconds / 60} min`) : t(`${timeoutSeconds} с`, `${timeoutSeconds} s`)
   return t(`Лимит ходов: ${maxTurns} · время: ${time}`, `Turn limit: ${maxTurns} · time: ${time}`)
-}
-
-export function trustedCommandsCount(count: number): string {
-  return t(`доверенных команд: ${count}`, `trusted commands: ${count}`)
-}
-
-export function memorySharedScope(slug: string): string {
-  return t(`Общая: ${slug}`, `Shared: ${slug}`)
 }
 
 /** The parts of a settings request that the Mac left out. */

@@ -1,19 +1,19 @@
 import { Fragment, useState } from 'react'
-import { assistantInvestigationBudget, assistantLiveBudget, assistantShadowProgress, folderMakeReadOnlyLabel, folderRemoveLabel, memorySharedScope, s, trustedCommandsCount, type StringKey } from '../i18n/strings'
+import { assistantInvestigationBudget, assistantLiveBudget, assistantShadowProgress, folderMakeReadOnlyLabel, folderRemoveLabel, s, type StringKey } from '../i18n/strings'
 import { autonomyModePrefix, commands, projectAutonomyModes, projectDeliveryBoundaries, projectNarrowPrefix, setAssistantModePrefix, setAssistantProjectEnabledPrefix, setOfflineBacklogWorkerPrefix, setProjectDeliveryBoundaryPrefix, type NarrowingOperation } from '../protocol/commands'
-import { projectActionTarget, type DirectDangerousAction, type DirectProjectMeta } from '../protocol/directTransport'
+import { projectActionTarget, type DirectDangerousAction } from '../protocol/directTransport'
 import { assistantStatus } from '../protocol/overview'
-import { agentTitle, findProject, projectSSHTargets } from '../protocol/snapshot'
+import { findProject } from '../protocol/snapshot'
 import type { ProjectAutonomyMode, ProjectDeliveryBoundary, RemoteDevice, RemoteProject } from '../protocol/types'
 import { addOnSummary, addOnTitle, ChoiceMenu } from './ComposerMenus'
 import { useControlCommand } from './ControlNotice'
-import { DirectConfirmDialog, useDirectActions, useDirectProjectMeta } from './DirectActionsContext'
+import { DirectConfirmDialog, useDirectProjectMeta } from './DirectActionsContext'
 import { DeliveryNotice } from './Dock'
 import { EmptyState } from './EmptyState'
 import type { EngineLike } from './engineLike'
 import { commandStatusText } from './format'
 import { Icon } from './Icon'
-import { Group, modelAndEffort, onOff, Row, SummaryRow, Switch, type SummaryEntry } from './SettingsPage'
+import { Group, Row, Switch } from './SettingsPage'
 import { assistantEscalations, assistantModeText } from './ShadowReviewBar'
 import { Toolbar } from './Toolbar'
 
@@ -53,67 +53,7 @@ const boundaryTexts: Record<ProjectDeliveryBoundary, { label: StringKey; hint: S
   client: { label: 'deliveryBoundaryClient', hint: 'deliveryBoundaryClientHint' },
 }
 
-function memoryScopeText(scope: string): string {
-  if (scope.startsWith('shared:')) return memorySharedScope(scope.slice('shared:'.length))
-  const texts = new Map<string, StringKey>([['isolated', 'memoryIsolated'], ['personal', 'memoryPersonal'], ['off', 'settingOff']])
-  const key = texts.get(scope)
-  return key ? s(key) : scope
-}
-
-/** What only a chat changes. Older Macs do not send `projectSettings`. */
-function summaryEntries(project: RemoteProject, direct: boolean, meta: DirectProjectMeta | null): SummaryEntry[] {
-  const { projectSettings: config, settings } = project
-  const entries: SummaryEntry[] = []
-  const modelName = (id: string | null | undefined) => id && ([...(project.newChatModels ?? []), ...(project.models ?? [])].find((model) => model.id === id)?.name ?? id)
-  const list = (title: StringKey, items: readonly string[] | null | undefined) => {
-    if (items && items.length > 0) entries.push({ title: s(title), lines: [items.join(', ')] })
-  }
-  if (meta?.projectRoot || project.folderMissing === true) {
-    entries.push({
-      title: s('projectFolder'), lines: [meta?.projectRoot ?? s('projectFoldersDirectOnly')], missing: project.folderMissing === true ? s('projectFolderMissing') : undefined,
-    })
-  }
-  if (config) {
-    const models = Object.entries(config.chatModels ?? {})
-    const worker = config.codingWorker
-    const commands = config.sandboxCommands ?? []
-    entries.push(
-      {
-        title: s('projectChatModels'), value: models.length === 0 ? s('settingDefault') : undefined,
-        lines: models.map(([agent, choice]) => `${agentTitle({ agent })}: ${modelAndEffort(modelName(choice.model), choice.effort)}`),
-      },
-      {
-        title: s('codingWorker'), value: worker?.enabled == null ? s('settingFollowsApp') : onOff(worker.enabled),
-        lines: worker?.model || worker?.effort ? [modelAndEffort(modelName(worker.model), worker.effort)] : [],
-      },
-      { title: s('projectJobRole'), value: settings?.roles?.find((item) => item.id === config.jobRole)?.name ?? config.jobRole },
-      {
-        title: s('projectCommandSandbox'), lines: commands,
-        value: [onOff(config.commandSandbox), commands.length > 0 && trustedCommandsCount(commands.length)].filter(Boolean).join(' · '),
-      },
-      { title: s('projectEnvFiles'), value: onOff(config.developmentEnvFiles) },
-      { title: s('projectMemoryScope'), value: memoryScopeText(config.memoryScope) },
-    )
-    list('projectAllowedDomains', config.allowedDomains)
-    list('projectCookieSites', config.cookieSites)
-    list('projectKeychainItems', config.keychainItems?.map(({ service, account }) => account ? `${service} (${account})` : service))
-    list('projectMCPServers', config.mcpServers)
-  }
-  list('projectSSHTargets', projectSSHTargets(project))
-  if (config) {
-    list('projectVerifyCommand', config.autonomyVerifyCommand ? [config.autonomyVerifyCommand] : null)
-    list('projectPrepareCommand', config.autonomyPrepareCommand ? [config.autonomyPrepareCommand] : null)
-    list('projectHotspots', config.autonomyHotspots)
-    list('projectProtectedPaths', config.autonomyProtectedPaths)
-    if (!direct) {
-      entries.push({ title: s('projectExtraFolders'), value: String(config.extraRootsCount), lines: config.extraRootsCount > 0 ? [s('projectFoldersDirectOnly')] : [] })
-    }
-  }
-  return entries
-}
-
 function Settings({ engine, device, project, online, onConfigureViaChat }: Omit<Props, 'projectID'> & { project: RemoteProject }) {
-  const direct = useDirectActions() !== null
   const meta = useDirectProjectMeta(project.id)
   const control = useControlCommand(engine, device.id, projectNarrowPrefix + project.id.toLowerCase())
   const autonomyControl = useControlCommand(engine, device.id, autonomyModePrefix + project.id.toLowerCase())
@@ -123,6 +63,7 @@ function Settings({ engine, device, project, online, onConfigureViaChat }: Omit<
   const assistantProjectControl = useControlCommand(engine, device.id, setAssistantProjectEnabledPrefix + project.id.toLowerCase())
   const controls = [control, autonomyControl, boundaryControl, assistantControl, assistantProjectControl, offlineControl]
   const [query, setQuery] = useState('')
+  const [tab, setTab] = useState<StringKey | null>(null)
   const [dialog, setDialog] = useState<{ action: DirectDangerousAction; target: string; title: string } | null>(null)
   const locked = !online || control.busy
   const widen = (action: DirectDangerousAction, title: string, fields: { value?: string } = {}) => {
@@ -146,7 +87,6 @@ function Settings({ engine, device, project, online, onConfigureViaChat }: Omit<
   const folders = (meta?.extraRoots ?? []).filter((folder) => matches(s('projectExtraFolders'), folder.path))
   const catalog = device.snapshot.projects.find((item) => item.accessPresetCatalog != null)?.accessPresetCatalog ?? []
   const presets = catalog.filter((item) => accessPresets?.includes(item.id) && matches(s('projectAccessSets'), item.name))
-  const summary = summaryEntries(project, direct, meta).filter(({ title, value, lines = [], missing }) => matches(s('projectConfiguration'), title, value, missing, ...lines))
 
   /** Undefined on an older Mac, and for a mode that this page does not know. */
   const mode = projectAutonomyModes.find((id) => id === project.autonomyMode)
@@ -178,6 +118,16 @@ function Settings({ engine, device, project, online, onConfigureViaChat }: Omit<
     void engine.perform((owner) => commands.setOfflineBacklogWorker({ owner, device: device.id, project: project.id }, true))
   }
 
+  const availability: Array<[title: StringKey, available: boolean]> = [
+    ['projectRole', showRole], ['autonomyTitle', showAutonomy || showBoundary], ['assistantTitle', showAssistant || showAssistantProject || showOffline],
+    ['projectAddOns', addOns.length > 0], ['projectExtraFolders', folders.length > 0], ['projectAccessSets', presets.length > 0],
+  ]
+  const sections = availability.filter(([, available]) => available).map(([title]) => title)
+  /** The chosen section can go away, for example with its last folder. */
+  const current = sections.find((title) => title === tab) ?? sections[0]
+  /** A search shows the matches of every section; otherwise one section is open. */
+  const shown = (title: StringKey) => wanted ? sections.includes(title) : title === current
+
   return (
     <div className="settings-page project-settings">
       {onConfigureViaChat && (
@@ -196,7 +146,15 @@ function Settings({ engine, device, project, online, onConfigureViaChat }: Omit<
         )}
       </div>
 
-      {showRole && (
+      {!wanted && sections.length > 1 && (
+        <div className="segmented project-settings-tabs" role="group" aria-label={s('projectSettingsSections')}>
+          {sections.map((title) => (
+            <button key={title} type="button" aria-pressed={title === current} onClick={() => setTab(title)}>{s(title)}</button>
+          ))}
+        </div>
+      )}
+
+      {shown('projectRole') && (
         <Group title={s('projectRole')}>
           <Row title={s('role')}>
             {narrowerRoles.length === 0 ? <span className="settings-value">{roleName}</span> : (
@@ -207,7 +165,7 @@ function Settings({ engine, device, project, online, onConfigureViaChat }: Omit<
         </Group>
       )}
 
-      {(showAutonomy || showBoundary) && (
+      {shown('autonomyTitle') && (
         <Group title={s('autonomyTitle')}>
           {showAutonomy && (
             <Row title={s('autonomyMode')} detail={s(autonomyTexts[mode].hint)}>
@@ -228,7 +186,7 @@ function Settings({ engine, device, project, online, onConfigureViaChat }: Omit<
         </Group>
       )}
 
-      {(showAssistant || showAssistantProject || showOffline) && (
+      {shown('assistantTitle') && (
         <Group title={s('assistantTitle')}>
           {showAssistant && (
             <Row title={`${s('assistantMode')}: ${assistantModeText(assistant.mode)}`}
@@ -259,7 +217,7 @@ function Settings({ engine, device, project, online, onConfigureViaChat }: Omit<
         </Group>
       )}
 
-      {addOns.length > 0 && (
+      {shown('projectAddOns') && (
         <Group title={s('projectAddOns')}>
           {addOns.map((item) => (
             <Row key={item.id} title={addOnTitle(item)} detail={addOnSummary(item) ?? undefined}>
@@ -269,7 +227,7 @@ function Settings({ engine, device, project, online, onConfigureViaChat }: Omit<
         </Group>
       )}
 
-      {folders.length > 0 && (
+      {shown('projectExtraFolders') && (
         <Group title={s('projectExtraFolders')}>
           {folders.map(({ path, writable }) => (
             <Row key={path} title={path} detail={s(writable ? 'folderReadWrite' : 'folderReadOnly')}>
@@ -286,7 +244,7 @@ function Settings({ engine, device, project, online, onConfigureViaChat }: Omit<
         </Group>
       )}
 
-      {presets.length > 0 && (
+      {shown('projectAccessSets') && (
         <Group title={s('projectAccessSets')}>
           {presets.map((item) => (
             <Row key={item.id} title={item.name}>
@@ -296,9 +254,7 @@ function Settings({ engine, device, project, online, onConfigureViaChat }: Omit<
         </Group>
       )}
 
-      {summary.length > 0 && <Group title={s('projectConfiguration')}>{summary.map((entry) => <SummaryRow key={entry.title} {...entry} />)}</Group>}
-
-      {!showRole && !showAutonomy && !showBoundary && !showAssistant && !showAssistantProject && !showOffline && addOns.length === 0 && folders.length === 0 && presets.length === 0 && summary.length === 0 && <p className="settings-hint" role="status">{s('projectSettingsNothing')}</p>}
+      {sections.length === 0 && <p className="settings-hint" role="status">{s('projectSettingsNothing')}</p>}
 
       {dialog && <DirectConfirmDialog action={dialog.action} target={dialog.target} title={dialog.title} onClose={() => setDialog(null)} onSuccess={() => setDialog(null)} />}
 

@@ -4,6 +4,10 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Web project settings show one section at a time in tabs; a search still looks through every section.
+
+- Removed the read-only "Project configuration" block from the web project settings.
+
 - Semantic memory no longer has its own panel in Settings → Advanced on the Mac. Ask an agent to turn it on or off; each project keeps its memory group in the project settings.
 
 - Turning semantic memory on now installs what it needs by itself before the first indexing, and an app update replaces an outdated copy the same way.

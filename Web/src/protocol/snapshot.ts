@@ -173,11 +173,6 @@ export function findProject(device: RemoteDevice | undefined, id: string | null 
   return device?.snapshot.projects.find((project) => project.id.toLowerCase() === id.toLowerCase())
 }
 
-/** The project's SSH destinations as `user@host[:port]`, for display only. */
-export function projectSSHTargets(project: RemoteProject | undefined): string[] {
-  return (project?.sshTargets ?? []).map((target) => target.trim()).filter(Boolean)
-}
-
 /** Projects that a new chat can start in from the browser. */
 export function newChatProjects(device: RemoteDevice | undefined): RemoteProject[] {
   return device?.snapshot.projects.filter((project) => project.canUseWeb && project.canCreateChat !== false) ?? []
