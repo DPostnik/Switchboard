@@ -196,6 +196,10 @@ Transport and formatting flags (excluded from functional gate checks): `--chat`,
   (`userCoordinatorTurn`). That provenance is never a tool argument and lives only in `backlog_work_items` of
   `autonomy-ledger.sqlite`; a `[ready]` tag without it counts as `needs_decision`. Ledger reasons (tool
   `autonomy_backlog`): `autonomyBacklogStatusUpdated`, `autonomyBacklogPromotionRefused`.
+  The app also runs `backlog_inbox_reconciler.py`, which applies hub inbox notes without a model. A note is agent-writable
+  data, so by itself it never makes an item `ready`. With `--approvals-stdin` (2027-01-02) the app passes the user-confirmed
+  `ready` decisions of that ledger, each bound to section, title and the content hashes before and after the change; only an
+  exactly matching `update` is applied. New items that ask for `ready` and `waiting_external` items are still refused.
 - **Switchboard state & schedule control (`--app-state`, `--schedule-control`, 2026-12-19, 2026-12-21):**
   `--app-state` strictly for interactive built-in `Developer`/`Operator` and the coordinator (all-project read scope,
   `PRAGMA query_only=ON`, `untrusted_data: true`, redaction, non-secret metadata only, invariant 11;

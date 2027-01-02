@@ -157,15 +157,31 @@ struct BacklogInboxReconcileReport: Decodable, Equatable, Sendable {
     }
 }
 
+/// A `ready` that the user decided in the app, with the content before and after it. Only with it the script lets a note make an item ready.
+private struct BacklogInboxApproval: Encodable {
+    var section: String
+    var title: String
+    var contentHash: String
+    /// Nil when the decision adds no text.
+    var appliedHash: String?
+    enum CodingKeys: String, CodingKey { case section, title, contentHash = "content_hash", appliedHash = "applied_hash" }
+
+    init?(_ row: AutonomyBacklogWorkItem) {
+        guard row.source == "hub", row.backlogStatus == .ready, row.statusProvenance.isUserConfirmed, let section = row.section else { return nil }
+        self.section = section; title = row.title; contentHash = row.contentHash; appliedHash = row.userDecision?.pendingAppliedContentHash
+    }
+}
+
 /// Runs `ChatDirectoryRuntime/backlog_inbox_reconciler.py`, outside of any chat.
 private struct BacklogInboxReconciler {
     var script: URL
 
-    func run(_ hub: BacklogHubConfig, inboxFolder: String) async throws -> BacklogInboxReconcileReport {
+    func run(_ hub: BacklogHubConfig, inboxFolder: String, approvals: [BacklogInboxApproval]) async throws -> BacklogInboxReconcileReport {
         // Longer than the time that the script gives the check of the hub, so the script can still roll back.
         let runner = GitRunner(executable: SwitchboardMCPServers.pythonExecutable, timeout: 120, passesDirectoryFlag: false)
-        let output = try await runner.run(["-I", "-B", script.path, "--hub-dir", hub.hubPath, "--hub-file=" + hub.backlogFile, "--hub-inbox=" + inboxFolder],
-                                          in: script.deletingLastPathComponent().path)
+        let output = try await runner.run(["-I", "-B", script.path, "--hub-dir", hub.hubPath, "--hub-file=" + hub.backlogFile, "--hub-inbox=" + inboxFolder,
+                                           "--approvals-stdin"],
+                                          in: script.deletingLastPathComponent().path, input: try JSONEncoder().encode(approvals))
         guard output.succeeded else { throw ClientFailure(String(output.errors.suffix(300))) }
         return try JSONDecoder().decode(BacklogInboxReconcileReport.self, from: output.output)
     }
@@ -449,6 +465,22 @@ private struct BacklogInboxReconciler {
         }
     }
 
+    /// The note lies in the inbox before the ledger knows the decision, so a run in between has refused it. None of the cases loses this
+    /// call: a waiting run (`inboxTask`) reads the ledger only when it starts, and a run in progress is followed by another (`needsReconcile`).
+    func inboxDecisionWasStored(_ model: WorkspaceModel) {
+        guard pollTask != nil else { return }
+        scheduleInboxReconcile(model)
+    }
+
+    /// A ledger that cannot be read confirms nothing.
+    private func inboxApprovals(_ model: WorkspaceModel) async -> [BacklogInboxApproval] {
+        var approvals: [BacklogInboxApproval] = []
+        for project in Self.projects(model) {
+            approvals += ((try? await model.autonomyIntake.ledger.backlogWorkItems(projectID: project.id)) ?? []).compactMap(BacklogInboxApproval.init)
+        }
+        return approvals
+    }
+
     private func scheduleInboxReconcile(_ model: WorkspaceModel) {
         guard inboxTask == nil else { return }
         inboxTask = Task { [weak self, weak model] in
@@ -476,7 +508,7 @@ private struct BacklogInboxReconciler {
             if let reconcileOverride {
                 report = try await reconcileOverride(hub)
             } else if let reconcilerScript, FileManager.default.fileExists(atPath: reconcilerScript.path) {
-                report = try await BacklogInboxReconciler(script: reconcilerScript).run(hub, inboxFolder: inboxFolder)
+                report = try await BacklogInboxReconciler(script: reconcilerScript).run(hub, inboxFolder: inboxFolder, approvals: await inboxApprovals(model))
             } else {
                 return
             }

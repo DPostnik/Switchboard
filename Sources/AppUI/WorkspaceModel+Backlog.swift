@@ -335,6 +335,7 @@ extension WorkspaceModel {
             throw ClientFailure(L10n.text("Бэклог изменён, но решение не сохранено, поэтому задача всё ещё ждёт решения.",
                                           "The backlog was changed, but the decision was not stored, so the item still waits for one."))
         }
+        if result.mode == "inbox" { backlogStore.inboxDecisionWasStored(self) }
         await refreshBacklog(owner.id, script: script)
         await backlogStore.refresh(projectID: owner.id, model: self, script: script)
         return result

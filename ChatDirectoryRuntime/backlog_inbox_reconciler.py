@@ -1,10 +1,13 @@
 """Applies the structured notes of `backlog.py` from the hub inbox to the hub backlog file, without a model.
 
-Run by the app itself: `/usr/bin/python3 -I -B backlog_inbox_reconciler.py --hub-dir PATH [--hub-file REL] [--hub-inbox REL]`.
+Run by the app itself: `/usr/bin/python3 -I -B backlog_inbox_reconciler.py --hub-dir PATH [--hub-file REL] [--hub-inbox REL] [--approvals-stdin]`.
 One JSON report goes to stdout. Exit code 1 means a configuration or file error; a refused note is part of a normal report.
 
 A note is a file that any agent may write, so it is no decision of the user: nothing here makes an item `ready`, adds text to
 a `ready` item or touches a `waiting_external` one. A refused note stays in the inbox unchanged.
+
+The one exception is a `ready` decision that the app itself saw the user make. The app passes those on stdin from its ledger, each
+bound to the content before and after the change, so a note can only carry out exactly what the user decided.
 """
 import sys
 
@@ -40,6 +43,7 @@ def _sibling(name):
 backlog = _sibling("backlog")
 
 LINT_TIMEOUT = 60
+MAX_APPROVALS_BYTES = 4 * 1024 * 1024
 MAX_BULLET_BYTES = backlog.BACKLOG_MAX_TITLE_BYTES + backlog.BACKLOG_MAX_DETAILS_BYTES + 256
 # Also what `splitlines` takes for a line end: such a character would hide a second line inside a field.
 CONTROL_RE = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f\u2028\u2029]")
@@ -199,7 +203,27 @@ def _insert_line(text, bullet, section):
     return "".join(lines[:at] + [bullet + ending] + lines[at:])
 
 
-def apply_note(text, note, hub_name):
+def parse_approvals(raw):
+    """The user's `ready` decisions: a JSON list of `{section, title, content_hash, applied_hash}`; `applied_hash` is null when the content stays."""
+    if len(raw) > MAX_APPROVALS_BYTES:
+        raise ValueError("Too many approvals")
+    approvals = json.loads(raw)
+    if not isinstance(approvals, list):
+        raise ValueError("Invalid approvals")
+    for entry in approvals:
+        if not isinstance(entry, dict) or not all(isinstance(entry.get(key), str) for key in ("section", "title", "content_hash")) \
+                or not isinstance(entry.get("applied_hash"), (str, type(None))):
+            raise ValueError("Invalid approvals")
+    return approvals
+
+
+def _is_approved(approvals, aliases, item, updated):
+    before, after = (backlog.compute_content_hash(state["title"], state["details"]) for state in (item, updated))
+    return any(backlog._backlog_normalize_key(entry["section"]) in aliases and backlog._fold(entry["title"]) == backlog._fold(item["title"])
+               and entry["content_hash"] == before and (entry["applied_hash"] or before) == after for entry in approvals)
+
+
+def apply_note(text, note, hub_name, approvals=()):
     """The backlog text after the note, or a `Refusal`."""
     aliases, start, end = _find_section(text, note["section"])
     sender = backlog._backlog_normalize_key(note["from"])
@@ -224,27 +248,29 @@ def apply_note(text, note, hub_name):
     item = matches[0]
     if item["readiness"] == "waiting_external":
         raise Refusal("waiting_external_refused", "The item waits for an external event")
-    status, details = note.get("status"), note.get("details")
-    if status == "ready":
+    line = text.splitlines()[item["line"] - 1]
+    status, details, approved = note.get("status"), note.get("details"), False
+    if note["action"] == "update":
+        # The note was applied before, but the run ended before the note was moved.
+        if details and backlog._fold(details) in backlog._fold(item["details"]):
+            details = None
+        entry = backlog._updated_line(line, status, details)
+        updated = _parse_line(entry)
+        approved = updated["readiness"] == "ready" and _is_approved(approvals, aliases, item, updated)
+    if status == "ready" and not approved:
         raise Refusal("promotion_refused", "Only the user can make an item ready")
     try:
-        backlog._check_update(item, status, note.get("hash"), allow_promotion=False)
+        backlog._check_update(item, status, note.get("hash"), allow_promotion=approved)
     except backlog.BacklogUpdateError as error:
         raise Refusal("hash_conflict" if error.code == "conflict" else error.code, "The item changed after the note was written") from None
 
-    line = text.splitlines()[item["line"] - 1]
     if note["action"] == "close":
         entry = backlog._mark_line_checked(line, 1, resolution=note.get("resolution"))[1]
         if not _parse_line(entry)["checked"]:
             raise Refusal("invalid_payload", "The item would stay open")
         return _replace_line(text, item["line"], entry)
 
-    # The note was applied before, but the run ended before the note was moved.
-    if details and backlog._fold(details) in backlog._fold(item["details"]):
-        details = None
-    entry = backlog._updated_line(line, status, details)
-    updated = _parse_line(entry)
-    if updated["readiness"] == "ready":
+    if updated["readiness"] == "ready" and not approved:
         raise Refusal("promotion_refused", "Only the user can change what a ready item asks for")
     if (updated["title"], updated["effort"], updated["added"], updated["checked"]) != (item["title"], item["effort"], item["added"], False):
         raise Refusal("invalid_payload", "The note would change more than the status and the details")
@@ -295,7 +321,7 @@ def _move_all(notes, done_dir):
     return [target.name for _, target in moved]
 
 
-def reconcile(hub_dir, hub_file, hub_inbox, hub_name=None):
+def reconcile(hub_dir, hub_file, hub_inbox, hub_name=None, approvals=()):
     hub_dir = Path(os.path.realpath(hub_dir))
     if not hub_dir.is_dir():
         raise ValueError("The hub folder does not exist")
@@ -335,7 +361,7 @@ def reconcile(hub_dir, hub_file, hub_inbox, hub_name=None):
                 if raw is None or (backlog._parse_frontmatter(raw)[0].get("status") or "open").lower() != "open":
                     continue
                 note = parse_note(raw, hub_file)
-                text = apply_note(text, note, hub_name)
+                text = apply_note(text, note, hub_name, approvals)
                 accepted.append((path, note))
             except Refusal as refusal:
                 refuse(path.name, refusal, note.get("title"))
@@ -381,9 +407,11 @@ def main(argv=None):
     parser.add_argument("--hub-file", default="wiki/backlog.md")
     parser.add_argument("--hub-inbox", default="inbox")
     parser.add_argument("--hub-name")
+    parser.add_argument("--approvals-stdin", action="store_true", help="read the user's ready decisions as JSON from stdin")
     args = parser.parse_args(argv)
     try:
-        report = reconcile(args.hub_dir, args.hub_file, args.hub_inbox, args.hub_name)
+        approvals = parse_approvals(sys.stdin.buffer.read(MAX_APPROVALS_BYTES + 1)) if args.approvals_stdin else ()
+        report = reconcile(args.hub_dir, args.hub_file, args.hub_inbox, args.hub_name, approvals)
     except (ValueError, OSError, RuntimeError) as error:
         print(json.dumps({"error": str(error)}), file=sys.stderr)
         return 1

@@ -182,6 +182,23 @@ import Testing
         #expect(try await fixture.inboxEvent()?.resolvedAt != nil)
     }
 
+    @Test func aReadyDecisionOfTheUserReachesTheHubFile() async throws {
+        let fixture = try Fixture(), store = fixture.store
+        defer { fixture.finish() }
+        let hub = try fixture.createHub("### Shop\n- [ ] **One** [needs_decision] — a\n- [ ] **Two** [needs_decision] — b\n",
+                                        notes: ["two.md": Self.updateNote("Two", status: "ready")])
+        store.reconcilerScript = Fixture.script.deletingLastPathComponent().appendingPathComponent("backlog_inbox_reconciler.py")
+        store.start(model: fixture.model)
+        try await fixture.eventually { store.inboxReconcileReport?.promotionRequested.map(\.file) == ["two.md"] }
+        let result = try await fixture.model.updateBacklogItem(.init(projectID: fixture.project.id, item: "One", status: .ready, detailsAppend: "Use A", source: "hub"),
+                                                               origin: .userUI, script: Fixture.script)
+        #expect(result.mode == "inbox")
+        let file = hub.appendingPathComponent("wiki/backlog.md")
+        try await fixture.eventually { (try? String(contentsOf: file, encoding: .utf8)) == "### Shop\n- [ ] **One** [ready] — a Use A\n- [ ] **Two** [needs_decision] — b\n" }
+        // The note that only asks for it still waits, and the decision still counts for the new text.
+        try await fixture.eventually { store.cards.first { $0.item.title == "One" }?.effectiveStatus == .ready && store.inboxReconcileReport?.promotionRequested.map(\.file) == ["two.md"] }
+    }
+
     @Test func theReconcilersOwnWriteIsReadOnce() async throws {
         let fixture = try Fixture(), store = fixture.store
         defer { fixture.finish() }
@@ -227,6 +244,37 @@ import Testing
         try await Task.sleep(for: .milliseconds(600))
         #expect(runs == 2 && !overlapped)
         #expect(try await fixture.inboxEvent() == nil)
+    }
+
+    /// No file changes here, so only the stored decision can cause the second run.
+    @Test(arguments: [Duration.zero, .milliseconds(400)]) func aDecisionStoredDuringARunGetsARunAfterIt(rest: Duration) async throws {
+        let fixture = try Fixture(), store = fixture.store
+        defer { fixture.finish() }
+        _ = try fixture.createHub("A\n")
+        fixture.countReads()
+        var started = 0, active = 0, overlapped = false
+        store.reconcileOverride = { [weak fixture] _ in
+            started += 1; active += 1
+            if active > 1 { overlapped = true }
+            if started == 1, let fixture { fixture.store.inboxDecisionWasStored(fixture.model) }
+            // Shorter and longer than the debounce of the inbox.
+            try await Task.sleep(for: rest)
+            active -= 1
+            return BacklogInboxReconcileReport()
+        }
+        store.start(model: fixture.model)
+        try await fixture.eventually { started == 2 && active == 0 }
+        try await Task.sleep(for: .milliseconds(600))
+        #expect(started == 2 && !overlapped)
+    }
+
+    /// `scripts/run-python-checks.py` does not list these tests, so they run here.
+    @Test func thePythonTestsOfTheReconcilerPass() async throws {
+        let folder = Fixture.script.deletingLastPathComponent()
+        let runner = GitRunner(executable: SwitchboardMCPServers.pythonExecutable, timeout: 120, passesDirectoryFlag: false)
+        let result = try await runner.run(["-B", folder.appendingPathComponent("test_backlog_inbox_reconciler.py").path], in: folder.path)
+        print("test_backlog_inbox_reconciler.py: \(result.errors.suffix(200))")
+        #expect(result.succeeded && result.errors.contains("Ran "), "\(result.errors)")
     }
 
     @Test func theInboxCardHasCountsAndSafeNames() {

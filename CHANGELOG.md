@@ -4,6 +4,10 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Backlog decisions you make in Switchboard now reach the hub backlog on their own: when you mark a hub item `ready`, its inbox note is applied, checked and moved to `inbox/done/` without another confirmation.
+
+- A note that asks for `ready` without your decision in the app, or with different text, still waits for you.
+
 - Make Google Drive session offload more reliable: check one uploaded file instead of its whole folder, allow slower transfers, pause after transport failures, and log safe rclone diagnostics.
 
 - Remove the 50-chat / 20-minute cap from manual offload runs; the nightly run keeps it.

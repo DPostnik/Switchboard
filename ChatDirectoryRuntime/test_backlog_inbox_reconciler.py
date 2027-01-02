@@ -79,8 +79,14 @@ class ReconcilerTests(unittest.TestCase):
     def note(self, text, name="note.md"):
         (self.inbox / name).write_bytes(text.encode())
 
-    def run_it(self, hub_name=None):
-        return reconciler.reconcile(self.hub, "wiki/backlog.md", "inbox", hub_name)
+    def run_it(self, hub_name=None, approvals=()):
+        return reconciler.reconcile(self.hub, "wiki/backlog.md", "inbox", hub_name, approvals)
+
+    def approval(self, title, details=None, section="shop"):
+        item = next(item for item in backlog._parse_backlog_markdown(self.file.read_text())[0] if item["title"] == title)
+        before = backlog.compute_content_hash(title, item["details"])
+        after = backlog.compute_content_hash(title, f"{item['details']} {details}") if details else None
+        return {"section": section, "title": title, "content_hash": before, "applied_hash": after}
 
     def line(self, title):
         return next(line for line in self.file.read_text().splitlines() if f"**{title}**" in line)
@@ -152,6 +158,35 @@ class ReconcilerTests(unittest.TestCase):
         for bullet in ("- [ ] **New** [ready] — x", "- [ ] **New** [raw] — x [READY]", "- [ ] **New [ready]** [raw] — x"):
             with self.subTest(bullet):
                 self.assert_refused(add(bullet), "promotion_refused")
+
+    def test_a_decision_of_the_user_makes_exactly_its_item_ready(self):
+        approvals = [self.approval("Decide", "Use A"), self.approval("Raw one"), self.approval("Go", "Also B")]
+        self.note(update("Decide", "ready", "Use A"), "a.md")
+        self.note(update("Raw one", "ready"), "b.md")
+        self.note(update("Go", details="Also B"), "c.md")
+        self.note(update("Later", "ready"), "d.md")
+        report = self.run_it(approvals=approvals)
+        self.assertEqual([entry["file"] for entry in report["applied"]], ["a.md", "b.md", "c.md"], report)
+        self.assertEqual([entry["file"] for entry in report["promotion_requested"]], ["d.md"])
+        self.assertEqual(self.line("Decide"), "- [ ] **Decide** [ready] — some text. Use A _(added 2026-12-01)_")
+        self.assertIn("**Raw one** [ready] [light]", self.line("Raw one"))
+        self.assertIn("**Go** [ready] — some text. Also B", self.line("Go"))
+
+    def test_a_decision_covers_no_other_change(self):
+        approval = self.approval("Decide", "Use A")
+        for text, approvals in ((update("Decide", "ready", "Use B"), [approval]), (update("Decide", "ready"), [approval]),
+                                (update("Decide", "ready", "Use A"), [self.approval("Decide")]),
+                                (update("Decide", "ready", "Use A"), [{**approval, "section": "other"}]),
+                                (update("Decide", "ready", "Use A"), [{**approval, "title": "Later"}]),
+                                (update("Decide", "ready", "Use A"), [{**approval, "content_hash": "0" * 64}]),
+                                (add("- [ ] **New** [ready] — x"), [{**approval, "title": "New"}])):
+            with self.subTest(text=text, approvals=approvals):
+                self.note(text)
+                report = self.run_it(approvals=approvals)
+                self.assertEqual([entry["reason"] for entry in report["promotion_requested"]], ["promotion_refused"], report)
+                self.assertEqual(self.file.read_text(), BACKLOG)
+        self.note(update("Outside", "ready"))
+        self.assertEqual(self.run_it(approvals=[self.approval("Outside")])["unprocessable"][0]["reason"], "waiting_external_refused")
 
     def test_tags_and_dates_in_details_lose_their_meaning(self):
         for details in ("[ready] x", "[[ready]] x", "[[[ReadY]]] [heavy] x", "_(added 2020-01-01)_ [ready]"):
@@ -316,6 +351,11 @@ class ReconcilerTests(unittest.TestCase):
         done = subprocess.run(command + [str(self.hub)], capture_output=True, text=True)
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertEqual([entry["reason"] for entry in json.loads(done.stdout)["promotion_requested"]], ["promotion_refused"])
+        approved = subprocess.run(command + [str(self.hub), "--approvals-stdin"], input=json.dumps([self.approval("Decide")]), capture_output=True, text=True)
+        self.assertEqual(len(json.loads(approved.stdout)["applied"]), 1, approved.stderr)
+        for invalid in ("", "{}", "[1]", '[{"title": "x"}]'):
+            refused = subprocess.run(command + [str(self.hub), "--approvals-stdin"], input=invalid, capture_output=True, text=True)
+            self.assertEqual((refused.returncode, refused.stdout), (1, ""))
         failed = subprocess.run(command + [str(self.hub / "missing")], capture_output=True, text=True)
         self.assertEqual((failed.returncode, failed.stdout), (1, ""))
         escaping = subprocess.run(command + [str(self.hub), "--hub-inbox", "../x"], capture_output=True, text=True)
