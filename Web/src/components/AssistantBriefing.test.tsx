@@ -68,7 +68,7 @@ describe('the briefing of the assistant', () => {
     container = document.body.appendChild(document.createElement('div'))
     root = createRoot(container)
   })
-  afterEach(() => { act(() => root.unmount()); container.remove(); style.remove(); setLanguage('en'); setViewport(1024) })
+  afterEach(() => { act(() => root.unmount()); container.remove(); style.remove(); setLanguage('en'); setViewport(1024); vi.unstubAllGlobals() })
 
   it.each([
     ['en', ['Truly needs you', 'Shipped', 'Decisions made', 'Fixed in background'], 'Last 7 days', 'Redo queued'],
@@ -281,6 +281,63 @@ describe('the briefing of the assistant', () => {
     expect(container.querySelector('aside .toolbar-title')!.textContent).toBe('Build')
   })
 
+  const guide = shipped('s', { recapBullets: ['One', 'Two', 'Three', 'Four'], hasVideoGuide: true, videoGuideID: 'guide 1' })
+  const recap = () => [...card('s').querySelectorAll('.briefing-recap li')].map((item) => item.textContent)
+  const signed = (sig: number) => `/api/v1/assistant/video-signed?id=guide&sig=${sig}`
+  const stubFetch = (answer: () => Response) => {
+    const fetched = vi.fn(async (_url: RequestInfo | URL) => answer())
+    vi.stubGlobal('fetch', fetched)
+    return fetched
+  }
+
+  it.each([['en', 'Watch the video guide', 'Hide the video guide'], ['ru', 'Смотреть видеогайд', 'Скрыть видеогайд']] as const)('recaps what was shipped and plays its video over Direct in %s', async (lang, watch, hide) => {
+    setLanguage(lang)
+    let links = 0
+    const fetched = stubFetch(() => Response.json({ url: signed(++links), expiresAt: at }))
+    await render({ shipped: [guide] })
+    expect(recap()).toEqual(['One', 'Two', 'Three'])
+    expect(card('s').querySelector('.briefing-video-hint, video')).toBeNull()
+    expect(fetched).not.toHaveBeenCalled()
+    await click(card('s'), watch)
+    expect(fetched.mock.calls.map(([url]) => url)).toEqual(['/api/v1/assistant/video-guides/guide%201/token'])
+    const video = card('s').querySelector('video')!
+    expect([video.getAttribute('src'), video.getAttribute('preload'), video.controls, video.hasAttribute('playsinline')]).toEqual([signed(1), 'metadata', true, true])
+    expect(getComputedStyle(video).maxWidth).toBe('100%')
+    // The link expired: another attempt gets a new one.
+    await act(async () => { video.dispatchEvent(new Event('error')) })
+    expect(card('s').querySelector('[role="alert"]')!.textContent).toBe(s('videoFailed'))
+    await click(card('s'), s('tryAgain'))
+    expect(card('s').querySelector('video')!.getAttribute('src')).toBe(signed(2))
+    await click(card('s'), hide)
+    expect(card('s').querySelector('video')).toBeNull()
+  })
+
+  it.each([
+    ['a refusal', () => Response.json({ errorCode: 'not_found' }, { status: 404 })],
+    ['a link to another place', () => Response.json({ url: 'https://example.com/video.mp4', expiresAt: at })],
+  ])('plays nothing after %s', async (_, answer) => {
+    stubFetch(answer)
+    await render({ shipped: [guide] })
+    await click(card('s'), 'Watch the video guide')
+    expect(card('s').querySelector('video')).toBeNull()
+    expect(card('s').textContent).toContain(s('videoFailed'))
+  })
+
+  it.each([['en', 'The video guide is available only over Direct Tailscale.'], ['ru', 'Видеогайд доступен только через прямой Tailscale.']] as const)('shows the recap without the video on the cloud site in %s', async (lang, hint) => {
+    setLanguage(lang)
+    const fetched = stubFetch(() => Response.json({}))
+    await render({ shipped: [guide] }, { direct: false })
+    expect(recap()).toEqual(['One', 'Two', 'Three'])
+    expect(card('s').querySelector('.briefing-video-hint')!.textContent).toBe(hint)
+    expect(card('s').querySelector('video, .briefing-video')).toBeNull()
+    expect(fetched).not.toHaveBeenCalled()
+  })
+
+  it('shows no recap or video that the Mac did not name', async () => {
+    await render({ shipped: [shipped('s', { recapBullets: null, hasVideoGuide: true, videoGuideID: null })] })
+    expect(card('s').querySelector('.briefing-recap, .briefing-video, .briefing-video-hint')).toBeNull()
+  })
+
   it('links only to a safe page', async () => {
     const waiting = (url: string) => ({ projects: { waiting: [{ id: 'p1', kind: 'pullRequest', title: 'PR', url }] } })
     const alert = { trulyNeedsYou: [need('pull-request:P1', 'pr_alert', 5)] }
@@ -293,7 +350,7 @@ describe('the briefing of the assistant', () => {
   it.each([['en', 390], ['ru', 390], ['en', 1440], ['ru', 1440]] as const)('fits the window in %s at %i px', async (lang, width) => {
     setLanguage(lang)
     setViewport(width)
-    await render({ trulyNeedsYou: [need('VeryLongTitleWithoutSpaces'.repeat(12), 'plan_gate', 3, { chatID: 'c', runID, digest: 'd', workerRoleID: 'autonomy-backlog-worker-offline', actions: ['approve_plan', 'dismiss_plan'] })], shipped: [shipped('s')] })
+    await render({ trulyNeedsYou: [need('VeryLongTitleWithoutSpaces'.repeat(12), 'plan_gate', 3, { chatID: 'c', runID, digest: 'd', workerRoleID: 'autonomy-backlog-worker-offline', actions: ['approve_plan', 'dismiss_plan'] })], shipped: [guide] })
     const grid = getComputedStyle(container.querySelector('.briefing-grid')!), item = getComputedStyle(container.querySelector('.briefing-card')!)
     expect(grid.gridTemplateColumns).toBe(width === 390 ? 'minmax(0, 1fr)' : 'repeat(2, minmax(0, 1fr))')
     expect([grid.minWidth, grid.maxWidth, item.minWidth, item.maxWidth, item.overflowWrap]).toEqual(['0', '100%', '0', '100%', 'anywhere'])

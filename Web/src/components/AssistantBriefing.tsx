@@ -1,4 +1,5 @@
-import { useMemo, useState, type FormEvent, type ReactNode } from 'react'
+import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react'
+import { fetchAssistantVideoToken } from '../direct'
 import { t } from '../i18n'
 import { s, showMoreLabel, type StringKey } from '../i18n/strings'
 import { assistantDismissPrefix, assistantPlanPrefix, assistantRedoPrefix, commands } from '../protocol/commands'
@@ -6,11 +7,11 @@ import { assistantRedoTarget, autonomyTarget, confirmManualLiveTarget, projectAc
 import { backlogCards, isOpenEvent, safeLink } from '../protocol/overview'
 import { findProject } from '../protocol/snapshot'
 import type {
-  AssistantBriefingDismissScope, AssistantPlanUserAction, RemoteAssistantBriefing, RemoteAssistantBriefingDecisionItem, RemoteAssistantBriefingNeedsYouItem, RemoteAssistantStatus,
+  AssistantBriefingDismissScope, AssistantPlanUserAction, RemoteAssistantBriefing, RemoteAssistantBriefingDecisionItem, RemoteAssistantBriefingNeedsYouItem, RemoteAssistantBriefingShippedItem, RemoteAssistantStatus,
   RemoteBacklogCard, RemoteBacklogDeliveryActionID, RemoteBacklogInboxNote, RemoteCommand, RemoteDevice,
 } from '../protocol/types'
 import { BacklogSource, unlistedFiles, useBacklogDetail } from './DecisionsModal'
-import { DirectConfirmDialog } from './DirectActionsContext'
+import { DirectConfirmDialog, useDirectActions } from './DirectActionsContext'
 import type { EngineLike } from './engineLike'
 import { formatFullDateTime, formatRelative } from './format'
 import { Calm, CopyChatLink, ExpandButton, FileList, ItemDetails, Section, SiteLink, type OverviewItem, type Progress } from './OverviewCards'
@@ -49,7 +50,7 @@ export interface BriefingHost {
 
 export interface Confirmation { action: DirectDangerousAction; target: string; title: string; danger?: boolean }
 
-const blockLimit = 4, fileLimit = 4
+const blockLimit = 4, fileLimit = 4, recapLimit = 3
 
 const needKinds = new Map<string, StringKey>([
   ['installed_unpublished', 'needKindUnpublished'], ['watchdog', 'needKindWatchdog'], ['rollback', 'needKindRollback'], ['quarantine', 'needKindQuarantine'],
@@ -92,7 +93,9 @@ export function AssistantBriefing({ briefing, status, host }: { briefing: Remote
       )}
       {shipped.length > 0 && (
         <Block title={s('briefingShipped')} items={shipped} action={<ClearButton scope="shipped" host={host} />} render={(item) => (
-          <DoneCard key={item.id} item={item} text={item.summary} detail={item.detail} host={host} scope="item" chips={item.shippedSHA && <code className="item-chip plain">{item.shippedSHA.slice(0, 8)}</code>} />
+          <DoneCard key={item.id} item={item} text={item.summary} detail={item.detail} host={host} scope="item" chips={item.shippedSHA && <code className="item-chip plain">{item.shippedSHA.slice(0, 8)}</code>}>
+            <Recap item={item} />
+          </DoneCard>
         )} />
       )}
       {decisionsMade.length > 0 && (
@@ -162,12 +165,13 @@ function CardTime({ at, now }: { at: string; now: number }) {
 }
 
 /** One thing that is already done. Its text is short, so a long one opens in place. */
-function DoneCard({ item, text, detail, chips, action, scope, host }: {
+function DoneCard({ item, text, detail, chips, action, children, scope, host }: {
   item: { id: string; episodeKey: string; projectID: string; projectName: string; title: string; chatID?: string | null; timestamp: string }
   text?: string
   detail?: string | null
   chips?: ReactNode
   action?: ReactNode
+  children?: ReactNode
   scope: 'item' | 'decision'
   host: BriefingHost
 }) {
@@ -182,6 +186,7 @@ function DoneCard({ item, text, detail, chips, action, scope, host }: {
       {text && <p className="item-detail">{text}</p>}
       {detail && (open ? <ItemDetails detail={detail} /> : <p className="item-detail">{detail}</p>)}
       {isLong && <ExpandButton open={open} label="expandFullDetails" onToggle={() => setOpen(!open)} />}
+      {children}
       <div className="item-foot">
         <div className="attention-card-actions">
           {host.openChat(item.chatID, owner)}
@@ -195,6 +200,60 @@ function DoneCard({ item, text, detail, chips, action, scope, host }: {
       </div>
       <CopyChatLink chatID={item.chatID} />
     </article>
+  )
+}
+
+/** What the published change brings. The cloud site gets the text alone: the Mac never sends a video there. */
+function Recap({ item }: { item: RemoteAssistantBriefingShippedItem }) {
+  const isDirect = useDirectActions() !== null
+  const bullets = (item.recapBullets ?? []).slice(0, recapLimit)
+  return (
+    <>
+      {bullets.length > 0 && <ul className="briefing-recap" aria-label={s('briefingRecap')}>{bullets.map((bullet, index) => <li key={index}>{bullet}</li>)}</ul>}
+      {item.hasVideoGuide && item.videoGuideID && (isDirect
+        ? <VideoGuide key={item.videoGuideID} id={item.videoGuideID} title={item.title} />
+        : <p className="briefing-video-hint">{s('briefingVideoDirectOnly')}</p>)}
+    </>
+  )
+}
+
+function VideoGuide({ id, title }: { id: string; title: string }) {
+  const [open, setOpen] = useState(false)
+  return (
+    <div className="briefing-video">
+      <button type="button" className="button small" aria-expanded={open} onClick={() => setOpen(!open)}>{s(open ? 'briefingHideVideo' : 'briefingWatchVideo')}</button>
+      {open && <VideoGuidePlayer id={id} title={title} />}
+    </div>
+  )
+}
+
+/** The link expires while a paused video stays on the page. Another attempt gets a new one and goes on from the same moment. */
+function VideoGuidePlayer({ id, title }: { id: string; title: string }) {
+  const [src, setSrc] = useState<string | null>(null)
+  const [failed, setFailed] = useState(false)
+  const [attempt, setAttempt] = useState(0)
+  const time = useRef(0)
+  useEffect(() => {
+    let closed = false
+    setSrc(null)
+    setFailed(false)
+    fetchAssistantVideoToken(id).then(({ url }) => { if (!closed) setSrc(url) }, () => { if (!closed) setFailed(true) })
+    return () => { closed = true }
+  }, [id, attempt])
+  if (failed) {
+    return (
+      <>
+        <span className="attention-error" role="alert">{s('videoFailed')}</span>
+        <button type="button" className="button small" onClick={() => setAttempt(attempt + 1)}>{s('tryAgain')}</button>
+      </>
+    )
+  }
+  if (!src) return <span className="attention-card-detail" role="status">{s('loadingVideo')}</span>
+  return (
+    <video src={src} controls playsInline preload="metadata" aria-label={title}
+      onLoadedMetadata={(event) => { if (time.current > 0) event.currentTarget.currentTime = time.current }}
+      onTimeUpdate={(event) => { time.current = event.currentTarget.currentTime }}
+      onError={() => setFailed(true)} />
   )
 }
 

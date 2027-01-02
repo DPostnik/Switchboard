@@ -229,6 +229,9 @@ public actor DirectRemoteServer {
         case DirectRemoteProtocol.mediaSignedPath:
             guard request.method == "GET" else { return Self.methodNotAllowed("GET") }
             return try await files.signed(request, query: Self.query(request), auth: auth, backend: backend)
+        case DirectRemoteProtocol.assistantVideoSignedPath:
+            guard request.method == "GET" else { return Self.methodNotAllowed("GET") }
+            return try await files.signedVideoGuide(request, query: Self.query(request), auth: auth, backend: backend)
         case let path where path.hasPrefix(DirectRemoteProtocol.htmlSignedPath + "/"):
             guard request.method == "GET" else { return Self.methodNotAllowed("GET") }
             return try await files.signedHTML(request, auth: auth, backend: backend)
@@ -255,6 +258,11 @@ public actor DirectRemoteServer {
             guard isGet else { return Self.methodNotAllowed("GET") }
             let session = try await webSession(request)
             return try await files.respond(route, request, chat: parts[1], query: query, session: session.id, backend: backend)
+        }
+        if parts.count == 4, parts[3] == "token", request.path.hasPrefix(DirectRemoteProtocol.assistantVideoGuidesPath + "/") {
+            guard isGet else { return Self.methodNotAllowed("GET") }
+            let session = try await webSession(request)
+            return try await files.videoGuideToken(id: parts[2], session: session.id, backend: backend)
         }
         let isSubmit = parts == ["commands"] && request.method == "POST"
         switch (parts[0], parts.count) {

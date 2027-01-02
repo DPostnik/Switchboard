@@ -64,6 +64,11 @@ public struct AssistantBriefingShippedItem: Codable, Equatable, Sendable, Identi
     public var itemKey: String?
     public var shippedSHA: String?
     public var timestamp: Date
+    /// What the change brings, at most three lines (`AssistantFeatureRecap`).
+    public var recapBullets: [String]?
+    /// True when the video `videoGuideID` can be played over the Direct connection; nil without one.
+    public var hasVideoGuide: Bool?
+    public var videoGuideID: String?
 
     /// Redacts the texts.
     public init(episodeKey: String, sourceKind: SourceKind, projectID: String, projectName: String, title: String, summary: String = "", detail: String? = nil,

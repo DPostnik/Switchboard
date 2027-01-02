@@ -163,6 +163,8 @@ public protocol DirectRemoteBackend: Sendable {
     func stopDevServer(chat: String, pid: Int32) async -> Bool
     /// The folder a shared chat works in; nil for any other chat.
     func chatRoot(chat: String) async -> String?
+    /// The app's own folder with the video guides of the assistant.
+    func assistantVideoGuidesRoot() async -> String?
     /// Nil until this Mac knows its own name.
     func sshTarget() async -> DirectSSHTarget?
     /// The folders inside `path`, or inside the home folder. Never files. `allowExistingProjects` also offers the folders of projects.
@@ -179,6 +181,7 @@ extension DirectRemoteBackend {
     public func devServers(refresh: Bool) async -> [DirectDevServer] { [] }
     public func stopDevServer(chat: String, pid: Int32) async -> Bool { false }
     public func chatRoot(chat: String) async -> String? { nil }
+    public func assistantVideoGuidesRoot() async -> String? { nil }
     public func sshTarget() async -> DirectSSHTarget? { nil }
     public func listFolders(path: String?, allowExistingProjects: Bool = false) async -> Result<DirectFolderListResponse, DirectActionError> {
         .failure(.unavailable)

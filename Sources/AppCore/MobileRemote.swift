@@ -535,11 +535,16 @@ public struct RemoteAssistantBriefingShippedItem: Codable, Identifiable, Equatab
     public var itemKey: String?
     public var shippedSHA: String?
     public var timestamp: String
+    public var recapBullets: [String]?
+    /// A snapshot also goes to the cloud, so it names the video only. The file itself is served over the Direct connection.
+    public var hasVideoGuide: Bool?
+    public var videoGuideID: String?
 
     public init(_ item: AssistantBriefingShippedItem, formatDate: (Date) -> String) {
         id = item.id; episodeKey = item.episodeKey; sourceKind = item.sourceKind.rawValue; projectID = item.projectID; projectName = item.projectName
         title = item.title; summary = item.summary; detail = item.detail; chatID = item.chatID; planID = item.planID; itemKey = item.itemKey
         shippedSHA = item.shippedSHA; timestamp = formatDate(item.timestamp)
+        recapBullets = item.recapBullets; hasVideoGuide = item.hasVideoGuide; videoGuideID = item.videoGuideID
     }
 }
 public struct RemoteAssistantBriefingDecisionItem: Codable, Identifiable, Equatable, Sendable {

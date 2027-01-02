@@ -308,15 +308,16 @@ private func writeState(_ rows: [String: Any], to url: URL) throws {
     }
 }
 
-@Test(arguments: [AgentConnectionID.appClaude, .originalCodex, AgentIntegrationFactory.antigravityProfile.connection]) @MainActor
-func theFixWorkerControlsNeitherTheAppNorOtherChats(connection: AgentConnectionID) throws {
+@Test(arguments: [AgentConnectionID.appClaude, .originalCodex, AgentIntegrationFactory.antigravityProfile.connection],
+      [AgentRoleID.autonomyFixWorker, AgentRoleID.autonomyVideoGuideWorker]) @MainActor
+func theFixWorkerControlsNeitherTheAppNorOtherChats(connection: AgentConnectionID, workerRole: String) throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
     defer { try? FileManager.default.removeItem(at: root) }
     let model = WorkspaceModel(store: AppStore(file: root.appendingPathComponent("store.sqlite")), summaryResources: nil)
     let project = Project(path: root.path)
     var chat = Chat(session: .init(connection: connection, nativeID: UUID().uuidString), projectID: project.id, title: "Fix", model: "")
-    chat.roleID = AgentRoleID.autonomyFixWorker
+    chat.roleID = workerRole
     model.state.projects = [project]; model.state.chats = [chat]
     defer { ChatReferences.remove(chat: chat.id) }
     let role = chat.resolvedRole(in: project, catalog: model.roleCatalog)
@@ -330,6 +331,8 @@ func theFixWorkerControlsNeitherTheAppNorOtherChats(connection: AgentConnectionI
         for flag in forbidden { #expect(!reserved.contains(flag), "\(flag)") }
     }
     for flag in forbidden { #expect(!sent.contains(flag), "\(flag)") }
+    #expect(sent.contains(ChatDirectory.Flag.backlogAllowWrites) == (workerRole == AgentRoleID.autonomyFixWorker))
+    #expect(model.memoryGrant(for: chat.id) == nil && model.initialMemoryGrant(project: project, roleID: workerRole) == nil)
     #expect(sent.contains(ChatDirectory.Flag.diagnosticsProject))
 }
 

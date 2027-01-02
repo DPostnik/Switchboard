@@ -251,7 +251,7 @@ public enum AutonomyLaunchGate {
     /// - Parameters:
     ///   - project: read again after `refreshQuota`, like `conditions`; nil when it is gone.
     ///   - chatAgents: the agents that the project's chats use (`AutonomyBacklogGroomer.allowedProviders`).
-    ///   - isIncident: a repair, whose role `autonomyFixWorker` narrows no other one.
+    ///   - isIncident: a repair, whose role `autonomyFixWorker` narrows no other one. Other internal roles, such as `autonomyVideoGuideWorker`, are refused.
     public static func evaluateBacklog(
         routes candidates: [BacklogRoute], chatAgents: Set<AgentID>, isIncident: Bool = false, order: [AgentID] = AutonomyQuotaRouter.defaultOrder, now: Date,
         project: () -> Project?,

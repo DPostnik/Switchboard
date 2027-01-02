@@ -24,7 +24,7 @@ import AgentContract
         let autonomousBacklog = AgentRoleID.isAutonomousBacklogWorker(resolvedRole?.id) || chat.autonomyBacklogItemKey != nil
         // It hands its result over with `park_branch` and has nothing else of a worker's surroundings.
         let isIntegrator = chat.isBatchIntegrator || resolvedRole?.id == AgentRoleID.autonomyBatchIntegrator
-        let isAutonomousWorker = autonomousBacklog || isIntegrator || resolvedRole?.id == AgentRoleID.autonomyFixWorker
+        let isAutonomousWorker = autonomousBacklog || isIntegrator || AgentRoleID.hasFixWorkerProfile(resolvedRole?.id)
         let mayControl = isInteractive && !isAutonomousWorker
         let supportsCrossReview = mayControl && chat.nativeSession.map { AgentIntegrationFactory.planReview.defaultReviewer(for: $0.connection) != nil } == true
         let isCoordinator = isInteractive && chat.isCoordinator
@@ -34,7 +34,7 @@ import AgentContract
                 projectPath: dir,
                 projectName: project.name,
                 hub: backlogHub,
-                allowWrites: !autonomousBacklog && !isIntegrator && permissions.map { BacklogHub.allowsWrites($0, coordinator: isCoordinator) } ?? false
+                allowWrites: !autonomousBacklog && !isIntegrator && resolvedRole?.id != AgentRoleID.autonomyVideoGuideWorker && permissions.map { BacklogHub.allowsWrites($0, coordinator: isCoordinator) } ?? false
             )
         }()
         let appState = mayControl && ChatDirectory.appStateAllowed(roleID: resolvedRole?.id, coordinator: isCoordinator)
@@ -90,13 +90,13 @@ import AgentContract
         let host = diagnostics.flatMap { ChatDirectory.hostApplication(bundle: hostBundle.bundle, executable: hostBundle.executable, project: $0) }
         let autonomousBacklog = autonomousBacklog || AgentRoleID.isAutonomousBacklogWorker(roleID)
         let isIntegrator = roleID == AgentRoleID.autonomyBatchIntegrator
-        let isAutonomousWorker = autonomousBacklog || isIntegrator || roleID == AgentRoleID.autonomyFixWorker
+        let isAutonomousWorker = autonomousBacklog || isIntegrator || AgentRoleID.hasFixWorkerProfile(roleID)
         let resolvedName = projectName ?? URL(fileURLWithPath: projectPath).lastPathComponent
         let backlog = scheduled ? nil : ChatDirectory.BacklogConfiguration(
             projectPath: projectPath,
             projectName: resolvedName,
             hub: backlogHub,
-            allowWrites: !autonomousBacklog && !isIntegrator && BacklogHub.allowsWrites(permissions, coordinator: coordinator && !scheduled)
+            allowWrites: !autonomousBacklog && !isIntegrator && roleID != AgentRoleID.autonomyVideoGuideWorker && BacklogHub.allowsWrites(permissions, coordinator: coordinator && !scheduled)
         )
         let mayControl = !scheduled && !isAutonomousWorker
         let appState = mayControl && ChatDirectory.appStateAllowed(roleID: roleID, coordinator: coordinator && !scheduled)

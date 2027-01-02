@@ -50,7 +50,7 @@ public struct AgentRole: Codable, Hashable, Identifiable, Sendable {
     /// `catalog` finds the project's own role, which `autonomyNoSecrets` narrows.
     public func profile(for project: Project, sharedRoots: [AgentPermissionProfile.Root] = [],
                         catalog: AgentRoleCatalog = AgentRoleCatalog()) -> AgentPermissionProfile {
-        if id == AgentRoleID.autonomyFixWorker || id == AgentRoleID.autonomyBatchIntegrator { return fixWorkerProfile(for: project) }
+        if AgentRoleID.hasFixWorkerProfile(id) { return fixWorkerProfile(for: project) }
         if id == AgentRoleID.autonomyNoSecrets { return noSecretsProfile(for: project, catalog: catalog) }
         if id == AgentRoleID.autonomyBacklogWorker { return backlogWorkerProfile(for: project, catalog: catalog) }
         if id == AgentRoleID.autonomyBacklogWorkerOffline { return offlineBacklogWorkerProfile(for: project, catalog: catalog) }
@@ -87,8 +87,7 @@ public struct AgentRole: Codable, Hashable, Identifiable, Sendable {
             return result
         }
         var result = profile(for: project, sharedRoots: sharedRoots, catalog: catalog)
-        if AgentRoleID.isAutonomousBacklogWorker(id)
-            || [AgentRoleID.autonomyFixWorker, AgentRoleID.autonomyNoSecrets, AgentRoleID.autonomyBatchIntegrator].contains(id) { return result }
+        if AgentRoleID.isAutonomousBacklogWorker(id) || AgentRoleID.hasFixWorkerProfile(id) || id == AgentRoleID.autonomyNoSecrets { return result }
         for addOn in addOns { addOn.apply(to: &result) }
         if addOns.contains(.ssh), !id.hasPrefix(AgentRoleID.internalPrefix), result.shell == .on, result.network, result.commandSandbox != nil {
             result.commandSandbox?.sshTargets = SSHTargetRule.usable(project.sshTargets ?? [])
@@ -299,6 +298,10 @@ public enum AgentRoleID {
     public static func isAutonomousBacklogWorker(_ id: String?) -> Bool { id == autonomyBacklogWorker || id == autonomyBacklogWorkerOffline }
     /// Internal: resolves a conflict between a parked branch and `main`, with the limits of `autonomyFixWorker`.
     public static let autonomyBatchIntegrator = "autonomy-batch-integrator"
+    /// Internal: makes the video guide of a published feature, with the limits of `autonomyFixWorker`.
+    public static let autonomyVideoGuideWorker = "autonomy-video-guide-worker"
+    /// Roles with only the project folder and its commands (`AgentRole.fixWorkerProfile`).
+    public static func hasFixWorkerProfile(_ id: String?) -> Bool { id == autonomyFixWorker || id == autonomyBatchIntegrator || id == autonomyVideoGuideWorker }
     /// Internal roles of any build start with this.
     static let internalPrefix = "autonomy-"
     public static let order = [reader, editor, developer, routineOperator, fullOperator]
@@ -378,6 +381,14 @@ public struct AgentRoleCatalog: Codable, Hashable, Sendable {
         AgentRole(id: AgentRoleID.autonomyBatchIntegrator, titleRU: "Интегратор выпуска", titleEN: "Release integrator",
                   summaryRU: "Служебная роль Switchboard: решает конфликт ветки с main в отдельной копии. Без сети, браузера, коннекторов, секретов, GitHub и подписи.",
                   summaryEN: "Internal Switchboard role: resolves the conflict of a branch with main in a separate copy. No network, browser, connectors, secrets, GitHub or signing.",
+                  profile: .init(filesystem: .project(extraRoots: []), network: false, webSearch: false, shell: .on, projectWrites: .silent, browser: .off,
+                                 connectors: .off, cookieImport: .none, approvals: .ask,
+                                 commandInspection: .init(deny: preset(AgentRoleID.developer).profile.commandInspection.deny + AgentRole.workerDeniedCommands,
+                                                          ask: preset(AgentRoleID.developer).profile.commandInspection.ask)),
+                  acceptsExtraRoots: false),
+        AgentRole(id: AgentRoleID.autonomyVideoGuideWorker, titleRU: "Автор видеогайда", titleEN: "Video guide author",
+                  summaryRU: "Служебная роль Switchboard: собирает короткое видео о выпущенной функции. Без сети, браузера, коннекторов, секретов, GitHub и подписи.",
+                  summaryEN: "Internal Switchboard role: makes a short video about a shipped feature. No network, browser, connectors, secrets, GitHub or signing.",
                   profile: .init(filesystem: .project(extraRoots: []), network: false, webSearch: false, shell: .on, projectWrites: .silent, browser: .off,
                                  connectors: .off, cookieImport: .none, approvals: .ask,
                                  commandInspection: .init(deny: preset(AgentRoleID.developer).profile.commandInspection.deny + AgentRole.workerDeniedCommands,

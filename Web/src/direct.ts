@@ -478,6 +478,13 @@ export async function fetchDirectHTMLToken(chat: string, path: string, fetchFn: 
   return { url: body.url, expiresAt: String(body.expiresAt) }
 }
 
+/** A link that plays a video guide of the assistant, valid for a few minutes. */
+export async function fetchAssistantVideoToken(id: string, fetchFn: Fetch = fetch): Promise<DirectMediaTokenResponse> {
+  const body = await readDirect(`/api/v1/assistant/video-guides/${encodeURIComponent(id)}/token`, fetchFn)
+  if (!isText(body.url) || !body.url.startsWith('/api/v1/assistant/video-signed?')) throw new DirectFileError('request')
+  return { url: body.url, expiresAt: String(body.expiresAt) }
+}
+
 export async function downloadDirectFile(chat: string, path: string): Promise<void> {
   const { url } = await fetchDirectMediaToken(chat, path)
   const link = Object.assign(document.createElement('a'), { href: url, download: path.slice(path.lastIndexOf('/') + 1) })
@@ -492,9 +499,13 @@ export async function fetchDirectMedia(chat: string, path: string, fetchFn: Fetc
   return answered(fetchFn(url, { credentials: 'same-origin', signal: AbortSignal.timeout(mediaTimeoutMs) }), (response) => response.blob())
 }
 
-async function readChat(chat: string, route: string, path: string | null, fetchFn: Fetch): Promise<Record<string, unknown>> {
+function readChat(chat: string, route: string, path: string | null, fetchFn: Fetch): Promise<Record<string, unknown>> {
   const query = path ? `?path=${encodeURIComponent(path)}` : ''
-  const request = directFetch(`/api/v1/chats/${encodeURIComponent(chat)}/${route}${query}`, { signal: AbortSignal.timeout(directRequestTimeoutMs) }, fetchFn)
+  return readDirect(`/api/v1/chats/${encodeURIComponent(chat)}/${route}${query}`, fetchFn)
+}
+
+async function readDirect(path: string, fetchFn: Fetch): Promise<Record<string, unknown>> {
+  const request = directFetch(path, { signal: AbortSignal.timeout(directRequestTimeoutMs) }, fetchFn)
   const body = await answered(request, readObject)
   if (!body) throw new DirectFileError('request')
   return body

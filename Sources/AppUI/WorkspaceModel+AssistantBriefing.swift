@@ -53,7 +53,7 @@ extension WorkspaceModel {
         let plans = (try? await ledger.assistantRuns(states: [.waitingUserPlan])) ?? []
         let dismissed = (try? await ledger.dismissedBriefingEpisodeKeys()) ?? []
         let projects = Dictionary(uniqueKeysWithValues: state.projects.filter { !$0.isRemoved && projectIDs?.contains($0.id) ?? true }.map { ($0.id, $0) })
-        return AssistantBriefingBuilder.build(
+        var briefing = AssistantBriefingBuilder.build(
             shipped: shippedItems(projects, entries: entries, runs: runs, stored: stored, dismissed: dismissed, cutoff: cutoff),
             decisionsMade: decisionItems(projects, decisions.filter { $0.mode == .live }, runs: runs, entries: entries) + groomedItems(projects, runs: runs, now: now),
             fixedInBackground: fixedItems(projects, entries: entries, stored: stored, incidents: incidents),
@@ -61,6 +61,16 @@ extension WorkspaceModel {
             needsYou: releaseItems(projects, now: now) + runItems(projects) + planItems(projects, plans)
                 + openDecisionItems(projects, isComplete: projectIDs == nil, now: now) + chatItems(projects, isComplete: projectIDs == nil, now: now),
             dismissedKeys: dismissed, now: now)
+        // Only the items that stay, because each one may need git.
+        let videos = AssistantVideoGuideRunner(dataRoot: backupDataRoot).artifacts(now: now)
+        for index in briefing.shipped.indices {
+            let item = briefing.shipped[index]
+            guard let repository = UUID(uuidString: item.projectID).flatMap({ projects[$0] })?.path else { continue }
+            let bullets = await AssistantFeatureRecapReader.shared.bullets(commit: item.shippedSHA, repository: repository, text: item.detail, title: item.title)
+            briefing.shipped[index].recapBullets = bullets.isEmpty ? nil : bullets
+            if let video = videos.first(where: { $0.explains(item) }) { briefing.shipped[index].hasVideoGuide = true; briefing.shipped[index].videoGuideID = video.id }
+        }
+        return briefing
     }
 
     private func shippedItems(_ projects: [UUID: Project], entries: [BatchPoolEntry], runs: [AutonomyBacklogRun], stored: [AssistantBriefingItemRecord],

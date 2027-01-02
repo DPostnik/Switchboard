@@ -300,6 +300,11 @@ export interface RemoteAssistantBriefingShippedItem {
   itemKey?: string | null
   shippedSHA?: string | null
   timestamp: string
+  /** What changed, in at most three short lines. */
+  recapBullets?: string[] | null
+  /** The snapshot only names the video; the file comes over the Direct connection. */
+  hasVideoGuide?: boolean | null
+  videoGuideID?: string | null
 }
 
 export interface RemoteAssistantBriefingDecisionItem {

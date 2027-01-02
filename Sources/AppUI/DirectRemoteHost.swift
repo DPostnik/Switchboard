@@ -972,6 +972,7 @@ enum DirectRemoteSystemEvent: Equatable, Sendable {
         guard let chat = sharedChat(id), let project = model?.project(chat.projectID) else { return nil }
         return chat.workingDirectory(in: project)
     }
+    func assistantVideoGuidesRoot() async -> String? { model.map { AssistantVideoGuideRunner.directory(dataRoot: $0.backupDataRoot).path } }
     func sshTarget() async -> DirectSSHTarget? {
         let target = await readSSHTarget()
         guard let host = target.host, let user = target.user else { return nil }

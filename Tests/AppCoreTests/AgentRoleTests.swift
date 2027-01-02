@@ -47,7 +47,7 @@ private func settings(_ args: [String]) throws -> JSONValue {
     #expect(preset(AgentRoleID.fullOperator).profile(for: project) == .unrestricted)
 }
 
-@Test(arguments: [AgentRoleID.autonomyFixWorker, AgentRoleID.autonomyBatchIntegrator]) func theWorkerRolesAreInternalAndNarrowerThanTheDeveloper(id: String) throws {
+@Test(arguments: [AgentRoleID.autonomyFixWorker, AgentRoleID.autonomyBatchIntegrator, AgentRoleID.autonomyVideoGuideWorker]) func theWorkerRolesAreInternalAndNarrowerThanTheDeveloper(id: String) throws {
     let role = try #require(catalog.role(id)), developer = preset(AgentRoleID.developer).profile
     #expect(role == AgentRoleCatalog.internalRole(id) && role.legacyAccessMode == .standard && !role.acceptsExtraRoots)
     #expect(role.title(language: .russian) != role.title(language: .english) && role.summary(language: .russian) != role.summary(language: .english))
@@ -78,6 +78,17 @@ private func settings(_ args: [String]) throws -> JSONValue {
         guard case .deny = inspect(command) else { Issue.record("Not denied: \(command)"); continue }
     }
     #expect(inspect("git reset --hard") == .ask && inspect("curl https://example.com") == .network("curl"))
+}
+
+@Test func onlyTheThreeCleanRolesHaveTheProfileOfTheFixWorker() {
+    #expect(AgentRoleID.autonomyVideoGuideWorker == "autonomy-video-guide-worker")
+    let clean = (AgentRoleCatalog.presets + AgentRoleCatalog.internalRoles).map(\.id).filter(AgentRoleID.hasFixWorkerProfile)
+    #expect(clean == [AgentRoleID.autonomyFixWorker, AgentRoleID.autonomyBatchIntegrator, AgentRoleID.autonomyVideoGuideWorker])
+    #expect(!AgentRoleID.hasFixWorkerProfile(nil) && !AgentRoleID.hasFixWorkerProfile("autonomy-video-guide-worker-v2"))
+    var open = project("/tmp/video-guide"); open.chatRoleID = AgentRoleID.fullOperator
+    var chat = Chat(id: "a", projectID: open.id, title: "", model: ""); chat.roleID = AgentRoleID.autonomyVideoGuideWorker; chat.roleAddOns = RoleAddOn.allCases.map(\.rawValue)
+    let access = chat.permissions(in: open, catalog: catalog, sharedRoots: [.init(path: "/Users/me/shared", writable: true)])
+    #expect(!access.network && access.browser == .off && access.connectors == .off && access.extraRoots.isEmpty && access.commandSandbox?.unixSockets == nil)
 }
 
 @Test func anUnknownOrUnreadableInternalRoleStaysClosed() throws {

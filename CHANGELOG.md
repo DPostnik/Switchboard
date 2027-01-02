@@ -50,6 +50,14 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 - Implement Closed-Loop Batch Recovery (`isBaseSuspect`, zero codesign auto-fix, at most one post-rollback fix on a new SHA) and Quarantine Recovery (C0–C3 classification, Fast-Stop on duplicate `failureFingerprint`, and 45-minute `waiting_worker` timeout).
 
+- Add a deterministic Feature Recap (at most 3 redacted lines from the changelog, changed files, or title) to shipped items of the Assistant Briefing.
+
+- Add the isolated `autonomy-video-guide-worker` role and a checked store for video guides (2 per day, 30 MiB, 20 files, 30 days).
+
+- Serve video guides over the Direct connection only, through short-lived signed links; snapshots carry no media.
+
+- Render the 3-bullet Feature Recap and Direct-only inline MP4 player in Web Briefing Block 1 (Supabase shows text-only recap and a Direct hint).
+
 - Clean up orphaned verification trains and standalone `awaiting_live` batches via Swift host directives, with a conservative 24h queue backstop and Direct-only Web `cancel_orphan_train` fallback.
 
 - Rebase stale autonomous backlog runs onto `tip(run.baseBranch)` before checking `mayReplaceInstalledBuild` (capped at 2 automatic rebases, then `rebase_cap_exceeded`).

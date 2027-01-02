@@ -205,7 +205,17 @@ import Testing
         child.launchedByCoordinator = true; child.lastTurnOutcome = .completed; child.updated = Date()
         model.state.chats = [child, Chat(id: "own", projectID: project, title: "Own", model: "")]
         let key = AssistantBriefingBuilder.childChatEpisodeKey(chatID: "child")
-        #expect(await model.assistantBriefing().shipped.map(\.episodeKey) == [key])
+        let shipped = await model.assistantBriefing().shipped
+        #expect(shipped.map(\.episodeKey) == [key] && shipped.first?.recapBullets == ["Child"] && shipped.first?.hasVideoGuide == nil)
+        let work = FileManager.default.temporaryDirectory.appendingPathComponent("briefing-video-" + UUID().uuidString)
+        try FileManager.default.createDirectory(at: work, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: work) }
+        try (Data([0, 0, 0, 24]) + Data("ftypisom0".utf8)).write(to: work.appendingPathComponent("a.mp4"))
+        let report = #"{"streams":[{"codec_type":"video","codec_name":"h264","pix_fmt":"yuv420p"}],"format":{"format_name":"mov,mp4","duration":"1"}}"#
+        let video = try await AssistantVideoGuideRunner(dataRoot: model.backupDataRoot) { _ in try .init(json: Data(report.utf8)) }
+            .publish(output: "a.mp4", in: work, projectID: project, episodeKey: key)
+        let shown = try #require(await model.assistantBriefing().shipped.first)
+        #expect(shown.hasVideoGuide == true && shown.videoGuideID == video.id)
         for id in ["child", "own"] { model.recordCompletedCoordinatorChildChatIfNeeded(id) }
         try await fixture.eventually { try await ledger.assistantBriefingItems().map(\.episodeKey) == [key] }
         try await ledger.upsertBacklogWorkItem(.init(itemKey: "Open", projectID: project, source: "local", section: nil, title: "Open", contentHash: "hash", backlogStatus: .needsDecision,

@@ -29,6 +29,8 @@ public actor DirectFilePreviewHandler {
     static let linkLifetime: TimeInterval = 60
     /// A page loads its images and scripts after it opens, and the reader may reload it.
     static let htmlLinkLifetime: TimeInterval = 300
+    /// The player asks for more of the video while the reader watches and seeks.
+    static let videoGuideLinkLifetime: TimeInterval = 300
     private static let defaultFileBytes = 512 * 1024, maxFileBytes = 2 * 1024 * 1024
     private static let maxEntries = 2000
     private static let maxDiffBytes = 1024 * 1024, maxDiffFiles = 1000, maxDiffPathBytes = 256 * 1024
@@ -399,6 +401,45 @@ public actor DirectFilePreviewHandler {
         let type = mediaType(path), isInline = inlineTypes.contains(type), isMarkup = ["image/svg+xml", "text/html"].contains(type)
         return try answer(file, range: range, type: isInline ? type : isMarkup ? "text/plain; charset=utf-8" : "application/octet-stream",
                           disposition: isInline ? "inline" : attachment((path as NSString).lastPathComponent), policy: "default-src 'none'")
+    }
+
+    // MARK: video guides
+
+    /// A video guide lies in the data folder of the app, which is closed for `resolve`. Here the ID can name one plain `.mp4` of one folder only.
+    private static func videoGuide(_ id: String, _ backend: (any DirectRemoteBackend)?) async throws(Refusal) -> OpenFile {
+        guard let name = AssistantVideoGuidePolicy.fileName(id: id) else { throw .badRequest }
+        guard let backend else { throw .unavailable }
+        guard let folder = await backend.assistantVideoGuidesRoot() as NSString?, let parent = real(folder.deletingLastPathComponent) else { throw .notFound }
+        // Only the links above the folder are resolved: `open` refuses one in its place.
+        let path = parent + "/" + folder.lastPathComponent + "/" + name, file = try open(Place(real: path, path: name))
+        guard file.size <= AssistantVideoGuidePolicy.maximumBytes else { file.close(); throw .tooLarge }
+        return file
+    }
+
+    /// Another first field and number of fields than `message`, whose links have the same key.
+    private static func videoGuideMessage(id: String, sid: String, exp: String) -> Data { Data(["assistant-video", id, sid, exp].joined(separator: "\n").utf8) }
+
+    /// For a client whose session is already verified.
+    func videoGuideToken(id: String, session: UUID, backend: (any DirectRemoteBackend)?) async throws -> DirectHTTPResponse {
+        do { try await Self.videoGuide(id, backend).close() } catch let refusal as Refusal { return DirectRemoteServer.failure(refusal.status, refusal.code) }
+        let expiry = Int(now().timeIntervalSince1970 + Self.videoGuideLinkLifetime), sid = session.uuidString.lowercased()
+        let signature = WebPushCrypto.base64URL(Data(HMAC<SHA256>.authenticationCode(for: Self.videoGuideMessage(id: id, sid: sid, exp: String(expiry)), using: key)))
+        // Every field is safe in a query as it is.
+        return try DirectRemoteServer.json(DirectMediaTokenResponse(url: "\(DirectRemoteProtocol.assistantVideoSignedPath)?id=\(id)&sid=\(sid)&exp=\(expiry)&sig=\(signature)",
+                                                                    expiresAt: Date(timeIntervalSince1970: Double(expiry))))
+    }
+
+    /// `GET /api/v1/assistant/video-signed`, like `signed`.
+    func signedVideoGuide(_ request: DirectHTTPRequest, query: [String: String], auth: DirectRemoteAuth, backend: (any DirectRemoteBackend)?) async throws -> DirectHTTPResponse {
+        guard let id = query["id"], AssistantVideoGuidePolicy.fileName(id: id) != nil, let sid = query["sid"], let session = UUID(uuidString: sid),
+              let exp = query["exp"], let expiry = Int(exp), let signature = query["sig"].flatMap({ WebPushCrypto.decodeBase64URL($0) }),
+              HMAC<SHA256>.isValidAuthenticationCode(signature, authenticating: Self.videoGuideMessage(id: id, sid: sid, exp: exp), using: key),
+              Double(expiry) > now().timeIntervalSince1970, await auth.isPaired(.web(session)) else { throw DirectRemoteAuthError.unauthorized }
+        do {
+            let file = try await Self.videoGuide(id, backend)
+            defer { file.close() }
+            return try Self.answer(file, range: request.headers["Range"], type: "video/mp4", disposition: "inline", policy: "default-src 'none'")
+        } catch let refusal as Refusal { return DirectRemoteServer.failure(refusal.status, refusal.code) }
     }
 
     /// RFC 6266: an ASCII name for old clients and the exact one in UTF-8.

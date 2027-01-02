@@ -17,6 +17,9 @@ import TestSupport
 
     private struct Backend: DirectRemoteBackend {
         let root: String
+        /// Beside the folder of the chat, like the data folder of the app.
+        let videos: String
+        func assistantVideoGuidesRoot() -> String? { videos }
         func chatRoot(chat: String) -> String? { ["c", "d"].contains(chat) ? root : nil }
 
         func snapshot() -> DirectRemoteEnvelope? { nil }
@@ -44,7 +47,7 @@ import TestSupport
     }
 
     private final class Rig: Sendable {
-        let auth: DirectRemoteAuth, server: DirectRemoteServer, port: UInt16, folder: URL, root: URL
+        let auth: DirectRemoteAuth, server: DirectRemoteServer, port: UInt16, folder: URL, root: URL, videos: URL
         let session: UUID, cookie: String, originToken: String
         let clock = Box(Date())
 
@@ -53,12 +56,13 @@ import TestSupport
             auth = DirectRemoteAuth(storage: RemoteSessionStorage(read: { _ in stored.value }, write: { data, _ in stored.update { $0 = data } }))
             folder = FileManager.default.temporaryDirectory.appending(path: "DirectFilePreviewTests-\(UUID().uuidString)")
             root = folder.appending(path: "work tree")
+            videos = folder.appending(path: "assistant-video-guides")
             try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
             server = DirectRemoteServer(auth: auth, webDist: DirectWebDist(root: URL(fileURLWithPath: "/nonexistent")),
                                         files: DirectFilePreviewHandler(closedFolders: [root.path + "/keys"], now: { [clock] in clock.value }), lifecycle: DirectRemoteLifecycle())
             port = try await server.start()
             await server.setPublicOrigin("https://127.0.0.1:\(port)")
-            await server.setBackend(Backend(root: root.path))
+            await server.setBackend(Backend(root: root.path, videos: videos.path))
             let web = try await auth.pairWeb(code: await auth.mintPairingCode().code, deviceName: "Mac")
             session = web.sessionId; cookie = "sb_direct_session=\(web.sessionToken)"; originToken = web.originToken
         }
@@ -99,6 +103,105 @@ import TestSupport
                                  headers: headers.merging(["Cookie": cookie, DirectRemoteProtocol.originTokenHeader: originToken]) { new, _ in new })
         }
         func link(_ path: String) async throws -> String { try await get("media-token", path).decoded(DirectMediaTokenResponse.self).url }
+    }
+
+    // MARK: video guides
+
+    @Test(.tags(.critical)) func videoGuidesPlayOnlyThroughALinkOfThePairedSession() async throws {
+        let rig = try await Rig(), id = UUID().uuidString.lowercased(), other = UUID().uuidString.lowercased(), bytes = Data((0..<1000).map { UInt8($0 % 251) })
+        try FileManager.default.createDirectory(at: rig.videos, withIntermediateDirectories: true)
+        for name in [id, other] { try bytes.write(to: rig.videos.appending(path: name + ".mp4")) }
+        let target = "\(DirectRemoteProtocol.assistantVideoGuidesPath)/\(id)/token", secrets = ["Cookie": rig.cookie, DirectRemoteProtocol.originTokenHeader: rig.originToken]
+        #expect(try await rig.raw(target).refusal == "401 unauthorized")
+        #expect(try await rig.raw(target, headers: ["Cookie": rig.cookie]).refusal == "401 unauthorized")
+        #expect(try await rig.raw(target, method: "POST", headers: secrets).status == 405)
+
+        let token = try await rig.raw(target, headers: secrets).decoded(DirectMediaTokenResponse.self), link = token.url
+        #expect(link.hasPrefix("/api/v1/assistant/video-signed?id=\(id)&sid=") && abs(token.expiresAt.timeIntervalSince(rig.clock.value) - 300) <= 1)
+        let full = try await rig.raw(link)
+        #expect(full.status == 200 && full.body == bytes && full.header("Content-Type") == "video/mp4" && full.header("Content-Disposition") == "inline")
+        Self.expectSafeHeaders(full)
+        let part = try await rig.raw(link, headers: ["Range": "bytes=10-19"])
+        #expect(part.status == 206 && part.body == bytes[10..<20] && part.header("Content-Range") == "bytes 10-19/1000")
+        #expect(try await rig.raw(link, method: "POST").status == 405)
+
+        func changed(_ name: String, _ value: String) throws -> String {
+            var parts = try #require(URLComponents(string: link))
+            parts.queryItems = parts.queryItems?.map { $0.name == name ? URLQueryItem(name: name, value: value) : $0 }
+            return try #require(parts.string)
+        }
+        for (name, value) in [("id", other), ("id", "../" + id), ("sid", UUID().uuidString.lowercased()), ("exp", "99999999999"), ("sig", "AAAA"), ("sig", "")] {
+            #expect(try await rig.raw(try changed(name, value)).refusal == "401 unauthorized", "\(name)")
+        }
+        // The signature of one route is no proof for the other.
+        #expect(try await rig.raw(link.replacing(DirectRemoteProtocol.assistantVideoSignedPath, with: DirectRemoteProtocol.mediaSignedPath)).refusal == "401 unauthorized")
+        rig.clock.update { $0 += 301 }
+        #expect(try await rig.raw(link).refusal == "401 unauthorized")
+        let fresh = try await rig.raw(target, headers: secrets).decoded(DirectMediaTokenResponse.self).url
+        #expect(try await rig.raw(fresh).status == 200)
+        try await rig.auth.revokeSession(rig.session)
+        #expect(try await rig.raw(fresh).refusal == "401 unauthorized")
+        await rig.server.stop()
+    }
+
+    @Test(.tags(.critical)) func videoGuidesNeverLeaveTheirFolder() async throws {
+        let rig = try await Rig(), files = FileManager.default, secrets = ["Cookie": rig.cookie, DirectRemoteProtocol.originTokenHeader: rig.originToken]
+        func token(_ id: String) async throws -> Answer { try await rig.raw("\(DirectRemoteProtocol.assistantVideoGuidesPath)/\(id)/token", headers: secrets) }
+        #expect(try await token("a").refusal == "404 not_found")
+        try files.createDirectory(at: rig.videos, withIntermediateDirectories: true)
+        try Data("outside".utf8).write(to: rig.folder.appending(path: "outside.mp4"))
+        try Data("{}".utf8).write(to: rig.videos.appending(path: "manifest.json"))
+        try Data("video".utf8).write(to: rig.videos.appending(path: "a.mp4"))
+        for id in ["..%2Foutside", "%2E%2E%2Foutside", "a.mp4", "manifest.json", "A", "a%0Ab", "a%00", "-a", String(repeating: "a", count: 65)] {
+            #expect(try await token(id).refusal == "400 bad_request", "\(id)")
+        }
+        #expect(try await token("missing").refusal == "404 not_found")
+        try files.createSymbolicLink(atPath: rig.videos.path + "/link.mp4", withDestinationPath: "../outside.mp4")
+        try files.createDirectory(at: rig.videos.appending(path: "folder.mp4"), withIntermediateDirectories: true)
+        for id in ["link", "folder"] { #expect(try await token(id).refusal == "404 not_found", "\(id)") }
+
+        // The file changes after the token: into a link, and into one that is too large. The large one is sparse.
+        let link = try await token("a").decoded(DirectMediaTokenResponse.self).url, video = rig.videos.appending(path: "a.mp4")
+        #expect(try await rig.raw(link).body == Data("video".utf8))
+        let large = try FileHandle(forWritingTo: video)
+        try large.truncate(atOffset: UInt64(AssistantVideoGuidePolicy.maximumBytes))
+        #expect(try await rig.raw(link, headers: ["Range": "bytes=0-4"]).body == Data("video".utf8))
+        try large.truncate(atOffset: UInt64(AssistantVideoGuidePolicy.maximumBytes) + 1)
+        try large.close()
+        #expect(try await rig.raw(link, headers: ["Range": "bytes=0-4"]).refusal == "413 too_large")
+        #expect(try await token("a").refusal == "413 too_large")
+        try files.removeItem(at: video)
+        try files.createSymbolicLink(atPath: video.path, withDestinationPath: "../outside.mp4")
+        #expect(try await rig.raw(link).refusal == "404 not_found")
+
+        // A link in the place of the folder itself.
+        try files.removeItem(at: rig.videos)
+        try files.createDirectory(at: rig.folder.appending(path: "elsewhere"), withIntermediateDirectories: true)
+        try Data("other".utf8).write(to: rig.folder.appending(path: "elsewhere/a.mp4"))
+        try files.createSymbolicLink(atPath: rig.videos.path, withDestinationPath: "elsewhere")
+        #expect(try await rig.raw(link).refusal == "404 not_found")
+        await rig.server.stop()
+    }
+
+    /// The snapshot goes to Supabase too: it may name the video and nothing more.
+    @Test(.tags(.critical)) func theSnapshotCarriesNoMediaOfAVideoGuide() throws {
+        var item = AssistantBriefingShippedItem(episodeKey: "e", sourceKind: .batchPool, projectID: "p", projectName: "P", title: "T", timestamp: Date())
+        func fields(_ item: AssistantBriefingShippedItem) throws -> [String: Any] {
+            try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(RemoteAssistantBriefingShippedItem(item) { _ in "now" })) as? [String: Any])
+        }
+        let plain = Set(try fields(item).keys)
+        #expect(plain.isDisjoint(with: ["recapBullets", "hasVideoGuide", "videoGuideID"]))
+        let id = UUID().uuidString.lowercased()
+        item.recapBullets = AssistantFeatureRecap.bullets(changelog: "- See /Users/me/demo.mp4 and data:video/mp4;base64,AAAA", title: "T"); item.hasVideoGuide = true; item.videoGuideID = id
+        let sent = try fields(item)
+        #expect(Set(sent.keys).subtracting(plain) == ["recapBullets", "hasVideoGuide", "videoGuideID"])
+        #expect(sent["videoGuideID"] as? String == id && sent["hasVideoGuide"] as? Bool == true)
+        let text = String(decoding: try JSONSerialization.data(withJSONObject: sent, options: .withoutEscapingSlashes), as: UTF8.self)
+        for forbidden in ["http", "supabase", "base64", "data:", ".mp4", "/Users/", "/api/", "assistant-video-guides"] { #expect(!text.lowercased().contains(forbidden.lowercased()), "\(forbidden)") }
+        // An answer of an older build has none of the fields.
+        var old = sent; for name in ["recapBullets", "hasVideoGuide", "videoGuideID"] { old[name] = nil }
+        let decoded = try JSONDecoder().decode(RemoteAssistantBriefingShippedItem.self, from: JSONSerialization.data(withJSONObject: old))
+        #expect(decoded.recapBullets == nil && decoded.hasVideoGuide == nil && decoded.videoGuideID == nil)
     }
 
     // MARK: access

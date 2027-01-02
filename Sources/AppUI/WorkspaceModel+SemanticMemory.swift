@@ -13,8 +13,7 @@ import AgentContract
         let project = state.projects.first { $0.id == chat.projectID }
         let roleID = project.map { chat.resolvedRole(in: $0, catalog: roleCatalog).id }
         let isAutonomousWorker = AgentRoleID.isAutonomousBacklogWorker(roleID)
-            || roleID == AgentRoleID.autonomyFixWorker
-            || roleID == AgentRoleID.autonomyBatchIntegrator
+            || AgentRoleID.hasFixWorkerProfile(roleID)
             || chat.autonomyBacklogItemKey != nil || chat.isBatchIntegrator
         return SemanticMemoryPolicy.grant(
             enabled: state.isSemanticMemoryEnabled,
@@ -33,8 +32,7 @@ import AgentContract
                             coordinator: Bool = false, autonomousBacklog: Bool = false) -> AgentMemoryGrant? {
         let isAutonomousWorker = autonomousBacklog
             || AgentRoleID.isAutonomousBacklogWorker(roleID)
-            || roleID == AgentRoleID.autonomyFixWorker
-            || roleID == AgentRoleID.autonomyBatchIntegrator
+            || AgentRoleID.hasFixWorkerProfile(roleID)
         return SemanticMemoryPolicy.grant(
             enabled: state.isSemanticMemoryEnabled,
             project: project,

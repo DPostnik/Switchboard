@@ -3243,6 +3243,11 @@ button.direct-crumb:hover { background: var(--row-hover); }
 .briefing-card .backlog-files, .briefing-expand-body .backlog-files { flex: none; }
 .briefing-more { align-self: flex-start; }
 .briefing-role { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; margin: 0; color: var(--ink-soft); font-size: 12.5px; }
+.briefing-recap { display: flex; flex-direction: column; gap: 4px; min-width: 0; margin: 0; padding-left: 18px; color: var(--ink); font-size: 13.5px; line-height: 1.45; }
+.briefing-video { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; min-width: 0; max-width: 100%; }
+.briefing-video > .button { min-height: 40px; }
+.briefing-video > video { display: block; width: 100%; max-width: 100%; max-height: 70vh; border-radius: 8px; background: #000; }
+.briefing-video-hint { margin: 0; color: var(--ink-soft); font-size: 12.5px; }
 .briefing-redo { display: flex; flex: 1 1 100%; flex-wrap: wrap; gap: 8px; min-width: 0; }
 .briefing-redo > .overview-card-input { flex: 1 1 200px; min-width: 0; }
 .shadow-review { display: flex; flex-direction: column; gap: 10px; min-width: 0; max-width: 100%; padding: 8px 14px; border: 1px solid var(--border); border-radius: 12px; background: var(--surface); overflow-wrap: anywhere; }

@@ -749,6 +749,16 @@ Transport and formatting flags (excluded from functional gate checks): `--chat`,
     - Only the user starts the item again with the standard role: `run_needs_network_standard`, Direct with confirmation
       (`DirectProjectActionTarget` with the run in `value`), refused as a command on both transports. `useStandardRoleOverride` holds for
       that one run; an ordinary retry uses the project's setting again.
+  - **Role `autonomy-video-guide-worker` (2027-01-02, `AssistantVideoGuideRunner`):** makes the video guide of a shipped feature. Nothing starts
+    such a chat yet. It has exactly the clean set of `fixWorkerProfile`, add-ons ignored, and the flags and memory of `autonomy-fix-worker`
+    without backlog writes. `AutonomyLaunchGate.evaluateBacklog` refuses it, and no backlog run selects it.
+    - `skillDirectory(for:)` gives `Skills/feature-video-guide` to this role only, so no other prompt grows.
+    - The app copies the video out of the worker's folder (`O_NOFOLLOW_ANY`, regular file, at most 30 MiB) and runs `ffprobe` on the copy:
+      MP4 with one H.264 `yuv420p` stream and nothing else but sound. Without `ffprobe` or a readable manifest the video is refused.
+    - `<data folder>/assistant-video-guides/` (0700) holds the files and `manifest.json`: at most 2 videos in 24 hours, 20 files, 30 days.
+    - Playback is Direct-only (`DirectFilePreviewHandler`): `GET /api/v1/assistant/video-guides/:id/token` needs the cookie and the origin
+      token and gives a 300-second HMAC link `/api/v1/assistant/video-signed`, bound to video and session. The ID names one `.mp4` of that
+      folder. Snapshots, which also go to Supabase, carry only `recapBullets`, `hasVideoGuide` and `videoGuideID`, never media, paths or links.
   - **Claim (`AutonomyLedger.claimBacklogRun`, one transaction):** the row in `backlog_work_items` is `ready` by `userUI`,
     `userCoordinatorTurn`, or eligible `.groomerReadyLight` (`backlogAutoReadyLightEnabled` and `groomedAt >= autoReadyLightEnabledAt`) for this very content and still in its file; the item has no other run
     (`backlog_executions_item_active_unique`, whatever the content); `backlog_completed_tombstones` does not hold the content.
