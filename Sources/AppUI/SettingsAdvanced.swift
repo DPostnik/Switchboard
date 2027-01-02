@@ -6,13 +6,12 @@ import AppTranscript
 /// Settings → Advanced: rarely used groups behind a compact left list; each panel scrolls on its own.
 struct AdvancedSettings: View {
     enum Panel: String, CaseIterable, Identifiable, Hashable, Sendable {
-        case folders, backlog, memory, mail, mobile, permissions, system
+        case folders, backlog, mail, mobile, permissions, system
         var id: String { rawValue }
         var title: String {
             switch self {
             case .folders: L10n.text("Папки для всех проектов", "Folders for all projects")
             case .backlog: L10n.text("Бэклог", "Backlog")
-            case .memory: L10n.text("Семантическая память", "Semantic memory")
             case .mail: L10n.text("Почта (IMAP/SMTP)", "Mail (IMAP/SMTP)")
             case .mobile: L10n.text("Телефон и веб", "Phone & web")
             case .permissions: L10n.text("Журнал разрешений", "Permission log")
@@ -23,7 +22,6 @@ struct AdvancedSettings: View {
             switch self {
             case .folders: "folder.badge.plus"
             case .backlog: "checklist"
-            case .memory: "brain.head.profile"
             case .mail: "envelope"
             case .mobile: "iphone"
             case .permissions: "lock.shield"
@@ -69,11 +67,6 @@ struct AdvancedSettings: View {
             AppSettingsPage(scrollTo: scrollTarget, scrollTrigger: scrollTrigger) {
                 BacklogSettingsView(model: model)
                     .settingsAnchor("advanced.backlog", highlighted: highlightedAnchor)
-            }
-        case .memory:
-            AppSettingsPage(scrollTo: scrollTarget, scrollTrigger: scrollTrigger) {
-                SemanticMemorySettingsView(model: model)
-                    .settingsAnchor("advanced.memory", highlighted: highlightedAnchor)
             }
         case .mail:
             AppSettingsPage(scrollTo: scrollTarget, scrollTrigger: scrollTrigger) {

@@ -140,7 +140,7 @@ public actor SemanticMemoryIndexer {
 
     /// Runs a single-flight background `funes index <exportsDir>` for one isolated scope.
     /// `funes` stores every embedded batch, so a run after an interruption continues where that one stopped.
-    public func indexScope(directoryName: String, bypassLoadCheck: Bool = false,
+    public func indexScope(directoryName: String,
                            onProgress: @escaping @Sendable (Progress) -> Void = { _ in }) async -> IndexOutcome {
         guard !isIndexing else { return .skippedAlreadyRunning }
         let fm = FileManager.default
@@ -149,10 +149,7 @@ public actor SemanticMemoryIndexer {
         let files = (try? fm.contentsOfDirectory(atPath: exportsDir.path))?.filter { $0.hasSuffix(".funes.jsonl") } ?? []
         guard !files.isEmpty else { return .skippedEmpty }
 
-        if !bypassLoadCheck {
-            let load = await loadProbe()
-            guard load.canStartIndexing else { return .deferredBusy }
-        }
+        guard await loadProbe().canStartIndexing else { return .deferredBusy }
 
         isIndexing = true
         defer { isIndexing = false }

@@ -1037,8 +1037,8 @@ struct ProjectSettingsView: View {
                     }
                 }
                 hint(L10n.text(
-                    "Определяет физически отдельную папку индекса funes для этого проекта. Изолированный режим гарантирует, что клиентские проекты никогда не смешаются с личными.",
-                    "Selects the physically isolated funes index directory for this project. Isolated mode guarantees client repositories never mix with personal or other client memories."
+                    "Определяет физически отдельную папку индекса funes для этого проекта. Изолированный режим гарантирует, что клиентские проекты никогда не смешаются с личными. Перенос не удаляет уже проиндексированные чаты из старой группы.",
+                    "Selects the physically isolated funes index directory for this project. Isolated mode guarantees client repositories never mix with personal or other client memories. Moving the project does not remove chats already indexed in its old group."
                 ))
             }
             .settingsAnchor("mcp.memory", highlighted: highlightedAnchor, cornerRadius: 10)

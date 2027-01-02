@@ -3,8 +3,9 @@
 `runtime.lock.json` pins the official macOS arm64 `funes` binary release (`huggingface/funes`,
 Apache-2.0) by version, URL, and SHA-256 checksum.
 
-Nothing is downloaded at build time or on app launch. When the user opts into Semantic Memory in
-Switchboard Settings, `install.py` downloads the pinned binary once into
+Nothing is downloaded at build time or while Semantic Memory is off. The user turns it on by applying a settings
+proposal from a chat. The next index pass then runs `install.py` if the binary or a model is missing or no longer
+matches the lock file. It downloads the pinned binary once into
 `~/Library/Application Support/Switchboard/funes/bin/funes`, verifies its SHA-256 and `--version`,
 and warms the multilingual embedding model and the reranker (`models` in the lock file) once into
 `~/Library/Application Support/Switchboard/funes/hf-cache/`.

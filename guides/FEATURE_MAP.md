@@ -96,7 +96,7 @@ Concise index of Switchboard's user-facing screens, panels, and flows mapped to 
 | Release pool, parked branches, common build and restart (пул выпуска, общая сборка, `park_branch`) | `Sources/AppUI/BatchPoolHandling.swift`, `Sources/AppUI/BatchReleaseCoordinator.swift`, `Sources/AppUI/BatchReleaseCoordinator+ManualLive.swift`, `Sources/AppUI/BatchIntegrator.swift`, `Sources/AppUI/ProjectVerificationView.swift` (`ReleasePoolStrip`), `Web/src/components/HostBanners.tsx` (`ReleasePoolBanner`), `Sources/AppCore/AutonomyLedger.swift`, `ChatDirectoryRuntime/batch_pool.py` |
 | Chat archive, summaries & auto-archive (архив чатов, саммари) | `Sources/AppUI/ArchiveView.swift`, `Sources/AppUI/ArchiveSummaries.swift`, `Sources/AppUI/AutoArchive.swift`, `Sources/AppCore/AutoArchiveRequests.swift`, `ChatDirectoryRuntime/auto_archive.py` |
 | Full-text chat search (поиск по чатам) | `Sources/AppUI/ChatSearch.swift`, `Sources/AppCore/ChatSearchIndex.swift`, `ChatDirectoryRuntime/chats.py` |
-| Local semantic memory (`funes`, `switchboard_memory`, семантическая память) | `Sources/AppCore/SemanticMemory.swift`, `Sources/AppUI/SemanticMemorySettingsView.swift`, `FunesRuntime/server.py` |
+| Local semantic memory (`funes`, `switchboard_memory`, семантическая память) | `Sources/AppCore/SemanticMemory.swift`, `Sources/AppUI/WorkspaceModel+SemanticMemory.swift`, `FunesRuntime/server.py` |
 
 ## 8. Browsers & Connectors
 

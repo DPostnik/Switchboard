@@ -45,14 +45,6 @@ import AgentContract
         )
     }
 
-    func setSemanticMemoryEnabled(_ enabled: Bool) {
-        let next: Bool? = enabled ? true : nil
-        guard state.semanticMemoryEnabled != next else { return }
-        state.semanticMemoryEnabled = next
-        persist()
-        semanticMemorySettingsChanged()
-    }
-
     /// After the global switch or a project's group changed in saved state.
     func semanticMemorySettingsChanged() {
         refreshSemanticMemoryStatus()
@@ -85,40 +77,12 @@ import AgentContract
         }
     }
 
-    /// Explicit user-triggered one-time download & verification of the pinned `funes` binary and model weights.
-    func installSemanticMemoryRuntime() {
-        guard semanticMemoryStatus.state != .installing else { return }
-        semanticMemoryStatus.state = .installing
-        semanticMemoryStatus.message = nil
-        let indexer = semanticMemoryIndexer
-        let resources = Bundle.main.resourceURL
-        let enabled = state.isSemanticMemoryEnabled
-        let lock = SemanticMemoryRuntimeLock.load(resources: resources)
-        Task { [weak self] in
-            do {
-                try await indexer.installRuntime(resources: resources)
-                let status = await indexer.inspectStatus(enabled: enabled, lock: lock)
-                await MainActor.run {
-                    self?.semanticMemoryStatus = status
-                    if self?.state.isSemanticMemoryEnabled == true {
-                        self?.scheduleSemanticMemorySync(debounceSeconds: 2)
-                    }
-                }
-            } catch {
-                var status = await indexer.inspectStatus(enabled: enabled, lock: lock)
-                status.state = .error
-                status.message = error.localizedDescription
-                await MainActor.run {
-                    self?.semanticMemoryStatus = status
-                }
-            }
-        }
-    }
-
     /// A working chat reports a change every 15 s, so this never replaces a waiting or running sync: that would postpone
     /// indexing for as long as any chat works.
     func semanticMemoryChatsChanged() {
         guard state.isSemanticMemoryEnabled else { return }
+        // `.disabled` while memory is on: nothing has read the disk since the app started.
+        if semanticMemoryStatus.state == .disabled { refreshSemanticMemoryStatus() }
         guard semanticMemorySyncTask == nil else { semanticMemoryChangedDuringSync = true; return }
         scheduleSemanticMemorySync(debounceSeconds: 600)
     }
@@ -132,19 +96,11 @@ import AgentContract
                 try? await Task.sleep(for: .seconds(debounceSeconds))
             }
             guard !Task.isCancelled else { return }
-            await self?.runSemanticMemorySync(bypassLoadCheck: false)
+            await self?.runSemanticMemorySync()
         }
     }
 
-    func syncSemanticMemoryNow() {
-        guard state.isSemanticMemoryEnabled else { return }
-        semanticMemorySyncTask?.cancel()
-        semanticMemorySyncTask = Task { [weak self] in
-            await self?.runSemanticMemorySync(bypassLoadCheck: false)
-        }
-    }
-
-    private func runSemanticMemorySync(bypassLoadCheck: Bool) async {
+    private func runSemanticMemorySync() async {
         guard state.isSemanticMemoryEnabled else { return }
         let projectsByID = Dictionary(uniqueKeysWithValues: state.projects.map { ($0.id, $0) })
         let candidates = state.chats.filter { chat in
@@ -203,7 +159,7 @@ import AgentContract
             finishSemanticMemorySync(retryAfter: nil)
             return
         }
-        guard await installMissingSemanticMemoryModels() else {
+        guard await installMissingSemanticMemoryRuntime() else {
             finishSemanticMemorySync(retryAfter: nil)
             return
         }
@@ -214,7 +170,7 @@ import AgentContract
         var lastError: String?
         for scope in scopesToIndex {
             guard !Task.isCancelled, state.isSemanticMemoryEnabled else { break }
-            let outcome = await semanticMemoryIndexer.indexScope(directoryName: scope, bypassLoadCheck: bypassLoadCheck) { progress in
+            let outcome = await semanticMemoryIndexer.indexScope(directoryName: scope) { progress in
                 Task { @MainActor [weak self] in self?.semanticMemoryProgressed(scope: scope, progress) }
             }
             AppLog.lifecycle.notice("Semantic memory index of \(scope, privacy: .public): \(String(describing: outcome), privacy: .public)")
@@ -244,18 +200,19 @@ import AgentContract
         finishSemanticMemorySync(retryAfter: retry ? 300 : nil)
     }
 
-    /// The user's switch covers the download: an install made for the earlier English model lacks the current one.
-    private func installMissingSemanticMemoryModels() async -> Bool {
-        let paths = semanticMemoryPaths
-        guard !paths.modelsReady, FileManager.default.isExecutableFile(atPath: paths.binaryURL.path) else { return true }
+    /// The user's switch covers the download. It also replaces a binary or models that an app update no longer accepts.
+    private func installMissingSemanticMemoryRuntime() async -> Bool {
+        let lock = SemanticMemoryRuntimeLock.load(resources: Bundle.main.resourceURL)
+        let installed = await semanticMemoryIndexer.inspectStatus(enabled: true, lock: lock)
+        guard !installed.binaryInstalled || !installed.modelsReady else { return true }
         semanticMemoryStatus.state = .installing
         semanticMemoryStatus.message = nil
         do {
             try await semanticMemoryIndexer.installRuntime(resources: Bundle.main.resourceURL)
-            AppLog.lifecycle.notice("Semantic memory models installed")
+            AppLog.lifecycle.notice("Semantic memory runtime installed")
             return true
         } catch {
-            AppLog.lifecycle.error("Semantic memory model install failed: \(error.localizedDescription, privacy: .public)")
+            AppLog.lifecycle.error("Semantic memory install failed: \(error.localizedDescription, privacy: .public)")
             semanticMemoryStatus.state = .error
             semanticMemoryStatus.message = error.localizedDescription
             return false

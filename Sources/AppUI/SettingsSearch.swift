@@ -356,15 +356,6 @@ enum AppSettingsCatalog {
                 keywords: ["бэклог", "backlog", "задачи", "tasks", "superwiki", "вики", "wiki", "хаб", "hub", "inbox", "todo"]
             ),
             .init(
-                id: "advanced.memory",
-                target: .init(tab: .advanced, advancedPanel: .memory, anchor: "advanced.memory"),
-                title: L10n.text("Семантическая память (funes)", "Semantic memory (funes)"),
-                subtitle: L10n.text("Локальный поиск по смыслу по завершённым чатам Claude, Codex и Antigravity", "Local semantic recall across completed Claude, Codex and Antigravity chats"),
-                location: "\(advanced) → \(AdvancedSettings.Panel.memory.title)",
-                icon: "brain.head.profile",
-                keywords: ["память", "memory", "funes", "семантика", "semantic", "recall", "эмбеддинги", "embeddings", "lance", "скоуп", "scope"]
-            ),
-            .init(
                 id: "advanced.mail",
                 target: .init(tab: .advanced, advancedPanel: .mail, anchor: "advanced.mail"),
                 title: L10n.text("Почта (IMAP/SMTP)", "Mail (IMAP/SMTP)"),
@@ -496,6 +487,16 @@ enum AppSettingsCatalog {
                 location: L10n.text("Настройки проекта → MCP-серверы", "Project Settings → MCP servers"),
                 icon: "puzzlepiece.extension",
                 keywords: ["mcp", ".mcp.json", "серверы", "servers", "инструменты", "tools"],
+                otherWindowHint: projectHint
+            ),
+            .init(
+                id: "project.memory",
+                target: nil,
+                title: L10n.text("Семантическая память (funes)", "Semantic memory (funes)"),
+                subtitle: L10n.text("Группа, в которой проект ищет по прошлым чатам", "The group whose past chats the project searches"),
+                location: L10n.text("Настройки проекта → MCP-серверы", "Project Settings → MCP servers"),
+                icon: "brain.head.profile",
+                keywords: ["память", "memory", "funes", "семантика", "semantic", "recall", "скоуп", "scope", "группа", "group"],
                 otherWindowHint: projectHint
             )
         ]
@@ -678,6 +679,15 @@ enum ProjectSettingsCatalog {
                 location: mcp,
                 icon: "puzzlepiece.extension",
                 keywords: ["mcp", ".mcp.json", "серверы", "servers", "инструменты", "tools", "дополнительно", "advanced"]
+            ),
+            .init(
+                id: "mcp.memory",
+                target: .init(pane: .advanced, anchor: "mcp.memory"),
+                title: L10n.text("Семантическая память (funes)", "Semantic memory (funes)"),
+                subtitle: L10n.text("Группа, в которой проект ищет по прошлым чатам", "The group whose past chats the project searches"),
+                location: mcp,
+                icon: "brain.head.profile",
+                keywords: ["память", "memory", "funes", "семантика", "semantic", "recall", "скоуп", "scope", "группа", "group"]
             ),
 
             // Cross-window pointers to App Settings

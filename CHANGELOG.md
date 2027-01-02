@@ -4,6 +4,10 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Semantic memory no longer has its own panel in Settings → Advanced on the Mac. Ask an agent to turn it on or off; each project keeps its memory group in the project settings.
+
+- Turning semantic memory on now installs what it needs by itself before the first indexing, and an app update replaces an outdated copy the same way.
+
 - Add a "Handed off" end state for autonomous runs: writing in the chat of a stopped or finished run makes the work yours, and the app keeps its chat and checkout.
 
 - Take over a stopped run or a finished branch in a new chat on its imported branch, in a warm worktree slot where the project has them.

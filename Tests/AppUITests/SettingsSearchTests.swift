@@ -51,6 +51,16 @@ final class SettingsSearchTests: XCTestCase {
         XCTAssertEqual(cookie.otherWindow.first?.id, "project.cookies")
     }
 
+    func testSemanticMemoryHasNoAppSettingsPanelAndIsFoundInTheProject() {
+        for query in ["память", "funes"] {
+            let app = SettingsSearch.match(AppSettingsCatalog.entries(), query: query)
+            XCTAssertTrue(app.local.isEmpty)
+            XCTAssertEqual(app.otherWindow.first?.id, "project.memory")
+            XCTAssertEqual(SettingsSearch.match(ProjectSettingsCatalog.entries(), query: query).local.first?.target,
+                           ProjectSettingsTarget(pane: .advanced, anchor: "mcp.memory"))
+        }
+    }
+
     func testProjectSettingsSearchExpandsFoldersAndExpertSandbox() {
         let entries = ProjectSettingsCatalog.entries()
 
