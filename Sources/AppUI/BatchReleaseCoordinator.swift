@@ -491,7 +491,8 @@ extension BatchPoolEntry {
         return stack
     }
     /// Ends the way of an entry and tells its author why. A run of the backlog goes on by itself.
-    private func leave(_ entry: BatchPoolEntry, _ status: BatchPoolStatus, code: String, failure: AutonomyStackFailure? = nil) async {
+    /// One episode of the assistant covers all entries of a suspected base (`isBaseSuspect`) or of a rollback (`isRolledBack`).
+    private func leave(_ entry: BatchPoolEntry, _ status: BatchPoolStatus, code: String, failure: AutonomyStackFailure? = nil, isBaseSuspect: Bool = false, isRolledBack: Bool = false) async {
         guard await move(entry.entryID, to: status, detail: code) else { return }
         AppLog.lifecycle.notice("Release pool: \(entry.pinnedHeadSHA, privacy: .public) is out: \(code, privacy: .public)")
         var logPath: String?
@@ -501,10 +502,22 @@ extension BatchPoolEntry {
             logPath = persistFailureLog(entryID: entry.entryID, failure: failure)
         }
         guard entry.sourceKind != .backlogAuto else { return }
-        let woke = model.wakePoolAuthor(entry, code: code, failure: failure, logPath: logPath), key = Self.entryEpisodeKey(entry.entryID)
+        let key = Self.entryEpisodeKey(entry.entryID)
+        var isAssistants = model.assistantOwnsProject(entry.projectID)
+        if isAssistants, !isBaseSuspect, !isRolledBack {
+            isAssistants = await model.assistantEngine.enqueue(.init(
+                episodeKey: AssistantEpisodeKey.batchEntry(entryID: entry.entryID), projectID: entry.projectID, trigger: .batchFailure, occurredAt: clock(), title: entry.title,
+                details: (["Code: " + code] + (failure.map { [$0.failedTests.joined(separator: ", "), $0.logTail] } ?? [])).filter { !$0.isEmpty }.joined(separator: "\n"),
+                recovery: .init(subject: "batch-entry:" + entry.entryID.uuidString, attemptCount: 0, recursionDepth: 0, isSameFailureFingerprint: false,
+                                isCodesignFailure: AssistantRecoveryPolicy.isCodesignFailure(code: code, detail: failure?.logTail), previousAttemptSHA: entry.pinnedHeadSHA)))
+        }
+        // The author cannot repair a broken base.
+        let woke = !isAssistants && !isBaseSuspect && model.wakePoolAuthor(entry, code: code, failure: failure, logPath: logPath)
         await attach(key, to: [entry.entryID])
         await tell(key, kind: .batchFailure, L10n.text("Ветка «\(entry.title)» не вошла в выпуск", "The branch \"\(entry.title)\" was not released"),
-                   woke ? L10n.text("Код: \(code). Чат ветки получил сообщение о сбое и должен передать исправленный коммит.",
+                   isAssistants ? L10n.text("Код: \(code). Сбой разбирает ассистент.", "Code: \(code). The assistant looks at the failure.")
+                       : isBaseSuspect ? L10n.text("Код: \(code). Не прошла ни одна ветка, поэтому причина может быть в main.", "Code: \(code). Every branch failed, so the cause may be on main.")
+                       : woke ? L10n.text("Код: \(code). Чат ветки получил сообщение о сбое и должен передать исправленный коммит.",
                                     "Code: \(code). The chat of the branch was told about the failure and has to park a fixed commit.")
                         : L10n.text("Код: \(code). Чат ветки недоступен.", "Code: \(code). The chat of the branch is not available."),
                    chatID: woke ? model.poolAuthorChatID(for: entry) : nil, needsAttention: true)
@@ -757,8 +770,16 @@ extension BatchPoolEntry {
                 let result = try await runner.verifyStack(stack.map(\.candidate), in: project.path)
                 let isBaseSuspect = result.failed.count > 1 && result.passed.isEmpty
                 for member in stack { if let failure = result.failed[member.entry.entryID] {
-                    await leave(member.entry, isBaseSuspect ? .needsAttention : .failed, code: isBaseSuspect ? "every_change_failed" : failure.code, failure: failure)
+                    await leave(member.entry, isBaseSuspect ? .needsAttention : .failed, code: isBaseSuspect ? "every_change_failed" : failure.code, failure: failure, isBaseSuspect: isBaseSuspect)
                 } }
+                if isBaseSuspect, model.assistantOwnsProject(project.id) {
+                    let logs = stack.compactMap { member in result.failed[member.entry.entryID].map { "\(member.entry.title): \($0.code)\n\($0.logTail)" } }
+                    await model.assistantEngine.enqueue(.init(
+                        episodeKey: AssistantEpisodeKey.batchBaseSuspect(baseSHA: base), projectID: project.id, trigger: .batchFailure, occurredAt: clock(),
+                        title: L10n.text("Не прошла ни одна ветка выпуска", "Every branch of the release failed"), details: logs.joined(separator: "\n\n"),
+                        recovery: .init(subject: "base:" + base, attemptCount: 0, recursionDepth: 0, isSameFailureFingerprint: false,
+                                        isCodesignFailure: result.failed.values.contains { AssistantRecoveryPolicy.isCodesignFailure(code: $0.code, detail: $0.logTail) }, isBaseSuspect: true)))
+                }
                 stack.removeAll { result.failed[$0.entry.entryID] != nil }
                 guard !stack.isEmpty else { return await close() }
                 tree = result.tree
@@ -1062,6 +1083,7 @@ extension BatchPoolEntry {
     /// batch by itself.
     private func settleFailure(_ code: String) async {
         guard let release, let project = model.project(release.projectID) else { return }
+        model.assistantEngine.noteRampDisqualifier(at: clock())
         await intake.settle()
         let since = release.healthyAt ?? release.phaseSince, words = AutonomyDeploymentCoordinator.words(of: intake.incidents, since: since)
         var named: Set<UUID> = [], app: Set<UUID> = []
@@ -1078,7 +1100,7 @@ extension BatchPoolEntry {
         await discard(nil, release.batchID, "reverted", project, trainState: "reverted")
         var waiting = 0
         for entry in left {
-            if suspects.contains(entry.entryID) { await leave(entry, .reverted, code: "reverted_" + code) }
+            if suspects.contains(entry.entryID) { await leave(entry, .reverted, code: "reverted_" + code, isRolledBack: true) }
             else if await mayTry("batch-pool-innocent", BatchPoolEntry.breakerKey(ownerID: entry.ownerID, pinnedHeadSHA: entry.pinnedHeadSHA)) {
                 if await move(entry.entryID, to: .ready, detail: "retry_after_revert") { waiting += 1 }
             } else { await leave(entry, .needsAttention, code: "retry_spent") }
@@ -1086,7 +1108,14 @@ extension BatchPoolEntry {
         let key = Self.revertedEpisodeKey(release.id)
         await attach(key, to: left.map(\.entryID))
         await close()
-        let titles = left.filter { suspects.contains($0.entryID) }.map(\.title).joined(separator: ", ")
+        let suspected = left.filter { suspects.contains($0.entryID) }, titles = suspected.map(\.title).joined(separator: ", ")
+        if let suspect = suspected.first(where: { $0.sourceKind != .backlogAuto }), model.assistantOwnsProject(project.id) {
+            await model.assistantEngine.enqueue(.init(
+                episodeKey: AssistantEpisodeKey.batchReverted(releaseID: release.id), projectID: project.id, trigger: .watchdogRollback, occurredAt: clock(), title: titles,
+                details: "Code: " + code,
+                recovery: .init(subject: "batch-reverted:" + release.id.uuidString, attemptCount: 0, recursionDepth: 0, isSameFailureFingerprint: false,
+                                isCodesignFailure: AssistantRecoveryPolicy.isCodesignFailure(code: code, detail: nil), isPostRollback: true, previousAttemptSHA: suspect.pinnedHeadSHA)))
+        }
         await tell(key, kind: .batchFailure, L10n.text("Общая сборка откачена", "The common build was taken back"),
                    L10n.text("Код: \(code). Под подозрением: \(titles.isEmpty ? "неясно" : titles). Ещё одну попытку получат: \(waiting).",
                              "Code: \(code). Suspected: \(titles.isEmpty ? "unclear" : titles). Entries that get one more try: \(waiting)."), needsAttention: true)

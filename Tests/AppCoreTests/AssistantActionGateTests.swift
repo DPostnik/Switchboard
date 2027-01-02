@@ -224,6 +224,136 @@ struct AssistantActionGateTests {
         #expect(subject == "incident:7" && attempt == 2 && isUrgent && yellow.isEmpty && brief.contains("zone: green") && brief.contains("subject: incident:7"))
     }
 
+    @Test func aFixAfterARollbackIsTheOnlyOneAndNeedsANewCommit() {
+        func refused(_ change: (inout Gate.Recovery) -> Void) -> Gate.Refusal? { refusal(verdict(.dispatchBoundedFix), context { $0.recovery = recovery(change) }) }
+        #expect(refused { $0.isPostRollback = true; $0.previousAttemptSHA = String(repeating: "b", count: 40) } == nil)
+        #expect(refused { $0.isPostRollback = true; $0.attemptCount = 1 } == .attemptsSpent)
+        #expect(refused { $0.isPostRollback = true; $0.previousAttemptSHA = base } == .sameFailure)
+        // Without a rollback the same base is ordinary.
+        #expect(refused { $0.previousAttemptSHA = base; $0.attemptCount = 1 } == nil)
+        #expect(refused { $0.quarantineClass = .c0HardStop } == .redOrSecretPath)
+        for other in [AssistantQuarantineClass.c1CheckOrReview, .c2ConflictOrBase, .c3EnvironmentOrRollback] { #expect(refused { $0.quarantineClass = other } == nil) }
+        #expect(refusal(verdict(.dispatchBoundedFix) { $0.brief = "Repair the codesign step" }, context()) == .codesignFailure)
+    }
+
+    @Test func aRecoveryWithoutTheLaterFieldsStillLoads() throws {
+        let old = #"{"subject":"s","attemptCount":1,"recursionDepth":0,"isSameFailureFingerprint":false,"isCodesignFailure":false,"changedFiles":["a"]}"#
+        let loaded = try JSONDecoder().decode(Gate.Recovery.self, from: Data(old.utf8))
+        #expect(loaded == .init(subject: "s", attemptCount: 1, recursionDepth: 0, isSameFailureFingerprint: false, isCodesignFailure: false, changedFiles: ["a"]))
+        let full = recovery { $0.isBaseSuspect = true; $0.isPostRollback = true; $0.previousAttemptSHA = base; $0.failureFingerprint = "f"; $0.quarantineClass = .c2ConflictOrBase }
+        #expect(try JSONDecoder().decode(Gate.Recovery.self, from: JSONEncoder().encode(full)) == full)
+    }
+
+    // MARK: Health, recovery and ramp
+
+    @Test func anUnhealthyAssistantOnlyEscalates() {
+        for action in AssistantActionKind.allCases {
+            #expect(refusal(verdict(action), context { $0.isAssistantHealthy = false }) == .assistantUnhealthy, "\(action)")
+            #expect(Gate.evaluate(verdict(action), context: context { $0.isAssistantHealthy = false; $0.mode = .shadow }) == .shadowLogOnly)
+        }
+        #expect(Set(Gate.Refusal.allCases.filter(\.isPolicySafetyRefusal)) == [.redOrSecretPath, .protectedListUnavailable, .invalidPath, .unrestrictedChat, .outsideBoundary,
+                                                                               .freeText, .invalidOption, .promotionRefused])
+    }
+
+    @Test func healthDegradesAfterThreeFailuresInARow() {
+        var health = AssistantHealthTracker()
+        #expect(health.isHealthy && health.recordRunnerFailure() == nil && health.recordRunnerFailure() == nil)
+        health.recordRunnerSuccess()
+        #expect(health.recordRunnerFailure() == nil && health.recordRunnerFailure() == nil && health.isHealthy)
+        #expect(health.recordRunnerFailure() == .degraded(.runnerFailures) && !health.isHealthy)
+        // Announced once.
+        #expect(health.recordRunnerFailure() == nil)
+    }
+
+    @Test func healthDegradesAfterAMinuteWithoutADependency() {
+        var health = AssistantHealthTracker()
+        func look(_ seconds: TimeInterval, nono: Bool = true, quota: Bool = true) -> AssistantHealthTracker.Transition? {
+            health.observe(isNonoAvailable: nono, isQuotaAvailable: quota, now: now.addingTimeInterval(seconds))
+        }
+        #expect(look(0, nono: false) == nil && look(59, nono: false) == nil && look(60) == nil)
+        #expect(look(61, quota: false) == nil && look(120, quota: false) == nil && health.isHealthy)
+        #expect(look(121, quota: false) == .degraded(.quotaUnavailable) && look(200, quota: false) == nil)
+        health = .init()
+        #expect(look(0, nono: false) == nil && look(60, nono: false) == .degraded(.nonoUnavailable))
+    }
+
+    @Test func healthReturnsOnlyAfterFiveQuietMinutes() {
+        var health = AssistantHealthTracker()
+        func look(_ seconds: TimeInterval, quota: Bool = true) -> AssistantHealthTracker.Transition? {
+            health.observe(isNonoAvailable: true, isQuotaAvailable: quota, now: now.addingTimeInterval(seconds))
+        }
+        for _ in 0..<3 { _ = health.recordRunnerFailure() }
+        #expect(look(0) == nil && look(299) == nil)
+        // A short gap and a failure each start the window again.
+        #expect(look(299.5, quota: false) == nil && health.healthyCandidateSince == nil)
+        #expect(look(300) == nil && look(599) == nil)
+        #expect(health.recordRunnerFailure() == nil && look(600) == nil && look(899) == nil && !health.isHealthy)
+        #expect(look(900) == .reclaimed && health == .init())
+        #expect(look(901) == nil)
+    }
+
+    @Test func sharedEpisodesKeepTheKeysOfTheOlderRouters() {
+        let id = UUID()
+        #expect(AssistantEpisodeKey.chatWakeup(chatID: "c", turnFingerprint: "f") == "wakeup:chat:c:f")
+        #expect(AssistantEpisodeKey.idleQuestion(chatID: "c", turnFingerprint: "t") == "takeover:c:t")
+        #expect(AssistantEpisodeKey.backlogItem(itemKey: "k", contentHash: "h") == "backlog-item:k:h")
+        #expect(AssistantEpisodeKey.incident(incidentID: id) == "incident:" + id.uuidString)
+        #expect(AssistantEpisodeKey.batchEntry(entryID: id) == "batch-pool-entry:" + id.uuidString)
+        #expect(AssistantEpisodeKey.batchReverted(releaseID: id) == "batch-pool-reverted:" + id.uuidString)
+        #expect(AssistantEpisodeKey.batchEscalated(releaseID: id) == "batch-pool-escalated:" + id.uuidString)
+        #expect(AssistantEpisodeKey.batchBaseSuspect(baseSHA: base) == "batch-pool-base-suspect:" + base)
+        #expect(AssistantEpisodeKey.backlogQuarantine(runID: id) == "backlog-quarantine:" + id.uuidString)
+        #expect(AssistantEpisodeKey.groupDigest(groupID: "g") == "digest:g")
+    }
+
+    @Test func signingFailuresAreRecognized() {
+        for text in ["codesign failed", "CODE_SIGN_IDENTITY is empty", "Code signing error", "no signing identity found", "errSecInternalComponent", "CSSMERR_TP_NOT_TRUSTED",
+                     "/usr/bin/codesign: exit 1", "code signature invalid", "apple-signing"] {
+            #expect(AssistantRecoveryPolicy.isCodesignFailure(code: nil, detail: text) && AssistantRecoveryPolicy.isCodesignFailure(code: text, detail: nil), "\(text)")
+        }
+        for text in ["Xcode signals an error", "code sign-in page", "design failed", "assign the code", ""] {
+            #expect(!AssistantRecoveryPolicy.isCodesignFailure(code: nil, detail: text), "\(text)")
+        }
+    }
+
+    @Test func everyReasonToStopHasItsClass() {
+        let classes = Dictionary(grouping: AutonomyBacklogQuarantineReason.allCases) { AssistantRecoveryPolicy.classify(quarantineReason: $0) }.mapValues { Set($0) }
+        #expect(classes == [
+            .c0HardStop: [.protectedPathsPredicted, .protectedPathViolation, .narrowAccessRequired, .pendingAction, .userTookOver, .cloneTampered, .unsafeFiles, .needsNetwork,
+                          .revertedByUser, .quotaUnknown, .trainEscalated, .uncertainOutcome, .unknown],
+            .c1CheckOrReview: [.testsFailed, .evaluationRejected, .verifyTimedOut, .directChangelogEdit, .diffTooLarge, .diffTooLargeForAutoPublish, .autoReadyScopeExceeded, .attemptsSpent],
+            .c2ConflictOrBase: [.mergeConflict, .rebaseConflict, .realDiffConflict, .rebaseCapExceeded, .mainKeepsMoving],
+            .c3EnvironmentOrRollback: [.verificationEnvironmentFailed, .preparingFailed, .interruptedByRestart, .watchdogRolledBack, .trainReverted, .trainFailureAttributed],
+        ])
+        for reason in AutonomyBacklogQuarantineReason.allCases { #expect(AssistantRecoveryPolicy.classify(quarantineReason: reason, detail: "codesign failed") == .c0HardStop) }
+    }
+
+    @Test func aFailureKeepsItsFingerprint() {
+        func print(_ subject: String = "s", _ reason: String = "testsFailed", _ detail: String? = "Building\nerror: boom in /tmp/a/b.swift, pid 4312\nmore", _ files: [String] = ["b", "a"]) -> String {
+            AssistantRecoveryPolicy.failureFingerprint(subject: subject, reason: reason, detail: detail, files: files)
+        }
+        #expect(print().count == 64 && print() == print("s", " TestsFailed ", "Other start\nerror: boom in /tmp/c/d.swift, pid 99", ["a", "b", "a"]))
+        for other in [print("t"), print("s", "mergeConflict"), print("s", "testsFailed", "error: bang"), print("s", "testsFailed", nil), print("s", "testsFailed", "error: boom", ["a"])] {
+            #expect(other != print())
+        }
+    }
+
+    @Test func theRampIsOfferedAfterSevenCleanDays() {
+        let day: TimeInterval = 86_400
+        func status(_ days: Double, mode: AssistantMode = .live, raised: Bool = false, event: Double? = nil) -> AssistantRampPolicy.Status {
+            AssistantRampPolicy.evaluate(mode: mode, liveEnabledAt: now, rampRaised: raised, lastDisqualifyingEventAt: event.map { now.addingTimeInterval($0 * day) },
+                                         now: now.addingTimeInterval(days * day))
+        }
+        #expect(status(6.99) == .init(cleanDays: 6, isEligibleForLift: false) && status(7) == .init(cleanDays: 7, isEligibleForLift: true))
+        #expect(status(8, event: 2) == .init(cleanDays: 6, isEligibleForLift: false) && status(9, event: 2).isEligibleForLift)
+        // What happened before live does not count.
+        #expect(status(7, event: -1).isEligibleForLift)
+        #expect(status(9, raised: true) == .init(cleanDays: 9, isEligibleForLift: false))
+        for mode in [AssistantMode.off, .shadow] { #expect(status(9, mode: mode) == .init(cleanDays: 0, isEligibleForLift: false)) }
+        #expect(status(-1).cleanDays == 0)
+        #expect(!AssistantRampPolicy.evaluate(mode: .live, liveEnabledAt: nil, rampRaised: false, lastDisqualifyingEventAt: nil, now: now).isEligibleForLift)
+    }
+
     // MARK: Idle question
 
     @Test func aReplyIsOnlyATemplateOfTheApp() {

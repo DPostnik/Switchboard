@@ -447,6 +447,7 @@ struct AutonomyAutoReadyEntry: Identifiable, Equatable, Sendable {
     /// Fills the free places. The project that waited longest comes first, also counting what runs now.
     private func startBacklogGrooming() {
         let runtime = autonomyBacklogGrooming
+        if mayGroomBacklog { offerBacklogToAssistant() }
         while mayGroomBacklog, runtime.runs.count < hostResources.backlogGroomingConcurrency {
             var budget = state.autonomyGroomingBudget ?? .init()
             let now = Date()
@@ -458,7 +459,7 @@ struct AutonomyAutoReadyEntry: Identifiable, Equatable, Sendable {
                 guard runtime.regroomed.count < max(AutonomyBacklogGroomingRuntime.maximumRegroomsPerPass, hostResources.backlogGroomingConcurrency) else { return nil }
                 return first(runtime.regroomCandidates[id]).map { ($0, true) }
             }
-            let waiting = state.projects.map(\.id).filter { groomableProject($0) != nil && !runtime.blocked.contains($0) && next($0) != nil }
+            let waiting = state.projects.map(\.id).filter { groomableProject($0) != nil && !assistantOwnsProject($0) && !runtime.blocked.contains($0) && next($0) != nil }
             guard let projectID = budget.orderedProjects(waiting).first, let (item, again) = next(projectID) else { return }
             runtime.attempted.insert(item.itemKey)
             if again { runtime.regroomed.insert(item.itemKey) }
@@ -471,6 +472,16 @@ struct AutonomyAutoReadyEntry: Identifiable, Equatable, Sendable {
                 guard !Task.isCancelled else { return }
                 runtime.runs[id] = nil
                 self?.startBacklogGrooming()
+            }
+        }
+    }
+
+    /// The assistant prepares the raw items of its projects itself.
+    private func offerBacklogToAssistant() {
+        for project in state.projects where groomableProject(project.id) != nil && assistantOwnsProject(project.id) {
+            for item in autonomyBacklogGrooming.candidates[project.id] ?? [] {
+                assistantEngine.offer(.init(episodeKey: AssistantEpisodeKey.backlogItem(itemKey: item.itemKey, contentHash: item.contentHash), projectID: project.id, trigger: .backlogItem,
+                                            occurredAt: coordinatorAutomation.clock(), title: item.title, details: item.details, itemKey: item.itemKey))
             }
         }
     }
@@ -495,8 +506,9 @@ struct AutonomyAutoReadyEntry: Identifiable, Equatable, Sendable {
         let protectedPaths = await backlogProtectedPaths(project)
         guard !Task.isCancelled, let protectedPaths, !targets.isEmpty else { runtime.blocked.insert(projectID); return }
         // Asking for the limits takes time; the switches or the project may have changed.
-        guard mayGroomBacklog, groomableProject(projectID) != nil else { return }
+        guard mayGroomBacklog, groomableProject(projectID) != nil, !assistantOwnsProject(projectID) else { return }
         let key = item.itemKey, hash = item.contentHash
+        guard await claimEpisodeForLegacy(AssistantEpisodeKey.backlogItem(itemKey: key, contentHash: hash)), !Task.isCancelled else { return }
         guard await autonomyIntake.commit({ try await $0.beginBacklogGrooming(itemKey: key, expectedContentHash: hash, again: again) }) == true, !Task.isCancelled else { return }
         var budget = state.autonomyGroomingBudget ?? .init()
         guard budget.consume(projectID, now: Date()) else { return cancelAutonomyBacklogGrooming() }
@@ -615,6 +627,7 @@ struct AutonomyAutoReadyEntry: Identifiable, Equatable, Sendable {
               await autonomyIntake.commit({ try await $0.resetBacklogGrooming(itemKey: itemKey, expectedContentHash: expectedContentHash) }) == true else {
             throw ClientFailure(L10n.text("Задача изменилась или уже разбирается. Обнови список.", "The item changed or is already being prepared. Refresh the list."))
         }
+        await assistantEngine.forget(AssistantEpisodeKey.backlogItem(itemKey: itemKey, contentHash: expectedContentHash))
         await refreshBacklogDecisions()
         reconcileAutonomyBacklogGrooming()
         await backlogStore.refresh(projectID: projectID, model: self, script: runtime.script)

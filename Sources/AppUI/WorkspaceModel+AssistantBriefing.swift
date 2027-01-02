@@ -259,10 +259,10 @@ extension WorkspaceModel {
         result += overviewAutonomyDecisions.compactMap { event -> AssistantBriefingNeedsYouItem? in
             let project = event.projectID.flatMap { projects[$0] }
             guard project != nil || event.projectID == nil else { return nil }
-            let digest = batchReleases.unpublishedActionInfo(for: event)?.confirmDigest
+            let digest = batchReleases.unpublishedActionInfo(for: event)?.confirmDigest, isRampLift = event.episodeKey == AssistantEpisodeKey.rampLiftCard
             return .init(id: "event:" + event.id.uuidString, kind: AssistantNeedsYouKind(event), projectID: project?.id.uuidString, projectName: project?.name, title: event.title,
                          detail: event.detail, createdAt: event.createdAt, updatedAt: event.updatedAt, episodeKey: event.episodeKey, chatID: event.chatID, planID: event.planID,
-                         confirmDigest: digest, canDirectApprove: digest != nil, actions: ["dismiss"])
+                         confirmDigest: digest, canDirectApprove: digest != nil || isRampLift, actions: isRampLift ? ["raise_assistant_ramp", "dismiss"] : ["dismiss"])
         }
         if let report = backlogStore.inboxReconcileReport, report.needsAttention {
             result.append(.init(id: BacklogStore.inboxEpisodeKey, kind: .inboxUnstructured, title: BacklogInboxReconcileReport.attentionTitle, detail: report.attentionDetail,

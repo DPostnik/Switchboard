@@ -10,9 +10,11 @@ import Foundation
 final class AssistantEngine {
     static let tool = "assistant"
     /// `AssistantRunRecord.intentPhase`: what `intentJSON` holds, and for an action how far it came.
-    static let episodePhase = "episode", planPhase = "plan", preEffectPhase = "pre_effect", inEffectPhase = "in_effect"
+    static let episodePhase = "episode", planPhase = "plan", preEffectPhase = "pre_effect", inEffectPhase = "in_effect", waitingWorkerPhase = "waiting_worker"
     private nonisolated static let maximumEvidenceLength = 6_000
-    private static let quotaCardKey = "assistant-quota-wait"
+    private static let quotaCardKey = "assistant-quota-wait", digestPrefix = AssistantEpisodeKey.groupDigest(groupID: "")
+    /// Raw backlog items that may wait for the assistant at once; the next scan offers more.
+    private static let maximumOpenBacklogEpisodes = 5
 
     /// What the app noticed. The texts are data for the investigator.
     struct Episode: Codable, Hashable, Sendable {
@@ -26,16 +28,33 @@ final class AssistantEngine {
         var itemKey: String?
         var chatID: String?
         var recovery: AssistantActionGate.Recovery?
+        /// Lets `CoordinatorWakeupRouter` take the episode when the assistant gives it back.
+        var wakeTrigger: CoordinatorWakeupTrigger?
+        /// The decision of a further attempt; the first one has the ID of the run. Set only after work was started, so such an episode is never given back.
+        var decisionID: UUID?
         init(episodeKey: String, projectID: UUID, trigger: AssistantTriggerKind, occurredAt: Date, title: String, details: String? = nil, itemKey: String? = nil,
-             chatID: String? = nil, recovery: AssistantActionGate.Recovery? = nil) {
+             chatID: String? = nil, recovery: AssistantActionGate.Recovery? = nil, wakeTrigger: CoordinatorWakeupTrigger? = nil) {
             self.episodeKey = episodeKey; self.projectID = projectID; self.trigger = trigger; self.occurredAt = occurredAt
             self.title = CodingWorkerRedaction.redact(title); self.details = details.map { String(CodingWorkerRedaction.redact($0).prefix(AssistantEngine.maximumEvidenceLength)) }
-            self.itemKey = itemKey; self.chatID = chatID; self.recovery = recovery
+            self.itemKey = itemKey; self.chatID = chatID; self.recovery = recovery; self.wakeTrigger = wakeTrigger
         }
+    }
+    /// What a run in `waiting_worker` waits for.
+    struct WorkerWaitIntent: Codable, Hashable, Sendable {
+        var workerRunID: UUID
+        var episode: Episode
+        /// This one included.
+        var attempt: Int
+        var isPostRollback: Bool
+        /// Of the failure that this attempt repairs.
+        var failureFingerprint: String?
+        var startedAt: Date
     }
 
     enum EffectOutcome: Equatable, Sendable {
         case done
+        /// A worker makes the repair; the run waits for it.
+        case dispatched(UUID)
         /// The matter went on without the assistant, so nothing was done.
         case superseded
         /// Nothing was done, and the user has to know why.
@@ -45,7 +64,7 @@ final class AssistantEngine {
 
     /// Why an episode goes to the user.
     private enum Cause {
-        case timedOut, unavailable(String), failed(String), quota, urgentBudget, interrupted, uncertain, refused(AssistantActionGate.Refusal), notDone(String), proposed(String)
+        case timedOut, unavailable(String), failed(String), quota, urgentBudget, interrupted, uncertain, refused(AssistantActionGate.Refusal), notDone(String), proposed(String), workerTimedOut
 
         var code: String {
             switch self {
@@ -59,6 +78,7 @@ final class AssistantEngine {
             case .refused(let refusal): refusal.rawValue
             case .notDone: "not_done"
             case .proposed: "proposed"
+            case .workerTimedOut: "worker_timed_out"
             }
         }
         var text: String {
@@ -72,6 +92,7 @@ final class AssistantEngine {
             case .uncertain: L10n.text("Результат действия неизвестен. Оно не повторялось. Проверь, что изменилось.", "The outcome of the action is unknown. It was not repeated. Check what changed.")
             case .refused(let refusal): Self.text(refusal)
             case .notDone(let reason), .proposed(let reason): reason
+            case .workerTimedOut: L10n.text("Починка не закончилась в отведённое время и остановлена.", "The repair did not finish in time and was stopped.")
             }
         }
         private static func text(_ refusal: AssistantActionGate.Refusal) -> String {
@@ -86,6 +107,7 @@ final class AssistantEngine {
             case .chatNotEligible, .unrestrictedChat, .outsideBoundary, .userActive, .chatOptedOut, .blockingCard:
                 L10n.text("В этом чате ассистент не отвечает.", "The assistant does not answer in this chat.")
             case .freeText, .invalidOption: L10n.text("Ассистент может выбрать только вариант, который предложил сам чат.", "The assistant may only choose an option that the chat itself offered.")
+            case .assistantUnhealthy: L10n.text("Ассистент временно недоступен: его запуски не удаются.", "The assistant is temporarily unavailable: its runs fail.")
             case .projectNotEnabled, .assistantOff, .circuitBreakerOpen: L10n.text("Ассистент сейчас не может действовать в этом проекте.", "The assistant cannot act in this project now.")
             case .invalidPath, .incomplete, .unknown: L10n.text("Предложение ассистента неполное.", "The assistant's proposal is incomplete.")
             }
@@ -109,9 +131,11 @@ final class AssistantEngine {
     var clock: () -> Date { didSet { investigator.clock = clock } }
     var investigationTimeout: TimeInterval { get { investigator.timeout } set { investigator.timeout = newValue } }
     var actingTimeout = AssistantPolicy.actingTimeout, quotaWaitEscalationAge = AssistantPolicy.quotaWaitEscalationAge
-    var waitingUserPlanExpiry = AssistantPolicy.waitingUserPlanExpiry
+    var waitingUserPlanExpiry = AssistantPolicy.waitingUserPlanExpiry, workerWaitTimeout = AssistantPolicy.workerWaitTimeout
     var bootSettleDelay: Duration = .seconds(15), sweepInterval: Duration = .seconds(60)
     var sideEffectOverride: (@MainActor (AssistantActionGate.AuthorizedAction) async -> EffectOutcome)?
+    var nonoAvailableOverride: (@MainActor () -> Bool)?
+    var dispatchFixOverride: (@MainActor (_ subject: String, _ projectID: UUID, _ brief: String, _ files: [String], _ isUrgent: Bool, _ episode: Episode) async -> UUID?)?
     /// The commit that the investigator looks at.
     var baseCommit: @MainActor (Project) async -> String? = { try? await AutonomyGit.text(["rev-parse", "--verify", "HEAD^{commit}"], in: $0.path) }
 
@@ -125,6 +149,17 @@ final class AssistantEngine {
     private var needsAnotherPass = false, isStopping = false, isQuotaWaitTold = false
     private var reenabledAt: Date?
     private var initialPickupsLeft = 0
+    private(set) var health = AssistantHealthTracker()
+    var isAssistantHealthy: Bool { health.isHealthy }
+    /// Episodes that were offered here or belong to the assistant in the ledger. Only saves the question to the ledger.
+    private var held: Set<String> = []
+    private var offers: (id: UUID, task: Task<Void, Never>)?
+    /// Workers that were started here or whose end was already handled.
+    private var knownWorkers: Set<UUID> = []
+    /// `Episode.decisionID` while the intent of the action stands in its place.
+    private var decisionIDs: [UUID: UUID] = [:]
+    /// Nil until the first look.
+    private var isRampLiftOffered: Bool?
 
     init(model: WorkspaceModel) {
         self.model = model
@@ -143,6 +178,7 @@ final class AssistantEngine {
             await self?.reconcileOnLaunch()
             while let interval = self?.sweepInterval {
                 do { try await Task.sleep(for: interval) } catch { return }
+                await self?.refreshHealth()
                 self?.reconcile()
             }
         }
@@ -173,6 +209,15 @@ final class AssistantEngine {
                 await move(&run, to: .queued, in: session) { $0.interruptedAttempts += 1 }
             } else { await escalate(&run, .interrupted, in: session) }
         }
+        for var run in await runs([.waitingWorker]) {
+            guard session == self.session else { return }
+            guard var wait = workerWait(run), let worker = await storedWorker(wait.workerRunID) else { await escalate(&run, .uncertain, in: session); continue }
+            if await settleWorker(worker) { continue }
+            // The worker did nothing while the app was closed.
+            wait.startedAt = clock()
+            if let json = Self.json(wait) { await move(&run, to: .waitingWorker, in: session) { $0.intentJSON = json } }
+        }
+        await refreshHealth()
         reconcile()
     }
     /// Safe to call at any event.
@@ -186,30 +231,273 @@ final class AssistantEngine {
         }
     }
     /// Nothing is under way.
-    func settle() async { while let task = passTask ?? slot?.task { await task.value } }
+    func settle() async { while let task = offers?.task ?? passTask ?? slot?.task { await task.value } }
 
-    /// Adds an episode. False when it is already open, its project is not enabled, or it is an old one beyond the first few after the
-    /// assistant was off.
+    /// Adds an episode. False when it is already open or taken by an older router, its project is not enabled, the assistant is not healthy, or it
+    /// is an old one beyond the first few after the assistant was off.
     @discardableResult func enqueue(_ episode: Episode) async -> Bool {
         let mode = model.state.resolvedAssistantMode, session = session
-        guard !isStopping, mode != .off, isEnabled(episode.projectID), let json = Self.json(episode) else { return false }
+        guard !isStopping, mode != .off, isEnabled(episode.projectID), mode != .live || isAssistantHealthy, let json = Self.json(episode) else { return false }
         let isOld = enabledSince.map { episode.occurredAt < $0 } ?? false
         if isOld {
             guard initialPickupsLeft > 0 else { return false }
             initialPickupsLeft -= 1
         }
-        let now = clock()
+        let now = clock(), key = episode.episodeKey
+        func refuse() -> Bool {
+            if isOld, session == self.session { initialPickupsLeft += 1 }
+            return false
+        }
+        // A shadow run never holds back the older routers.
+        if mode == .live {
+            guard await model.autonomyIntake.commit({ try await $0.claimSharedEpisode(key, owner: .assistant, now: now) }) == true else { return refuse() }
+            held.insert(key)
+        }
         let run = AssistantRunRecord(episodeKey: episode.episodeKey, projectID: episode.projectID, mode: mode, trigger: episode.trigger.rawValue,
                                      intentPhase: Self.episodePhase, intentJSON: json, createdAt: now)
         guard await model.autonomyIntake.commit({ try await $0.insertAssistantRun(run) }) == true else {
-            if isOld, session == self.session { initialPickupsLeft += 1 }
-            return false
+            if mode == .live { await release(key) }
+            return refuse()
         }
         reconcile()
         return true
     }
+    /// `enqueue` for callers that look again and again. Each key is taken once until the assistant gives the episode back.
+    func offer(_ episode: Episode) {
+        let key = episode.episodeKey, id = UUID(), previous = offers?.task
+        guard held.insert(key).inserted else { return }
+        offers = (id, Task { [weak self] in
+            await previous?.value
+            guard let self else { return }
+            if episode.trigger == .backlogItem, await hasEnoughBacklogEpisodes() { held.remove(key) } else { await enqueue(episode) }
+            if offers?.id == id { offers = nil }
+        })
+    }
+    private func hasEnoughBacklogEpisodes() async -> Bool {
+        let open = (try? await model.autonomyIntake.ledger.openAssistantRuns()) ?? []
+        return open.count { $0.trigger == AssistantTriggerKind.backlogItem.rawValue } >= Self.maximumOpenBacklogEpisodes
+    }
+    func isHeld(_ key: String) -> Bool { held.contains(key) }
+    func noteHeld(_ key: String) { held.insert(key) }
+    /// The user wants the matter to be looked at again.
+    func forget(_ key: String) async { await release(key); held.remove(key) }
+    /// Only for an episode that nothing was done about.
+    private func release(_ key: String) async { _ = await model.autonomyIntake.commit { try await $0.releaseSharedEpisode(key, owner: .assistant) } }
     /// After a restart the first episodes were already taken, so then no old one is.
     private var enabledSince: Date? { reenabledAt ?? [model.state.assistantShadowStartedAt, model.state.assistantLiveEnabledAt].compactMap(\.self).max() }
+
+    // MARK: - Health
+
+    /// The older routers leave the project to the assistant.
+    func ownsProject(_ projectID: UUID?) -> Bool {
+        guard let projectID else { return false }
+        return model.state.resolvedAssistantMode == .live && isAssistantHealthy && isEnabled(projectID)
+    }
+    private func isNonoAvailable() -> Bool {
+        if let nonoAvailableOverride { return nonoAvailableOverride() }
+        if investigator.investigateOverride != nil { return true }
+        if case .success = model.proposalBoundaryHelper() { return true }
+        return false
+    }
+    private func isQuotaAvailable() async -> Bool {
+        let projects = model.state.resolvedAssistantEnabledProjects.filter(isEnabled)
+        for id in projects where await hasQuota(id) { return true }
+        return projects.isEmpty
+    }
+    /// One look at what the investigator depends on. Called by the sweep, so the grace time and the quiet window hold.
+    func refreshHealth(now: Date? = nil) async {
+        guard !isStopping, model.state.resolvedAssistantMode == .live else { return }
+        let session = session, hasQuota = await isQuotaAvailable()
+        guard session == self.session, model.state.resolvedAssistantMode == .live else { return }
+        await apply(health.observe(isNonoAvailable: isNonoAvailable(), isQuotaAvailable: hasQuota, now: now ?? clock()), now: now)
+    }
+    /// The assistant is not live any more.
+    func resetHealth() {
+        health = .init(); held = []; isRampLiftOffered = nil
+    }
+    private func apply(_ transition: AssistantHealthTracker.Transition?, now: Date? = nil) async {
+        switch transition {
+        case nil: return
+        case .degraded(let reason):
+            AppLog.lifecycle.error("The assistant is not healthy: \(reason.rawValue, privacy: .public)")
+            held = []
+            await handOver()
+            guard !isAssistantHealthy, model.state.resolvedAssistantMode == .live else { return }
+            let cause = switch reason {
+            case .runnerFailures: L10n.text("Его запуски не удались несколько раз подряд.", "Its runs failed several times in a row.")
+            case .nonoUnavailable: L10n.text("Внешняя граница доступа (nono) недоступна.", "The external access boundary (nono) is not available.")
+            case .quotaUnavailable: L10n.text("Ни у одного разрешённого агента нет лимита.", "No allowed agent has quota left.")
+            }
+            await tell(AssistantEpisodeKey.degradedCard, L10n.text("Ассистент временно не работает", "The assistant does not work for now"),
+                       cause + " " + L10n.text("Прежние защитники продолжают работу. Ассистент вернётся сам после 5 минут стабильной работы.",
+                                               "The earlier safeguards go on with the work. The assistant returns by itself after 5 stable minutes."),
+                       projectID: model.state.resolvedAssistantEnabledProjects.first(where: isEnabled), now: now ?? clock())
+            model.resumeLegacyProtectors()
+        case .reclaimed:
+            AppLog.lifecycle.notice("The assistant is healthy again")
+            model.autonomyIntake.resolveOverviewEvent(episodeKey: AssistantEpisodeKey.degradedCard)
+            reconcile()
+        }
+        model.mobileRemote.requestPublication(immediate: true)
+    }
+    /// Gives the waiting episodes back. Work that was started stays here.
+    private func handOver() async {
+        let session = session
+        for var run in await runs([.queued, .budgetWait, .quotaWait]) where run.mode == .live {
+            guard let episode = episode(run), episode.decisionID == nil else { continue }
+            // The older routers do not look for a stopped item or a failed release again.
+            switch episode.trigger {
+            case .backlogQuarantine: continue
+            case .batchFailure, .watchdogRollback: await escalate(&run, .refused(.assistantUnhealthy), in: session)
+            default: await giveBack(&run, episode, in: session)
+            }
+        }
+    }
+    private func mayGiveBack(_ episode: Episode) -> Bool {
+        episode.decisionID == nil && ![.batchFailure, .watchdogRollback, .backlogQuarantine].contains(episode.trigger)
+    }
+    private func giveBack(_ run: inout AssistantRunRecord, _ episode: Episode, in session: UUID, _ report: Report = .init()) async {
+        guard await conclude(&run, .cancelled, in: session, title: waitsTitle(run), cause: nil, report) else { return }
+        await note(run, "given_back")
+        await release(run.episodeKey)
+        held.remove(run.episodeKey)
+        if let trigger = episode.wakeTrigger, let chatID = episode.chatID { Task { [model] in await model.wakeups.wake(trigger, chatID: chatID) } }
+    }
+    /// The investigation gave no answer, so nothing was done.
+    private func fail(_ run: inout AssistantRunRecord, _ episode: Episode, _ cause: Cause, in session: UUID, _ report: Report) async {
+        let isLive = run.mode == .live && model.state.resolvedAssistantMode == .live
+        let transition = isLive ? health.recordRunnerFailure() : nil
+        if isLive, !isAssistantHealthy, mayGiveBack(episode) { await giveBack(&run, episode, in: session, report) } else {
+            await escalate(&run, cause, in: session, report)
+            if isLive, case .unavailable = cause, mayGiveBack(episode) { await release(run.episodeKey) }
+        }
+        guard session == self.session else { return }
+        await apply(transition)
+    }
+
+    // MARK: - Ramp
+
+    /// The clean days begin again.
+    func noteRampDisqualifier(at date: Date) {
+        model.state.assistantRampDisqualifiedAt = max(model.state.assistantRampDisqualifiedAt ?? date, date)
+        model.persist()
+        noteRampLiftSettled()
+    }
+    func noteRampLiftSettled() {
+        isRampLiftOffered = false
+        model.autonomyIntake.resolveOverviewEvent(episodeKey: AssistantEpisodeKey.rampLiftCard)
+    }
+    private func checkRamp(_ session: UUID) async {
+        let state = model.state
+        var isEligible = false
+        if state.resolvedAssistantMode == .live, !state.isAssistantRampRaised, let since = state.assistantLiveEnabledAt {
+            // An unreadable ledger may hide a rollback.
+            guard let stored = try? await model.autonomyIntake.ledger.lastAssistantRampDisqualifierDate(since: since) as Date?? else { return }
+            let last = [model.state.assistantRampDisqualifiedAt, model.state.autonomyCircuitBreaker?.openedAt, stored].compactMap(\.self).max()
+            isEligible = AssistantRampPolicy.evaluate(mode: .live, liveEnabledAt: since, rampRaised: false, lastDisqualifyingEventAt: last, now: clock()).isEligibleForLift
+        }
+        guard session == self.session, isEligible != isRampLiftOffered else { return }
+        guard isEligible else { return noteRampLiftSettled() }
+        isRampLiftOffered = true
+        let now = AssistantBudget.limits(mode: .live, rampRaised: false), lifted = AssistantBudget.limits(mode: .live, rampRaised: true)
+        let old = "\(now.reversibleDecisionsPerDay)/\(now.nonUrgentFixesPerDay)", new = "\(lifted.reversibleDecisionsPerDay)/\(lifted.nonUrgentFixesPerDay)"
+        await tell(AssistantEpisodeKey.rampLiftCard, L10n.text("Можно поднять лимиты ассистента", "The assistant's limits can be raised"),
+                   L10n.text("7 дней без откатов, предохранителя и нарушений правил. Лимит решений и починок в день: \(old) → \(new).",
+                             "7 days without rollbacks, the circuit breaker or broken rules. Daily limit of decisions and repairs: \(old) → \(new)."),
+                   projectID: state.resolvedAssistantEnabledProjects.first(where: isEnabled), now: clock())
+    }
+
+    // MARK: - Workers
+
+    private func workerWait(_ run: AssistantRunRecord) -> WorkerWaitIntent? {
+        guard run.intentPhase == Self.waitingWorkerPhase else { return nil }
+        return run.intentJSON.flatMap { try? JSONDecoder().decode(WorkerWaitIntent.self, from: Data($0.utf8)) }
+    }
+    private func storedWorker(_ id: UUID) async -> AutonomyBacklogRun? { (try? await model.autonomyIntake.ledger.backlogRun(id)) ?? nil }
+
+    /// The executor moved a run.
+    func noteWorkerRunChanged(_ workerRun: AutonomyBacklogRun) async { await settleWorker(workerRun) }
+    /// A stopped run that the user and the older routers leave to the assistant.
+    func handleQuarantinedBacklogRun(_ workerRun: AutonomyBacklogRun) async {
+        guard workerRun.state == .quarantined, ownsProject(workerRun.projectID), await !settleWorker(workerRun), !knownWorkers.contains(workerRun.runID) else { return }
+        let reason = workerRun.quarantineReason ?? .unknown, kind = AssistantRecoveryPolicy.classify(quarantineReason: reason, detail: workerRun.lastFailureDetail)
+        guard kind != .c0HardStop else { return }
+        let files = workerRun.actualChangedFiles ?? [], subject = workerRun.itemKey
+        await enqueue(.init(
+            episodeKey: AssistantEpisodeKey.backlogQuarantine(runID: workerRun.runID), projectID: workerRun.projectID, trigger: .backlogQuarantine, occurredAt: clock(),
+            title: model.autonomyBacklogExecutor.title(of: workerRun), details: Self.failureDetails(workerRun), itemKey: workerRun.itemKey,
+            recovery: .init(subject: subject, attemptCount: 0, recursionDepth: 0, isSameFailureFingerprint: false, isCodesignFailure: false, changedFiles: files,
+                            failureFingerprint: AssistantRecoveryPolicy.failureFingerprint(subject: subject, reason: reason.rawValue, detail: workerRun.lastFailureDetail, files: files),
+                            quarantineClass: kind)))
+    }
+    private static func failureDetails(_ run: AutonomyBacklogRun) -> String {
+        [(run.quarantineReason ?? .unknown).rawValue, run.lastFailureDetail].compactMap(\.self).joined(separator: "\n")
+    }
+
+    /// Ends the wait for this worker, or takes the next attempt. True when a run waited for it.
+    @discardableResult private func settleWorker(_ worker: AutonomyBacklogRun) async -> Bool {
+        switch worker.state {
+        case .published, .mergedByUser, .branchReady, .quarantined, .cancelled, .dismissed, .superseded: break
+        default: return false
+        }
+        guard !isStopping, model.state.resolvedAssistantMode == .live else { return false }
+        let session = session
+        for var run in await runs([.waitingWorker]) {
+            guard let wait = workerWait(run), wait.workerRunID == worker.runID else { continue }
+            knownWorkers.insert(worker.runID)
+            switch worker.state {
+            case .quarantined: await settleQuarantine(worker, wait, &run, in: session)
+            case .cancelled, .dismissed, .superseded: await finish(&run, .cancelled, in: session, .init(), outcome: "worker_" + worker.state.rawValue)
+            default:
+                let isPublished = worker.state != .branchReady, title = wait.episode.title, now = clock()
+                let text = isPublished ? L10n.text("Починено: \(title)", "Repaired: \(title)") : L10n.text("Починка проверена и готова: \(title)", "The repair is checked and ready: \(title)")
+                let item = AssistantBriefingItemRecord(kind: .fixedBackground, episodeKey: run.episodeKey, projectID: run.projectID, title: text, createdAt: now)
+                // Before the state: a crash in between renews the same item.
+                _ = await model.autonomyIntake.commit { try await $0.saveAssistantBriefingItem(item) }
+                await finish(&run, .completed, in: session, .init(), outcome: "done")
+            }
+            return true
+        }
+        return false
+    }
+    private func settleQuarantine(_ worker: AutonomyBacklogRun, _ wait: WorkerWaitIntent, _ run: inout AssistantRunRecord, in session: UUID) async {
+        let reason = worker.quarantineReason ?? .unknown, kind = AssistantRecoveryPolicy.classify(quarantineReason: reason, detail: worker.lastFailureDetail)
+        // The run has its own card with the decision about the network.
+        if reason == .needsNetwork {
+            if await conclude(&run, .escalated, in: session, title: waitsTitle(run), cause: nil) { await note(run, reason.rawValue) }
+            return
+        }
+        guard kind != .c0HardStop else { return await escalate(&run, .refused(.redOrSecretPath), in: session) }
+        var episode = wait.episode
+        let files = worker.actualChangedFiles ?? [], subject = episode.recovery?.subject ?? worker.itemKey
+        let fingerprint = AssistantRecoveryPolicy.failureFingerprint(subject: subject, reason: reason.rawValue, detail: worker.lastFailureDetail, files: files)
+        guard fingerprint != wait.failureFingerprint else { return await escalate(&run, .refused(.sameFailure), in: session) }
+        guard wait.attempt < (wait.isPostRollback ? AssistantPolicy.maxPostRollbackFixAttempts : AssistantPolicy.maxRecoveryAttempts) else {
+            return await escalate(&run, .refused(.attemptsSpent), in: session)
+        }
+        let old = episode.recovery
+        episode.recovery = .init(subject: subject, attemptCount: wait.attempt, recursionDepth: old?.recursionDepth ?? 0, isSameFailureFingerprint: false, isCodesignFailure: false,
+                                 changedFiles: files, isBaseSuspect: old?.isBaseSuspect ?? false, isPostRollback: wait.isPostRollback, previousAttemptSHA: old?.previousAttemptSHA,
+                                 failureFingerprint: fingerprint, quarantineClass: kind)
+        episode.itemKey = worker.itemKey
+        episode.details = String(CodingWorkerRedaction.redact(Self.failureDetails(worker)).prefix(Self.maximumEvidenceLength))
+        episode.decisionID = UUID()
+        guard let json = Self.json(episode) else { return await escalate(&run, .refused(.incomplete), in: session) }
+        await note(run, "worker_quarantined")
+        decisionIDs[run.id] = episode.decisionID
+        if await move(&run, to: .queued, in: session, { $0.intentPhase = Self.episodePhase; $0.intentJSON = json }) { reconcile() }
+    }
+    private func followWorkers(_ session: UUID) async {
+        for var run in await runs([.waitingWorker]) {
+            guard session == self.session else { return }
+            guard let wait = workerWait(run) else { await escalate(&run, .uncertain, in: session); continue }
+            // The end of a worker may have come before the run began to wait.
+            if let worker = await storedWorker(wait.workerRunID), await settleWorker(worker) { continue }
+            guard clock().timeIntervalSince(wait.startedAt) >= workerWaitTimeout else { continue }
+            await escalate(&run, .workerTimedOut, in: session)
+            await model.autonomyBacklogExecutor.cancelAssistantWorkerRun(wait.workerRunID)
+        }
+    }
 
     // MARK: - Switch
 
@@ -240,7 +528,10 @@ final class AssistantEngine {
                 case .acting where run.intentPhase != Self.preEffectPhase: .uncertainStop
                 default: .cancelled
                 }
+                let isUntouched = [.queued, .budgetWait, .quotaWait, .interrupted, .investigating, .validating].contains(run.state) && episode(run)?.decisionID == nil
                 guard await store(&run, state) else { continue }
+                // The older routers may take what the assistant did nothing about.
+                if run.mode == .live, isUntouched { await release(run.episodeKey) }
                 keys.insert(Self.planKey(run.id))
                 if state == .uncertainStop { uncertain += 1 }
                 await note(run, state.rawValue)
@@ -292,6 +583,8 @@ final class AssistantEngine {
             await move(&run, to: .queued, in: session)
         }
         await settleQuotaWaits(session)
+        await followWorkers(session)
+        await checkRamp(session)
         await startNext(session)
     }
 
@@ -313,6 +606,7 @@ final class AssistantEngine {
     }
 
     private func startNext(_ session: UUID) async {
+        guard model.state.resolvedAssistantMode != .live || isAssistantHealthy else { return }
         let queued = await runs([.queued]).sorted { (Self.trigger($0).priority, $0.createdAt) < (Self.trigger($1).priority, $1.createdAt) }
         for var run in queued {
             guard slot == nil, session == self.session, model.state.autonomyCircuitBreaker?.isOpen != true else { return }
@@ -325,6 +619,7 @@ final class AssistantEngine {
             guard await hasQuota(run.projectID) else { await move(&run, to: .quotaWait, in: session); continue }
             guard session == self.session else { return }
             let started = run
+            decisionIDs[run.id] = episode.decisionID
             slot = (run.id, Task { [weak self] in
                 await self?.work(started, episode, session)
                 guard let self else { return }
@@ -383,12 +678,13 @@ final class AssistantEngine {
         let verdict: AssistantEpisodeVerdict
         switch outcome {
         case .verdict(let answer): verdict = answer
-        case .timedOut: return await escalate(&run, .timedOut, in: session, report)
-        case .unavailable(let reason): return await escalate(&run, .unavailable(reason), in: session, report)
-        case .failed(let reason): return await escalate(&run, .failed(reason), in: session, report)
+        case .timedOut: return await fail(&run, episode, .timedOut, in: session, report)
+        case .unavailable(let reason): return await fail(&run, episode, .unavailable(reason), in: session, report)
+        case .failed(let reason): return await fail(&run, episode, .failed(reason), in: session, report)
         case .cancelled: return
         }
         report.verdict = verdict
+        if run.mode == .live { health.recordRunnerSuccess() }
         record(AgentCapabilityRecord.Reason.autonomyAssistantInvestigated, run, verdict.action.rawValue)
         guard await move(&run, to: .validating, in: session) else { return }
 
@@ -402,7 +698,8 @@ final class AssistantEngine {
         let decision = AssistantActionGate.evaluate(verdict, context: .init(
             projectID: run.projectID, mode: mode, enabledProjects: model.state.resolvedAssistantEnabledProjects, isCircuitBreakerOpen: model.state.autonomyCircuitBreaker?.isOpen == true,
             protectedPaths: try? model.autonomyBacklogExecutor.protectedList(project), trigger: episode.trigger, budget: budget, baseSHA: report.baseSHA, item: fresh,
-            recovery: episode.recovery, chat: current?.facts, allowOfflineBacklogWorker: project.usesOfflineBacklogWorker, nonce: nonce))
+            recovery: episode.recovery, chat: current?.facts, allowOfflineBacklogWorker: project.usesOfflineBacklogWorker, nonce: nonce,
+            isAssistantHealthy: isAssistantHealthy))
         switch decision {
         case .shadowLogOnly:
             guard await decide(run, verdict, mode: .shadow, title: verdict.summary, outcome: "shadow_logged") else { return await escalate(&run, .refused(.incomplete), in: session, report) }
@@ -411,16 +708,18 @@ final class AssistantEngine {
         case .escalate(let refusal):
             record(AgentCapabilityRecord.Reason.autonomyAssistantGateRefused, run, refusal.rawValue, allowed: false)
             if refusal == .redOrSecretPath { report.zone = .red }
+            if refusal.isPolicySafetyRefusal { noteRampDisqualifier(at: clock()) }
+            if refusal == .assistantUnhealthy, mayGiveBack(episode) { return await giveBack(&run, episode, in: session, report) }
             if refusal.waitsForBudget {
                 if await move(&run, to: .budgetWait, in: session) { summarize(run, report, refusal: refusal) }
             } else { await escalate(&run, .refused(refusal), in: session, report) }
         case .execute(let action):
-            await execute(action, &run, verdict, report, idle: current, in: session)
+            await execute(action, &run, verdict, report, episode, idle: current, in: session)
         }
     }
 
     private func execute(_ action: AssistantActionGate.AuthorizedAction, _ run: inout AssistantRunRecord, _ verdict: AssistantEpisodeVerdict, _ report: Report,
-                         idle: IdleChat?, in session: UUID) async {
+                         _ episode: Episode, idle: IdleChat?, in session: UUID) async {
         var report = report
         let intent: Intent, title: String
         switch action {
@@ -445,7 +744,7 @@ final class AssistantEngine {
         guard await move(&run, to: .acting, in: session, { $0.intentPhase = Self.preEffectPhase; $0.intentJSON = json }) else { return }
         guard await decide(run, verdict, mode: .live, title: title, outcome: Self.preEffectPhase) else { return await escalate(&run, .refused(.incomplete), in: session, report) }
         guard await move(&run, to: .acting, in: session, { $0.intentPhase = Self.inEffectPhase }) else { return }
-        let result = await perform(action, run, idle, session)
+        let result = await perform(action, run, episode, idle, session)
         // Ended by the kill switch or by the end of the app.
         guard session == self.session else { return }
         switch result {
@@ -453,6 +752,14 @@ final class AssistantEngine {
             record(verdict.action == .dispatchBoundedFix ? AgentCapabilityRecord.Reason.autonomyAssistantRecoveryDispatched : AgentCapabilityRecord.Reason.autonomyAssistantDecided,
                    run, verdict.action.rawValue)
             await finish(&run, .completed, in: session, report, outcome: "done")
+        case .dispatched(let workerID):
+            record(AgentCapabilityRecord.Reason.autonomyAssistantRecoveryDispatched, run, verdict.action.rawValue)
+            let wait = WorkerWaitIntent(workerRunID: workerID, episode: episode, attempt: (episode.recovery?.attemptCount ?? 0) + 1, isPostRollback: episode.recovery?.isPostRollback == true,
+                                        failureFingerprint: episode.recovery?.failureFingerprint, startedAt: clock())
+            // The pass that follows looks at the worker, which may have ended already.
+            guard let json = Self.json(wait), await move(&run, to: .waitingWorker, in: session, { $0.intentPhase = Self.waitingWorkerPhase; $0.intentJSON = json }) else { return }
+            await note(run, AssistantRunState.waitingWorker.rawValue)
+            summarize(run, report)
         case .superseded: await finish(&run, .cancelled, in: session, report, outcome: "superseded")
         case .refused(let reason): await escalate(&run, .notDone(reason), in: session, report)
         case .uncertain:
@@ -461,7 +768,7 @@ final class AssistantEngine {
         }
     }
 
-    private func perform(_ action: AssistantActionGate.AuthorizedAction, _ run: AssistantRunRecord, _ idle: IdleChat?, _ session: UUID) async -> EffectOutcome {
+    private func perform(_ action: AssistantActionGate.AuthorizedAction, _ run: AssistantRunRecord, _ episode: Episode, _ idle: IdleChat?, _ session: UUID) async -> EffectOutcome {
         isInEffect = true
         defer { isInEffect = false }
         let answer = WorkspaceModel.FirstAnswer(), limit = actingTimeout
@@ -470,7 +777,7 @@ final class AssistantEngine {
             // Nothing suspends between this check and the action.
             guard session == self.session else { return .superseded }
             if let sideEffectOverride { return await sideEffectOverride(action) }
-            return await self.effect(of: action, run, idle, session)
+            return await self.effect(of: action, run, episode, idle, session)
         }
         let timer = Task {
             do { try await Task.sleep(for: .seconds(limit)) } catch { return }
@@ -484,7 +791,7 @@ final class AssistantEngine {
 
     // MARK: - Actions
 
-    private func effect(of action: AssistantActionGate.AuthorizedAction, _ run: AssistantRunRecord, _ idle: IdleChat?, _ session: UUID) async -> EffectOutcome {
+    private func effect(of action: AssistantActionGate.AuthorizedAction, _ run: AssistantRunRecord, _ episode: Episode, _ idle: IdleChat?, _ session: UUID) async -> EffectOutcome {
         let intake = model.autonomyIntake, now = clock()
         /// A write that failed may still have reached the disk.
         func outcome(_ changed: Bool?) -> EffectOutcome { changed.map { $0 ? .done : .superseded } ?? .uncertain }
@@ -506,10 +813,19 @@ final class AssistantEngine {
             let result = outcome(await intake.commit { try await $0.setBacklogStatusByAssistant(itemKey: key, expectedContentHash: hash, status: status, now: now) })
             if result == .done { model.overviewChanges.send() }
             return result
-        case .dispatchFix:
-            // shortcut: nothing starts a repair of the assistant yet; the closed recovery loop (step 3A of the plan) replaces this refusal.
-            return .refused(L10n.text("Запуск починки ассистентом ещё не подключён. Описание починки есть в журнале.",
-                                      "The assistant cannot start repairs yet. The log describes the repair."))
+        case .dispatchFix(let subject, _, let isUrgent, let brief, let files, _):
+            let workerID = if let dispatchFixOverride { await dispatchFixOverride(subject, run.projectID, brief, files, isUrgent, episode) } else {
+                await model.autonomyBacklogExecutor.enqueueAssistantFix(projectID: run.projectID, subject: subject, brief: brief, files: files, isUrgent: isUrgent, itemKey: episode.itemKey, now: now)
+            }
+            guard let workerID else { return .refused(L10n.text("Починку сейчас нельзя запустить: проверь режим автономии и самовосстановления проекта.",
+                                                               "The repair cannot start now: check the autonomy and self-healing modes of the project.")) }
+            knownWorkers.insert(workerID)
+            // The kill switch or the time limit came first, and then nobody waits for the worker.
+            guard session == self.session, !Task.isCancelled else {
+                await model.autonomyBacklogExecutor.cancelAssistantWorkerRun(workerID)
+                return .superseded
+            }
+            return .dispatched(workerID)
         case .replyIdleQuestion(let chatID, let turnID, let text):
             guard let idle else { return .superseded }
             return await reply(text, to: chatID, turnID: turnID, expected: idle.expected, session)
@@ -672,23 +988,26 @@ final class AssistantEngine {
         var refusal: AssistantActionGate.Refusal?
         if case .refused(let code)? = cause { refusal = code }
         summarize(run, report, refusal: refusal)
+        // Shadow runs leave the digest to the coordinator, and one that is given back goes there too.
+        if run.mode == .live, state == .completed || state == .escalated, run.episodeKey.hasPrefix(Self.digestPrefix) { model.finishAssistantDigest(String(run.episodeKey.dropFirst(Self.digestPrefix.count))) }
         return true
     }
     private func summarize(_ run: AssistantRunRecord, _ report: Report, refusal: AssistantActionGate.Refusal? = nil) {
         latestCoordinatorSummary = .init(runID: run.id, action: report.verdict?.action ?? .deferOrEscalate, state: run.state, refusal: refusal, zone: report.zone,
                                          itemKey: report.verdict?.itemKey, baseSHA: report.baseSHA, text: report.verdict?.summary ?? "")
     }
-    /// A run decides at most once, so its decision has the same ID.
+    /// The first decision of a run has its ID, and every further attempt one of its own, so each repair counts.
+    private func decisionID(_ run: AssistantRunRecord) -> UUID { decisionIDs[run.id] ?? episode(run)?.decisionID ?? workerWait(run)?.episode.decisionID ?? run.id }
     @discardableResult private func decide(_ run: AssistantRunRecord, _ verdict: AssistantEpisodeVerdict, mode: AssistantMode, title: String, outcome: String) async -> Bool {
-        let decision = AssistantDecisionRecord(id: run.id, runID: run.id, episodeKey: run.episodeKey, projectID: run.projectID, mode: mode, action: verdict.action.rawValue,
+        let decision = AssistantDecisionRecord(id: decisionID(run), runID: run.id, episodeKey: run.episodeKey, projectID: run.projectID, mode: mode, action: verdict.action.rawValue,
                                                title: title, rationale: verdict.brief, itemKey: verdict.itemKey, outcomeStatus: outcome, createdAt: clock())
         guard await model.autonomyIntake.commit({ try await $0.insertAssistantDecision(decision) }) != nil else { return false }
         model.overviewChanges.send()
         return true
     }
     private func note(_ run: AssistantRunRecord, _ outcome: String) async {
-        let now = clock()
-        _ = await model.autonomyIntake.commit { try await $0.setAssistantDecisionOutcome(run.id, outcome, now: now) }
+        let now = clock(), id = decisionID(run)
+        _ = await model.autonomyIntake.commit { try await $0.setAssistantDecisionOutcome(id, outcome, now: now) }
     }
     private func record(_ reason: String, _ run: AssistantRunRecord, _ target: String, allowed: Bool = true) {
         model.recordPlanDecision(tool: Self.tool, reason: reason, target: target, allowed: allowed, outcome: allowed ? .succeeded : nil, projectID: run.projectID,
@@ -705,7 +1024,7 @@ final class AssistantEngine {
     private func waitsTitle(_ run: AssistantRunRecord) -> String { L10n.text("Нужно твоё решение: \(subject(run))", "Your decision is needed: \(subject(run))") }
     /// The title is stored with the episode; an action or a plan replaced it, but its log still has it.
     private func subject(_ run: AssistantRunRecord) -> String {
-        episode(run)?.title ?? run.auditChatID.flatMap { model.chat($0)?.title } ?? Self.name(Self.trigger(run))
+        episode(run)?.title ?? workerWait(run)?.episode.title ?? run.auditChatID.flatMap { model.chat($0)?.title } ?? Self.name(Self.trigger(run))
     }
     private static func name(_ trigger: AssistantTriggerKind) -> String {
         switch trigger {

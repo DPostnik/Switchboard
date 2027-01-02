@@ -2,6 +2,9 @@ import Foundation
 import SQLite3
 import AgentContract
 
+/// Who handles an episode that both the assistant and an older router can see.
+public enum AutonomyEpisodeOwner: String, Codable, Hashable, Sendable { case assistant, legacy }
+
 /// Incidents the app found in its own work, with their state changes. Separate from `metadata.sqlite`: a rollback of the
 /// app's state must not undo what is known about the failure that caused it.
 public actor AutonomyLedger {
@@ -950,6 +953,29 @@ public actor AutonomyLedger {
             return sqlite3_changes(db) > 0
         }
     }
+    /// Takes an episode (`AssistantEpisodeKey`) for one owner; false when anyone, also the same owner, already has it.
+    public func claimSharedEpisode(_ episodeKey: String, owner: AutonomyEpisodeOwner, now: Date = Date()) throws -> Bool {
+        try transaction { db in
+            try Self.run(db, "INSERT OR IGNORE INTO shared_episode_claims (episode_key, owner, updated_at) VALUES (?,?,?)",
+                         [.text(episodeKey), .text(owner.rawValue), .real(now)])
+            return sqlite3_changes(db) > 0
+        }
+    }
+    /// Nil for a free episode. An owner that only a newer build knows is an error, so nobody takes the episode for a free one.
+    public func sharedEpisodeOwner(_ episodeKey: String) throws -> AutonomyEpisodeOwner? {
+        try withDatabase { db in
+            let statement = try Self.prepare(db, "SELECT owner FROM shared_episode_claims WHERE episode_key = ?", [.text(episodeKey)])
+            defer { sqlite3_finalize(statement) }
+            let step = sqlite3_step(statement)
+            if step == SQLITE_DONE { return nil }
+            guard step == SQLITE_ROW, let text = sqlite3_column_text(statement, 0), let owner = AutonomyEpisodeOwner(rawValue: String(cString: text)) else { throw Self.failure }
+            return owner
+        }
+    }
+    /// Frees an episode; the claim of another owner stays.
+    public func releaseSharedEpisode(_ episodeKey: String, owner: AutonomyEpisodeOwner) throws {
+        try transaction { try Self.run($0, "DELETE FROM shared_episode_claims WHERE episode_key = ? AND owner = ?", [.text(episodeKey), .text(owner.rawValue)]) }
+    }
     /// Moves a claim on; false when it is not in `old` any more. A verdict or chat that is not given stays as stored.
     @discardableResult
     public func moveWakeupClaim(_ id: UUID, from old: CoordinatorWakeupClaim.Phase, to new: CoordinatorWakeupClaim.Phase, verdict: CoordinatorWakeupVerdict? = nil,
@@ -1166,6 +1192,19 @@ public actor AutonomyLedger {
                       .text(decision.outcomeStatus), .text(decision.redoState), .double(decision.dismissedAt?.timeIntervalSince1970),
                       .real(decision.createdAt), .real(decision.updatedAt), .text(decision.redoIdempotencyKey), .text(decision.redoRunID?.uuidString),
                       .double(decision.redoStartedAt?.timeIntervalSince1970), .text(decision.redoTargetSHA)])
+        }
+    }
+    /// The latest rollback or opened breaker since `date`, for `AssistantRampPolicy`.
+    public func lastAssistantRampDisqualifierDate(since date: Date) throws -> Date? {
+        try withDatabase { db in
+            // `updated_at` of the event: every trip of the breaker renews one row, which keeps the `created_at` of the first.
+            let statement = try Self.prepare(db, """
+                SELECT MAX(date) FROM (SELECT updated AS date FROM deployments WHERE state = ? AND updated >= ?
+                    UNION ALL SELECT updated_at FROM overview_autonomy_events WHERE kind = ? AND updated_at >= ?)
+                """, [.text(AutonomyDeploymentState.rolledBack.rawValue), .real(date), .text(OverviewAutonomyEvent.Kind.breakerOpened.rawValue), .real(date)])
+            defer { sqlite3_finalize(statement) }
+            guard sqlite3_step(statement) == SQLITE_ROW else { throw Self.failure }
+            return sqlite3_column_type(statement, 0) == SQLITE_NULL ? nil : Date(timeIntervalSince1970: sqlite3_column_double(statement, 0))
         }
     }
     /// Stores the user's answer to a decision, redacted.
@@ -1557,6 +1596,7 @@ public actor AutonomyLedger {
             try Self.run(db, "UPDATE overview_autonomy_events SET needs_attention = 0 WHERE needs_attention = 1 AND kind NOT IN (\(Self.attentionKinds))", [])
             // An unfinished claim stays for `recoverPendingWakeupClaims`.
             try Self.run(db, "DELETE FROM wakeup_claims WHERE phase IN ('done', 'parked') AND updated_at < ?", [cutoff])
+            try Self.run(db, "DELETE FROM shared_episode_claims WHERE updated_at < ?", [cutoff])
             // `backlog_completed_tombstones` is never swept: a finished item must not run again.
             try Self.run(db, "DELETE FROM backlog_executions WHERE state IN (\(Self.releasedStates)) AND updated_at < ?", [cutoff])
             // A run that still waits keeps its attempts (`antiSpinKey(itemKey:contentHash:epoch:)`).
@@ -1745,6 +1785,7 @@ public actor AutonomyLedger {
             CREATE TABLE IF NOT EXISTS assistant_briefing_items (id TEXT PRIMARY KEY, kind TEXT NOT NULL, episode_key TEXT NOT NULL, project_id TEXT NOT NULL,
                 title TEXT NOT NULL, detail TEXT, chat_id TEXT, dismissed_at REAL, created_at REAL NOT NULL, updated_at REAL NOT NULL, UNIQUE (kind, episode_key));
             CREATE INDEX IF NOT EXISTS assistant_briefing_items_project ON assistant_briefing_items(project_id, created_at);
+            CREATE TABLE IF NOT EXISTS shared_episode_claims (episode_key TEXT PRIMARY KEY, owner TEXT NOT NULL, updated_at REAL NOT NULL);
             """)
         try Self.addColumn(db, "deployments", "backlog_item_key", "TEXT")
         try Self.addColumn(db, "deployments", "boot_session_id", "TEXT")

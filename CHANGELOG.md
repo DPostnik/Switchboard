@@ -44,6 +44,12 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 - Export redacted shadow feedback cases to `<dataRoot>/assistant-eval-exports/shadow-<id>.json` (`0600`) and add `scripts/import-assistant-eval.py` to convert them into eval fixture drafts.
 
+- Wire `assistantOwnsProject(projectID)` mutual exclusion across Coordinator, Wakeup, Backlog Grooming, Self-Healing, Batch Release, and Backlog Executor with `isAssistantHealthy` hysteresis (3 consecutive runner failures or 60s missing `nono`/quota to degrade; 5m continuous healthy window to reclaim) and shared canonical `episodeKey` claims in `AutonomyLedger`, keeping `assistantMode` off by default.
+
+- Add P0/P1 ramp exemption (6/day) and 7-clean-day 1-click ramp lift card (`3/4` -> `10/16`) that resets on circuit breaker trips, Watchdog rollbacks, or C/D safety refusals.
+
+- Implement Closed-Loop Batch Recovery (`isBaseSuspect`, zero codesign auto-fix, at most one post-rollback fix on a new SHA) and Quarantine Recovery (C0–C3 classification, Fast-Stop on duplicate `failureFingerprint`, and 45-minute `waiting_worker` timeout).
+
 - Clean up orphaned verification trains and standalone `awaiting_live` batches via Swift host directives, with a conservative 24h queue backstop and Direct-only Web `cancel_orphan_train` fallback.
 
 - Rebase stale autonomous backlog runs onto `tip(run.baseBranch)` before checking `mayReplaceInstalledBuild` (capped at 2 automatic rebases, then `rebase_cap_exceeded`).

@@ -15,7 +15,6 @@ import Foundation
     /// Logs older than this are deleted, like their claims.
     static let auditRetention = AutonomyLedger.retention
     private static let sourcePrefix = "chat:"
-    private static let takeoverEpisodePrefix = "takeover:"
 
     private unowned let model: WorkspaceModel
 
@@ -91,7 +90,13 @@ import Foundation
         let key = claim.idempotencyKey
         guard runs[key] == nil else { return true }
         guard !settled.contains(key) else { return false }
+        if model.assistantOwnsProject(chat.projectID) {
+            return await model.assistantEngine.enqueue(.init(
+                episodeKey: key, projectID: chat.projectID, trigger: .healthSweep, occurredAt: now, title: chat.title,
+                details: [trigger.rawValue, chat.currentTurnCheck?.summary ?? chat.recap].compactMap(\.self).joined(separator: "\n"), chatID: chatID, wakeTrigger: trigger))
+        }
         runs[key] = Run(claimID: claim.id)
+        guard await model.claimEpisodeForLegacy(key) else { runs[key] = nil; return false }
         guard await model.autonomyIntake.commit({ try await $0.claimWakeup(claim) }) == true else {
             runs[key] = nil; settled.insert(key)
             return false
@@ -454,7 +459,7 @@ import Foundation
     /// The user wrote in the chat, so its failure or takeover decision is in their hands.
     func resolveEvents(ofChat chatID: String) {
         let wakeupPrefix = CoordinatorWakeupClaim.key(sourceID: Self.sourcePrefix + chatID, failureFingerprint: "")
-        let takeoverPrefix = Self.takeoverEpisodePrefix + chatID + ":"
+        let takeoverPrefix = AssistantEpisodeKey.idleQuestion(chatID: chatID, turnFingerprint: "")
         for event in model.autonomyIntake.unsettledOverviewEvents where event.episodeKey.hasPrefix(wakeupPrefix) || event.episodeKey.hasPrefix(takeoverPrefix) {
             model.autonomyIntake.resolveOverviewEvent(id: event.id)
         }
@@ -485,8 +490,13 @@ import Foundation
         for chat in model.state.chats {
             guard isIdleTakeoverCandidate(chat, scope: scope, enabledAt: enabledAt, now: current) else { continue }
             let turnID = Self.fingerprint(chat)
-            let key = Self.takeoverKey(chatID: chat.id, turnID: turnID)
-            guard takeoverRuns[key] == nil else { continue }
+            let key = AssistantEpisodeKey.idleQuestion(chatID: chat.id, turnFingerprint: turnID)
+            guard takeoverRuns[key] == nil, !model.assistantEngine.isHeld(key) else { continue }
+            if model.assistantOwnsProject(chat.projectID) {
+                model.assistantEngine.offer(.init(episodeKey: key, projectID: chat.projectID, trigger: .idleQuestion, occurredAt: chat.updated, title: chat.title,
+                                                  details: chat.currentTurnCheck?.summary, chatID: chat.id))
+                continue
+            }
             takeoverRuns[key] = Task { [model] in
                 let router = model.wakeups
                 await router.runIdleTakeover(chatID: chat.id, turnID: turnID, key: key)
@@ -501,8 +511,6 @@ import Foundation
         model.state.idleTakeoverEnabledAt = now
         model.persist()
     }
-
-    private static func takeoverKey(chatID: String, turnID: String) -> String { Self.takeoverEpisodePrefix + chatID + ":" + turnID }
 
     private func isIdleTakeoverCandidate(_ chat: Chat, scope: CoordinatorDeliveryGuard.Scope, enabledAt: Date?, now: Date) -> Bool {
         guard isEligible(chat), !chat.disableIdleTakeover,
@@ -549,6 +557,7 @@ import Foundation
                 guard existing.attemptCount < CoordinatorTakeoverTriage.maximumAttempts else { return }
             }
         }
+        guard await model.claimEpisodeForLegacy(key) else { return }
         let attempt = (existing?.attemptCount ?? 0) + 1
         let scope = model.state.resolvedIdleChatTakeoverScope
         guard !Task.isCancelled, mayRunIdleTakeover,

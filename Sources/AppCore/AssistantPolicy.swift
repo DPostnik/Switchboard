@@ -249,6 +249,147 @@ public struct AssistantBudgetSnapshot: Equatable, Sendable {
     public var reversibleDecision: Availability { reversibleDecisionsToday < budget.reversibleDecisionsPerDay ? .available : .wait }
 }
 
+// MARK: - Health
+
+/// Whether the assistant can work at all. It degrades after repeated failures and recovers only after a quiet window, so
+/// the episodes do not jump between it and the older routers.
+public struct AssistantHealthTracker: Equatable, Sendable {
+    public enum UnhealthyReason: String, Codable, Hashable, Sendable { case runnerFailures, nonoUnavailable, quotaUnavailable }
+    public enum Transition: Equatable, Sendable { case degraded(UnhealthyReason), reclaimed }
+    public static let maxConsecutiveRunnerFailures = 3
+    public static let dependencyGrace: TimeInterval = 60
+    public static let reclaimWindow: TimeInterval = 300
+
+    /// Nil while healthy.
+    public private(set) var unhealthyReason: UnhealthyReason?
+    public var isHealthy: Bool { unhealthyReason == nil }
+    public private(set) var consecutiveRunnerFailures = 0
+    public private(set) var dependencyMissingSince: Date?
+    /// Start of the quiet window; only while unhealthy.
+    public private(set) var healthyCandidateSince: Date?
+    public init() {}
+
+    public mutating func recordRunnerFailure() -> Transition? {
+        consecutiveRunnerFailures += 1
+        healthyCandidateSince = nil
+        return consecutiveRunnerFailures >= Self.maxConsecutiveRunnerFailures ? degrade(.runnerFailures) : nil
+    }
+    /// Ends a series of failures. An unhealthy assistant still waits for the whole window.
+    public mutating func recordRunnerSuccess() { consecutiveRunnerFailures = 0 }
+
+    /// Takes one look at what the investigator depends on; the caller repeats it.
+    public mutating func observe(isNonoAvailable: Bool, isQuotaAvailable: Bool, now: Date) -> Transition? {
+        guard isNonoAvailable, isQuotaAvailable else {
+            healthyCandidateSince = nil
+            // `min`: a clock that was set back starts the wait again instead of stretching it.
+            let since = min(dependencyMissingSince ?? now, now)
+            dependencyMissingSince = since
+            guard now.timeIntervalSince(since) >= Self.dependencyGrace else { return nil }
+            return degrade(isNonoAvailable ? .quotaUnavailable : .nonoUnavailable)
+        }
+        dependencyMissingSince = nil
+        guard !isHealthy else { return nil }
+        let since = min(healthyCandidateSince ?? now, now)
+        healthyCandidateSince = since
+        guard now.timeIntervalSince(since) >= Self.reclaimWindow else { return nil }
+        self = Self()
+        return .reclaimed
+    }
+
+    private mutating func degrade(_ reason: UnhealthyReason) -> Transition? {
+        guard isHealthy else { return nil }
+        unhealthyReason = reason
+        return .degraded(reason)
+    }
+}
+
+// MARK: - Episodes
+
+/// The keys that the assistant shares with the older routers, so one episode has one owner (`AutonomyLedger.claimSharedEpisode`).
+public enum AssistantEpisodeKey {
+    public static let degradedCard = "assistant-degraded", rampLiftCard = "assistant-ramp-lift"
+
+    public static func chatWakeup(chatID: String, turnFingerprint: String) -> String {
+        CoordinatorWakeupClaim.key(sourceID: "chat:\(chatID)", failureFingerprint: turnFingerprint)
+    }
+    public static func idleQuestion(chatID: String, turnFingerprint: String) -> String { "takeover:\(chatID):\(turnFingerprint)" }
+    public static func backlogItem(itemKey: String, contentHash: String) -> String { "backlog-item:\(itemKey):\(contentHash)" }
+    public static func incident(incidentID: UUID) -> String { "incident:\(incidentID.uuidString)" }
+    public static func batchEntry(entryID: UUID) -> String { BatchPoolEntry.episodeKey(entryID) }
+    public static func batchReverted(releaseID: UUID) -> String { BatchPoolEntry.revertedEpisodePrefix + releaseID.uuidString }
+    public static func batchEscalated(releaseID: UUID) -> String { BatchPoolEntry.escalatedEpisodePrefix + releaseID.uuidString }
+    public static func batchBaseSuspect(baseSHA: String) -> String { "batch-pool-base-suspect:\(baseSHA)" }
+    public static func backlogQuarantine(runID: UUID) -> String { "backlog-quarantine:\(runID.uuidString)" }
+    public static func groupDigest(groupID: String) -> String { "digest:\(groupID)" }
+}
+
+// MARK: - Recovery
+
+/// How far the assistant may go with stopped work.
+public enum AssistantQuarantineClass: String, Codable, Hashable, Sendable, CaseIterable, UnknownTolerantEnum {
+    /// Only the user.
+    case c0HardStop = "c0_hard_stop"
+    /// A failed check or review.
+    case c1CheckOrReview = "c1_check_or_review"
+    /// A conflict, or a base branch that moved.
+    case c2ConflictOrBase = "c2_conflict_or_base"
+    /// The environment, or a build that was rolled back.
+    case c3EnvironmentOrRollback = "c3_environment_or_rollback"
+    public static var unknownFallback: Self { .c0HardStop }
+}
+
+public enum AssistantRecoveryPolicy {
+    public static let maxPostRollbackFixAttempts = AssistantPolicy.maxPostRollbackFixAttempts
+
+    /// `code sign-in` is not a signature.
+    private static let codesignPattern = try! NSRegularExpression(
+        pattern: #"(?i)(?<![a-z])code[ _-]?sign(?:ing|ed|atures?)?(?![a-z]|[ -]in\b)|signing[ _-]identity|errSecInternalComponent|CSSMERR_TP|apple[ _-]signing"#)
+    public static func isCodesignFailure(code: String?, detail: String?) -> Bool {
+        [code, detail].compactMap(\.self).contains { codesignPattern.firstMatch(in: $0, range: NSRange($0.startIndex..., in: $0)) != nil }
+    }
+
+    public static func classify(quarantineReason: AutonomyBacklogQuarantineReason, detail: String? = nil) -> AssistantQuarantineClass {
+        guard !isCodesignFailure(code: nil, detail: detail) else { return .c0HardStop }
+        // No `default`: a new reason must be placed here.
+        return switch quarantineReason {
+        case .protectedPathsPredicted, .protectedPathViolation, .narrowAccessRequired, .pendingAction, .userTookOver, .cloneTampered, .unsafeFiles,
+             .needsNetwork, .revertedByUser, .quotaUnknown, .trainEscalated, .uncertainOutcome, .unknown: .c0HardStop
+        case .testsFailed, .evaluationRejected, .verifyTimedOut, .directChangelogEdit, .diffTooLarge, .diffTooLargeForAutoPublish, .autoReadyScopeExceeded,
+             .attemptsSpent: .c1CheckOrReview
+        case .mergeConflict, .rebaseConflict, .realDiffConflict, .rebaseCapExceeded, .mainKeepsMoving: .c2ConflictOrBase
+        case .verificationEnvironmentFailed, .preparingFailed, .interruptedByRestart, .watchdogRolledBack, .trainReverted, .trainFailureAttributed: .c3EnvironmentOrRollback
+        }
+    }
+
+    /// The same failure of the same subject reads the same, whatever its paths, times and process IDs are.
+    public static func failureFingerprint(subject: String, reason: String, detail: String?, files: [String]) -> String {
+        // Redacted as a whole: a secret may span lines.
+        let lines = CodingWorkerRedaction.redact(detail ?? "").split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+        let line = lines.first { $0.range(of: "error|fail|fatal", options: [.regularExpression, .caseInsensitive]) != nil } ?? lines.first ?? ""
+        return AutonomyBacklogKey.lengthPrefixedSHA256(["assistant-failure-v1", subject, AutonomyBacklogKey.normalize(reason), AutonomyFingerprint.normalize(line)] + Set(files).sorted())
+    }
+}
+
+// MARK: - Ramp
+
+/// When the user is offered to lift the limits of the first live week.
+public enum AssistantRampPolicy {
+    public static let requiredCleanDays = 7
+    public struct Status: Equatable, Sendable {
+        /// Full days since live began or since the last disqualifying event.
+        public let cleanDays: Int
+        public let isEligibleForLift: Bool
+        public init(cleanDays: Int, isEligibleForLift: Bool) { self.cleanDays = cleanDays; self.isEligibleForLift = isEligibleForLift }
+    }
+    /// Disqualifying: the breaker opened, the watchdog rolled a build back, or the gate refused for safety (`Refusal.isPolicySafetyRefusal`).
+    public static func evaluate(mode: AssistantMode, liveEnabledAt: Date?, rampRaised: Bool, lastDisqualifyingEventAt: Date?, now: Date) -> Status {
+        guard mode == .live, let liveEnabledAt else { return Status(cleanDays: 0, isEligibleForLift: false) }
+        let start = max(liveEnabledAt, lastDisqualifyingEventAt ?? liveEnabledAt)
+        let days = max(0, Int(now.timeIntervalSince(start) / 86_400))
+        return Status(cleanDays: days, isEligibleForLift: !rampRaised && days >= requiredCleanDays)
+    }
+}
+
 /// Constants, prompt and text blocks of the assistant. Pure.
 public enum AssistantPolicy {
     public static let investigationTimeout: TimeInterval = 180
@@ -263,6 +404,8 @@ public enum AssistantPolicy {
     public static let maxInitialPickupAfterReenable = 5
     public static let maxConcurrentInvestigators = 1
     public static let maxRecoveryAttempts = 2
+    /// After a rollback every further attempt costs a restart.
+    public static let maxPostRollbackFixAttempts = 1
     /// A repair of a repair is the last one.
     public static let maxRecursionDepth = 1
     public static let idleQuestionRequiredSeconds: TimeInterval = 300

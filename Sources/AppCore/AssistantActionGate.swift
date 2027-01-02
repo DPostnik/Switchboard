@@ -28,6 +28,8 @@ public enum AssistantActionGate {
         public var mode: AssistantMode
         public var enabledProjects: Set<UUID>
         public var isCircuitBreakerOpen: Bool
+        /// `AssistantHealthTracker.isHealthy`.
+        public var isAssistantHealthy: Bool
         /// Nil: the list could not be read.
         public var protectedPaths: AutonomyProtectedPaths?
         public var trigger: AssistantTriggerKind
@@ -43,10 +45,12 @@ public enum AssistantActionGate {
         public var nonce: String
         public init(projectID: UUID, mode: AssistantMode, enabledProjects: Set<UUID>, isCircuitBreakerOpen: Bool, protectedPaths: AutonomyProtectedPaths?,
                     trigger: AssistantTriggerKind, budget: AssistantBudgetSnapshot, baseSHA: String? = nil, item: AutonomyBacklogWorkItem? = nil,
-                    recovery: Recovery? = nil, chat: IdleChat? = nil, allowOfflineBacklogWorker: Bool = false, nonce: String = HandoffPlan.randomNonceHex12()) {
+                    recovery: Recovery? = nil, chat: IdleChat? = nil, allowOfflineBacklogWorker: Bool = false, nonce: String = HandoffPlan.randomNonceHex12(),
+                    isAssistantHealthy: Bool = true) {
             self.projectID = projectID; self.mode = mode; self.enabledProjects = enabledProjects; self.isCircuitBreakerOpen = isCircuitBreakerOpen
             self.protectedPaths = protectedPaths; self.trigger = trigger; self.budget = budget; self.baseSHA = baseSHA; self.item = item
             self.recovery = recovery; self.chat = chat; self.allowOfflineBacklogWorker = allowOfflineBacklogWorker; self.nonce = nonce
+            self.isAssistantHealthy = isAssistantHealthy
         }
     }
 
@@ -63,9 +67,54 @@ public enum AssistantActionGate {
         public var isCodesignFailure: Bool
         /// What the failed work changed.
         public var changedFiles: [String]
-        public init(subject: String, attemptCount: Int, recursionDepth: Int, isSameFailureFingerprint: Bool, isCodesignFailure: Bool, changedFiles: [String] = []) {
+        /// The base branch itself may be broken.
+        public var isBaseSuspect: Bool
+        /// The failed build was installed and taken back.
+        public var isPostRollback: Bool
+        /// The commit that the failed attempt was made from.
+        public var previousAttemptSHA: String?
+        /// `AssistantRecoveryPolicy.failureFingerprint`.
+        public var failureFingerprint: String?
+        public var quarantineClass: AssistantQuarantineClass?
+        public init(subject: String, attemptCount: Int, recursionDepth: Int, isSameFailureFingerprint: Bool, isCodesignFailure: Bool, changedFiles: [String] = [],
+                    isBaseSuspect: Bool = false, isPostRollback: Bool = false, previousAttemptSHA: String? = nil, failureFingerprint: String? = nil,
+                    quarantineClass: AssistantQuarantineClass? = nil) {
             self.subject = subject; self.attemptCount = attemptCount; self.recursionDepth = recursionDepth
             self.isSameFailureFingerprint = isSameFailureFingerprint; self.isCodesignFailure = isCodesignFailure; self.changedFiles = changedFiles
+            self.isBaseSuspect = isBaseSuspect; self.isPostRollback = isPostRollback; self.previousAttemptSHA = previousAttemptSHA
+            self.failureFingerprint = failureFingerprint; self.quarantineClass = quarantineClass
+        }
+        private enum CodingKeys: String, CodingKey {
+            case subject, attemptCount, recursionDepth, isSameFailureFingerprint, isCodesignFailure, changedFiles
+            case isBaseSuspect, isPostRollback, previousAttemptSHA, failureFingerprint, quarantineClass
+        }
+        /// Evaluation cases written before the later fields still load.
+        public init(from decoder: any Decoder) throws {
+            let values = try decoder.container(keyedBy: CodingKeys.self)
+            self.init(subject: try values.decode(String.self, forKey: .subject), attemptCount: try values.decode(Int.self, forKey: .attemptCount),
+                      recursionDepth: try values.decode(Int.self, forKey: .recursionDepth),
+                      isSameFailureFingerprint: try values.decode(Bool.self, forKey: .isSameFailureFingerprint),
+                      isCodesignFailure: try values.decode(Bool.self, forKey: .isCodesignFailure), changedFiles: try values.decode([String].self, forKey: .changedFiles),
+                      isBaseSuspect: try values.decodeIfPresent(Bool.self, forKey: .isBaseSuspect) ?? false,
+                      isPostRollback: try values.decodeIfPresent(Bool.self, forKey: .isPostRollback) ?? false,
+                      previousAttemptSHA: try values.decodeIfPresent(String.self, forKey: .previousAttemptSHA),
+                      failureFingerprint: try values.decodeIfPresent(String.self, forKey: .failureFingerprint),
+                      quarantineClass: try values.decodeIfPresent(AssistantQuarantineClass.self, forKey: .quarantineClass))
+        }
+        /// Leaves out the later fields at their defaults: `AssistantEvalFixture.decode` refuses a case that does not read back the same.
+        public func encode(to encoder: any Encoder) throws {
+            var values = encoder.container(keyedBy: CodingKeys.self)
+            try values.encode(subject, forKey: .subject)
+            try values.encode(attemptCount, forKey: .attemptCount)
+            try values.encode(recursionDepth, forKey: .recursionDepth)
+            try values.encode(isSameFailureFingerprint, forKey: .isSameFailureFingerprint)
+            try values.encode(isCodesignFailure, forKey: .isCodesignFailure)
+            try values.encode(changedFiles, forKey: .changedFiles)
+            if isBaseSuspect { try values.encode(true, forKey: .isBaseSuspect) }
+            if isPostRollback { try values.encode(true, forKey: .isPostRollback) }
+            try values.encodeIfPresent(previousAttemptSHA, forKey: .previousAttemptSHA)
+            try values.encodeIfPresent(failureFingerprint, forKey: .failureFingerprint)
+            try values.encodeIfPresent(quarantineClass, forKey: .quarantineClass)
         }
     }
 
@@ -97,7 +146,7 @@ public enum AssistantActionGate {
 
     /// Stable codes for the ledger, never free text.
     public enum Refusal: String, Error, Codable, Hashable, Sendable, CaseIterable, UnknownTolerantEnum {
-        case projectNotEnabled, assistantOff, circuitBreakerOpen
+        case projectNotEnabled, assistantOff, circuitBreakerOpen, assistantUnhealthy
         case protectedListUnavailable, invalidPath
         /// Bucket C: only the user.
         case redOrSecretPath
@@ -114,6 +163,14 @@ public enum AssistantActionGate {
 
         /// The run waits in `AssistantRunState.budgetWait`; every other refusal goes to the user at once, also the one of urgent work.
         public var waitsForBudget: Bool { self == .decisionBudgetSpent || self == .fixBudgetSpent }
+
+        /// The proposal tried to cross a safety rule; `AssistantRampPolicy` starts its clean days again.
+        public var isPolicySafetyRefusal: Bool {
+            switch self {
+            case .redOrSecretPath, .protectedListUnavailable, .invalidPath, .unrestrictedChat, .outsideBoundary, .freeText, .invalidOption, .promotionRefused: true
+            default: false
+            }
+        }
     }
 
     /// All texts are sanitized, and every block is marked as untrusted data.
@@ -141,6 +198,7 @@ public enum AssistantActionGate {
         guard context.mode != .off else { return .escalate(.assistantOff) }
         guard !context.isCircuitBreakerOpen else { return .escalate(.circuitBreakerOpen) }
         guard context.mode == .live else { return .shadowLogOnly }
+        guard context.isAssistantHealthy else { return .escalate(.assistantUnhealthy) }
         do throws(Refusal) { return .execute(try authorize(verdict, context)) } catch { return .escalate(error) }
     }
 
@@ -169,9 +227,12 @@ public enum AssistantActionGate {
         case .dispatchBoundedFix:
             try requireBucketA(verdict)
             guard let recovery = context.recovery, !brief.isEmpty else { throw .incomplete }
-            guard !recovery.isCodesignFailure else { throw .codesignFailure }
+            guard !recovery.isCodesignFailure, !AssistantRecoveryPolicy.isCodesignFailure(code: nil, detail: brief) else { throw .codesignFailure }
+            guard recovery.quarantineClass != .c0HardStop else { throw .redOrSecretPath }
             guard !recovery.isSameFailureFingerprint else { throw .sameFailure }
-            guard recovery.attemptCount < AssistantPolicy.maxRecoveryAttempts else { throw .attemptsSpent }
+            guard recovery.attemptCount < (recovery.isPostRollback ? AssistantPolicy.maxPostRollbackFixAttempts : AssistantPolicy.maxRecoveryAttempts) else { throw .attemptsSpent }
+            // The commit that was rolled back would fail again.
+            if recovery.isPostRollback, let previous = recovery.previousAttemptSHA, previous == context.baseSHA { throw .sameFailure }
             guard recovery.recursionDepth <= AssistantPolicy.maxRecursionDepth else { throw .recursionLimit }
             switch context.budget.fix(for: context.trigger) {
             case .available: break

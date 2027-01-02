@@ -150,14 +150,52 @@ import Foundation
         }
         persist()
         AppLog.lifecycle.notice("Assistant \(mode.rawValue, privacy: .public), reason: \(reason ?? "user", privacy: .public)")
+        if mode != .live {
+            assistantEngine.resetHealth()
+            autonomyIntake.resolveOverviewEvents(episodeKeys: [AssistantEpisodeKey.degradedCard, AssistantEpisodeKey.rampLiftCard])
+        }
         if mode == .off {
             let uncertain = await assistantEngine.endEverything()
             let withdrawn = await autonomyBacklogExecutor.withdrawUnpublishedAssistantReversibleRuns()
             if withdrawn + uncertain > 0 { await assistantEngine.tellKillSwitch(withdrawn: withdrawn, uncertain: uncertain, now: now) }
         } else if old == .off { await assistantEngine.noteReenabled(now: now) } else { assistantEngine.reconcile() }
+        if old == .live, mode != .live { resumeLegacyProtectors() }
         autonomyBacklogExecutor.reconcile()
         publishCoordinatorState()
         mobileRemote.requestPublication(immediate: true)
+    }
+
+    /// The live and healthy assistant works on the project, so the older routers leave its episodes alone.
+    func assistantOwnsProject(_ projectID: UUID?) -> Bool { assistantEngine.ownsProject(projectID) }
+    /// The older routers look again at what the assistant left. Each one keeps its own switches.
+    func resumeLegacyProtectors() {
+        reconcileAutonomyTriage(); autonomyEngine.reconcile()
+        wakeups.resume(); wakeups.reconcileIdleTakeovers()
+        reconcileAutonomyBacklogGrooming(); reconcileCoordinatorDigests()
+    }
+    /// True when an older router may work on the episode (`AssistantEpisodeKey`): it is free and now taken, or an older router has it already.
+    /// False also when the ledger cannot tell.
+    func claimEpisodeForLegacy(_ key: String) async -> Bool {
+        guard !assistantEngine.isHeld(key) else { return false }
+        let now = coordinatorAutomation.clock()
+        let owner = await autonomyIntake.commit { ledger -> AutonomyEpisodeOwner? in
+            try await ledger.claimSharedEpisode(key, owner: .legacy, now: now) ? .legacy : try await ledger.sharedEpisodeOwner(key)
+        } ?? nil
+        if owner == .assistant { assistantEngine.noteHeld(key) }
+        return owner == .legacy
+    }
+    /// The user's one click after the clean days. False when there is nothing to raise.
+    @discardableResult func raiseAssistantRamp(now: Date? = nil) -> Bool {
+        guard state.resolvedAssistantMode == .live, !state.isAssistantRampRaised else { return false }
+        state.assistantRampRaised = true
+        persist()
+        AppLog.lifecycle.notice("Assistant limits raised at \((now ?? self.coordinatorAutomation.clock()).ISO8601Format(), privacy: .public)")
+        assistantEngine.noteRampLiftSettled()
+        // What waits for the old limits may go on.
+        assistantEngine.reconcile()
+        overviewChanges.send()
+        mobileRemote.requestPublication(immediate: true)
+        return true
     }
 
     /// Three more days of the shadow period, once; false when that is not possible.
@@ -474,7 +512,7 @@ import Foundation
         guard state.isCoordinatorAutonomyEnabled, runtime.digestTask == nil, coordinator.chat != nil else { return }
         // The user may have continued a chat of a waiting group.
         let next = CoordinatorDigestOutbox(state.coordinatorDigestOutbox).pendingForReconcile()
-            .first { record in groups.first { $0.id == record.groupID }?.isReady != false }
+            .first { record in groups.first { $0.id == record.groupID }?.isReady != false && !assistantEngine.isHeld(AssistantEpisodeKey.groupDigest(groupID: record.groupID)) }
         guard let next else { return }
         runtime.digestTask = Task { [weak self] in
             guard let self else { return }
@@ -510,6 +548,24 @@ import Foundation
             return min(until ?? retry, retry)
         }
         guard let own = coordinator.chat else { return delay(.noCoordinator) }
+        let episodeKey = AssistantEpisodeKey.groupDigest(groupID: groupID)
+        if let waiting = CoordinatorDigestOutbox(state.coordinatorDigestOutbox).records.first(where: { $0.groupID == groupID }) {
+            let chats = waiting.chatIDs.compactMap(chat), projects = Set(chats.map(\.projectID))
+            if projects.count == 1, let projectID = projects.first, assistantOwnsProject(projectID) {
+                let results = (try? CoordinatorDigest.encode(title: waiting.title, chats: chats.map(coordinatorDigestResult))) ?? ""
+                await assistantEngine.enqueue(.init(episodeKey: episodeKey, projectID: projectID, trigger: .childChatCompleted, occurredAt: coordinatorAutomation.clock(),
+                                                    title: waiting.title, details: results))
+                // The record stays until the assistant is done with it (`finishAssistantDigest`) or gives it back.
+                let isOpen = ((try? await autonomyIntake.ledger.openAssistantRuns()) ?? []).contains { $0.episodeKey == episodeKey }
+                if isOpen { assistantEngine.noteHeld(episodeKey); return nil }
+            }
+        }
+        guard await claimEpisodeForLegacy(episodeKey) else {
+            // The assistant finished it, or the ledger cannot tell.
+            guard assistantEngine.isHeld(episodeKey) else { return delay(.failed) }
+            finishAssistantDigest(groupID)
+            return nil
+        }
         guard (state.coordinatorWakeupBudget ?? .init()).allows(.digests, now: now) else { return delay(.budget) }
         var targets: [TurnTriageTarget] = [], until: Date?, low = false
         for target in turnTriageTargets(for: own) {
@@ -562,6 +618,9 @@ import Foundation
         AppLog.lifecycle.notice("Digest \(groupID, privacy: .public) is in Overview")
         return nil
     }
+
+    /// The assistant's briefing stands for the digest.
+    func finishAssistantDigest(_ groupID: String) { updateDigestOutbox { _ = $0.markCancelled(groupID, now: Date()) } }
 
     private func synthesizeCoordinatorDigest(_ record: CoordinatorDigestRecord, targets: [TurnTriageTarget]) async throws -> String {
         let input = try CoordinatorDigest.encode(title: record.title, chats: record.chatIDs.compactMap(chat).map(coordinatorDigestResult))

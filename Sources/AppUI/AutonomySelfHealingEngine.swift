@@ -90,6 +90,7 @@ import Foundation
         // Only a serious problem starts anything while a staged build waits for its restart.
         let isDraining = model.autonomyDeployment.isDrainingForAutonomousRestart
         return ledger.incidents.filter { $0.state == .detected && $0.diagnosis != nil && !isExecutors($0.id) && ($0.projectID == nil || $0.projectID == project?.id)
+            && !model.assistantOwnsProject($0.projectID ?? project?.id) && !model.assistantEngine.isHeld(AssistantEpisodeKey.incident(incidentID: $0.id))
             && (!isDraining || AutonomyDeploymentCoordinator.isSerious($0)) }
             .min { left, right in
                 guard left.severity == right.severity else { return left.severity.mostSevere(right.severity) == left.severity }
@@ -153,6 +154,11 @@ import Foundation
 
     private func decide(_ incident: AutonomyIncident) async throws {
         guard let diagnosis = incident.diagnosis?.outcome else { return }
+        let key = AssistantEpisodeKey.incident(incidentID: incident.id), stored = ledger.ledger
+        do {
+            // The assistant did something about it before it became unhealthy.
+            guard try await stored.sharedEpisodeOwner(key) != .assistant else { return model.assistantEngine.noteHeld(key) }
+        } catch { throw Later() }
         guard !isRecursive(incident) else { throw Quarantine(reason: "recursion_depth") }
         let source = incident.chatID.flatMap(model.chat)
         if diagnosis.closeTail, let source, await closeTail(source) {

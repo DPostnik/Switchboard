@@ -1096,4 +1096,49 @@ struct AutonomyLedgerTests {
             #expect(try await !ledger.updateAssistantRun(newer, from: .unknown, now: now))
         }
     }
+
+    // MARK: Assistant ownership and ramp
+
+    @Test func aSharedEpisodeHasOneOwner() async throws {
+        try await withLedger { ledger, file in
+            let other = AutonomyLedger(file: file)
+            #expect(try await ledger.sharedEpisodeOwner("e") == nil)
+            #expect(try await ledger.claimSharedEpisode("e", owner: .assistant, now: now))
+            #expect(try await !ledger.claimSharedEpisode("e", owner: .assistant, now: now))
+            #expect(try await !other.claimSharedEpisode("e", owner: .legacy, now: now))
+            try await other.releaseSharedEpisode("e", owner: .legacy)
+            #expect(try await other.sharedEpisodeOwner("e") == .assistant)
+            try await ledger.releaseSharedEpisode("e", owner: .assistant)
+            #expect(try await other.claimSharedEpisode("e", owner: .legacy, now: now))
+            #expect(try await ledger.sharedEpisodeOwner("e") == .legacy)
+
+            try await ledger.sweep(now: now.addingTimeInterval(AutonomyLedger.retention))
+            #expect(try await ledger.sharedEpisodeOwner("e") == .legacy)
+            sql(file, "UPDATE shared_episode_claims SET owner = 'from_newer_build'")
+            await #expect(throws: (any Error).self) { try await ledger.sharedEpisodeOwner("e") }
+            try await ledger.sweep(now: now.addingTimeInterval(AutonomyLedger.retention + 1))
+            #expect(try await ledger.sharedEpisodeOwner("e") == nil)
+        }
+    }
+
+    @Test func theRampStartsAgainAfterARollbackOrABreaker() async throws {
+        try await withLedger { ledger, _ in
+            func at(_ seconds: TimeInterval) -> Date { now.addingTimeInterval(seconds) }
+            for (nonce, state) in [("good", AutonomyDeploymentState.healthy), ("bad", .rolledBack)] {
+                try await ledger.recordDeployment(.init(bootNonce: nonce, incidentID: nil, batchID: "b", treeSHA: "t", bundleSHA256: "h", issued: now))
+                #expect(try await ledger.finishDeployment(nonce, state, now: at(state == .healthy ? 50 : 10)))
+            }
+            try await ledger.recordOverviewEvent(event("routine", .routineFailed, at: at(60)))
+            #expect(try await ledger.lastAssistantRampDisqualifierDate(since: now) == at(10))
+            #expect(try await ledger.lastAssistantRampDisqualifierDate(since: at(10)) == at(10))
+            #expect(try await ledger.lastAssistantRampDisqualifierDate(since: at(11)) == nil)
+
+            try await ledger.recordOverviewEvent(event("breaker", .breakerOpened, at: at(20)))
+            #expect(try await ledger.lastAssistantRampDisqualifierDate(since: now) == at(20))
+            // The next trip renews the same row; a reset does not count as a trip.
+            try await ledger.recordOverviewEvent(event("breaker", .breakerOpened, at: at(30)))
+            try await ledger.resolveOverviewEvent(episodeKey: "breaker", now: at(40))
+            #expect(try await ledger.lastAssistantRampDisqualifierDate(since: at(25)) == at(30))
+        }
+    }
 }

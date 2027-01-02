@@ -723,6 +723,7 @@ extension AutonomyVerificationFailure {
         }
         if Self.awaitsNetworkDecision(old), !Self.awaitsNetworkDecision(changed) { intake.resolveOverviewEvent(episodeKey: Self.needsNetworkEpisode(id)) }
         await followRun(changed, was: old)
+        if changed.state != old.state { await model.assistantEngine.noteWorkerRunChanged(changed) }
         return true
     }
     /// The run and the others that share its build, as far as they are in the same state.
@@ -2267,6 +2268,7 @@ extension AutonomyVerificationFailure {
         if run.state.holdsDeploymentLane { await releaseSlot(run, reason.rawValue) }
         await record(run, reason.rawValue, .denied, AgentCapabilityRecord.Reason.autonomyBacklogExecQuarantined)
         if reason == .needsNetwork { await tellMissingNetwork(run) }
+        if model.assistantOwnsProject(run.projectID), let stored = self.run(id) { await model.assistantEngine.handleQuarantinedBacklogRun(stored) }
         // A red stop is a calm card, not a call for attention.
         let isRedStop = (reason == .protectedPathsPredicted || reason == .protectedPathViolation) && isThreeZone(run.projectID)
         // The user may have settled the run meanwhile.
@@ -2943,6 +2945,7 @@ extension AutonomyVerificationFailure {
                                            projectID: projectID, chatID: nil)
         model.state.autonomyCircuitBreaker = breaker
         model.persist()
+        model.assistantEngine.noteRampDisqualifier(at: Date())
     }
 
     // MARK: - Full cycle: build and restart
@@ -4281,11 +4284,15 @@ extension AutonomyVerificationFailure {
         try await act(id) { try await performRetryRun(id, withStandardRole: true) }
     }
 
-    private func performRetryRun(_ id: UUID, withStandardRole: Bool = false) async throws {
+    /// Returns the new run.
+    @discardableResult private func performRetryRun(_ id: UUID, withStandardRole: Bool = false, byAssistant: Bool = false) async throws -> UUID {
         guard let old = run(id), old.state.isRetryable, !withStandardRole || Self.awaitsNetworkDecision(old), tasks[id] == nil, let project = activeProject(old.projectID) else { throw ActionFailure.unavailable }
         if old.source.isIncident {
             guard mayGoOn(old), let incident = try? await requireIncident(old) else { throw ActionFailure.unavailable }
-            return try await replace(old, with: Run(incident: incident, projectID: old.projectID, baseBranch: old.baseBranch, baseSHA: old.workerBaseSHA, createdAt: Date()))
+            var next = Run(incident: incident, projectID: old.projectID, baseBranch: old.baseBranch, baseSHA: old.workerBaseSHA, createdAt: Date())
+            if byAssistant { next.isAssistantReversible = true }
+            try await replace(old, with: next)
+            return next.runID
         }
         guard let snapshot = try? await list(project) else { throw ActionFailure.backlogUnreadable }
         // Edited content counts only after the user confirmed it again.
@@ -4298,9 +4305,10 @@ extension AutonomyVerificationFailure {
         }
         var next = Run(itemKey: old.itemKey, projectID: old.projectID, contentHash: item.contentHash, baseBranch: old.baseBranch, baseSHA: old.workerBaseSHA, createdAt: Date())
         next.isAutoReadyLight = row.statusProvenance == .groomerReadyLight ? true : nil
-        next.isAssistantReversible = row.statusProvenance == .assistantReversible ? true : nil
+        next.isAssistantReversible = byAssistant || row.statusProvenance == .assistantReversible ? true : nil
         if withStandardRole { next.useStandardRoleOverride = true }
         try await replace(old, with: next)
+        return next.runID
     }
     private func replace(_ old: Run, with new: Run) async throws {
         let id = old.runID, allowAutoReady = model.state.isBacklogAutoReadyLightEnabled, enabledAt = model.state.autoReadyLightEnabledAt
@@ -4534,6 +4542,69 @@ extension AutonomyVerificationFailure {
             reconcile()
         }
         return isTakenBack
+    }
+
+    /// Starts one bounded repair for the assistant and returns its run: a new try of the stopped item or repair with `itemKey`, or else the repair of an
+    /// incident that stands for `subject`. Nil when none may start now. The brief and the files come from a model, so they stay data in the prompt.
+    func enqueueAssistantFix(projectID: UUID, subject: String, brief: String, files: [String], isUrgent: Bool, itemKey: String?, now: Date = Date()) async -> UUID? {
+        guard !isStopping, isAssistantReversibleAllowed(projectID: projectID), activeProject(projectID) != nil else { return nil }
+        if !isReady { await reload() }
+        defer { reconcile() }
+        if let itemKey, let old = runs.first(where: { $0.itemKey == itemKey && $0.projectID == projectID && !$0.source.isIncident }) {
+            guard old.state == .quarantined, tasks[old.runID] == nil, await storeAssistantBrief(old, brief, files, now: now) else { return nil }
+            return try? await act(old.runID, requireReady: false) { try await performRetryRun(old.runID, byAssistant: true) }
+        }
+        // As for every other incident: only this app repairs itself, and only with self-healing on.
+        guard projectID == hostProject, model.state.autonomySelfHealingMode == .live else { return nil }
+        let known = itemKey.flatMap { key in
+            key.hasPrefix("incident:") ? UUID(uuidString: String(key.dropFirst("incident:".count))) : nil
+        }
+        // The subject is in the code: the fingerprint ignores the IDs of a detail.
+        let signal = AutonomySignal(kind: .verificationFailed, severity: isUrgent ? .p1 : .p2, code: "assistant-repair-" + AutonomyBacklogKey.lengthPrefixedSHA256([subject]).prefix(12),
+                                    projectID: projectID, detail: subject)
+        let diagnosis = AutonomyDiagnosis(outcome: .init(action: .fix, rootCause: brief, targetFiles: files), agent: AssistantEngine.tool, model: "", date: now)
+        let incident = await intake.commit { ledger -> AutonomyIncident? in
+            let id = if let known { known } else { try await ledger.record(signal, now: now).id }
+            guard try await ledger.transition(id, to: .triaging, reason: "assistant repair", now: now), try await ledger.finishTriage(id, diagnosis, now: now) else { return nil }
+            return try await ledger.incident(id)
+        } ?? nil
+        guard let incident else { return nil }
+        await reload()
+        if let old = repairRun(incident.id) {
+            guard old.state.isRetryable, tasks[old.runID] == nil else { return nil }
+            return try? await act(old.runID, requireReady: false) { try await performRetryRun(old.runID, byAssistant: true) }
+        }
+        var run = Run(incident: incident, projectID: projectID, createdAt: now)
+        run.isAssistantReversible = true
+        let new = run
+        guard await intake.commit({ try await $0.claimBacklogRun(new) }) == .claimed else { return nil }
+        await reload()
+        await followRun(new, was: nil)
+        return new.runID
+    }
+    /// The worker reads the brief with the item (`requireEligible`).
+    private func storeAssistantBrief(_ run: Run, _ brief: String, _ files: [String], now: Date) async -> Bool {
+        let key = run.itemKey, hash = run.contentHash
+        return await intake.commit { ledger in
+            guard var item = try await ledger.backlogWorkItem(key: key), item.contentHash == hash else { return false }
+            let old = item.spec
+            var spec = old ?? AutonomyTaskSpec(summary: "")
+            spec.summary = [spec.summary, brief].filter { !$0.isEmpty }.joined(separator: "\n")
+            spec.predictedFiles = files
+            if let old { return try await ledger.updateBacklogSpec(itemKey: key, expectedContentHash: hash, from: old, to: spec, now: now) }
+            item.spec = spec; item.updatedAt = now
+            try await ledger.upsertBacklogWorkItem(item)
+            return true
+        } == true
+    }
+    /// The assistant stopped waiting. Finished work and work that waits for the user stays as it is.
+    func cancelAssistantWorkerRun(_ runID: UUID) async {
+        if !isReady { await reload() }
+        guard let run = run(runID) else { return }
+        switch run.state {
+        case .queued, .queuedConflict, .queuedQuotaWait, .queuedCapacityWait, .preparing, .running, .queuedForVerify, .verifying, .queuedForEvaluation, .evaluating: await end(runID, .byUser)
+        default: break
+        }
     }
 
     enum TakeoverMode: Equatable, Sendable { case fixAndMerge, manualFullAccess }

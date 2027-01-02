@@ -819,6 +819,8 @@ public struct SavedState: Codable, Sendable {
     /// The user raised the daily limits of the first live days.
     public var assistantRampRaised: Bool?
     public var isAssistantRampRaised: Bool { assistantRampRaised == true }
+    /// The latest event that started the clean days of `AssistantRampPolicy` again.
+    public var assistantRampDisqualifiedAt: Date?
     /// Projects that the assistant works in; absent means none.
     public var assistantEnabledProjects: Set<UUID>?
     public var resolvedAssistantEnabledProjects: Set<UUID> { assistantEnabledProjects ?? [] }
