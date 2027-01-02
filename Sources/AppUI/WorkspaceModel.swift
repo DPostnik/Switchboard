@@ -792,7 +792,7 @@ struct ChatRunState: Equatable {
     private(set) var storeLoadFailed = false
     /// Run flags per chat; they change at turn and send boundaries. The live activity line is in `activity.statuses`.
     @Published var runs: [String: ChatRunState] = [:] {
-        didSet { runsRevision &+= 1; syncHistoryState(); batchReleases.projectActivityChanged() }
+        didSet { runsRevision &+= 1; syncHistoryState(); batchReleases.projectActivityChanged(); publishCoordinatorState() }
     }
     /// Values that change many times per turn, observed per property by the views that show them (`ChatActivityStore`).
     let activity = ChatActivityStore()
@@ -815,17 +815,23 @@ struct ChatRunState: Equatable {
     /// Idle chats whose agent still runs background tasks and will resume on its own; thread ID -> task count.
     private(set) var backgroundWaits: [String: Int] {
         get { activity.backgroundWaits }
-        set { activity.replaceBackgroundWaits(newValue) }
+        set { publishingBackgroundWork { activity.replaceBackgroundWaits(newValue) } }
     }
     /// Thread ID -> sub-agents its agent delegated to (running ones and those finished since the last user message).
     private(set) var subagents: [String: [AgentSubagent]] {
         get { activity.subagents }
-        set { activity.replaceSubagents(newValue) }
+        set { publishingBackgroundWork { activity.replaceSubagents(newValue) } }
     }
     /// Thread ID -> background commands and watchers of its agent (running ones and those finished since the last user message).
     private(set) var backgroundTasks: [String: [AgentBackgroundTask]] {
         get { activity.backgroundTasks }
-        set { activity.replaceBackgroundTasks(newValue) }
+        set { publishingBackgroundWork { activity.replaceBackgroundTasks(newValue) } }
+    }
+    /// Progress of the same work changes often and is not in the coordinator's state.
+    private func publishingBackgroundWork(_ change: () -> Void) {
+        let before = backgroundWorkChatIDs
+        change()
+        if backgroundWorkChatIDs != before { publishCoordinatorState() }
     }
     /// Thread ID -> running sub-agents silent longer than `SubagentWatch` allows; set by `SubagentWatching`.
     var stalledSubagents: [String: Set<String>] {

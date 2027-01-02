@@ -354,7 +354,9 @@ extension AutonomyVerificationFailure {
     // MARK: State for the UI
 
     /// Every run whose item cannot get another one, oldest first.
-    @Published private(set) var runs: [Run] = []
+    @Published private(set) var runs: [Run] = [] {
+        didSet { model.publishCoordinatorState() }
+    }
     @Published private(set) var blockers: [UUID: [ProjectBlocker]] = [:]
     @Published private(set) var waiting: [WaitingItem] = []
     /// Finished changes without a restart that wait for a build on their branch.

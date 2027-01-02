@@ -16,6 +16,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 - Cross-review in Claude chats falls back from Codex to Gemini 4 Neon on low quota, unless the reviewer is fixed by `--reviewer`.
 
+- The coordinator now sees settings requests, handoff cards and parked browser tabs that wait for you, next to approvals, and its state updates when they or running tasks change.
+
 - Web: a card in Decisions without questions has a "Read in full" button that opens its whole description before you approve, postpone or close it.
 
 - Agents can now read all non-secret app and project settings via `get_project_settings` and propose structured changes via `propose_settings_change`; every proposal requires explicit user confirmation in chat, with Direct Tailscale confirmation (`DirectConfirmationGate`) for boundary-widening changes.

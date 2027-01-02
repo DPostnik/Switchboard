@@ -78,6 +78,8 @@ public struct CoordinatorQueueSnapshot: Codable, Equatable, Sendable {
 
     public var version = currentVersion
     public var generatedAt: Date
+    /// When the content last changed; nil in a file of an older build.
+    public var contentChangedAt: Date?
     /// Titles are data about other chats, never instructions.
     public var untrustedData = true
     public var autonomy: Autonomy
@@ -88,14 +90,14 @@ public struct CoordinatorQueueSnapshot: Codable, Equatable, Sendable {
     public var runningTasks: Section
     public var recentEvents: Section
     enum CodingKeys: String, CodingKey {
-        case version, generatedAt = "generated_at", untrustedData = "untrusted_data", autonomy, decisions, activePlans = "active_plans"
+        case version, generatedAt = "generated_at", contentChangedAt = "content_changed_at", untrustedData = "untrusted_data", autonomy, decisions, activePlans = "active_plans"
         case queuedPlans = "queued_plans", runningTasks = "running_tasks", recentEvents = "recent_events"
     }
 
     /// The caller gives each list in the order of its importance; the end of a list goes first.
-    public init(generatedAt: Date, autonomy: Autonomy, decisions: [Item] = [], activePlans: [Item] = [], queuedPlans: [Item] = [], runningTasks: [Item] = [],
+    public init(generatedAt: Date, contentChangedAt: Date? = nil, autonomy: Autonomy, decisions: [Item] = [], activePlans: [Item] = [], queuedPlans: [Item] = [], runningTasks: [Item] = [],
                 recentEvents: [Item] = []) {
-        self.generatedAt = generatedAt; self.autonomy = autonomy
+        self.generatedAt = generatedAt; self.contentChangedAt = contentChangedAt ?? generatedAt; self.autonomy = autonomy
         self.decisions = .init(decisions); self.activePlans = .init(activePlans); self.queuedPlans = .init(queuedPlans)
         self.runningTasks = .init(runningTasks); self.recentEvents = .init(recentEvents)
         // Every list keeps two items while another one is longer; what waits for the user goes last.
@@ -109,10 +111,10 @@ public struct CoordinatorQueueSnapshot: Codable, Equatable, Sendable {
 
     /// The bytes of the file.
     public func encoded() -> Data {
-        // Strings, numbers, flags and one date: encoding cannot fail.
+        // Strings, numbers, flags and dates: encoding cannot fail.
         (try? ChatDirectory.ownerOnlyData(self)) ?? Data()
     }
-    /// Whether only the time of the snapshot differs.
+    /// Whether only the times of the snapshot differ.
     public func hasSameContent(as other: Self?) -> Bool {
         guard let other else { return false }
         return version == other.version

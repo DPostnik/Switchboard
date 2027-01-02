@@ -108,19 +108,30 @@ public struct CoordinatorChatControlReply: Codable, Equatable, Sendable {
         /// The action may have happened. It must not be repeated.
         case uncertain
     }
-    /// An approval, question or form that waits for the user. `title` is redacted, bounded and marked as untrusted data.
+    /// Something that waits for the user. `title` is redacted, bounded and marked as untrusted data.
     public struct PendingAccess: Codable, Equatable, Sendable {
         public static let maximumTitleBytes = 200
+        /// `approval` (approvals, questions and forms), `settings_proposal`, `handoff_proposal` or `browser_assist`.
+        /// `decide_access_request` answers only an `approval`.
+        public var kind: String
+        /// Empty for a parked tab whose chat is gone.
         public var chatID: String
         public var requestID: String
         public var tool: String
         public var classification: String
         public var title: String
         enum CodingKeys: String, CodingKey {
-            case chatID = "chat_id", requestID = "request_id", tool, classification, title
+            case kind, chatID = "chat_id", requestID = "request_id", tool, classification, title
         }
-        public init(chatID: String, requestID: String, tool: String, classification: String, title: String) {
-            self.chatID = chatID; self.requestID = requestID; self.classification = classification
+        public init(from decoder: any Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            kind = try container.decodeIfPresent(String.self, forKey: .kind) ?? "approval"
+            chatID = try container.decode(String.self, forKey: .chatID); requestID = try container.decode(String.self, forKey: .requestID)
+            tool = try container.decode(String.self, forKey: .tool); classification = try container.decode(String.self, forKey: .classification)
+            title = try container.decode(String.self, forKey: .title)
+        }
+        public init(kind: String = "approval", chatID: String, requestID: String, tool: String, classification: String, title: String) {
+            self.kind = kind; self.chatID = chatID; self.requestID = requestID; self.classification = classification
             self.tool = Self.clean(tool, maximumBytes: 80)
             self.title = "<untrusted-data>" + Self.clean(title, maximumBytes: Self.maximumTitleBytes) + "</untrusted-data>"
         }

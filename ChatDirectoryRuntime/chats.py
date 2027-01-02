@@ -181,7 +181,8 @@ def _coordinator_state(root):
     if not isinstance(state, dict) or state.get("version") != COORDINATOR_STATE_VERSION:
         raise common.StoreError("corrupt", f"Unsupported content of {COORDINATOR_STATE_NAME}")
     return {**common.sanitize_output(state), "available": True, "untrusted_data": True,
-            "age_seconds": common.age({"generatedAt": state.get("generated_at")})}
+            "age_seconds": common.age({"generatedAt": state.get("generated_at")}),
+            "content_age_seconds": common.age({"generatedAt": state.get("content_changed_at") or state.get("generated_at")})}
 
 
 def list_chats(snapshot, own, arguments, ctx=None):

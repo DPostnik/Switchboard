@@ -248,7 +248,7 @@ Transport and formatting flags (excluded from functional gate checks): `--chat`,
 - **Coordinator state (`list_chats` with `include_coordinator_state`, 2026-12-27):** offered and accepted only with both `--app-state`
   and `--coordinator`; any other call with the argument is refused. `chats.py` reads `coordinator-state.json` (`0600`, at most 4 KB,
   no symlinks), a file of its own like `account-limits.json`: open decisions, active and queued plans, running tasks, recent events.
-  The app redacts the titles; the answer always has `untrusted_data: true` and `age_seconds`. It changes nothing.
+  The app redacts the titles; the answer always has `untrusted_data: true`, `age_seconds` and `content_age_seconds`. It changes nothing.
 - **Overview coordinator & archive (`OverviewCoordinator.swift`, `ChatArchiveHandling.swift`,
   2026-12-24, 2026-12-26):** ordinary chat of the backlog hub (else first visible project) with a
   strict `Reader` role on Claude, Codex and Antigravity, whatever role the project or the stored chat
@@ -375,7 +375,9 @@ Transport and formatting flags (excluded from functional gate checks): `--chat`,
     the user it lifts only a `.coordinator` pause. `set_chat_model` (`.user`, idle chat) checks the
     provider's catalog. All refuse coordinators, archived chats and scheduled records; send and
     continue also refuse a chat that waits for the user.
-  - `list_pending_access_requests` only reads; titles are redacted, `<= 200` B, untrusted data.
+  - `list_pending_access_requests` only reads; titles are redacted, `<= 200` B, untrusted data. `kind` is `approval`
+    (`PendingAction`: approvals, questions, forms), `settings_proposal`, `handoff_proposal` or `browser_assist`.
+    `decide_access_request` looks only at yellow `approval` requests; the other kinds are decided on their cards.
   - Access triage (`CoordinatorAccessHandling.swift`, `CoordinatorAccessTriage.swift`, 2026-12-26): the
     exception of invariant 5. It needs autonomy, `SavedState.coordinatorAccessMode` other than `off`
     and a yellow verdict; red requests, coordinators, archived chats and scheduled records are never

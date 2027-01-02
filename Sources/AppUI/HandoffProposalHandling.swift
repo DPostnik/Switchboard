@@ -56,11 +56,13 @@ import AppCore
         let announce = handoffProposalsLoaded
         handoffProposalsLoaded = true
         guard current != handoffProposals else {
-            if !announce { reconcileCoordinatorDigests() }
+            // The first look also tells what was loaded before the plans, when nothing could be published.
+            if !announce { publishCoordinatorState(); reconcileCoordinatorDigests() }
             return
         }
         let known = Set(handoffProposals.map(\.id))
         handoffProposals = current
+        publishCoordinatorState()
         pruneHiddenHandoffProposalIDs(keeping: Set(current.map(\.id)))
         if announce {
             for proposal in current where !known.contains(proposal.id) {

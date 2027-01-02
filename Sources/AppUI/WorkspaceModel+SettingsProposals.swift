@@ -62,6 +62,7 @@ import AgentContract
         settingsProposals = current
         settingsProposalBoundaryNotes = boundaryNotesByID.filter { !$0.value.isEmpty }
         mobileRemote.requestPublication(immediate: true)
+        publishCoordinatorState()
         if announce {
             for review in current where !known.contains(review.id) {
                 guard let chat = review.requestingChat(in: state.chats) else { continue }

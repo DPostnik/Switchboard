@@ -50,13 +50,13 @@ import TestSupport
     }
 
     func ask(_ action: CoordinatorChatControlRequest.Action, chat: String? = nil, text: String? = nil, interrupt: Bool? = nil, model name: String? = nil,
-             effort: String? = nil, reason: String? = "Asked", token: String? = nil, source: String? = nil, age: TimeInterval = 0) async -> CoordinatorChatControlReply {
+             effort: String? = nil, reason: String? = "Asked", requestID: String? = nil, decision: String? = nil, token: String? = nil, source: String? = nil, age: TimeInterval = 0) async -> CoordinatorChatControlReply {
         _ = model.chatControlAccess()
         let now = Date().timeIntervalSince1970
         return await model.answerChatControl(CoordinatorChatControlRequest(
             id: UUID().uuidString, token: token ?? model.chatControlToken?.value ?? "", sourceChatID: source ?? own, action: action,
             chatID: chat ?? (action == .listPendingAccess ? nil : target), text: text, interruptIfBusy: interrupt, model: name, effort: effort, reason: reason,
-            createdAt: now - age, expiresAt: now + 60))
+            requestID: requestID, decision: decision, createdAt: now - age, expiresAt: now + 60))
     }
     /// Ends the present turn of the coordinator and starts one with this trigger, or with none.
     func turn(_ trigger: CoordinatorTurnTrigger?) {
@@ -314,6 +314,83 @@ import TestSupport
     #expect(item.title.components(separatedBy: "untrusted-data").count == 3)
     #expect(item.title.utf8.count <= 200 + "<untrusted-data></untrusted-data>".utf8.count)
     #expect(await fixture.ask(.listPendingAccess, chat: fixture.own).requests == [])
+}
+
+@Test @MainActor func everythingThatWaitsIsListedButOnlyRequestsAreDecided() async throws {
+    let fixture = try await ControlFixture(), model = fixture.model; defer { fixture.remove() }
+    let idle = model.browserAssist; defer { model.browserAssist = idle }
+    func eventually(_ condition: () -> Bool) async -> Bool {
+        for _ in 0..<200 { if condition() { return true }; try? await Task.sleep(for: .milliseconds(25)) }
+        return condition()
+    }
+    model.state.coordinatorAccessMode = .live
+    model.coordinatorStateSharing.delay = .milliseconds(1)
+    await model.refreshHandoffPlansAsync()
+    await model.writeCoordinatorState()
+    func written(_ status: String) -> Bool { model.coordinatorStateSharing.written?.decisions.items.contains { $0.status == status && $0.chatID == fixture.target } == true }
+
+    // Each card reaches the state file by itself.
+    model.settingsProposalDirectory = fixture.root.appendingPathComponent("settings")
+    try FileManager.default.createDirectory(at: model.settingsProposalDirectory, withIntermediateDirectories: true)
+    var change = SettingsProposal.Change(project: fixture.project.path); change.addPresets = ["swift"]
+    try JSONEncoder().encode(SettingsProposal(chat: fixture.target, reason: "Build the app", changes: [change]))
+        .write(to: model.settingsProposalDirectory.appendingPathComponent("request.json"))
+    model.refreshSettingsProposals()
+    #expect(await eventually { written("settings_proposal") })
+
+    let card = HandoffProposal(sourceChatID: fixture.target, targetProjectID: fixture.project.id, targetProjectName: "Shop", title: "Next", prompt: "Do it")
+    try HandoffProposalInbox.write(card, directory: model.handoffProposalDirectory)
+    await model.refreshHandoffProposalsAsync()
+    #expect(await eventually { written("handoff_proposal") })
+
+    let browser = fixture.root.appendingPathComponent("browser"), profiles = BrowserProfileStore(root: browser), tab = String(repeating: "a", count: 32)
+    let session = try #require(model.chat(fixture.target)?.nativeSession), tabs = ParkedTabStore(root: browser).directory
+    try FileManager.default.createDirectory(at: tabs, withIntermediateDirectories: true)
+    let grant = try profiles.prepareNew(project: fixture.project.path, connection: session.connection)
+    try profiles.acknowledge(grant, session: session)
+    let entry: [String: Any] = ["session": tab, "environment": grant.environment.uuidString.lowercased(), "targetId": "T", "site": "jobs.test",
+                                "reason": "Sign in", "state": "waiting", "parkedAt": Date().timeIntervalSince1970]
+    try JSONSerialization.data(withJSONObject: entry).write(to: tabs.appendingPathComponent(tab + ".json"))
+    model.browserAssist = BrowserAssistCenter(root: browser, runtime: nil)
+    model.browserAssist.start(model: model)
+    #expect(await eventually { written("browser_assist") })
+    let state = try #require(model.coordinatorStateSharing.written)
+    #expect(state.contentChangedAt == state.generatedAt)
+
+    let action = try fixture.approval("ls")
+    model.pending = [action]
+    let items = try #require(await fixture.ask(.listPendingAccess).requests)
+    #expect(items.map(\.kind) == ["approval", "settings_proposal", "handoff_proposal", "browser_assist"])
+    #expect(items.map(\.requestID) == [action.id, "request.json", card.id, tab] && items.allSatisfy { $0.chatID == fixture.target })
+    #expect(items.map(\.classification) == ["command_approval", "settings_proposal", "handoff", "waiting"])
+    #expect(items.map(\.title) == ["ls", "Build the app", "Shop · Next", "Sign in"].map { "<untrusted-data>\($0)</untrusted-data>" })
+    #expect(await fixture.ask(.listPendingAccess, chat: fixture.target.uppercased()).requests == items)
+    #expect(await fixture.ask(.listPendingAccess, chat: fixture.own).requests == [])
+
+    for item in items.dropFirst() {
+        for decision in ["allow_once", "deny"] {
+            #expect(await fixture.ask(.decideAccess, requestID: item.requestID, decision: decision).status == .refused)
+        }
+    }
+    #expect(await fixture.ask(.listPendingAccess).requests == items && fixture.log.isEmpty)
+}
+
+@Test @MainActor func theStateFollowsRunsThatSaveNothing() async throws {
+    let fixture = try await ControlFixture(), model = fixture.model; defer { fixture.remove() }
+    try fixture.change { $0.scheduledJobID = UUID() }
+    model.coordinatorStateSharing.delay = .milliseconds(1)
+    await model.refreshHandoffPlansAsync()
+    func follows(_ isRunning: Bool) async -> Bool {
+        for _ in 0..<200 {
+            if let state = model.coordinatorStateSharing.written, state.runningTasks.items.contains(where: { $0.chatID == fixture.target }) == isRunning { return true }
+            try? await Task.sleep(for: .milliseconds(25))
+        }
+        return false
+    }
+    fixture.run()
+    #expect(await follows(true))
+    model.runs[fixture.target] = nil
+    #expect(await follows(false))
 }
 
 @Test @MainActor func controlRequestsAreTakenOnceAndHoldTheRestart() async throws {

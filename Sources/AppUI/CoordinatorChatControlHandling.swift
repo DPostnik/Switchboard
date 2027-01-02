@@ -349,8 +349,10 @@ struct CoordinatorTurn: Equatable {
                      logged: .setModel, summary: label(previous) + " → " + label(applied), undo: .restoreModel(previous, applied: applied))
     }
 
+    /// Everything that waits for the user: requests first, then the cards by chat, then parked tabs. Only requests can be answered from here.
     private func pendingAccess(_ request: CoordinatorChatControlRequest) -> CoordinatorChatControlReply {
-        let items = pending.filter { action in request.chatID.map { action.threadID.caseInsensitiveCompare($0) == .orderedSame } ?? true }.map { action in
+        func isAsked(_ chatID: String) -> Bool { request.chatID.map { chatID.caseInsensitiveCompare($0) == .orderedSame } ?? true }
+        var items = pending.filter { isAsked($0.threadID) }.map { action in
             let interaction = action.interaction
             let (classification, text): (String, String?) = switch interaction.kind {
             case .approval: (interaction.command == nil ? "approval" : "command_approval", interaction.command)
@@ -361,6 +363,18 @@ struct CoordinatorTurn: Equatable {
             }
             return Reply.PendingAccess(chatID: action.threadID, requestID: action.id, tool: interaction.auditSource ?? interaction.origin.rawValue,
                                        classification: classification, title: text ?? interaction.reason ?? interaction.details)
+        }
+        for (chatID, reviews) in settingsProposalsByChat.sorted(by: { $0.key < $1.key }) where isAsked(chatID) {
+            items += reviews.map { Reply.PendingAccess(kind: "settings_proposal", chatID: chatID, requestID: $0.id, tool: "settings_proposal",
+                                                       classification: "settings_proposal", title: $0.coordinatorTitle) }
+        }
+        for (chatID, proposals) in handoffProposalsByChat.sorted(by: { $0.key < $1.key }) where isAsked(chatID) {
+            items += proposals.map { Reply.PendingAccess(kind: "handoff_proposal", chatID: chatID, requestID: $0.id, tool: "handoff_proposal",
+                                                         classification: $0.isPlanStep ? "plan_step" : "handoff", title: "\($0.targetProjectName) · \($0.title)") }
+        }
+        items += browserAssist.items.filter { isAsked($0.chatID ?? "") }.map {
+            Reply.PendingAccess(kind: "browser_assist", chatID: $0.chatID ?? "", requestID: $0.id, tool: "browser_assist",
+                                classification: $0.tab.state, title: $0.coordinatorTitle)
         }
         return Reply(id: request.id, status: .done, message: items.isEmpty ? L10n.text("Никто не ждёт решения.", "Nothing waits for a decision.")
             : L10n.text("Решение принимает только пользователь.", "Only the user decides."), requests: items)

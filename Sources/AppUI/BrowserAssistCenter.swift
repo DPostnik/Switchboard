@@ -135,7 +135,7 @@ import AppCore
         let ended = Set(items.map(\.id)).subtracting(next.map(\.id))
         for session in ended { clocks[session] = nil }
         withdrawNotifications(ended)
-        if items != next { items = next; model.refreshDockBadge() }
+        if items != next { items = next; model.refreshDockBadge(); model.publishCoordinatorState() }
     }
 
     /// The helper rechecks the entry under the operation lock and records a close before sending it, so asking again never closes twice.

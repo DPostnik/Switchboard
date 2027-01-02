@@ -24,6 +24,22 @@ struct CoordinatorQueueSnapshotTests {
         #expect(state.hasSameContent(as: empty) == false)
     }
 
+    @Test func theTimeOfTheChangeIsKeptButIsNotContent() throws {
+        let later = now.addingTimeInterval(60)
+        let state = CoordinatorQueueSnapshot(generatedAt: later, contentChangedAt: now, autonomy: autonomy)
+        #expect(state.contentChangedAt == now && CoordinatorQueueSnapshot(generatedAt: now, autonomy: autonomy).contentChangedAt == now)
+        #expect(state.hasSameContent(as: .init(generatedAt: later, contentChangedAt: later, autonomy: autonomy)))
+        #expect(String(decoding: state.encoded(), as: UTF8.self).contains("\"content_changed_at\":\"2027-01-15T08:00:00Z\""))
+    }
+
+    @Test func aPendingRequestWithoutAKindIsAnApproval() throws {
+        typealias Access = CoordinatorChatControlReply.PendingAccess
+        let old = #"{"chat_id":"c","request_id":"r","tool":"Bash","classification":"approval","title":"<untrusted-data>ls</untrusted-data>"}"#
+        #expect(try JSONDecoder().decode(Access.self, from: Data(old.utf8)) == Access(chatID: "c", requestID: "r", tool: "Bash", classification: "approval", title: "ls"))
+        let card = Access(kind: "handoff_proposal", chatID: "c", requestID: "r", tool: "handoff_proposal", classification: "handoff", title: "Shop")
+        #expect(try JSONDecoder().decode(Access.self, from: JSONEncoder().encode(card)) == card && card.kind == "handoff_proposal")
+    }
+
     @Test func aLargeStateFitsAndCountsWhatIsLeftOut() {
         let state = CoordinatorQueueSnapshot(generatedAt: now, autonomy: autonomy, decisions: items(12, "Decision"), activePlans: items(20, "Active"),
                                              queuedPlans: items(30, "Queued"), runningTasks: items(9, "Task"), recentEvents: items(30, "Event"))

@@ -2504,8 +2504,19 @@ class CoordinatorStateTests(unittest.TestCase):
         self.assertIs(state["untrusted_data"], True)
         self.assertIs(state["available"], True)
         self.assertTrue(55 <= state["age_seconds"] <= 120, state)
+        # A file of an older build has no time of the last change.
+        self.assertNotIn("content_changed_at", state)
+        self.assertEqual(state["content_age_seconds"], state["age_seconds"])
         self.assertEqual(state["queued_plans"], {"items": [{"id": "0f0e0d0c-1111-4222-8333-444455556666", "title": "Plan",
                                                             "after": "plan:0F0E0D0C-1111-4222-8333-444455556667"}], "more": "+ 2 more"})
+
+    def test_the_content_has_an_age_of_its_own(self):
+        changed = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - 600))
+        self.write(content_changed_at=changed)
+        state = json.loads(self.ask(self.coordinator)[2])["coordinator_state"]
+        self.assertEqual(state["content_changed_at"], changed)
+        self.assertTrue(595 <= state["content_age_seconds"] <= 660, state)
+        self.assertTrue(55 <= state["age_seconds"] <= 120, state)
 
     def test_a_missing_file_is_no_error_and_an_unknown_or_linked_one_is(self):
         self.assertEqual(json.loads(self.ask(self.coordinator)[2])["coordinator_state"], {"available": False, "untrusted_data": True})

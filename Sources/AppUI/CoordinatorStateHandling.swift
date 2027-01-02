@@ -58,10 +58,24 @@ import Foundation
             }
             if control.queueState == nil { active.append((plan.updatedAt, item)) } else { queued.append((control.isUserPriority ? 0 : 1, control.queuedAt ?? .distantPast, item)) }
         }
+        for (chatID, reviews) in settingsProposalsByChat.sorted(by: { $0.key < $1.key }) {
+            let projectName = chat(chatID).flatMap { project($0.projectID)?.name }
+            decisions += reviews.map { Item(id: $0.id, title: $0.coordinatorTitle, project: projectName, status: "settings_proposal", chatID: chatID) }
+        }
+        for (chatID, proposals) in handoffProposalsByChat.sorted(by: { $0.key < $1.key }) {
+            // A plan that is listed above already stands for the card of its step.
+            decisions += proposals.filter { $0.planID.map { !told.contains($0.lowercased()) } ?? true }.map {
+                Item(id: $0.id, title: $0.title, project: $0.targetProjectName, status: "handoff_proposal", chatID: chatID)
+            }
+        }
+        decisions += browserAssist.items.map { item in
+            Item(id: item.id, title: item.coordinatorTitle, project: item.chatID.flatMap { chat($0) }.flatMap { project($0.projectID)?.name },
+                 status: "browser_assist", chatID: item.chatID)
+        }
         let busy = Set(busyChatIDs).union(backgroundWorkChatIDs)
         let running = state.chats.filter { busy.contains($0.id) && !$0.isCoordinator && !isUserWork($0) }.sorted { ($0.updated, $0.id) > ($1.updated, $1.id) }
         return CoordinatorQueueSnapshot(
-            generatedAt: now,
+            generatedAt: now, contentChangedAt: now,
             autonomy: .init(isEnabled: state.isCoordinatorAutonomyEnabled, mayLaunch: state.coordinatorMayLaunch, selfHealing: (state.autonomySelfHealingMode ?? .off).rawValue,
                             isBreakerOpen: state.autonomyCircuitBreaker?.isOpen == true, slotsInUse: autonomousSlotsInUse(), maximumSlots: state.resolvedMaxConcurrentAutonomousWorkers),
             decisions: decisions,
@@ -72,4 +86,15 @@ import Foundation
                 Item(title: $0.title, project: $0.projectID.flatMap { project($0)?.name }, status: $0.kind.rawValue, chatID: $0.chatID)
             })
     }
+}
+
+/// What the coordinator reads about a card; the caller cleans it, because it comes from an agent.
+extension SettingsProposalReview {
+    var coordinatorTitle: String {
+        if let reason, !reason.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return reason }
+        return projects.isEmpty ? "Semantic memory" : projects.map(\.name).joined(separator: ", ")
+    }
+}
+extension BrowserAssistCenter.Item {
+    var coordinatorTitle: String { tab.reason.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? tab.site : tab.reason }
 }
