@@ -2989,7 +2989,9 @@ extension AutonomyVerificationFailure {
             return lookAgain(after: remoteRetry)
         }
         if !isDirect { installedAhead.remove(first.projectID) }
-        let members = isDirect || first.source.isIncident || soloRuns.contains(first.runID) ? [first] : await combinable(first, with: runs.filter {
+        // Host `main` backlog runs use `BatchReleaseCoordinator` instead of the duplicate `backlogTrain` path.
+        let isHostMain = first.projectID == hostProject && first.baseBranch == "main"
+        let members = isDirect || first.source.isIncident || soloRuns.contains(first.runID) || isHostMain ? [first] : await combinable(first, with: runs.filter {
             $0.runID != first.runID && !$0.source.isIncident && $0.projectID == first.projectID && $0.baseBranch == first.baseBranch && $0.baseSHA == first.baseSHA && !needsNoRestart($0)
                 && !soloRuns.contains($0.runID) && isReady($0, restarts: restarts)
         })

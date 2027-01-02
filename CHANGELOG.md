@@ -58,6 +58,10 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 - Render the 3-bullet Feature Recap and Direct-only inline MP4 player in Web Briefing Block 1 (Supabase shows text-only recap and a Direct hint).
 
+- Route all Switchboard `main` non-incident autonomous backlog runs unconditionally through `BatchReleaseCoordinator` instead of the duplicate `backlogTrain` path, preserving P0/P1 incident repairs, `soloRuns`, non-`main` bases, fast-lane non-restart delivery, and external-project merges.
+
+- Mark legacy `RemoteProject.backlogItems` dual-publish and Web Overview helper `@deprecated` for one release cycle until `assistant_briefing_v1` is deployed.
+
 - Clean up orphaned verification trains and standalone `awaiting_live` batches via Swift host directives, with a conservative 24h queue backstop and Direct-only Web `cancel_orphan_train` fallback.
 
 - Rebase stale autonomous backlog runs onto `tip(run.baseBranch)` before checking `mayReplaceInstalledBuild` (capped at 2 automatic rebases, then `rebase_cap_exceeded`).

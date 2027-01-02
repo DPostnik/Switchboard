@@ -129,9 +129,9 @@ extension BatchPoolEntry {
         guard let release, release.phase == .stagedAwaitingRestart, deployment.watchdogStatus() == .current else { return nil }
         return release.phaseSince.addingTimeInterval(deployment.backlogDrain)
     }
-    /// Branches of chats or plans wait, so a verified run of the backlog shares their build and restart.
+    /// Every verified backlog run of the host project enters the release pool so one pipeline owns its build, restart, and publication.
     func takesBacklogRuns(of projectID: UUID) -> Bool {
-        isReady && projectID == executor.hostProject && entries.contains { ($0.status == .ready || $0.status == .waitingForQueue) && $0.sourceKind != .backlogAuto }
+        isReady && projectID == executor.hostProject
     }
 
     // MARK: - Schedule

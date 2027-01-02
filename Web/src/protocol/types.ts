@@ -117,9 +117,9 @@ export interface RemoteProject {
   backlogCards?: RemoteBacklogCard[] | null
   /** How many of them did not fit. */
   backlogCardsOmitted?: number | null
-  /** Open structured backlog items (from local and hub backlogs) shown as cards on Overview; absent when empty or on older hosts. */
+  /** @deprecated Superseded by `assistantBriefing` (`assistant_briefing_v1`); kept for one release cycle for cached Web clients. */
   backlogItems?: RemoteBacklogItem[] | null
-  /** How many open backlog items did not fit. */
+  /** @deprecated Superseded by `assistantBriefing` (`assistant_briefing_v1`); how many open backlog items did not fit. */
   backlogItemsOmitted?: number | null
   /** Counts of the open backlog items; absent when there are none or on older hosts. */
   backlogSummary?: RemoteBacklogSummary | null

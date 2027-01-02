@@ -146,7 +146,7 @@ export function hasRemoteCapability(device: RemoteDevice, capability: string): b
   return [remoteCapabilities, projects[0]?.remoteCapabilities].some((list) => list?.includes(capability) === true)
 }
 
-/** Open structured backlog items outside hidden projects; `projectID` keeps those of one project. */
+/** @deprecated Superseded by `assistantBriefing` (`assistant_briefing_v1`); kept for one release cycle for cached Web clients. */
 export function backlogItems(device: RemoteDevice, projectID?: string): Array<{ item: RemoteBacklogItem; project: RemoteProject }> {
   return device.snapshot.projects
     .filter((project) => project.hidden !== true && (projectID === undefined || project.id === projectID))

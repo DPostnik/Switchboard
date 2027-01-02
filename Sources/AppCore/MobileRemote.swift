@@ -239,9 +239,10 @@ public struct RemoteProject: Codable, Identifiable, Sendable, Equatable {
     public var backlogCards: [RemoteBacklogCard]?
     /// How many cards did not fit into `backlogCards`; nil when all did.
     public var backlogCardsOmitted: Int?
-    /// Open structured backlog items (from local and hub backlogs) for Web Overview cards; nil when empty or on older hosts.
+    /// @deprecated Superseded by `assistantBriefing` (`assistant_briefing_v1`).
+    /// shortcut: legacy `backlogItems` dual-publish kept for one release cycle until `assistant_briefing_v1` is deployed on `origin/main` and verified for cached Web clients.
     public var backlogItems: [RemoteBacklogItem]?
-    /// How many open backlog items did not fit into `backlogItems`; nil when all did.
+    /// @deprecated Superseded by `assistantBriefing` (`assistant_briefing_v1`); how many open backlog items did not fit into `backlogItems`.
     public var backlogItemsOmitted: Int?
     /// Counts of the open backlog items; nil when there are none or on older hosts.
     public var backlogSummary: RemoteBacklogSummary?

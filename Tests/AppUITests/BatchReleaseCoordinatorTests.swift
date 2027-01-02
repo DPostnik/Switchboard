@@ -151,6 +151,29 @@ import Testing
         for name in names { result.append(try await park(name, ["Sources/App/\(name).swift": "let x = 1\n"])) }
         return result
     }
+    /// A verified autonomous backlog run parked in the pool without any interactive branch.
+    @discardableResult func parkBacklogAuto(_ name: String, _ files: [String: String]) async throws -> BatchPoolEntry {
+        model.state.coordinatorAutonomyEnabled = true
+        model.state.coordinatorLaunchMandateEnabled = true
+        model.state.projects[0].autonomyMode = .fullCycle
+        let project = model.state.projects[0], base = try await main()
+        try await git(["reset", "-q", "--hard"]); try await git(["checkout", "-q", "-B", "backlog-" + name, base])
+        let head = try await commit(files)
+        try await git(["checkout", "-q", "main"])
+        let entryID = UUID(), itemKey = "item-" + name, contentHash = "h-" + name
+        let item = AutonomyBacklogWorkItem(itemKey: itemKey, projectID: project.id, source: "local", section: "Backlog", title: name, contentHash: contentHash,
+                                           backlogStatus: .ready, statusProvenance: .userUI, spec: .init(summary: "Do it", predictedFiles: Array(files.keys)), updatedAt: Date())
+        try await model.autonomyIntake.ledger.upsertBacklogWorkItem(item)
+        var run = AutonomyBacklogRun(itemKey: itemKey, projectID: project.id, contentHash: contentHash, state: .branchReady, baseBranch: "main", baseSHA: base,
+                                     deliveryMode: .fullCycle, createdAt: Date())
+        run.poolEntryID = entryID
+        #expect(try await model.autonomyIntake.ledger.claimBacklogRun(run) == .claimed)
+        await model.autonomyBacklogExecutor.loadRuns()
+        let entry = BatchPoolEntry(entryID: entryID, projectID: project.id, ownerID: SlotOwnerID.backlog(run.runID), sourceKind: .backlogAuto, pinnedHeadSHA: head,
+                                   baseSHA: base, title: name, needsManualLive: false)
+        #expect(try await model.autonomyIntake.ledger.parkBatchPoolEntry(entry) == .parked(entry, superseded: []))
+        return entry
+    }
     func status(_ entry: BatchPoolEntry) async throws -> BatchPoolStatus? { try await model.autonomyIntake.ledger.batchPoolEntry(entry.entryID)?.status }
     func statuses(_ entries: [BatchPoolEntry]) async throws -> [BatchPoolStatus?] {
         var result: [BatchPoolStatus?] = []
@@ -1213,6 +1236,44 @@ private typealias Fixture = BatchPoolFixture
         #expect(message.text.hasSuffix(#" Stage: swift_tests. Failing tests: "one()", "two()". Redacted log: /logs/a.log."#) && !message.text.contains("raw body") && !message.text.contains("A.swift"))
         #expect(model.wakePoolAuthor(entry, code: "build_failed", failure: .init(code: "build_failed", stage: .swiftBuild, compileLocations: ["A.swift:1"])))
         #expect(model.queuedMessages.last?.text.hasSuffix(#" Stage: swift_build. Compile errors at: "A.swift:1"."#) == true)
+        await fixture.finish()
+    }
+
+    @Test func backlogAutoOnlyPoolFlushesViaIsDueWithoutInteractiveBranches() async throws {
+        let fixture = try await Fixture(), project = fixture.model.state.projects[0]
+        #expect(fixture.pool.takesBacklogRuns(of: project.id))
+        #expect(!fixture.pool.takesBacklogRuns(of: UUID()))
+        let entries = [
+            try await fixture.parkBacklogAuto("AutoA", ["Sources/App/AutoA.swift": "let a = 1\n"]),
+            try await fixture.parkBacklogAuto("AutoB", ["Sources/App/AutoB.swift": "let b = 1\n"]),
+            try await fixture.parkBacklogAuto("AutoC", ["Sources/App/AutoC.swift": "let c = 1\n"]),
+        ]
+        #expect(entries.allSatisfy { $0.sourceKind == .backlogAuto })
+        try await fixture.look()
+        try await fixture.reach(.restartIssued)
+        #expect(fixture.verifier.trains.count == 1 && fixture.verifier.trains[0].count == 3)
+        await fixture.model.autonomyDeployment.deploymentHealthy("nonce-1")
+        try await fixture.reach(nil)
+        #expect(try await fixture.statuses(entries) == [.shipped, .shipped, .shipped])
+        await fixture.finish()
+    }
+
+    @Test func backlogAutoOnlyPoolFlushesViaIdleDebounceWithoutInteractiveBranches() async throws {
+        let fixture = try await Fixture(), project = fixture.model.state.projects[0]
+        #expect(fixture.pool.takesBacklogRuns(of: project.id))
+        let entry = try await fixture.parkBacklogAuto("AutoSolo", ["Sources/App/AutoSolo.swift": "let s = 1\n"])
+        try await fixture.look()
+        #expect(fixture.verifier.log.isEmpty && fixture.pool.release == nil)
+        fixture.later = 60
+        try await fixture.look()
+        #expect(fixture.verifier.log.isEmpty && fixture.pool.release == nil)
+        fixture.later = 91
+        try await fixture.look()
+        try await fixture.reach(.restartIssued)
+        #expect(fixture.verifier.trains.count == 1 && fixture.verifier.trains[0].count == 1)
+        await fixture.model.autonomyDeployment.deploymentHealthy("nonce-1")
+        try await fixture.reach(nil)
+        #expect(try await fixture.status(entry) == .shipped)
         await fixture.finish()
     }
 }

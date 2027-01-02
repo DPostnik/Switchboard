@@ -215,9 +215,10 @@ private typealias State = AutonomyBacklogExecutionState
         return row
     }
     /// A verified run with a real checkout, which an earlier start left in `state`. From the window on it has a staged build.
-    @discardableResult func store(_ state: State, title: String = "Fix", since: Date = Date(), change: (inout Run) -> Void = { _ in }) async throws -> UUID {
+    @discardableResult func store(_ state: State, title: String = "Fix", baseBranch: String = "main", since: Date = Date(), change: (inout Run) -> Void = { _ in }) async throws -> UUID {
+        if baseBranch != "main" { try await git(["branch", "-f", baseBranch, base]) }
         let row = try await confirm(title)
-        var run = Run(itemKey: row.itemKey, projectID: project.id, contentHash: row.contentHash, state: state, baseBranch: "main", baseSHA: base, deliveryMode: .fullCycle, createdAt: Date())
+        var run = Run(itemKey: row.itemKey, projectID: project.id, contentHash: row.contentHash, state: state, baseBranch: baseBranch, baseSHA: base, deliveryMode: .fullCycle, createdAt: Date())
         let clone = model.worktrees.root.appendingPathComponent("app/backlog-" + run.runID.uuidString.prefix(8).lowercased()).path
         run.clonePath = clone; run.branch = Executor.branch(run.itemKey); run.connection = agent.connection; run.changelogFragmentPath = AutonomyConflictGraph.changelogFragment(itemKey: run.itemKey)
         try await AutonomyBacklogClone.create(at: clone, branch: Executor.branch(run.itemKey), repository: repository.path, baseSHA: base)
@@ -245,7 +246,7 @@ private typealias State = AutonomyBacklogExecutionState
     }
 
     /// Verified runs that change different files, on a Mac whose trains take four of them.
-    static func runs(_ titles: [String], in state: State = .branchReady, hasTests: Bool = false, change: (inout Run) -> Void = { _ in }) async throws -> (fixture: Fixture, ids: [UUID]) {
+    static func runs(_ titles: [String], in state: State = .branchReady, baseBranch: String = "main", hasTests: Bool = false, change: (inout Run) -> Void = { _ in }) async throws -> (fixture: Fixture, ids: [UUID]) {
         let fixture = try await Fixture(titles, resources: StaticHostResourceProvider(hardware: .init(ramGB: 64, cpuCores: 18)))
         var ids: [UUID] = []
         for title in titles {
@@ -253,13 +254,13 @@ private typealias State = AutonomyBacklogExecutionState
             fixture.edits = ["Sources/App/\(title).swift": "let \(name) = 1\n"]
             // A change without a test gets no review.
             if hasTests { fixture.edits["Tests/AppTests/\(title)Tests.swift"] = "import Testing\n\n@Test func \(name)IsOne() {\n    #expect(\(name) == 1)\n}\n" }
-            ids.append(try await fixture.store(state, title: title, change: change))
+            ids.append(try await fixture.store(state, title: title, baseBranch: baseBranch, change: change))
         }
         return (fixture, ids)
     }
-    /// Three verified branches, and the build from before the restart into their train.
+    /// Three verified branches on a non-main base, and the build from before the restart into their train.
     static func train(keepsPreviousBuild: Bool = true) async throws -> (fixture: Fixture, ids: [UUID]) {
-        let (fixture, ids) = try await runs(["Alpha", "Beta", "Gamma"])
+        let (fixture, ids) = try await runs(["Alpha", "Beta", "Gamma"], baseBranch: "release")
         fixture.stages.ridesTrains = true
         if keepsPreviousBuild {
             try fixture.write("app", "old", in: fixture.model.hostBundle.bundle.deletingLastPathComponent().appendingPathComponent(".replaced/\(AppIdentity.executableName)-train-nonce.app"))
@@ -1526,7 +1527,7 @@ private typealias State = AutonomyBacklogExecutionState
     }
 
     @Test func aTrainTakesNoMoreRunsThanTheMacAllows() async throws {
-        let (fixture, ids) = try await Fixture.runs(["Alpha", "Beta", "Gamma", "Delta", "Epsilon"])
+        let (fixture, ids) = try await Fixture.runs(["Alpha", "Beta", "Gamma", "Delta", "Epsilon"], baseBranch: "release")
         fixture.stages.ridesTrains = true
         #expect(fixture.model.hostResources.maxBatchSize == 4)
         try await fixture.start()
@@ -1587,7 +1588,7 @@ private typealias State = AutonomyBacklogExecutionState
     }
 
     @Test func aFailedTrainBuildGivesEachBranchABuildOfItsOwn() async throws {
-        let (fixture, _) = try await Fixture.runs(["Alpha", "Beta"])
+        let (fixture, _) = try await Fixture.runs(["Alpha", "Beta"], baseBranch: "release")
         try await fixture.start()
         try await fixture.eventually { fixture.restarts.count == 1 }
         #expect(fixture.stages.builds == 1 && fixture.executor.runs.allSatisfy { $0.trainID == nil } && fixture.restarts[0].batchID == "batch-1")
@@ -1676,6 +1677,31 @@ private typealias State = AutonomyBacklogExecutionState
         #expect(!deploys && rollsBack)
         try await add("2", item: nil, .restartIssued)
         #expect(await !deployment.mayRestart(trainBatch: "b", rollsBack: true))
+        await fixture.finish()
+    }
+
+    @Test func hostMainBacklogRunsNeverFormDuplicateBacklogTrain() async throws {
+        let (fixture, ids) = try await Fixture.runs(["Alpha", "Beta"])
+        fixture.stages.ridesTrains = true
+        try await fixture.start()
+        try await fixture.eventually { fixture.restarts.count == 1 }
+        #expect(fixture.stages.log == ["build"] && fixture.stages.trains.isEmpty && ids.allSatisfy { fixture.executor.run($0)?.trainID == nil })
+        await fixture.finish()
+    }
+
+    @Test func hostMainBacklogRunParksUnconditionallyWhenReleasePoolIsReady() async throws {
+        let (fixture, ids) = try await Fixture.runs(["Alpha"])
+        fixture.model.batchReleases.bootSettleDelay = .zero
+        fixture.model.batchReleases.queueRetry = 3600
+        fixture.model.batchReleases.start()
+        try await fixture.eventually { fixture.model.batchReleases.isReady }
+        #expect(fixture.model.batchReleases.takesBacklogRuns(of: fixture.project.id))
+        try await fixture.start()
+        try await fixture.eventually { fixture.executor.run(ids[0])?.poolEntryID != nil }
+        let entryID = try #require(fixture.executor.run(ids[0])?.poolEntryID)
+        let entry = try #require(try await fixture.ledger.batchPoolEntry(entryID))
+        #expect(entry.sourceKind == .backlogAuto && fixture.stages.trains.isEmpty)
+        await fixture.model.batchReleases.stop()
         await fixture.finish()
     }
 
