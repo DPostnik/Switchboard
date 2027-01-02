@@ -121,7 +121,7 @@ function focusField(field: HTMLInputElement | null): void {
   field?.select()
 }
 
-/** The Mac app's sidebar: Overview, search, New chat, projects with their chats, and the other pages. */
+/** The Mac app's sidebar: Overview, search, projects with their chats, and the other pages. */
 export const Sidebar = memo(function Sidebar({ engine, state: stateProp, device, restart: restartProp, selectedProject, onSelectProject, view, onView, narrow, onCloseDrawer, hidden }: Props) {
   const selectedState = useEngineSelector(engine, (s) => s, sameSidebarState)
   const state = stateProp ?? selectedState
@@ -135,7 +135,6 @@ export const Sidebar = memo(function Sidebar({ engine, state: stateProp, device,
   const hiddenOpen = expansion[hiddenSectionID] ?? false
   const quietOpen = expansion[quietSectionID] ?? false
   const pending = useMemo(() => (device ? pendingCreations(state, device) : noCreations), [device, state.commands, state.own, state.receipts, state.settledCreations])
-  const canCreate = projects.some((project) => project.canUseWeb === true && project.canCreateChat !== false)
   const anyWeb = projects.some((project) => project.canUseWeb === true)
   const chatsByProject = useMemo(() => {
     const groups = groupByProject(listedChats(device))
@@ -307,13 +306,6 @@ export const Sidebar = memo(function Sidebar({ engine, state: stateProp, device,
           </button>
         )}
       </div>}
-      <nav className="sidebar-pages">
-        <button type="button" className={'nav-row' + (view.kind === 'new' ? ' selected' : '')} disabled={!canCreate}
-          aria-current={view.kind === 'new' ? 'page' : undefined} onClick={() => { uiActions.record({ element: UIElementID.navNewChat, action: 'click', category: 'navigation', outcome: 'sidebar' }); onView({ kind: 'new' }) }}>
-          <Icon name="compose" />
-          <span>{s('newChat')}</span>
-        </button>
-      </nav>
       {!anyWeb && state.synced && device && <p className="sidebar-notice">{s('noWebSupport')}</p>}
       {searching ? (
         <div className="sidebar-scroll" role="region" aria-label={s('searchResults')}>
@@ -381,19 +373,19 @@ export const Sidebar = memo(function Sidebar({ engine, state: stateProp, device,
       <div className="sidebar-footer">
         <button type="button" className={'icon-button' + (view.kind === 'routines' ? ' active' : '')} disabled={!device}
           aria-label={s('routines')} title={s('routines')} aria-current={view.kind === 'routines' ? 'page' : undefined} onClick={() => { uiActions.record({ element: UIElementID.navJobs, action: 'click', category: 'navigation' }); onView({ kind: 'routines' }) }}>
-          <Icon name="repeat" size={18} />
+          <Icon name="calendarClock" size={18} />
         </button>
         <button type="button" className={'icon-button' + (view.kind === 'archive' ? ' active' : '')} disabled={!device}
           aria-label={s('archive')} title={s('archive')} aria-current={view.kind === 'archive' ? 'page' : undefined} onClick={() => { uiActions.record({ element: UIElementID.navArchive, action: 'click', category: 'navigation' }); onView({ kind: 'archive' }) }}>
-          <Icon name="archive" size={18} />
+          <Icon name="archiveBox" size={18} />
         </button>
         <button type="button" className={'icon-button' + (view.kind === 'limits' ? ' active' : '')} disabled={!device}
           aria-label={s('limitsNav')} title={s('limitsNav')} aria-current={view.kind === 'limits' ? 'page' : undefined} onClick={() => { uiActions.record({ element: UIElementID.navLimits, action: 'click', category: 'navigation' }); onView({ kind: 'limits' }) }}>
-          <Icon name="chart" size={18} />
+          <Icon name="gauge" size={18} />
         </button>
         <button type="button" className={'icon-button' + (view.kind === 'settings' ? ' active' : '')}
           aria-label={s('settings')} title={s('settings')} aria-current={view.kind === 'settings' ? 'page' : undefined} onClick={() => { uiActions.record({ element: UIElementID.navSettings, action: 'click', category: 'navigation' }); onView({ kind: 'settings' }) }}>
-          <Icon name="gear" size={18} />
+          <Icon name="sliders" size={18} />
         </button>
       </div>
     </aside>

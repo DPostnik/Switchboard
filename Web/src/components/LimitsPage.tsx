@@ -127,9 +127,9 @@ export function LimitsPage({ engine, device, online }: Props) {
       </Toolbar>
       <div className="page-body">
         {!accountLimits ? (
-          <EmptyState icon="chart" title={s('limitsUnavailableTitle')} text={s('limitsUnavailableDetail')} />
+          <EmptyState icon="gauge" title={s('limitsUnavailableTitle')} text={s('limitsUnavailableDetail')} />
         ) : providers.length === 0 ? (
-          <EmptyState icon="chart" title={s('limitsNoProviders')} />
+          <EmptyState icon="gauge" title={s('limitsNoProviders')} />
         ) : (
           <div className="limits-page">
             {providers.length > 1 && (

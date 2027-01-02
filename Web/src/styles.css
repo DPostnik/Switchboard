@@ -614,6 +614,7 @@ button:disabled { cursor: default; }
 .sidebar-projects-head > span { flex: 1; min-width: 0; }
 .add-project-sign { font-size: 19px; font-weight: 400; line-height: 1; }
 .sidebar-footer { display: flex; gap: 4px; padding: 8px 10px calc(8px + var(--mobile-safe-bottom)); border-top: 1px solid var(--border); }
+.sidebar-footer .icon-button { flex: 1; height: 36px; }
 
 /* Compact dropdown trigger of pages and the drawer */
 .select-trigger {
@@ -632,7 +633,6 @@ button:disabled { cursor: default; }
 .segmented button[aria-pressed='true'] { background: var(--surface); color: var(--ink); font-weight: 600; box-shadow: 0 1px 3px var(--shadow); }
 .segmented .nav-badge { margin-left: 0; }
 
-.sidebar-pages { display: flex; flex-direction: column; gap: 2px; padding: 0 10px; }
 .nav-row {
   display: flex; align-items: center; gap: 8px; width: 100%; padding: 7px 10px; border: none; border-radius: 9px;
   background: transparent; color: var(--ink); font-weight: 500; text-align: left; transition: background-color 0.08s;
@@ -2984,7 +2984,7 @@ button.turn-action-row:hover { color: var(--ink); }
   .archive-filters .select-trigger, .archive-more, .archive-page .empty-actions .button, .archived-chat .empty-actions .button, .archive-unreadable .button { min-height: 42px; }
   .archived-chat .toolbar .icon-button, .chat .toolbar .icon-button[aria-haspopup='menu'], .archived-chat .round-button { width: 40px; height: 40px; }
   .chat-menu-list .composer-menu-row { min-height: 42px; }
-  .sidebar-footer .icon-button { width: 44px; height: 42px; }
+  .sidebar-footer .icon-button { height: 42px; }
   .composer-sheet:has(.chat-menu-list) .sheet-header .icon-button, .modal-sheet-head .icon-button { width: 40px; height: 40px; }
 }
 

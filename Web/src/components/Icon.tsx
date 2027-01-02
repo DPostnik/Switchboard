@@ -3,7 +3,7 @@ export type IconName =
   | 'home' | 'sidebar' | 'compose' | 'search' | 'folder' | 'folderFill' | 'chevronRight' | 'arrowUp' | 'stop' | 'globe' | 'mail'
   | 'signOut' | 'copy' | 'check' | 'sparkle' | 'lock' | 'lockOpen' | 'desktop' | 'bubbles' | 'warning' | 'diamond'
   | 'hourglass' | 'close' | 'arrowDown' | 'tray' | 'cpu' | 'person' | 'phone' | 'interrupt'
-  | 'sun' | 'moon' | 'paperclip' | 'audio' | 'image' | 'download' | 'external' | 'pencil' | 'pin' | 'bell' | 'bellOff' | 'link' | 'mic' | 'refresh' | 'calendar' | 'play' | 'document' | 'more' | 'gear' | 'terminal' | 'chart'
+  | 'sun' | 'moon' | 'paperclip' | 'audio' | 'image' | 'download' | 'external' | 'pencil' | 'pin' | 'bell' | 'bellOff' | 'link' | 'mic' | 'refresh' | 'calendar' | 'play' | 'document' | 'more' | 'gear' | 'terminal' | 'gauge' | 'sliders' | 'calendarClock' | 'archiveBox'
   | 'repeat' | 'archive' | 'trash' | 'branch' | 'clock' | 'pause' | 'question'
   | 'code' | 'diff' | 'checklist' | 'circle' | 'circleHalf' | 'checkCircle' | 'minusCircle' | 'xCircle'
 
@@ -57,7 +57,10 @@ const paths: Record<IconName, string> = {
   gear: 'M8 10.2a2.2 2.2 0 1 0 0-4.4 2.2 2.2 0 0 0 0 4.4ZM6.9 1.8h2.2l.4 1.8 1.2.7 1.8-.6 1.1 1.9-1.4 1.3v1.4l1.4 1.3-1.1 1.9-1.8-.6-1.2.7-.4 1.8H6.9l-.4-1.8-1.2-.7-1.8.6-1.1-1.9 1.4-1.3V6.9L2.4 5.6l1.1-1.9 1.8.6 1.2-.7.4-1.8Z',
   more: 'M3.5 8h.01M8 8h.01M12.5 8h.01',
   terminal: 'M2.2 3.2h11.6a1 1 0 0 1 1 1v7.6a1 1 0 0 1-1 1H2.2a1 1 0 0 1-1-1V4.2a1 1 0 0 1 1-1ZM4.5 6.3 6.8 8 4.5 9.7M8.2 9.8h3.2',
-  chart: 'M2.5 13.5V9.5h2.6v4H2.5ZM6.7 13.5V6h2.6v7.5H6.7ZM10.9 13.5V2.5h2.6v11h-2.6Z',
+  gauge: 'M3.5 12.6a6.2 6.2 0 1 1 9 0M8 9.6a1.2 1.2 0 1 0 0-2.4 1.2 1.2 0 0 0 0 2.4ZM8.9 7.5l2-2',
+  sliders: 'M2 5h6.2M12 5h2M10.1 6.9a1.9 1.9 0 1 0 0-3.8 1.9 1.9 0 0 0 0 3.8ZM2 11h2M7.8 11H14M5.9 12.9a1.9 1.9 0 1 0 0-3.8 1.9 1.9 0 0 0 0 3.8Z',
+  calendarClock: 'M13.8 5.4v-.8a1.4 1.4 0 0 0-1.4-1.4H3.6a1.4 1.4 0 0 0-1.4 1.4v7.6a1.4 1.4 0 0 0 1.4 1.4h2.2M2.2 6.4H7M5.2 1.8v2.6M10.8 1.8v2.6M11 14.4a3.4 3.4 0 1 0 0-6.8 3.4 3.4 0 0 0 0 6.8ZM11 9.4V11l1.1.8',
+  archiveBox: 'M2.8 2.4h10.4a1 1 0 0 1 1 1v1.4a1 1 0 0 1-1 1H2.8a1 1 0 0 1-1-1V3.4a1 1 0 0 1 1-1ZM2.9 5.8v6a1.8 1.8 0 0 0 1.8 1.8h6.6a1.8 1.8 0 0 0 1.8-1.8v-6M8 7.8v3.6M6.4 9.9 8 11.5l1.6-1.6',
   repeat: 'M2.6 7.4V6.2a2 2 0 0 1 2-2h8.6M10.8 1.8l2.4 2.4-2.4 2.4M13.4 8.6v1.2a2 2 0 0 1-2 2H2.8M5.2 14.2l-2.4-2.4 2.4-2.4',
   archive: 'M2.3 2.8h11.4a.8.8 0 0 1 .8.8v1.9a.8.8 0 0 1-.8.8H2.3a.8.8 0 0 1-.8-.8V3.6a.8.8 0 0 1 .8-.8ZM2.8 6.3v5.9a1 1 0 0 0 1 1h8.4a1 1 0 0 0 1-1V6.3M6.4 8.8h3.2',
   trash: 'M2.5 4.2h11M6 4.2V2.8a.8.8 0 0 1 .8-.8h2.4a.8.8 0 0 1 .8.8v1.4M3.9 4.2l.6 8.9a1 1 0 0 0 1 .9h5a1 1 0 0 0 1-.9l.6-8.9M6.7 7v4.2M9.3 7v4.2',

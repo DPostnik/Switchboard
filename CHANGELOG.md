@@ -10,6 +10,10 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 - Web Settings no longer shows the MacBook editor, Bridge, SSH and VS Code port setup; a previously chosen editor still applies.
 
+- Web sidebar: the footer buttons fill the full width of the sidebar and have new icons for Routines, Archive, Limits and Settings.
+
+- Web sidebar: removed the "New chat" row; start a chat with the button in a project's row.
+
 - Removed the hardcoded 5-file cap on auto-ready `light` backlog tasks so eligibility and quarantine rely on semantic risk checks (protected paths, secrets, questions, and diff review) instead of file count.
 
 - Recorded the standing agent-first settings policy in `guides/USER_WORKFLOWS.md` and updated `AssistantPolicy` instructions so the investigator checks `AGENTS.md`, `guides/USER_WORKFLOWS.md`, and project ADRs before flagging UX or policy concerns.

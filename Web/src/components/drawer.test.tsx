@@ -67,7 +67,8 @@ it('changes the drawer only on a tap: home, sidebar, chat, sidebar, New chat, Ca
   await tap('.chat-row')
   expect(states).toEqual([false, true, false])
   await toggle()
-  await tap('.nav-row', 'New chat')
+  expect([...host.querySelectorAll('.sidebar .nav-row')].map((row) => row.textContent)).not.toContain('New chat')
+  await tap('.project-row [aria-label^="New chat in "]')
   expect(location.hash).toBe('#/new')
   expect(states).toEqual([false, true, false, true, false])
 

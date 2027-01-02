@@ -25,6 +25,21 @@ test('the sidebar opens a chat and returns to Overview', async ({ page }) => {
   await expectNoOverflowX(page)
 })
 
+test('the sidebar footer buttons fill its width, and the sidebar has no New chat row', async ({ page }, testInfo) => {
+  await openPreview(page)
+  await openSidebar(page)
+  await expect(page.locator('#sidebar').getByRole('button', { name: 'New chat', exact: true })).toHaveCount(0)
+  const footer = page.locator('.sidebar-footer')
+  await expect(footer.getByRole('button')).toHaveCount(4)
+  const free = await footer.evaluate((element) => {
+    const style = getComputedStyle(element)
+    const widths = [...element.children].map((child) => child.getBoundingClientRect().width)
+    return element.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight) - parseFloat(style.columnGap) * (widths.length - 1) - widths.reduce((sum, width) => sum + width, 0)
+  })
+  expect(Math.abs(free)).toBeLessThan(1)
+  await captureScreen(page, testInfo, 'sidebar-footer')
+})
+
 test('a run stopped on protected files shows them and hands off to the coordinator in one click', async ({ page }, testInfo) => {
   await openPreview(page)
   await openCategory(page, 'attention')
