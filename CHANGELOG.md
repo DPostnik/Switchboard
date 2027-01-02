@@ -4,6 +4,10 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Web sidebar: pin a project with the pin icon on its row to keep it under Active when nothing is going on in it. The browser remembers the pins.
+
+- Web sidebar: one Projects heading holds the add button; Active, Other and Hidden are compact subheadings.
+
 - Web Overview is more compact: the Mac's load is small text in the page header, and the "Finished and stuck tasks" bar is thinner.
 
 - "Shipped" on Web Overview is a counter that opens a page with all published changes.

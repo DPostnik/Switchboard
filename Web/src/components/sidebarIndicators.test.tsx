@@ -200,6 +200,39 @@ describe('Sidebar indicators on a phone', () => {
     expect(host.textContent).toContain('Quiet one')
   })
 
+  it('keeps a pinned project in the active list, also after a reload, until it is unpinned', async () => {
+    const device = deviceWith(background)
+    device.snapshot = { ...device.snapshot, projects: [...device.snapshot.projects, { id: 'Quiet', name: 'Quiet one' }, { id: 'hidden', name: 'Hidden one', hidden: true }] }
+    /** Headings and projects of the list, top to bottom. */
+    const list = () => [...host.querySelectorAll('.sidebar-projects-head > span, .section-subheader, .project-name')].map((item) => item.textContent)
+    show(device)
+    expect(list()).toEqual(['Projects', 'Active', 'switchboard', 'Other1', 'Hidden'])
+    await click('Other1')
+    expect(button('Pin Quiet one')!.getAttribute('aria-pressed')).toBe('false')
+    await click('Pin Quiet one')
+    expect(list()).toEqual(['Projects', 'switchboard', 'Quiet one', 'Hidden'])
+
+    act(() => root.unmount())
+    root = createRoot(host)
+    show(device)
+    expect(list()).toEqual(['Projects', 'switchboard', 'Quiet one', 'Hidden'])
+    await click('Hidden')
+    expect(button('Pin Hidden one')).toBeUndefined()
+    expect(button('Pin Quiet one')!.getAttribute('aria-pressed')).toBe('true')
+    await click('Pin Quiet one')
+    expect(list()).toEqual(['Projects', 'Active', 'switchboard', 'Other1', 'Quiet one', 'Hidden', 'Hidden one'])
+  })
+
+  it('ignores damaged pinned projects in the browser storage', () => {
+    for (const value of ['{', '{"quiet":true}', '[1,null]']) {
+      localStorage.setItem('switchboard.pinnedProjects', value)
+      act(() => root.unmount())
+      root = createRoot(host)
+      show(deviceWith(done))
+      expect(host.querySelector('.project-pin')!.getAttribute('aria-pressed')).toBe('false')
+    }
+  })
+
   it('keeps an unread answer visible while background tasks run', () => {
     show(deviceWith({ ...background, unread: true, unreadCompletionID: 'c-1' }))
     expect(marks('.chat-row')).toHaveLength(1)

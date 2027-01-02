@@ -72,6 +72,9 @@ const quietSectionID = 'quiet-projects'
 /** A project without anything open leaves the active list this long after its last chat. */
 const recentActivity = 3 * 86_400_000
 
+/** Lowercased IDs of the projects that stay in the active list, kept in this browser only. */
+const pinnedProjectsKey = 'switchboard.pinnedProjects'
+
 const noProjects: RemoteProject[] = []
 const noChats: RemoteChat[] = []
 const noCreations: RemoteCommand[] = []
@@ -94,6 +97,15 @@ function readExpansion(): Record<string, boolean> {
     return value && typeof value === 'object' ? value as Record<string, boolean> : {}
   } catch {
     return {}
+  }
+}
+
+function readPinnedProjects(): ReadonlySet<string> {
+  try {
+    const value = JSON.parse(stored(pinnedProjectsKey) || '[]') as unknown
+    return new Set(Array.isArray(value) ? value.filter((id): id is string => typeof id === 'string') : [])
+  } catch {
+    return new Set()
   }
 }
 
@@ -128,6 +140,7 @@ export const Sidebar = memo(function Sidebar({ engine, state: stateProp, device,
   const ownRestart = useRestart(state, device)
   const restart = restartProp === undefined ? ownRestart : restartProp
   const [expansion, setExpansion] = useState(readExpansion)
+  const [pinnedProjects, setPinnedProjects] = useState(readPinnedProjects)
   const [menuTarget, setMenuTarget] = useState<({ x: number; y: number } & ({ chat: RemoteChat; paged: boolean } | { projectID: string })) | null>(null)
   const projects = device?.snapshot.projects ?? noProjects
   const visibleProjects = useMemo(() => projects.filter((project) => project.hidden !== true), [projects])
@@ -152,6 +165,7 @@ export const Sidebar = memo(function Sidebar({ engine, state: stateProp, device,
   const filtered = narrow ? visibleProjects.find((project) => project.id === filter) : undefined
   const { active: activeProjects, quiet: quietProjects } = useMemo(() => {
     const isActive = (project: RemoteProject) => {
+      if (pinnedProjects.has(project.id.toLowerCase())) return true
       const chats = (chatsByProject.get(project.id.toLowerCase()) ?? noChats).filter(inSidebar), creations = creationsByProject.get(project.id.toLowerCase()) ?? noCreations
       const status = groupStatus([project], chats, creations, device?.id ?? '', state.readCompletions)
       return status.waiting || status.running || status.background || status.unread || chats.some((chat) => chat.id === selectedChat || Date.now() - Date.parse(lastActive[chat.id] ?? chat.updated ?? '') < recentActivity)
@@ -159,7 +173,7 @@ export const Sidebar = memo(function Sidebar({ engine, state: stateProp, device,
     const active = visibleProjects.filter(isActive)
     // With nothing going on anywhere, one folded section would leave the list empty.
     return active.length === 0 ? { active: visibleProjects, quiet: noProjects } : { active, quiet: visibleProjects.filter((project) => !active.includes(project)) }
-  }, [visibleProjects, chatsByProject, creationsByProject, device?.id, state.readCompletions, lastActive, selectedChat])
+  }, [visibleProjects, chatsByProject, creationsByProject, device?.id, state.readCompletions, lastActive, selectedChat, pinnedProjects])
   const shownProjects = filtered ? [filtered] : activeProjects
   const pinnedChats = useMemo(() => favoriteChats(device).filter((chat) => !filtered || chat.project.toLowerCase() === filtered.id.toLowerCase()), [device, filtered])
   const [query, setQuery] = useState('')
@@ -232,6 +246,17 @@ export const Sidebar = memo(function Sidebar({ engine, state: stateProp, device,
     })
   }, [])
 
+  const togglePin = useCallback((projectID: string, pinned: boolean) => {
+    uiActions.record({ element: UIElementID.navSidebarProjectPin, action: 'toggle', category: 'navigation', project: projectID, outcome: pinned ? 'unpin' : 'pin' })
+    setPinnedProjects((prev) => {
+      const next = new Set(prev)
+      if (pinned) next.delete(projectID.toLowerCase())
+      else next.add(projectID.toLowerCase())
+      store(pinnedProjectsKey, JSON.stringify([...next]))
+      return next
+    })
+  }, [])
+
   const chooseFilter = (id: string) => {
     setFilter(id)
     if (!id) return
@@ -261,10 +286,10 @@ export const Sidebar = memo(function Sidebar({ engine, state: stateProp, device,
         || !device.snapshot.chats.some((chat) => chat.id === selectedChat))
     const selected = selectedProject === project.id
     return (
-      <ProjectGroup key={device.id + '|' + project.id} engine={engine} restart={restart} deviceID={device.id} project={project} chats={chats} creations={creations} open={open}
+      <ProjectGroup key={device.id + '|' + project.id} engine={engine} restart={restart} deviceID={device.id} project={project} chats={chats} creations={creations} open={open} pinned={pinnedProjects.has(project.id.toLowerCase())}
         selected={selected} highlighted={selected && !selectedChat} selectedChat={hasSelected ? selectedChat : null}
         lastActive={lastActive} readCompletions={state.readCompletions} lang={language()}
-        onToggleProject={toggleProject} onNewChatInProject={newChatInProject}
+        onToggleProject={toggleProject} onTogglePin={togglePin} onNewChatInProject={newChatInProject}
         onView={onView} onOpenMenu={openChatMenu} onOpenProjectMenu={openProjectMenu} />
     )
   }
@@ -331,7 +356,7 @@ export const Sidebar = memo(function Sidebar({ engine, state: stateProp, device,
         )}
         {device && (
           <div className="section-header sidebar-projects-head">
-            <span>{s(quietProjects.length > 0 && !filtered ? 'activeProjects' : 'projects')}</span>
+            <span>{s('projects')}</span>
             {narrow && visibleProjects.length > 1 && (
               <ChoiceMenu icon="folder" label={s('project')} value={filtered?.id ?? ''} onChange={chooseFilter} direction="down" triggerClassName="select-trigger"
                 options={[{ id: '', label: s('allProjects') }, ...visibleProjects.map((project) => ({ id: project.id, label: project.name }))]} />
@@ -341,10 +366,11 @@ export const Sidebar = memo(function Sidebar({ engine, state: stateProp, device,
             </button>
           </div>
         )}
+        {device && !filtered && quietProjects.length > 0 && <div className="section-subheader">{s('activeProjects')}</div>}
         {device && shownProjects.map((project) => projectGroup(device, project))}
         {device && !filtered && quietProjects.length > 0 && (
           <>
-            <button type="button" className="section-header section-toggle" aria-expanded={quietOpen} onClick={() => toggleExpansion(quietSectionID, quietOpen)}>
+            <button type="button" className="section-subheader section-toggle" aria-expanded={quietOpen} onClick={() => toggleExpansion(quietSectionID, quietOpen)}>
               <Icon name="chevronRight" size={12} className={'chevron' + (quietOpen ? ' open' : '')} />
               <span>{s('otherProjects')}</span>
               <span className="section-count">{quietProjects.length}</span>
@@ -354,7 +380,7 @@ export const Sidebar = memo(function Sidebar({ engine, state: stateProp, device,
         )}
         {device && !filtered && hiddenProjects.length > 0 && (
           <>
-            <button type="button" className="section-header section-toggle" aria-expanded={hiddenOpen} onClick={() => toggleExpansion(hiddenSectionID, hiddenOpen)}>
+            <button type="button" className="section-subheader section-toggle" aria-expanded={hiddenOpen} onClick={() => toggleExpansion(hiddenSectionID, hiddenOpen)}>
               <Icon name="chevronRight" size={12} className={'chevron' + (hiddenOpen ? ' open' : '')} />
               <span>{s('hiddenProjects')}</span>
               {!hiddenOpen && <GroupStatus status={groupStatus(hiddenProjects, hiddenChats, hiddenCreations, device.id, state.readCompletions)} />}
@@ -510,6 +536,8 @@ interface GroupProps {
   chats: RemoteChat[]
   creations: RemoteCommand[]
   open: boolean
+  /** Stays in the active list when nothing is going on in it. */
+  pinned: boolean
   selected: boolean
   /** The selected project while no chat of any project is open. */
   highlighted: boolean
@@ -521,12 +549,13 @@ interface GroupProps {
   lang: string
   onNewChatInProject: (projectID: string) => void
   onToggleProject: (projectID: string, open: boolean) => void
+  onTogglePin: (projectID: string, pinned: boolean) => void
   onView: (view: View) => void
   onOpenMenu: (chat: RemoteChat, point: { x: number; y: number }) => void
   onOpenProjectMenu: (projectID: string, point: { x: number; y: number }) => void
 }
 
-const ProjectGroup = memo(function ProjectGroup({ engine, restart, deviceID, project, chats, creations, open, selected, highlighted, selectedChat, lastActive, readCompletions, onToggleProject, onNewChatInProject, onView, onOpenMenu, onOpenProjectMenu }: GroupProps) {
+const ProjectGroup = memo(function ProjectGroup({ engine, restart, deviceID, project, chats, creations, open, pinned, selected, highlighted, selectedChat, lastActive, readCompletions, onToggleProject, onTogglePin, onNewChatInProject, onView, onOpenMenu, onOpenProjectMenu }: GroupProps) {
   const status = groupStatus([project], chats, creations, deviceID, readCompletions)
   const pages = useProjectPages(engine, deviceID, project, chats)
   const rows = pages.chats.filter(inSidebar)
@@ -557,6 +586,12 @@ const ProjectGroup = memo(function ProjectGroup({ engine, restart, deviceID, pro
           {project.folderMissing === true && <Mark icon="warning" tone="attention" label={s('projectFolderMissing')} />}
           <GroupStatus status={open ? { ...status, running: false, unread: false } : status} />
         </button>
+        {project.hidden !== true && (
+          <button type="button" className="row-tool project-pin" aria-pressed={pinned} title={s(pinned ? 'unpinProject' : 'pinProject')}
+            aria-label={t(`Закрепить проект ${project.name}`, `Pin ${project.name}`)} onClick={() => onTogglePin(project.id, pinned)}>
+            <Icon name="pin" size={14} />
+          </button>
+        )}
         {canHide && (
           <button type="button" className="row-tool" aria-haspopup="menu" title={s('projectActions')} aria-label={t(`Действия с проектом ${project.name}`, `Actions for ${project.name}`)}
             onClick={(event) => {

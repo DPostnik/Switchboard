@@ -95,6 +95,7 @@ export const UIElementID = {
   navSidebarToggle: 'nav.sidebar.toggle',
   navSidebarProjectToggle: 'nav.sidebar.project_toggle',
   navSidebarProjectHidden: 'nav.sidebar.project_hidden',
+  navSidebarProjectPin: 'nav.sidebar.project_pin',
   navSidebarShowMore: 'nav.sidebar.show_more',
 
   // Quick search / palette
