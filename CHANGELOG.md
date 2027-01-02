@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Proactively refresh expiring Claude OAuth tokens on the host before launching interactive Claude chats under the external boundary (`nono`), preventing unnecessary fallback to the CLI sandbox and spurious approval prompts.
+
 - Web Settings no longer shows the "Match system" theme switch or the rows for long-turn summaries, self-healing, semantic memory and chat auto-archiving.
 
 - Web Settings no longer shows the switches for local and encrypted cloud backups; the other backup settings stay.

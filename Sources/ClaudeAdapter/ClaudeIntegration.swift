@@ -479,14 +479,17 @@ public actor ClaudeIntegration: AgentIntegration {
                     BrowserEnvironmentStore.serverArguments(resources: resources, root: browserRoot, environment: $0.environment, grant: $0,
                                                             policy: BrowserLaunchPolicy(profile, scheduled: scheduled))
                 } }
-                // The token is read only for a process that starts now; a missing or expiring one keeps this launch native.
+                // The token is read (and proactively refreshed on the host when expiring) only for a process that starts now;
+                // a missing token or failed refresh keeps this launch native so the CLI can renew its Keychain sign-in.
                 var fallback: ClaudeBoundaryFallback? = if case .failure(let reason) = boundaryDecision { reason } else { nil }
                 var token: ClaudeAccessToken?
                 if boundary != nil, let runtime = boundaryRuntime {
-                    switch runtime.tokens.token(home: home) {
-                    case .success(let value): token = value
-                    case .failure(let failure): fallback = .token(failure); boundary = nil
+                    switch await runtime.tokens.ensureToken(home: home, minimumLifetime: ClaudeBoundaryToken.minimumLifetime) {
+                    case .valid(let value), .refreshed(let value): token = value
+                    case .missing: fallback = .token(.missing); boundary = nil
+                    case .refreshFailed: fallback = .token(.expiring); boundary = nil
                     }
+                    guard request.model.context == context, signedIn, wires[id] == nil, sessions[id] != nil else { return .rejected(.staleContext) }
                 }
                 let arguments = try Self.arguments(id: id, resumed: record.sent, permissions: profile,
                                                    model: request.model.model, effort: request.model.effort, advisor: request.model.advisor,

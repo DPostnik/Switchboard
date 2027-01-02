@@ -293,10 +293,12 @@ Check this list before treating a failure as a new defect.
 
 - **Codex plan reviewer has no file tools:** with the shell off, Codex 0.160.0 offers no read-only file or
   search item, so a Codex `/cross-review` gets only `list_backlog`; Claude and Antigravity also read files.
-- **Claude 5-minute OAuth fallback window:** the CLI cannot refresh its fd-3 token inside `nono`;
-  within ~5 minutes of expiry a new launch falls back to the CLI Seatbelt sandbox so the CLI renews
-  the Keychain item itself (CoreSimulator and other Mach services stay closed there, and a boundary
-  turn longer than remaining token lifetime ends with an authentication error).
+- **Claude OAuth expiry under `nono`:** the CLI cannot refresh its fd-3 token inside `nono`.
+  Before launching a chat, coding worker, or generation runner under `nono`, the host proactively
+  refreshes an expiring `ClaudeHome` OAuth token via `ClaudeOAuthRefresher`; only if host-side
+  refresh fails does an interactive launch fall back to the CLI Seatbelt sandbox so the CLI can
+  renew the Keychain item itself (CoreSimulator and other Mach services stay closed there, and a
+  boundary turn longer than remaining token lifetime still ends with an authentication error).
 - **Claude CLI built-in plugins:** CLI plugins (e.g. `cc-plugin-privacy`) can refuse calls before
   Switchboard is asked (`Permission to use <tool> denied by plugin <name>`). None of the four
   channels controls them (Operator included); the adapter displays a RU/EN warning notice.

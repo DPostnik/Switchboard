@@ -3169,6 +3169,41 @@ func claudeBoundaryStartupFailsBeforeInitialize(_ mode: String) async throws {
     await adapter.disconnect()
 }
 
+@Test func claudeInteractiveLaunchRefreshesExpiringOAuthTokenForBoundary() async throws {
+    let fixture = try boundaryFixture()
+    defer { try? FileManager.default.removeItem(at: fixture.root) }
+    let refreshedToken = "sk-ant-oat01-refreshed-interactive-token"
+    let runtime = ClaudeBoundaryRuntime(
+        helper: { .success(ExternalSandboxHelper(executable: fixture.root.appendingPathComponent("nono"), version: "0.81.0")) },
+        tokens: ClaudeBoundaryToken.source(
+            { _ in .expiring },
+            refresher: { _, _ in .success(ClaudeAccessToken(value: refreshedToken, expiresAt: Date().addingTimeInterval(3600), scopes: ["user:inference"])) }
+        ),
+        home: fixture.root.appendingPathComponent("user-home"),
+        binary: { $0 }
+    )
+    let adapter = ClaudeIntegration(boundary: runtime), events = ClaudeEvents()
+    let reader = Task { for await event in adapter.events { await events.append(event) } }
+    defer { reader.cancel() }
+    let descriptor = try await adapter.connect(.init(executable: fixture.binary, home: fixture.home, resources: fixture.resources)).value()
+    let role = boundaryDeveloper(fixture.root)
+    let session = try await adapter.prepare(interactiveRequest(
+        context: descriptor.context, root: fixture.root, prompt: "", kind: .interactive, model: "claude-sonnet-4-6", role: role
+    )).value()
+    _ = try await adapter.submit(interactiveRequest(
+        context: descriptor.context, root: fixture.root, session: session, prompt: "hello", kind: .interactive, model: "claude-sonnet-4-6", role: role
+    )).value()
+    try await waitFor { await events.completionCount() == 1 }
+
+    // Host-side refresh kept the chat inside the external boundary with the refreshed fd-3 token and no fallback notice.
+    #expect(fixture.helperArguments().count == 1)
+    let launch = try #require(fixture.launches().first)
+    #expect(launch["fd_token"].string == refreshedToken)
+    #expect(launch["token_in_env"].bool == false && launch["token_in_argv"].bool == false)
+    #expect(await events.diagnostics().isEmpty)
+    await adapter.disconnect()
+}
+
 @Test func deletingAClaudeChatEndsItsBackgroundWork() async throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: root) }
