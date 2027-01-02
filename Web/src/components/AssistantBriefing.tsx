@@ -1,12 +1,12 @@
-import { useMemo, useState, type ReactNode } from 'react'
+import { useMemo, useState, type FormEvent, type ReactNode } from 'react'
 import { t } from '../i18n'
-import { s, type StringKey } from '../i18n/strings'
-import { assistantDismissPrefix, assistantPlanPrefix, commands } from '../protocol/commands'
-import { autonomyTarget, confirmManualLiveTarget, projectActionTarget, type DirectDangerousAction } from '../protocol/directTransport'
+import { s, showMoreLabel, type StringKey } from '../i18n/strings'
+import { assistantDismissPrefix, assistantPlanPrefix, assistantRedoPrefix, commands } from '../protocol/commands'
+import { assistantRedoTarget, autonomyTarget, confirmManualLiveTarget, projectActionTarget, type DirectDangerousAction } from '../protocol/directTransport'
 import { backlogCards, isOpenEvent, safeLink } from '../protocol/overview'
 import { findProject } from '../protocol/snapshot'
 import type {
-  AssistantBriefingDismissScope, AssistantPlanUserAction, RemoteAssistantBriefing, RemoteAssistantBriefingDecisionItem, RemoteAssistantBriefingNeedsYouItem,
+  AssistantBriefingDismissScope, AssistantPlanUserAction, RemoteAssistantBriefing, RemoteAssistantBriefingDecisionItem, RemoteAssistantBriefingNeedsYouItem, RemoteAssistantStatus,
   RemoteBacklogCard, RemoteBacklogDeliveryActionID, RemoteBacklogInboxNote, RemoteCommand, RemoteDevice,
 } from '../protocol/types'
 import { BacklogSource, unlistedFiles, useBacklogDetail } from './DecisionsModal'
@@ -14,6 +14,7 @@ import { DirectConfirmDialog } from './DirectActionsContext'
 import type { EngineLike } from './engineLike'
 import { formatFullDateTime, formatRelative } from './format'
 import { Calm, CopyChatLink, ExpandButton, FileList, ItemDetails, Section, SiteLink, type OverviewItem, type Progress } from './OverviewCards'
+import { ShadowReviewBar } from './ShadowReviewBar'
 
 type Base = { owner: string; device: string; project: string }
 type Need = RemoteAssistantBriefingNeedsYouItem
@@ -46,7 +47,7 @@ export interface BriefingHost {
   review: (item: OverviewItem) => void
 }
 
-interface Confirmation { action: DirectDangerousAction; target: string; title: string; danger?: boolean }
+export interface Confirmation { action: DirectDangerousAction; target: string; title: string; danger?: boolean }
 
 const blockLimit = 4, fileLimit = 4
 
@@ -65,8 +66,11 @@ const redoStates = new Map<string, StringKey>([
   ['redo_reopened', 'redoReopened'], ['redo_queued', 'redoQueued'], ['redo_running', 'redoRunning'], ['redo_shipped', 'redoShipped'], ['redo_failed', 'redoFailed'],
 ])
 
+// The roles that the Mac gives to the steps of a plan (`AgentRole`).
+const workerRoles = new Map<string, StringKey>([['autonomy-backlog-worker-offline', 'workerRoleOffline'], ['autonomy-backlog-worker', 'workerRoleStandard']])
+
 /** The start page of Overview on a Mac with the assistant: first what waits for the user, then what happened without them. */
-export function AssistantBriefing({ briefing, host }: { briefing: RemoteAssistantBriefing; host: BriefingHost }) {
+export function AssistantBriefing({ briefing, status, host }: { briefing: RemoteAssistantBriefing; status?: RemoteAssistantStatus | null; host: BriefingHost }) {
   // The dialog outlives its card: the Mac may drop the matter while the answer is still open.
   const [confirmation, setConfirmation] = useState<Confirmation | null>(null)
   const [result, setResult] = useState('')
@@ -75,6 +79,7 @@ export function AssistantBriefing({ briefing, host }: { briefing: RemoteAssistan
   const filled = [shipped, decisionsMade, fixedInBackground].filter((items) => items.length > 0).length
   return (
     <div className="assistant-briefing">
+      {status && <ShadowReviewBar status={status} items={briefing.shadowReviewItems} host={host} onConfirm={confirm} />}
       {result && <p className="status-line" role="status">{result}</p>}
       {trulyNeedsYou.length > 0 ? (
         <Block title={s('briefingNeedsYou')} items={trulyNeedsYou} render={(need) => <NeedCard key={need.id} need={need} host={host} onConfirm={confirm} />} />
@@ -92,7 +97,8 @@ export function AssistantBriefing({ briefing, host }: { briefing: RemoteAssistan
       )}
       {decisionsMade.length > 0 && (
         <Block title={s('briefingDecisions')} items={decisionsMade} action={<ClearButton scope="decisionsMade" host={host} />} render={(item) => (
-          <DoneCard key={item.id} item={item} detail={item.rationale} host={host} scope="decision" chips={<DecisionState item={item} />} />
+          <DoneCard key={item.id} item={item} detail={item.rationale} host={host} scope="decision" chips={<DecisionState item={item} />}
+            action={item.canRedo && item.decisionID && item.redoDigest && <RedoForm item={item} decisionID={item.decisionID} digest={item.redoDigest} host={host} onConfirm={confirm} />} />
         )} />
       )}
       {fixedInBackground.length > 0 && (
@@ -102,10 +108,16 @@ export function AssistantBriefing({ briefing, host }: { briefing: RemoteAssistan
       )}
       {confirmation && (
         <DirectConfirmDialog action={confirmation.action} target={confirmation.target} title={confirmation.title} danger={confirmation.danger} confirmLabel={confirmation.title}
-          onClose={() => setConfirmation(null)} onSuccess={(response) => setResult(response.message ?? '')} />
+          onClose={() => setConfirmation(null)} onSuccess={(response) => setResult(resultText(response.message))} />
       )}
     </div>
   )
+}
+
+/** A redo answers with the code of its state, every other action with a text. */
+function resultText(message = ''): string {
+  const key = redoStates.get(message)
+  return key ? s(key) : message
 }
 
 function Block<Item>({ title, items, action, render }: { title: string; items: Item[]; action?: ReactNode; render: (item: Item) => ReactNode }) {
@@ -116,7 +128,7 @@ function Block<Item>({ title, items, action, render }: { title: string; items: I
       <div className="briefing-grid">{(all ? items : items.slice(0, blockLimit)).map(render)}</div>
       {hidden > 0 && (
         <button type="button" className="button small briefing-more" aria-expanded={all} onClick={() => setAll(!all)}>
-          {all ? s('briefingShowLess') : t(`Показать ещё ${hidden}`, `Show ${hidden} more`)}
+          {all ? s('briefingShowLess') : showMoreLabel(hidden)}
         </button>
       )}
     </Section>
@@ -150,11 +162,12 @@ function CardTime({ at, now }: { at: string; now: number }) {
 }
 
 /** One thing that is already done. Its text is short, so a long one opens in place. */
-function DoneCard({ item, text, detail, chips, scope, host }: {
+function DoneCard({ item, text, detail, chips, action, scope, host }: {
   item: { id: string; episodeKey: string; projectID: string; projectName: string; title: string; chatID?: string | null; timestamp: string }
   text?: string
   detail?: string | null
   chips?: ReactNode
+  action?: ReactNode
   scope: 'item' | 'decision'
   host: BriefingHost
 }) {
@@ -177,10 +190,48 @@ function DoneCard({ item, text, detail, chips, scope, host }: {
             {s(progress === 'busy' ? 'autonomyEventDismissing' : 'dismiss')}
           </button>
           {progress === 'failed' && <span className="attention-error">{s('autonomyEventDismissFailed')}</span>}
+          {action}
         </div>
       </div>
       <CopyChatLink chatID={item.chatID} />
     </article>
+  )
+}
+
+/** Takes a decision back and says what to do differently. The Mac reverts a published one only after a confirmation. */
+function RedoForm({ item, decisionID, digest, host, onConfirm }: {
+  item: RemoteAssistantBriefingDecisionItem
+  decisionID: string
+  digest: string
+  host: BriefingHost
+  onConfirm: (next: Confirmation) => void
+}) {
+  const [open, setOpen] = useState(false)
+  const [text, setText] = useState('')
+  const chat = assistantRedoPrefix + decisionID.toLowerCase(), owner = findProject(host.device, item.projectID)?.id
+  const progress = host.isSubmitted(chat) ? 'idle' : host.progressOf(chat), feedback = text.trim()
+  const disabled = !host.online || progress === 'busy' || host.isBlocked(chat) || !owner
+  const submit = (event: FormEvent) => {
+    event.preventDefault()
+    if (disabled || !feedback || !owner) return
+    if (item.redoRequiresDirect) return onConfirm({ action: 'assistant_redo_decision', target: assistantRedoTarget({ decisionID, expectedDigest: digest, feedback }), title: s('redoAction'), danger: true })
+    host.perform((base) => commands.assistantRedoDecision(base, decisionID, feedback, digest), owner)
+    setOpen(false)
+  }
+  return (
+    <>
+      <button type="button" className="button small" aria-expanded={open} disabled={disabled} onClick={() => setOpen(!open)}>{s('redoAction')}</button>
+      {progress === 'busy' && <span className="attention-card-detail">{s('cardSending')}</span>}
+      {progress === 'failed' && <span className="attention-error">{s('briefingActionFailed')}</span>}
+      {open && (
+        <form className="briefing-redo" onSubmit={submit}>
+          <input className="overview-card-input" autoFocus value={text} maxLength={2_000} placeholder={s('redoFeedback')} aria-label={s('redoFeedback')} onChange={(event) => setText(event.target.value)} />
+          <button type="submit" className="button small primary" disabled={disabled || !feedback}>{s('redoSubmit')}</button>
+          <button type="button" className="button text small" onClick={() => { setOpen(false); setText('') }}>{s('cancel')}</button>
+        </form>
+      )}
+      {host.delivery(chat)}
+    </>
   )
 }
 
@@ -210,6 +261,9 @@ function NeedCard({ need, host, onConfirm }: { need: Need; host: BriefingHost; o
         <CardTime at={need.updatedAt} now={host.now} />
       </div>
       <h3 className="item-title">{need.title}</h3>
+      {isPlan && need.workerRoleID && (
+        <p className="briefing-role"><span className="item-chip plain">{s(workerRoles.get(need.workerRoleID) ?? 'briefingWorkerRole')}</span><code>{need.workerRoleID}</code></p>
+      )}
       {need.summary && need.summary !== need.title && <p className={expanded ? 'expanded-detail' : 'item-detail'}>{need.summary}</p>}
       {!expanded && need.detail && need.detail !== need.summary && !isInbox && <p className="item-detail">{need.detail}</p>}
       {!expanded && isYellow && <FileList files={files.slice(0, fileLimit)} title={filesTitle} />}

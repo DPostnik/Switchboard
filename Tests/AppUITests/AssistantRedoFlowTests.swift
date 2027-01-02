@@ -287,4 +287,30 @@ import Testing
         #expect(rows.map(\.statusProvenance) == [.userUI] && rows.map(\.backlogStatus) == [.ready])
         await fixture.remove()
     }
+
+    @Test func shadowFeedbackExportsSanitizedEvalWith0600Permissions() async throws {
+        let fixture = try await BatchPoolFixture(), model = fixture.model, ledger = model.autonomyIntake.ledger
+        let projectID = model.state.projects[0].id
+        let decision = AssistantDecisionRecord(
+            episodeKey: "shadow-episode-1", projectID: projectID, mode: .shadow, action: AssistantActionKind.makeReversibleDecisionAndEnqueue.rawValue,
+            title: "Choose label with sk-1234567890abcdefghijklmnop", rationale: "Bearer eyJhbGciOiJIUzI1NiJ9.abcdef0123456789.sig", itemKey: "item-shadow")
+        try await ledger.insertAssistantDecision(decision)
+
+        try await model.recordAssistantDecisionFeedback(decisionID: decision.id, feedback: "needs_plan", overrideReason: "Keep ghp_123456789012345678901234567890123456 out")
+
+        let exported = model.backupDataRoot.appendingPathComponent("assistant-eval-exports/shadow-\(decision.id.uuidString.lowercased()).json")
+        #expect(FileManager.default.fileExists(atPath: exported.path))
+        var info = stat()
+        #expect(lstat(exported.path, &info) == 0)
+        #expect(info.st_mode & 0o777 == 0o600)
+        let text = try String(contentsOf: exported, encoding: .utf8)
+        #expect(!text.contains("sk-1234567890"))
+        #expect(!text.contains("ghp_1234567890"))
+        let object = try #require(try JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any])
+        #expect(object["schemaVersion"] as? Int == 1)
+        #expect(object["mode"] as? String == "shadow")
+        #expect(object["userFeedback"] as? String == "needs_plan")
+        #expect(try await fixture.git(["status", "--porcelain"]).isEmpty)
+        await fixture.finish()
+    }
 }

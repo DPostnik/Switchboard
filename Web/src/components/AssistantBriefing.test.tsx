@@ -219,6 +219,58 @@ describe('the briefing of the assistant', () => {
     expect(dialog().textContent).toContain('A or B?')
   })
 
+  const type = (input: HTMLInputElement, value: string) => act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, value)
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+  const decisionID = runID.replace(/^5/, '7'), digest = 'a'.repeat(64)
+  const redoable = (fields: object = {}) => decided('d', { decisionID, canRedo: true, redoDigest: digest, ...fields })
+
+  it.each([['en', 'Redo', 'Submit', 'Cancel'], ['ru', 'Переделать', 'Отправить', 'Отмена']] as const)('takes back an unpublished decision with a command in %s', async (lang, redo, submit, cancel) => {
+    setLanguage(lang)
+    await render({ decisionsMade: [redoable()] }, { direct: false })
+    await click(card('d'), redo)
+    expect(button(card('d'), submit)!.disabled).toBe(true)
+    await click(card('d'), cancel)
+    expect(card('d').querySelector('form')).toBeNull()
+    await click(card('d'), redo)
+    await type(card('d').querySelector('input')!, '  Use the other one ')
+    await click(card('d'), submit)
+    expect(sent()).toEqual([['assistant-redo:' + decisionID.toLowerCase(), project, { action: 'assistant_redo_decision', decisionID, input: 'Use the other one', digest }]])
+    expect(card('d').querySelector('form')).toBeNull()
+    expect(confirm).not.toHaveBeenCalled()
+  })
+
+  it('takes back a published decision only after a confirmation', async () => {
+    execute.mockResolvedValueOnce({ ok: true, message: 'redo_queued' })
+    await render({ decisionsMade: [redoable({ redoRequiresDirect: true })] })
+    await click(card('d'), 'Redo')
+    await type(card('d').querySelector('input')!, 'Revert')
+    await click(card('d'), 'Submit')
+    const target = `{"decisionID":"${decisionID}","expectedDigest":"${digest}","feedback":"Revert"}`
+    expect(confirm.mock.calls).toEqual([['assistant_redo_decision', target]])
+    const agree = document.querySelector<HTMLButtonElement>('.direct-confirm-button')!
+    expect(agree.classList.contains('danger')).toBe(true)
+    await act(async () => agree.click())
+    expect(execute.mock.calls).toEqual([['assistant_redo_decision', target, 'token']])
+    expect(container.querySelector('.assistant-briefing > .status-line')!.textContent).toBe('Redo queued')
+    expect(sent()).toEqual([])
+  })
+
+  it('offers no redo that the Mac would refuse', async () => {
+    await render({ decisionsMade: [redoable({ canRedo: false }), { ...redoable({ redoDigest: null }), id: 'e' }, { ...redoable({ decisionID: null }), id: 'f' }] })
+    expect(button(container, 'Redo')).toBeUndefined()
+  })
+
+  it.each([
+    ['en', 'autonomy-backlog-worker-offline', 'Worker without network'], ['ru', 'autonomy-backlog-worker-offline', 'Исполнитель без сети'],
+    ['en', 'autonomy-backlog-worker', 'Standard worker, with network'], ['ru', 'autonomy-backlog-worker', 'Стандартный исполнитель, с сетью'], ['en', 'other', 'Worker role'],
+  ] as const)('shows who will do the plan before it is opened: %s %s', async (lang, workerRoleID, label) => {
+    setLanguage(lang)
+    await render({ trulyNeedsYou: [need('plan', 'plan_gate', 3, { runID, digest: 'v', workerRoleID, actions: ['approve_plan'] })] })
+    expect([...card('plan').querySelector('.briefing-role')!.children].map((item) => item.textContent)).toEqual([label, workerRoleID])
+  })
+
   it('opens the chat of a matter and closes a failed one', async () => {
     const chat: RemoteChat = { id: 'c1', project, title: 'Build', running: false, messages: [], approvals: [], state: { section: 'waiting', reason: 'failed' } }
     await render({ trulyNeedsYou: [need('chat:c1', 'chat_question', 4, { chatID: 'c1' }), need('gone', 'rollback', 0, { chatID: 'archived' })] }, { chats: [chat] })
@@ -241,7 +293,7 @@ describe('the briefing of the assistant', () => {
   it.each([['en', 390], ['ru', 390], ['en', 1440], ['ru', 1440]] as const)('fits the window in %s at %i px', async (lang, width) => {
     setLanguage(lang)
     setViewport(width)
-    await render({ trulyNeedsYou: [need('VeryLongTitleWithoutSpaces'.repeat(12), 'plan_gate', 3, { chatID: 'c', runID, digest: 'd', actions: ['approve_plan', 'dismiss_plan'] })], shipped: [shipped('s')] })
+    await render({ trulyNeedsYou: [need('VeryLongTitleWithoutSpaces'.repeat(12), 'plan_gate', 3, { chatID: 'c', runID, digest: 'd', workerRoleID: 'autonomy-backlog-worker-offline', actions: ['approve_plan', 'dismiss_plan'] })], shipped: [shipped('s')] })
     const grid = getComputedStyle(container.querySelector('.briefing-grid')!), item = getComputedStyle(container.querySelector('.briefing-card')!)
     expect(grid.gridTemplateColumns).toBe(width === 390 ? 'minmax(0, 1fr)' : 'repeat(2, minmax(0, 1fr))')
     expect([grid.minWidth, grid.maxWidth, item.minWidth, item.maxWidth, item.overflowWrap]).toEqual(['0', '100%', '0', '100%', 'anywhere'])

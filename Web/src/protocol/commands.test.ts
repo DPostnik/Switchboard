@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { classifyInsert } from './api'
 import { InvalidAnswerError, InvalidCommandError, allowChatDecision, allowTurnDecision, attentionChatPrefix, attentionResolvePrefix, chatReadPrefix, commandRow, commands, createsChat, crossReviewDismissPrefix, handoffCommandProposalID, handoffDismissPrefix, handoffLaunchPrefix, invalidBackupField, isAttentionControlText, isChatReadControlText, isCrossReviewDismissControlText, isHandoffControlText, isHandoffDismissText, isHandoffLaunchText, isProgressRefreshControlText, isQueueControlText, isUUID, progressRefreshPrefix, projectSettingsDecision, validateAnswers, validateCommand } from './commands'
 import type { RemoteBackupConfig, RemoteCommand, RemoteInteraction } from './types'
+import { assistantModeTarget, assistantRedoTarget } from './directTransport'
 
 const base = { owner: '6f1c2a3b-0000-4000-8000-000000000001', device: '0a1b2c3d-1111-4222-8333-444455556666', project: 'A1B2C3D4-0000-4000-8000-0000000000AA' }
 const approval = '11111111-2222-4333-8444-555555555555'
@@ -857,6 +858,11 @@ describe('stops, retries and notices of the Mac', () => {
       commands.assistantRedoDecision(base, id, 'x', 'z'.repeat(64)), commands.assistantRedoDecision(base, id, '', digest),
       changed(rows[7]!, { mode: 'fast' }), changed(rows[8]!, { enabled: 'yes' }),
     ]) invalid(bad)
+  })
+
+  it('writes the targets of the assistant as the Mac does', () => {
+    expect([assistantModeTarget('shadow'), assistantModeTarget('live', false), assistantModeTarget('live', true)]).toEqual(['{"mode":"shadow"}', '{"mode":"live"}', '{"earlyLive":true,"mode":"live"}'])
+    expect(assistantRedoTarget({ feedback: 'Say "no"', expectedDigest: 'd', decisionID: 'i' })).toBe('{"decisionID":"i","expectedDigest":"d","feedback":"Say \\"no\\""}')
   })
 
   it('stops a chat without a turn', () => {

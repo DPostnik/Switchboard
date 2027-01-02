@@ -1,6 +1,7 @@
 import { APP_NAME } from '../identity'
 import { isDirectMode } from '../direct'
 import type { DirectBridgePortMapping } from '../direct'
+import type { RemoteAssistantBudgetSummary, RemoteAssistantStatus } from '../protocol/types'
 import { t } from './index'
 
 /** Static UI strings: [Russian, English]. Parameterized strings use `t(ru, en)` at the call site. */
@@ -1400,6 +1401,39 @@ export const strings = {
   redoQueued: ['Переделка в очереди', 'Redo queued'],
   redoRunning: ['Переделывается', 'Redo in progress'],
   redoShipped: ['Переделка вышла', 'Redo shipped'],
+  redoAction: ['Переделать', 'Redo'],
+  redoFeedback: ['Что сделать иначе?', 'What should be different?'],
+  redoSubmit: ['Отправить', 'Submit'],
+  workerRoleOffline: ['Исполнитель без сети', 'Worker without network'],
+  workerRoleStandard: ['Стандартный исполнитель, с сетью', 'Standard worker, with network'],
+  assistantTitle: ['Ассистент', 'Assistant'],
+  assistantMode: ['Режим', 'Mode'],
+  assistantModeOff: ['Выключен', 'Off'],
+  assistantModeShadow: ['Наблюдение (Shadow)', 'Shadow'],
+  assistantModeLive: ['Действует сам (Live)', 'Live'],
+  assistantTurnOffShort: ['Выключить', 'Turn off'],
+  assistantTurnOff: ['Выключить ассистента', 'Turn off assistant'],
+  assistantStartShadow: ['Включить Shadow', 'Start Shadow'],
+  assistantEnableLive: ['Включить Live', 'Enable Live'],
+  assistantEnableEarlyLive: ['Включить Live сейчас (рамп 3/4)', 'Enable Live now (ramp 3/4)'],
+  assistantRampInitial: ['рамп 3/4', 'ramp 3/4'],
+  assistantRampRaised: ['лимиты подняты', 'limits raised'],
+  assistantActionBriefing: ['Запись в сводку', 'Briefing note'],
+  assistantActionDecide: ['Решить и поставить в очередь', 'Decide and queue'],
+  assistantActionFix: ['Запустить исправление', 'Start a fix'],
+  assistantActionBacklog: ['Обновить бэклог', 'Update the backlog'],
+  assistantActionReply: ['Ответить на вопрос', 'Answer a question'],
+  assistantActionPlan: ['План на одобрение', 'Plan for approval'],
+  assistantActionEscalate: ['Отложить или передать тебе', 'Defer or hand to you'],
+  shadowExpand: ['Развернуть', 'Expand'],
+  shadowRationale: ['Почему', 'Why'],
+  shadowReason: ['Почему иначе (необязательно)', 'Reason for your answer (optional)'],
+  shadowRateCorrect: ['Верно', 'Correct'],
+  shadowRateWrong: ['Неверно', 'Wrong'],
+  shadowRateNeedsPlan: ['Нужен план', 'Needs plan'],
+  shadowNothingToRate: ['Пока нечего оценивать.', 'Nothing to rate yet.'],
+  offlineWorker: ['Задачи бэклога без сети', 'Backlog tasks without network'],
+  offlineWorkerHint: ['Исполнители бэклога в этом проекте работают без доступа к сети.', 'Backlog workers of this project run without network access.'],
   redoFailed: ['Переделка не удалась', 'Redo failed'],
   trainCancelOrphan: ['Отменить пачку', 'Cancel batch'],
 
@@ -1616,6 +1650,24 @@ export function trainBatchLabel(count: number): string {
   const tens = count % 100, ones = count % 10
   const word = tens >= 11 && tens <= 14 ? 'задач' : ones === 1 ? 'задача' : ones >= 2 && ones <= 4 ? 'задачи' : 'задач'
   return t(`Пачка: ${count} ${word}`, `Batch: ${count} ${count === 1 ? 'task' : 'tasks'}`)
+}
+
+export function showMoreLabel(count: number): string {
+  return t(`Показать ещё ${count}`, `Show ${count} more`)
+}
+
+export function assistantShadowProgress({ shadowEvaluatedCount: rated, shadowRecommendedTarget: wanted, shadowDaysRemaining: days }: RemoteAssistantStatus): string {
+  return t(`Shadow: ${rated}/${wanted} оценено`, `Shadow: ${rated}/${wanted} rated`) + (days == null ? '' : ' · ' + t(`осталось ${days} дн.`, `${days} d left`))
+}
+
+export function assistantInvestigationBudget(budget: RemoteAssistantBudgetSummary): string {
+  const hour = `${budget.investigationsLastHour}/${budget.investigationsPerHour}`, day = `${budget.investigationsToday}/${budget.investigationsPerDay}`
+  return t(`Проверки: ${hour} в час, ${day} в день`, `Investigations: ${hour} /h, ${day} /d`)
+}
+
+export function assistantLiveBudget(budget: RemoteAssistantBudgetSummary): string {
+  const decisions = `${budget.reversibleDecisionsToday}/${budget.reversibleDecisionsPerDay}`, fixes = `${budget.nonUrgentFixesToday}/${budget.nonUrgentFixesPerDay}`
+  return t(`Сегодня: решения ${decisions}, исправления ${fixes}`, `Today: decisions ${decisions}, fixes ${fixes}`)
 }
 
 export function devServersMore(count: number): string {

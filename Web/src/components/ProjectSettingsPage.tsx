@@ -1,18 +1,20 @@
 import { Fragment, useState } from 'react'
-import { folderMakeReadOnlyLabel, folderRemoveLabel, memorySharedScope, s, trustedCommandsCount, type StringKey } from '../i18n/strings'
-import { autonomyModePrefix, commands, projectAutonomyModes, projectNarrowPrefix, type NarrowingOperation } from '../protocol/commands'
-import type { DirectProjectMeta } from '../protocol/directTransport'
+import { assistantInvestigationBudget, assistantLiveBudget, assistantShadowProgress, folderMakeReadOnlyLabel, folderRemoveLabel, memorySharedScope, s, trustedCommandsCount, type StringKey } from '../i18n/strings'
+import { autonomyModePrefix, commands, projectAutonomyModes, projectNarrowPrefix, setAssistantModePrefix, setOfflineBacklogWorkerPrefix, type NarrowingOperation } from '../protocol/commands'
+import { projectActionTarget, type DirectDangerousAction, type DirectProjectMeta } from '../protocol/directTransport'
+import { assistantStatus } from '../protocol/overview'
 import { agentTitle, findProject, projectSSHTargets } from '../protocol/snapshot'
 import type { ProjectAutonomyMode, RemoteDevice, RemoteProject } from '../protocol/types'
 import { addOnSummary, addOnTitle, ChoiceMenu } from './ComposerMenus'
 import { useControlCommand } from './ControlNotice'
-import { useDirectActions, useDirectProjectMeta } from './DirectActionsContext'
+import { DirectConfirmDialog, useDirectActions, useDirectProjectMeta } from './DirectActionsContext'
 import { DeliveryNotice } from './Dock'
 import { EmptyState } from './EmptyState'
 import type { EngineLike } from './engineLike'
 import { commandStatusText } from './format'
 import { Icon } from './Icon'
 import { Group, modelAndEffort, onOff, Row, SummaryRow, Switch, type SummaryEntry } from './SettingsPage'
+import { assistantEscalations, assistantModeText } from './ShadowReviewBar'
 import { Toolbar } from './Toolbar'
 
 interface Props {
@@ -110,8 +112,15 @@ function Settings({ engine, device, project, online, onConfigureViaChat }: Omit<
   const meta = useDirectProjectMeta(project.id)
   const control = useControlCommand(engine, device.id, projectNarrowPrefix + project.id.toLowerCase())
   const autonomyControl = useControlCommand(engine, device.id, autonomyModePrefix + project.id.toLowerCase())
+  const assistantControl = useControlCommand(engine, device.id, setAssistantModePrefix + project.id.toLowerCase())
+  const offlineControl = useControlCommand(engine, device.id, setOfflineBacklogWorkerPrefix + project.id.toLowerCase())
+  const controls = [control, autonomyControl, assistantControl, offlineControl]
   const [query, setQuery] = useState('')
+  const [dialog, setDialog] = useState<{ action: DirectDangerousAction; target: string; title: string } | null>(null)
   const locked = !online || control.busy
+  const widen = (action: DirectDangerousAction, title: string, fields: { value?: string } = {}) => {
+    setDialog({ action, target: projectActionTarget(project.id, fields), title })
+  }
 
   const narrow = (operation: NarrowingOperation, value: string) => {
     void engine.perform((owner) => commands.narrowProjectAccess({ owner, device: device.id, project: project.id }, operation, value))
@@ -136,6 +145,15 @@ function Settings({ engine, device, project, online, onConfigureViaChat }: Omit<
   const mode = projectAutonomyModes.find((id) => id === project.autonomyMode)
   const modes = mode ? projectAutonomyModes.slice(0, projectAutonomyModes.indexOf(mode) + 1) : []
   const showAutonomy = mode !== undefined && matches(s('autonomyTitle'), s('autonomyMode'), ...modes.map((id) => s(autonomyTexts[id].label)))
+
+  const assistant = assistantStatus(device), escalations = assistant ? assistantEscalations(assistant) : []
+  const showAssistant = assistant !== null && matches(s('assistantTitle'), s('assistantMode'), assistantModeText(assistant.mode), s('assistantTurnOff'), ...escalations.map(({ label }) => s(label)))
+  const offlineWorker = project.allowOfflineBacklogWorker
+  const showOffline = offlineWorker != null && matches(s('assistantTitle'), s('offlineWorker'), s('offlineWorkerHint'))
+  const toggleOffline = () => {
+    if (offlineWorker) return widen('set_offline_backlog_worker', s('offlineWorker'), { value: 'false' })
+    void engine.perform((owner) => commands.setOfflineBacklogWorker({ owner, device: device.id, project: project.id }, true))
+  }
 
   return (
     <div className="settings-page project-settings">
@@ -179,6 +197,32 @@ function Settings({ engine, device, project, online, onConfigureViaChat }: Omit<
         </Group>
       )}
 
+      {(showAssistant || showOffline) && (
+        <Group title={s('assistantTitle')}>
+          {showAssistant && (
+            <Row title={`${s('assistantMode')}: ${assistantModeText(assistant.mode)}`}
+              detail={[assistant.mode === 'shadow' && assistantShadowProgress(assistant), assistantInvestigationBudget(assistant.budget), assistant.mode === 'live' && assistantLiveBudget(assistant.budget),
+                assistant.mode === 'live' && s(assistant.rampRaised ? 'assistantRampRaised' : 'assistantRampInitial')].filter(Boolean).join(' · ')}>
+              <div className="assistant-mode-actions">
+                {escalations.map(({ label, target }) => (
+                  <button key={target} type="button" className="button" disabled={!online || assistantControl.busy}
+                    onClick={() => setDialog({ action: 'set_assistant_mode', target, title: s(label) })}>{s(label)}</button>
+                ))}
+                {assistant.mode !== 'off' && (
+                  <button type="button" className="button danger" disabled={!online || assistantControl.busy}
+                    onClick={() => void engine.perform((owner) => commands.setAssistantMode({ owner, device: device.id, project: project.id }, 'off'))}>{s('assistantTurnOff')}</button>
+                )}
+              </div>
+            </Row>
+          )}
+          {showOffline && (
+            <Row title={s('offlineWorker')} detail={s('offlineWorkerHint')}>
+              <Switch label={s('offlineWorker')} on={offlineWorker} disabled={!online || offlineControl.busy} onClick={toggleOffline} />
+            </Row>
+          )}
+        </Group>
+      )}
+
       {addOns.length > 0 && (
         <Group title={s('projectAddOns')}>
           {addOns.map((item) => (
@@ -218,11 +262,13 @@ function Settings({ engine, device, project, online, onConfigureViaChat }: Omit<
 
       {summary.length > 0 && <Group title={s('projectConfiguration')}>{summary.map((entry) => <SummaryRow key={entry.title} {...entry} />)}</Group>}
 
-      {!showRole && !showAutonomy && addOns.length === 0 && folders.length === 0 && presets.length === 0 && summary.length === 0 && <p className="settings-hint" role="status">{s('projectSettingsNothing')}</p>}
+      {!showRole && !showAutonomy && !showAssistant && !showOffline && addOns.length === 0 && folders.length === 0 && presets.length === 0 && summary.length === 0 && <p className="settings-hint" role="status">{s('projectSettingsNothing')}</p>}
+
+      {dialog && <DirectConfirmDialog action={dialog.action} target={dialog.target} title={dialog.title} onClose={() => setDialog(null)} onSuccess={() => setDialog(null)} />}
 
       <div className="project-settings-status">
-        {(control.busy || autonomyControl.busy) && <p className="status-line wait" role="status">{s('projectSettingsSaving')}</p>}
-        {[control, autonomyControl].map(({ state, key, sent }) => (
+        {controls.some(({ busy }) => busy) && <p className="status-line wait" role="status">{s('projectSettingsSaving')}</p>}
+        {controls.map(({ state, key, sent }) => (
           <Fragment key={key}>
             {(sent?.status === 'rejected' || sent?.status === 'uncertain') && (
               <p className="status-line bad" role="alert">{sent.status === 'rejected' ? s('settingNotChanged') : commandStatusText(sent)}</p>

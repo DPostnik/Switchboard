@@ -34,6 +34,16 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 - Add 1-click "Expand full details" / "Full plan" toggles on `DecisionsModal`, `needs_decision`, and Bucket B Plan Gate cards so full descriptions, source text, plan steps, affected/protected files, and worker roles are readable before approval (closes L62).
 
+- Add a compact assistant bar above the Web briefing: shadow progress and budget, 1-click rating of shadow decisions, Direct-confirmed Shadow / Live / early Live (ramp 3/4) start, and a 1-click Kill Switch.
+
+- Add Redo with feedback on Decisions made cards; a published decision asks for a Direct confirmation first.
+
+- Show the effective worker role on plan cards before approval.
+
+- Add an Assistant group to Web project settings: mode, budget, Kill Switch, Direct-confirmed mode changes, and the switch for backlog tasks without network.
+
+- Export redacted shadow feedback cases to `<dataRoot>/assistant-eval-exports/shadow-<id>.json` (`0600`) and add `scripts/import-assistant-eval.py` to convert them into eval fixture drafts.
+
 - Clean up orphaned verification trains and standalone `awaiting_live` batches via Swift host directives, with a conservative 24h queue backstop and Direct-only Web `cancel_orphan_train` fallback.
 
 - Rebase stale autonomous backlog runs onto `tip(run.baseBranch)` before checking `mayReplaceInstalledBuild` (capped at 2 automatic rebases, then `rebase_cap_exceeded`).

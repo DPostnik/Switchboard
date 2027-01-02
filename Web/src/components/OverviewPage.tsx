@@ -5,7 +5,7 @@ import { APP_NAME } from '../identity'
 import { allDeliverables, allProjectsScope, attentionChatPrefix, autonomyEventChatPrefix, autonomyHandoffPrefix, autoReadyChatPrefix, backlogChatPrefix, cardChatPrefix, chatAnswerPrefix, chatWaitingPrefix, commands, inboxNotePrefix, jobChatPrefix, webChatID } from '../protocol/commands'
 import { uiActions, UIElementID } from '../telemetry/uiActions'
 import type { LiveHostLoad } from '../protocol/live'
-import { activePlans, assistantBriefing, autonomyEvents, autoReadyItems, backlogCards, backlogItems, doneChats, entryCategory, hasRemoteCapability, isDoneEvent, isHandoffCard, isOpenEvent, isRunBannerCard, isStale, needsUser, needsYouByProject, overviewCategories, planNeedsAttention, progressChats, recentDoneItems, waitingEntries, type ActivePlanEntry, type OverviewCategory, type WaitingEntry } from '../protocol/overview'
+import { activePlans, assistantBriefing, assistantStatus, autonomyEvents, autoReadyItems, backlogCards, backlogItems, doneChats, entryCategory, hasRemoteCapability, isDoneEvent, isHandoffCard, isOpenEvent, isRunBannerCard, isStale, needsUser, needsYouByProject, overviewCategories, planNeedsAttention, progressChats, recentDoneItems, waitingEntries, type ActivePlanEntry, type OverviewCategory, type WaitingEntry } from '../protocol/overview'
 import type { MacRestart } from '../protocol/realtime'
 import { chatKey } from '../protocol/receipts'
 import { findCoordinatorHome, findProject, isChatUnread } from '../protocol/snapshot'
@@ -858,7 +858,7 @@ export function OverviewPage({ engine, state, device, restart = null, covered = 
                   {/* The briefing has no page of a category, which holds this bar for all projects. */}
                   {(projectID !== undefined || briefing) && handoffBar(projectID)}
                   <VerificationTrainStrip entries={trainEntries} />
-                  {briefing ? <AssistantBriefing key={projectID ?? ''} briefing={briefing} host={briefingHost} />
+                  {briefing ? <AssistantBriefing key={projectID ?? ''} briefing={briefing} status={assistantStatus(device)} host={briefingHost} />
                     : needed > 0 ? <Section title={s('neededFromYou')} count={needed}>{tileGrid(true)}</Section> : <Calm title={s('nothingNeedsYou')} text={s('nothingNeedsYouHint')} />}
                   {shownPlans.length > 0 && (
                     <Section title={s(project ? 'activePlans' : 'plansToCheck')} count={shownPlans.length}><div className="overview-plans">{shownPlans.map(planCard)}</div></Section>

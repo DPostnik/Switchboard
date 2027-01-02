@@ -2,6 +2,22 @@ import AgentContract
 import AppCore
 import Foundation
 
+private struct SanitizedShadowEvalExport: Codable, Sendable {
+    var schemaVersion: Int
+    var decisionID: String
+    var exportedAt: String
+    var mode: String
+    var trigger: String?
+    var action: String
+    var title: String
+    var rationale: String?
+    var itemKey: String?
+    var userFeedback: String?
+    var overrideReason: String?
+    var outcomeStatus: String?
+    var createdAt: String
+}
+
 enum AssistantBriefingFailure: LocalizedError, Equatable {
     case notFound, digestMismatch, feedbackRequired, alreadyRedone, notRedoable, settling, poolUnavailable, planUnavailable, storage
     case confirmation(DirectConfirmationRefusal)
@@ -352,7 +368,57 @@ extension WorkspaceModel {
             throw AssistantBriefingFailure.storage
         }
         guard isSaved else { throw AssistantBriefingFailure.notFound }
+        if let decision = try? await autonomyIntake.ledger.assistantDecision(decisionID), decision.mode == .shadow {
+            let run: AssistantRunRecord? = if let runID = decision.runID { try? await autonomyIntake.ledger.assistantRun(runID) } else { nil }
+            exportSanitizedShadowEval(decision: decision, run: run, now: now)
+        }
         assistantMatterChanged()
+    }
+
+    /// Writes a redacted shadow eval case strictly into `<dataRoot>/assistant-eval-exports/shadow-<id>.json` with `0600` permissions (never into git).
+    private func exportSanitizedShadowEval(decision: AssistantDecisionRecord, run: AssistantRunRecord?, now: Date) {
+        let directory = backupDataRoot.appendingPathComponent("assistant-eval-exports", isDirectory: true)
+        let target = directory.appendingPathComponent("shadow-\(decision.id.uuidString.lowercased()).json")
+        let temp = directory.appendingPathComponent(".shadow-\(decision.id.uuidString.lowercased())-\(UUID().uuidString.lowercased()).tmp")
+        let iso = ISO8601DateFormatter()
+        let limit = AssistantDecisionRecord.textLimit
+        func clean(_ value: String?) -> String? {
+            guard let value else { return nil }
+            let trimmed = CodingWorkerRedaction.redact(value).trimmingCharacters(in: .whitespacesAndNewlines)
+            return trimmed.isEmpty ? nil : String(trimmed.prefix(limit))
+        }
+        let payload = SanitizedShadowEvalExport(
+            schemaVersion: 1, decisionID: decision.id.uuidString.lowercased(), exportedAt: iso.string(from: now), mode: decision.mode.rawValue,
+            trigger: clean(run?.trigger), action: decision.action, title: clean(decision.title) ?? "", rationale: clean(decision.rationale),
+            itemKey: decision.itemKey, userFeedback: clean(decision.userFeedback), overrideReason: clean(decision.overrideReason),
+            outcomeStatus: decision.outcomeStatus, createdAt: iso.string(from: decision.createdAt))
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        do {
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+            _ = chmod(directory.path, 0o700)
+            let data = try encoder.encode(payload)
+            let fd = open(temp.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0o600)
+            guard fd >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+            defer { close(fd) }
+            try data.withUnsafeBytes { raw in
+                guard let base = raw.baseAddress else { return }
+                var written = 0
+                while written < raw.count {
+                    let step = write(fd, base.advanced(by: written), raw.count - written)
+                    guard step > 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+                    written += step
+                }
+            }
+            guard rename(temp.path, target.path) == 0 else {
+                _ = unlink(temp.path)
+                throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+            }
+            _ = chmod(target.path, 0o600)
+        } catch {
+            _ = unlink(temp.path)
+            AppLog.lifecycle.error("Could not export shadow eval \(decision.id.uuidString, privacy: .public): \(error.localizedDescription, privacy: .public)")
+        }
     }
 
     /// Closes one entry or a whole block. Decisions of the shadow period leave only one by one, because the user has to judge them.

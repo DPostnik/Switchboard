@@ -11,7 +11,7 @@ import { commandRow, isUUID, validateCommand } from './commands'
 import { normalizeWebMessages } from './messages'
 import type { MacRestart } from './realtime'
 import type { RealtimeHandlers, RemoteTransport } from './transport'
-import type { RemoteCommand, RemoteDevice, RemoteSnapshotDelta, WebMessage, WebMessageStub, WebMessagesProbe } from './types'
+import type { AssistantMode, RemoteCommand, RemoteDevice, RemoteSnapshotDelta, WebMessage, WebMessageStub, WebMessagesProbe } from './types'
 
 const chunkTimeoutMs = 120_000
 /** The Mac waits 3 s for the bridge; the rest is for the way there and back. */
@@ -104,6 +104,16 @@ export function projectActionTarget({ project, value, path, writable }: { projec
 /** `DirectConfirmManualLiveTarget` as the Mac writes it: sorted keys. */
 export function confirmManualLiveTarget(confirmDigest: string): string {
   return JSON.stringify({ confirmDigest, kind: 'installed_unpublished' })
+}
+
+/** `DirectAssistantModeTarget` as the Mac writes it: sorted keys. `earlyLive` starts `live` before the recommended number of judged decisions. */
+export function assistantModeTarget(mode: AssistantMode, earlyLive?: boolean): string {
+  return JSON.stringify({ earlyLive: earlyLive || undefined, mode })
+}
+
+/** `DirectAssistantRedoTarget` as the Mac writes it: sorted keys. */
+export function assistantRedoTarget({ decisionID, expectedDigest, feedback }: { decisionID: string; expectedDigest: string; feedback: string }): string {
+  return JSON.stringify({ decisionID, expectedDigest, feedback })
 }
 
 /** One action of one Overview card, as the user saw it (`DirectOverviewCardActionTarget`). */

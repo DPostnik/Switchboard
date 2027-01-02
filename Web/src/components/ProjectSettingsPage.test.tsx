@@ -8,7 +8,7 @@ import { folderMakeReadOnlyLabel, folderRemoveLabel, s } from '../i18n/strings'
 import { commands, InvalidCommandError, validateCommand } from '../protocol/commands'
 import { DirectTailscaleTransport, projectActionTarget } from '../protocol/directTransport'
 import { Receipts } from '../protocol/receipts'
-import type { RemoteCommand, RemoteDevice, RemoteProject, RemoteProjectSettingsSummary } from '../protocol/types'
+import type { RemoteAssistantStatus, RemoteCommand, RemoteDevice, RemoteProject, RemoteProjectSettingsSummary } from '../protocol/types'
 import { idleVoice, type EngineState } from '../sync/engine'
 import { DirectActionsProvider } from './DirectActionsContext'
 import type { EngineLike } from './engineLike'
@@ -142,6 +142,70 @@ describe('project autonomy mode', () => {
     await search(s('autonomyTitle'))
     expect(titles()).toEqual(['Autonomy'])
     expect(container.querySelector('.settings-card button')).toBeNull()
+  })
+})
+
+describe('assistant settings', () => {
+  const status = (patch: Partial<RemoteAssistantStatus> = {}): RemoteAssistantStatus => ({
+    mode: 'shadow', enabledProjectIDs: [], shadowExtended: false, shadowDaysRemaining: 5, rampRaised: false, shadowEvaluatedCount: 3, shadowTotalCount: 9, shadowRecommendedTarget: 15,
+    evalsPassed: false, canEnableEarlyLive: false, openRunsCount: 0, waitingUserPlansCount: 0, activeRedoCount: 0,
+    budget: { investigationsLastHour: 1, investigationsPerHour: 6, investigationsToday: 2, investigationsPerDay: 40, reversibleDecisionsToday: 1, reversibleDecisionsPerDay: 3, nonUrgentFixesToday: 2, nonUrgentFixesPerDay: 4, urgentFixesToday: 0, urgentFixesPerDay: 2 },
+    ...patch,
+  })
+  const withAssistant = (assistant: Partial<RemoteAssistantStatus> | null, patch: Partial<RemoteProject> = {}) => {
+    const device = deviceWith([{ ...first, assistantStatus: assistant && status(assistant) }, { ...project, ...patch }])
+    device.snapshot.remoteCapabilities = ['assistant_briefing_v1']
+    return <ProjectSettingsPage engine={engine} device={device} projectID={projectID} online onOpenProject={onOpenProject} />
+  }
+  const group = () => [...container.querySelectorAll('.settings-group')].find((item) => item.querySelector('h2')!.textContent === s('assistantTitle'))
+
+  it.each([['en', 'Turn off assistant', '3/15 rated'], ['ru', 'Выключить ассистента', '3/15 оценено']] as const)('shows the state and turns the assistant off at once in %s', async (lang, off, progress) => {
+    setLanguage(lang)
+    await show(withAssistant({}), false)
+    expect(group()!.textContent).toContain(progress)
+    expect([...group()!.querySelectorAll('button')].map((item) => item.textContent)).toEqual([off])
+    await press(off)
+    expect(sentControl()).toEqual({ chat: 'assistant-mode:' + projectID.toLowerCase(), action: 'set_assistant_mode', mode: 'off' })
+    expect(find(off)!.disabled).toBe(true)
+    await settle('rejected')
+    expect(container.querySelector('[role="alert"]')!.textContent).toBe(s('settingNotChanged'))
+  })
+
+  it.each<[string, Partial<RemoteAssistantStatus>, string, string]>([
+    ['off', {}, 'Start Shadow', '{"mode":"shadow"}'],
+    ['off', { canEnableEarlyLive: true }, 'Enable Live now (ramp 3/4)', '{"earlyLive":true,"mode":"live"}'],
+    ['shadow', { canEnableEarlyLive: true }, 'Enable Live now (ramp 3/4)', '{"earlyLive":true,"mode":"live"}'],
+    ['shadow', { canEnableEarlyLive: true, shadowEvaluatedCount: 15 }, 'Enable Live', '{"mode":"live"}'],
+  ])('raises the mode from %s only after a confirmation: %j', async (mode, patch, label, target) => {
+    await show(withAssistant({ mode, ...patch }))
+    await press(label)
+    expect(sent('/api/v1/confirm')).toEqual([{ action: 'set_assistant_mode', target }])
+    await confirm()
+    expect(sent('/api/v1/actions/execute')).toEqual([{ action: 'set_assistant_mode', target, confirmationToken: 'token' }])
+    expect(state.commands).toEqual([])
+  })
+
+  it('takes the network from backlog tasks at once and gives it back after a confirmation', async () => {
+    await show(withAssistant(null, { allowOfflineBacklogWorker: false }))
+    await press(s('offlineWorker'))
+    expect(sentControl()).toEqual({ chat: 'offline-backlog-worker:' + projectID.toLowerCase(), action: 'set_offline_backlog_worker', enabled: true })
+    expect(calls).toEqual([])
+    await settle('submitted')
+    await show(withAssistant(null, { allowOfflineBacklogWorker: true }))
+    await press(s('offlineWorker'))
+    expect(sent('/api/v1/confirm')).toEqual([{ action: 'set_offline_backlog_worker', target: projectActionTarget({ project: projectID, value: 'false' }) }])
+    expect(state.commands).toHaveLength(1)
+  })
+
+  it('is found by the search and absent on an older Mac', async () => {
+    await show(page())
+    expect(group()).toBeUndefined()
+    await show(withAssistant({ mode: 'live' }, { allowOfflineBacklogWorker: true }))
+    await search('assistant')
+    expect(titles()).toEqual(['Assistant'])
+    expect(group()!.querySelectorAll('.settings-row')).toHaveLength(2)
+    await search('without network')
+    expect(group()!.querySelectorAll('.settings-row')).toHaveLength(1)
   })
 })
 
