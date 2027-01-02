@@ -4,6 +4,12 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Clean up orphaned verification trains and standalone `awaiting_live` batches via Swift host directives, with a conservative 24h queue backstop and Direct-only Web `cancel_orphan_train` fallback.
+
+- Rebase stale autonomous backlog runs onto `tip(run.baseBranch)` before checking `mayReplaceInstalledBuild` (capped at 2 automatic rebases, then `rebase_cap_exceeded`).
+
+- Resolve prior `batch-pool-entry` and unshared reverted/escalated release failure events on re-park and sync `autonomyIntake` and coordinator state immediately.
+
 - Web: a card in Decisions without questions has a "Read in full" button that opens its whole description before you approve, postpone or close it.
 
 - Agents can now read all non-secret app and project settings via `get_project_settings` and propose structured changes via `propose_settings_change`; every proposal requires explicit user confirmation in chat, with Direct Tailscale confirmation (`DirectConfirmationGate`) for boundary-widening changes.

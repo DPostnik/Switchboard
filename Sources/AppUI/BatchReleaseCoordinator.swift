@@ -204,7 +204,10 @@ extension BatchPoolEntry {
         guard let project else { release = nil; entries = []; return }
         let ledger = intake.ledger
         // A parking resolves events inside the ledger.
-        if let waiting = try? await ledger.unresolvedAttentionOverviewEvents(), !Set(intake.openOverviewEvents.map(\.id)).isSubset(of: waiting.map(\.id)) { await intake.refresh() }
+        if let waiting = try? await ledger.unresolvedAttentionOverviewEvents(), !Set(intake.openOverviewEvents.map(\.id)).isSubset(of: waiting.map(\.id)) {
+            await intake.refresh()
+            model.publishCoordinatorState()
+        }
         if let stored = try? await ledger.batchPoolEntries(projectID: project.id) {
             for entry in stored where entry.status == .installedUnpublished && entry.bundleSHA256 == nil {
                 guard let nonce = entry.bootNonce, deploymentBundles[nonce] == nil, let deployment = (try? await ledger.deployment(nonce)) ?? nil else { continue }
@@ -240,6 +243,7 @@ extension BatchPoolEntry {
         release = nil
         // Also for a batch that an older build stored without its keys.
         intake.resolveOverviewEvents(episodeKeys: Set(ended.episodeKeys ?? []).union([Self.liveEpisodeKey(ended.id), Self.watchdogEpisodeKey(ended.id)]))
+        model.publishCoordinatorState()
         _ = await intake.commit { try await $0.removeBatchRelease(projectID: project) }
     }
     @discardableResult func move(_ id: UUID, to status: BatchPoolStatus, batchID: String? = nil, bootNonce: String? = nil, bundleSHA256: String? = nil, detail: String? = nil) async -> Bool {
@@ -276,7 +280,7 @@ extension BatchPoolEntry {
 
     // MARK: - Overview events
 
-    private static let revertedEpisodePrefix = "batch-pool-reverted:", escalatedEpisodePrefix = "batch-pool-escalated:"
+    private static let revertedEpisodePrefix = BatchPoolEntry.revertedEpisodePrefix, escalatedEpisodePrefix = BatchPoolEntry.escalatedEpisodePrefix
     static func entryEpisodeKey(_ entryID: UUID) -> String { BatchPoolEntry.episodeKey(entryID) }
     static func liveEpisodeKey(_ releaseID: UUID) -> String { "batch-pool-live:" + releaseID.uuidString }
     static func unpublishedEpisodeKey(_ releaseID: UUID) -> String { BatchPoolEntry.unpublishedEpisodePrefix + releaseID.uuidString }
@@ -295,6 +299,7 @@ extension BatchPoolEntry {
         let held = Set(entries.filter { $0.entryID != entry.entryID && $0.status == .installedUnpublished }.flatMap { $0.episodeKeys ?? [] })
         let unpublished = (entry.episodeKeys ?? []).filter { $0.hasPrefix(BatchPoolEntry.unpublishedEpisodePrefix) && !held.contains($0) }
         intake.resolveOverviewEvents(episodeKeys: Set(unpublished + [Self.entryEpisodeKey(entry.entryID)]))
+        model.publishCoordinatorState()
     }
     /// The user settled the event, so the pool no longer shows the failures that it told about.
     func acknowledgeFailures(toldBy key: String) {
@@ -511,6 +516,7 @@ extension BatchPoolEntry {
         _ = await intake.recordOverviewEvent(.init(episodeKey: key, kind: kind, tone: tone, title: title, detail: detail, projectID: project?.id, chatID: chatID,
                                                    needsAttention: needsAttention, createdAt: clock()))
         model.refreshDockBadge()
+        model.publishCoordinatorState()
     }
 
     // MARK: - Conflicts

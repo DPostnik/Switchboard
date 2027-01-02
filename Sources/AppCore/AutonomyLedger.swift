@@ -994,19 +994,23 @@ public actor AutonomyLedger {
         }
     }
     private static func resolveReplacedEntryEvents(_ db: OpaquePointer, superseded: [UUID], by entry: BatchPoolEntry, now: Date) throws {
-        let replaced = try superseded.flatMap { try batchPoolEntries(db, where: "entry_id = ?", [.text($0.uuidString)]) }
-            + batchPoolEntries(db, where: "owner_id = ? AND project_id = ? AND status IN ('reverted', 'installed_unpublished')", [.text(entry.ownerID), .text(entry.projectID.uuidString)])
+        var seen: Set<UUID> = []
+        let candidates = try superseded.flatMap { try batchPoolEntries(db, where: "entry_id = ?", [.text($0.uuidString)]) }
+            + batchPoolEntries(db, where: "owner_id = ? AND project_id = ? AND status IN ('reverted', 'installed_unpublished', 'withdrawn', 'failed', 'conflict', 'needs_attention')",
+                               [.text(entry.ownerID), .text(entry.projectID.uuidString)])
+        let replaced = candidates.filter { seen.insert($0.entryID).inserted }
         var released: Set<String> = []
         for old in replaced {
             try resolveOverviewEvent(db, "episode_key", BatchPoolEntry.episodeKey(old.entryID), now)
-            let keys = old.episodeKeys ?? [], shared = keys.filter { $0.hasPrefix(BatchPoolEntry.unpublishedEpisodePrefix) }
+            let keys = old.episodeKeys ?? []
+            let shared = keys.filter { key in BatchPoolEntry.sharedFailureEpisodePrefixes.contains { key.hasPrefix($0) } }
             guard !shared.isEmpty else { continue }
             released.formUnion(shared)
-            // The entry stays `installed_unpublished`, so without this it would hold the event for the other owners of its batch.
+            // The entry stays in the table, so without this it would keep holding the shared event for the other owners of its batch.
             try setEpisodeKeys(db, old.entryID, keys.filter { !shared.contains($0) })
         }
         guard !released.isEmpty else { return }
-        let held = Set(try batchPoolEntries(db, where: "status = 'installed_unpublished'", []).flatMap { $0.episodeKeys ?? [] })
+        let held = Set(try batchPoolEntries(db, where: "project_id = ? AND episode_keys IS NOT NULL", [.text(entry.projectID.uuidString)]).flatMap { $0.episodeKeys ?? [] })
         for key in released.subtracting(held) { try resolveOverviewEvent(db, "episode_key", key, now) }
     }
     /// Notes which Overview events tell about the entries. `updated_at` stays: it names a failure that the user may have closed.

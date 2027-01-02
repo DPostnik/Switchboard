@@ -211,6 +211,8 @@ extension WorkspaceModel {
         }
         switch await autonomyIntake.commit({ try await $0.parkBatchPoolEntry(entry) }) {
         case .parked(let entry, let superseded)?:
+            await autonomyIntake.refresh()
+            publishCoordinatorState()
             batchReleases.reconcile()
             return accepted(.parked, entry, superseded: superseded.count, L10n.text("Ветка в пуле выпуска.", "The branch is in the release pool."))
         case .unchanged(let entry)?:

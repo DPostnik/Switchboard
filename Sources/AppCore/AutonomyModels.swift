@@ -377,6 +377,10 @@ public struct BatchPoolEntry: Codable, Hashable, Sendable, Identifiable {
     public static func episodeKey(_ entryID: UUID) -> String { "batch-pool-entry:" + entryID.uuidString }
     /// Before the ID of the release whose installed changes are not published; its entries share the event.
     public static let unpublishedEpisodePrefix = "batch-pool-unpublished:"
+    /// Before the ID of a release that was reverted or escalated; its entries share the event.
+    public static let revertedEpisodePrefix = "batch-pool-reverted:"
+    public static let escalatedEpisodePrefix = "batch-pool-escalated:"
+    public static let sharedFailureEpisodePrefixes = [unpublishedEpisodePrefix, revertedEpisodePrefix, escalatedEpisodePrefix]
 
     /// `detail` of a conflict that the app resolves before it asks the author.
     public static let awaitsIntegratorDetail = "awaiting_integrator"

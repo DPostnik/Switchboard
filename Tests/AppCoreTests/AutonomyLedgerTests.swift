@@ -906,7 +906,10 @@ struct AutonomyLedgerTests {
 
     @Test func aNewCommitResolvesTheEventsOfTheOwnersEarlierEntries() async throws {
         try await withLedger { ledger, file in
-            let shared = BatchPoolEntry.unpublishedEpisodePrefix + "r", other = "batch-pool-reverted:r"
+            let shared = BatchPoolEntry.unpublishedEpisodePrefix + "r"
+            let reverted = BatchPoolEntry.revertedEpisodePrefix + "r"
+            let escalated = BatchPoolEntry.escalatedEpisodePrefix + "e"
+            let unrelated = "batch-pool-other:r"
             func park(_ sha: String, _ owner: String) async throws -> BatchPoolEntry {
                 let entry = BatchPoolEntry(projectID: project, ownerID: owner, sourceKind: .interactiveChat, pinnedHeadSHA: sha, baseSHA: "base", title: sha, needsManualLive: false, createdAt: now)
                 guard case .parked = try await ledger.parkBatchPoolEntry(entry, now: now) else { throw CancellationError() }
@@ -919,24 +922,26 @@ struct AutonomyLedgerTests {
             // The name of a failure has the time of the row, so a key must not move it.
             let before = try #require(try await ledger.batchPoolEntry(failed.entryID))
             #expect(before.episodeKeys == nil)
-            try await ledger.attachBatchPoolEpisodeKeys([failed.entryID], episodeKeys: [other])
-            try await ledger.attachBatchPoolEpisodeKeys([failed.entryID, UUID()], episodeKeys: [other, "x"])
+            try await ledger.attachBatchPoolEpisodeKeys([failed.entryID], episodeKeys: [escalated])
+            try await ledger.attachBatchPoolEpisodeKeys([failed.entryID, UUID()], episodeKeys: [escalated, "x"])
+            try await ledger.recordOverviewEvent(event(escalated, .batchFailure, attention: true, at: now))
             let after = try #require(try await AutonomyLedger(file: file).batchPoolEntry(failed.entryID))
-            #expect(after.episodeKeys == [other, "x"] && after.updatedAt == before.updatedAt)
+            #expect(after.episodeKeys == [escalated, "x"] && after.updatedAt == before.updatedAt)
 
             let a = try await park("2", "chat:a"), b = try await park("3", "chat:b")
+            // Re-parking by chat:a resolved both failed's entry event and its unshared escalated release event.
             #expect(try await open() == Set([a, b].map { BatchPoolEntry.episodeKey($0.entryID) }))
             for id in [a.entryID, b.entryID] { #expect(try await ledger.updateBatchPoolStatus(id, from: .ready, to: .installedUnpublished, now: now)) }
-            try await ledger.attachBatchPoolEpisodeKeys([a.entryID, b.entryID], episodeKeys: [shared, other])
-            for key in [shared, other] { try await ledger.recordOverviewEvent(event(key, .batchFailure, attention: true, at: now)) }
-            // The batch still has an unpublished change of the other owner.
+            try await ledger.attachBatchPoolEpisodeKeys([a.entryID, b.entryID], episodeKeys: [shared, reverted, unrelated])
+            for key in [shared, reverted, unrelated] { try await ledger.recordOverviewEvent(event(key, .batchFailure, attention: true, at: now)) }
+            // The batch still has an unpublished/reverted entry of the other owner.
             let nextA = try await park("4", "chat:a")
             let left = try await open()
-            #expect(left.isSuperset(of: [shared, other, BatchPoolEntry.episodeKey(b.entryID)]) && !left.contains(BatchPoolEntry.episodeKey(a.entryID)))
+            #expect(left.isSuperset(of: [shared, reverted, unrelated, BatchPoolEntry.episodeKey(b.entryID)]) && !left.contains(BatchPoolEntry.episodeKey(a.entryID)))
             let nextB = try await park("5", "chat:b")
-            #expect(try await open() == [other, BatchPoolEntry.episodeKey(nextA.entryID), BatchPoolEntry.episodeKey(nextB.entryID)])
+            #expect(try await open() == [unrelated, BatchPoolEntry.episodeKey(nextA.entryID), BatchPoolEntry.episodeKey(nextB.entryID)])
             let detached = try #require(try await ledger.batchPoolEntry(a.entryID))
-            #expect(detached.updatedAt == now && detached.episodeKeys == [other])
+            #expect(detached.updatedAt == now && detached.episodeKeys == [unrelated])
         }
     }
 

@@ -568,6 +568,25 @@ private typealias Fixture = BatchPoolFixture
         }
     }
 
+    @Test func reparkingClearsPreviousBatchFailureFromIntake() async throws {
+        let fixture = try await Fixture(), model = fixture.model, project = model.state.projects[0]
+        let first = try await fixture.park("A", ["Sources/App/A.swift": "let a = 1\n"])
+        let entryKey = BatchPoolEntry.episodeKey(first.entryID)
+        let revertedKey = BatchPoolEntry.revertedEpisodePrefix + UUID().uuidString
+        _ = try await model.autonomyIntake.ledger.updateBatchPoolStatus(first.entryID, from: .ready, to: .failed)
+        try await model.autonomyIntake.ledger.attachBatchPoolEpisodeKeys([first.entryID], episodeKeys: [entryKey, revertedKey])
+        _ = await model.autonomyIntake.recordOverviewEvent(.init(episodeKey: entryKey, kind: .batchFailure, tone: .warning, title: "Failed", detail: "Tests failed", projectID: project.id, needsAttention: true))
+        _ = await model.autonomyIntake.recordOverviewEvent(.init(episodeKey: revertedKey, kind: .batchFailure, tone: .warning, title: "Reverted", detail: "Soak failed", projectID: project.id, needsAttention: true))
+        await model.autonomyIntake.refresh()
+        #expect(Set(model.autonomyIntake.openOverviewEvents.map(\.episodeKey)).isSuperset(of: [entryKey, revertedKey]))
+
+        _ = try await fixture.parkAgain("A", ["Sources/App/A.swift": "let a = 2\n"])
+        try await fixture.look()
+        let remaining = Set(model.autonomyIntake.openOverviewEvents.map(\.episodeKey))
+        #expect(!remaining.contains(entryKey) && !remaining.contains(revertedKey))
+        await fixture.finish()
+    }
+
     @Test func anOlderOrUnknownPoolSummaryStillDecodes() throws {
         let empty = try JSONDecoder().decode(RemoteReadyPoolSummary.self, from: Data("{}".utf8))
         #expect(empty == .init(phaseCode: "idle", readyCount: 0, canFlush: false))
