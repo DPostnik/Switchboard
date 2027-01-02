@@ -1398,3 +1398,84 @@ describe('load of the Mac', () => {
     act(() => root.unmount())
   })
 })
+
+describe('the page of a Mac with the assistant', () => {
+  const second = '44444444-4444-4444-8444-444444444444', at = '2027-01-01T10:00:00Z'
+  let root: Root, container: HTMLElement, engine: Engine
+  const needed = (id: string, projectID: string | null) => ({ id, dedupKey: id, kind: 'installed_unpublished', priority: 0, projectID, title: id, summary: '', createdAt: at, updatedAt: at, confirmDigest: 'c', canDirectApprove: true, actions: [] })
+  const briefing = {
+    generatedAt: at, windowDays: 7, decisionsMade: [], fixedInBackground: [], shadowReviewItems: [],
+    shipped: [{ id: 's', episodeKey: 's', sourceKind: 'x', projectID: second, projectName: 'Lab', title: 'Shipped it', summary: '', timestamp: at }],
+    trulyNeedsYou: [needed('one', project), needed('two', second), needed('app', null)], needsYouCount: 3, needsYouByProject: { [project]: 1, [second]: 1 },
+  }
+  const render = (capabilities: string[], width = 1280) => act(async () => {
+    (window as unknown as { happyDOM: { setViewport(size: { width: number; height: number }): void } }).happyDOM.setViewport({ width, height: 800 })
+    const device: RemoteDevice = { id: deviceID, owner, name: 'Mac', seen: '', revision: 1, projects: [project, second], snapshot: {
+      version: 1, remoteCapabilities: capabilities, chats: [{ id: 'coordinator', project, title: 'Overview Coordinator', coordinator: true, running: false, messages: [], approvals: [], state: { section: 'done' } }],
+      projects: [
+        { id: project, name: 'Shop', assistantBriefing: briefing, waiting: [{ id: 'n', kind: 'notice', title: 'Only a notice' }], backlogSummary: { total: 5, deferred: 1, needsDecision: 2 } as never,
+          readyPool: { phaseCode: 'idle', readyCount: 0, unpublishedCount: 1, unpublishedConfirmDigest: 'c', canFlush: false } as never,
+          routines: [{ id: 'r', name: 'Nightly', enabled: true, timeZone: 'UTC' }] as never },
+        { id: second, name: 'Lab', overview: { version: 1, cards: [], routines: [{ id: 'r2', name: 'Weekly', enabled: true }] } as never },
+      ],
+    } }
+    const load = { cpuPercent: 10, memoryUsedBytes: 1, memoryTotalBytes: 2, heavyJobs: 0, queueCount: 0, buildRunning: false } as never
+    root.render(<OverviewPage engine={engine} state={{ ...engine.getState(), macs: new Map([[deviceID, null]]), hostLoad: new Map([[deviceID, load]]) }} device={device} onOpen={() => {}} onRoutines={() => {}} />)
+  })
+  const cards = () => [...container.querySelectorAll('.briefing-card')].map((card) => card.getAttribute('aria-label'))
+  const badge = () => container.querySelector<HTMLButtonElement>('.overview-cross-project-badge')
+
+  beforeEach(() => {
+    ;(globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+    localStorage.clear()
+    setLanguage('en')
+    engine = new Engine({} as SupabaseClient, owner)
+    Object.assign(engine, { stopped: false, requestUpdates() {}, loadWeb() {}, watch() {} })
+    container = document.body.appendChild(document.createElement('div'))
+    root = createRoot(container)
+  })
+  afterEach(() => { act(() => root.unmount()); container.remove() })
+
+  it('keeps the tiles of an older Mac', async () => {
+    await render(['backlog_cards_v1'])
+    expect([container.querySelector('.assistant-briefing'), badge(), tileCount(container, 'notices')]).toEqual([null, null, '1'])
+    expect(container.querySelector('.pool-banner')).not.toBeNull()
+  })
+
+  it('replaces only the tiles that need the user, and offers a release once', async () => {
+    await render(['backlog_cards_v1', 'assistant_briefing_v1'])
+    expect(cards()).toEqual(['app', 'one', 'two', 'Shipped it'])
+    expect(container.querySelector('.overview-tile.tone-notices, .pool-banner')).toBeNull()
+    expect(container.querySelector('.backlog-tile .overview-tile-count')!.textContent).toBe('4')
+    expect(container.querySelector('.overview-routines-link')).not.toBeNull()
+    expect(container.querySelector('.overview-host-load')).not.toBeNull()
+    expect(container.querySelector('aside.overview-coordinator')).not.toBeNull()
+    await act(async () => container.querySelector<HTMLButtonElement>('.backlog-tile')!.click())
+    expect(container.querySelector('.assistant-briefing')).toBeNull()
+    expect(container.querySelector('.toolbar-title')!.textContent).toBe(s('backlogSection'))
+  })
+
+  it('filters every block by the project and tells what waits elsewhere', async () => {
+    await render(['assistant_briefing_v1'])
+    expect(badge()).toBeNull()
+    await act(async () => container.querySelector<HTMLButtonElement>('.toolbar .select-trigger')!.click())
+    const options = [...document.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]')]
+    expect(options.map((option) => option.textContent)).toEqual(['All projects (3)', 'Shop (1)', 'Lab (1)'])
+    await act(async () => options[2]!.click())
+    expect(cards()).toEqual(['two', 'Shipped it'])
+    expect(container.textContent).toContain('Weekly')
+    expect(badge()!.textContent).toBe('2 more elsewhere')
+    await act(async () => setLanguage('ru'))
+    await render(['assistant_briefing_v1'])
+    expect(badge()!.textContent).toBe('Ещё ждут: 2')
+    await act(async () => badge()!.click())
+    expect(cards()).toHaveLength(4)
+    expect(badge()).toBeNull()
+  })
+
+  it('counts the briefing on the tab of a narrow window and keeps the question to the coordinator', async () => {
+    await render(['assistant_briefing_v1'], 390)
+    expect(container.querySelector('.overview-tabs .nav-badge')!.textContent).toBe('3')
+    expect(container.querySelector('.overview-ask')).not.toBeNull()
+  })
+})

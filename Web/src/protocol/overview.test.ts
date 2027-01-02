@@ -8,8 +8,8 @@ import { describe, expect, it } from 'vitest'
 import { HandoffPlanCard } from '../components/HandoffPlanCard'
 import { setLanguage } from '../i18n'
 import type { EngineLike } from '../components/engineLike'
-import { actionBlocker, autonomyEvents, backlogItems, chatState, doneChats, isDoneEvent, isOpenEvent, isStale, needsYouCount, progressChats, safeLink, waitingCount, waitingEntries } from './overview'
-import type { RemoteAutonomyEvent, RemoteBacklogItem, RemoteChat, RemoteDevice, RemoteHandoffPlan, RemoteOverview } from './types'
+import { actionBlocker, assistantBriefing, assistantStatus, autonomyEvents, backlogItems, chatState, doneChats, isDoneEvent, isOpenEvent, isStale, needsYouByProject, needsYouCount, progressChats, safeLink, waitingCount, waitingEntries } from './overview'
+import type { RemoteAssistantBriefing, RemoteAssistantBriefingNeedsYouItem, RemoteAssistantStatus, RemoteAutonomyEvent, RemoteBacklogItem, RemoteChat, RemoteDevice, RemoteHandoffPlan, RemoteOverview } from './types'
 
 /** Also read by RemoteOverviewTests.swift: the Mac must publish exactly this. */
 const overview = JSON.parse(readFileSync(resolve(__dirname, '../../../Tests/Fixtures/overview/overview-v1-published.json'), 'utf8')) as RemoteOverview
@@ -191,4 +191,50 @@ it('collects backlog items from visible projects and filters by project', () => 
   }
   expect(backlogItems(withBacklog).map(({ item: entry, project: owner }) => [owner.id, entry.id])).toEqual([['p1', 'i1'], ['p3', 'i3']])
   expect(backlogItems(withBacklog, 'p3').map(({ item: entry }) => entry.id)).toEqual(['i3'])
+})
+
+describe('the briefing of the assistant', () => {
+  const need = (id: string, kind: string, priority: number, fields: Partial<RemoteAssistantBriefingNeedsYouItem> = {}): RemoteAssistantBriefingNeedsYouItem =>
+    ({ id, dedupKey: id, kind, priority, projectID: 'P1', title: id, summary: '', createdAt: '2026-12-23T10:00:00Z', updatedAt: '2026-12-23T10:00:00Z', canDirectApprove: false, actions: [], ...fields })
+  const done = (id: string, projectID: string) => ({ id, episodeKey: id, sourceKind: 'x', projectID, projectName: projectID, title: id, timestamp: '2026-12-23T10:00:00Z' })
+  const decision = (id: string, projectID: string) => ({ ...done(id, projectID), action: 'a', canRedo: false, redoRequiresDirect: false })
+  const briefing: RemoteAssistantBriefing = {
+    generatedAt: '2026-12-23T12:00:00Z', windowDays: 7,
+    shipped: [{ ...done('s1', 'P1'), summary: '' }, { ...done('s2', 'P2'), summary: '' }], decisionsMade: [decision('d1', 'P1'), decision('d2', 'P2')],
+    fixedInBackground: [done('f2', 'P2')], shadowReviewItems: [decision('x1', 'P1'), decision('x2', 'P2')],
+    trulyNeedsYou: [
+      need('unknown', 'of_tomorrow', 2), need('card', 'project_card', 5), need('inbox', 'inbox_unstructured', 5, { projectID: null }), need('question', 'chat_question', 4), need('approval', 'chat_approval', 4),
+      need('decision-b', 'needs_decision', 3), need('decision-a', 'needs_decision', 3), need('decision-new', 'needs_decision', 3, { updatedAt: '2026-12-23T11:00:00Z' }),
+      need('plan', 'plan_gate', 3, { projectID: 'P2' }), need('yellow', 'yellow_branch_ready', 2), need('network', 'needs_network', 2), need('orphan', 'orphan_train', 1),
+      need('quarantine', 'quarantine', 1), need('watchdog', 'watchdog', 0, { projectID: null }), need('unpublished', 'installed_unpublished', 0),
+    ],
+    needsYouCount: 15, needsYouByProject: { P1: 12, P2: 1 },
+  }
+  const withBriefing = (capabilities: string[] | undefined, value: RemoteAssistantBriefing | null = briefing): RemoteDevice =>
+    ({ ...device, snapshot: { ...device.snapshot, remoteCapabilities: capabilities, projects: [{ ...device.snapshot.projects[0]!, assistantBriefing: value, assistantStatus: { mode: 'shadow' } as RemoteAssistantStatus }, { id: 'p2', name: 'Two' }] } })
+  const capable = withBriefing(['assistant_briefing_v1'])
+
+  it('puts the most urgent first, then the kind, the newest and the ID', () => {
+    expect(assistantBriefing(capable)!.trulyNeedsYou.map(({ id }) => id)).toEqual([
+      'unpublished', 'watchdog', 'quarantine', 'orphan', 'network', 'yellow', 'unknown', 'plan', 'decision-new', 'decision-a', 'decision-b', 'approval', 'question', 'inbox', 'card',
+    ])
+  })
+
+  it('keeps only one project, whatever the case of its ID, and still counts every project', () => {
+    const shown = assistantBriefing(capable, 'p2')!
+    expect([shown.shipped, shown.decisionsMade, shown.fixedInBackground, shown.trulyNeedsYou, shown.shadowReviewItems].map((items) => items.map(({ id }) => id))).toEqual([['s2'], ['d2'], ['f2'], ['plan'], ['x2']])
+    expect([shown.needsYouCount, shown.needsYouByProject]).toEqual([1, briefing.needsYouByProject])
+    expect([needsYouCount(capable, now), needsYouCount(capable, now, 'p1'), needsYouCount(capable, now, 'p2')]).toEqual([15, 12, 1])
+    expect(needsYouByProject(capable, now)).toEqual({ counts: new Map([['p1', 12], ['p2', 1]]), total: 15 })
+  })
+
+  it('counts as before without the capability or the briefing', () => {
+    for (const old of [withBriefing(undefined), withBriefing(['backlog_cards_v1']), withBriefing(['assistant_briefing_v1'], null)]) {
+      expect(assistantBriefing(old)).toBeNull()
+      // Three cards, the pull request, the approval, the failed chat and the question of the second project, which is shown here.
+      expect([needsYouCount(old, now), needsYouCount(old, now, 'P1'), needsYouCount(old, now, 'p2')]).toEqual([7, 6, 1])
+      expect(needsYouByProject(old, now)).toEqual({ counts: new Map([['p1', 6], ['p2', 1]]), total: 7 })
+    }
+    expect([assistantStatus(capable)?.mode, assistantStatus(withBriefing(undefined))]).toEqual(['shadow', null])
+  })
 })

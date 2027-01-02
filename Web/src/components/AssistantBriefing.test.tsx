@@ -1,0 +1,257 @@
+// @vitest-environment happy-dom
+import type { SupabaseClient } from '@supabase/supabase-js'
+import { readFileSync } from 'node:fs'
+import { act } from 'react'
+import { createRoot, type Root } from 'react-dom/client'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { setLanguage } from '../i18n'
+import { s } from '../i18n/strings'
+import type { RemoteAssistantBriefing, RemoteAssistantBriefingNeedsYouItem, RemoteBacklogCard, RemoteChat, RemoteCommand, RemoteDevice, RemoteProject } from '../protocol/types'
+import { Engine } from '../sync/engine'
+import { DirectActionsProvider, type DirectActionsClient } from './DirectActionsContext'
+import { OverviewPage } from './OverviewPage'
+
+const owner = '11111111-1111-4111-8111-111111111111'
+const deviceID = '22222222-2222-4222-8222-222222222222'
+const project = '33333333-3333-4333-8333-33333333333A'
+const second = '44444444-4444-4444-8444-444444444444'
+const runID = '55555555-5555-4555-8555-55555555555B'
+const at = '2027-01-01T10:00:00Z'
+
+type Need = RemoteAssistantBriefingNeedsYouItem
+const need = (id: string, kind: string, priority: number, fields: Partial<Need> = {}): Need =>
+  ({ id, dedupKey: id, kind, priority, projectID: project, projectName: 'Shop', title: id, summary: '', createdAt: at, updatedAt: at, canDirectApprove: false, actions: [], ...fields })
+const done = (id: string, fields: object = {}) => ({ id, episodeKey: 'episode:' + id, sourceKind: 'x', projectID: project, projectName: 'Shop', title: id, timestamp: at, ...fields })
+const shipped = (id: string, fields: object = {}) => ({ ...done(id), summary: 'Published', ...fields })
+const decided = (id: string, fields: object = {}) => ({ ...done(id), action: 'a', canRedo: false, redoRequiresDirect: false, ...fields })
+const runCard = (id: string, fields: Partial<RemoteBacklogCard>): RemoteBacklogCard => ({ id, category: 'merge', tag: 'Verified', title: id, chips: [], questions: [], digest: 'tree', actions: [], ...fields })
+
+describe('the briefing of the assistant', () => {
+  let root: Root, container: HTMLElement, engine: Engine, stored: Map<string, RemoteCommand>, style: HTMLStyleElement
+  const confirm = vi.fn(async (action: string, target: string) => ({ token: 'token', expiresAt: at, action, target, title: 'Sure?', effect: 'Effect', details: [] }))
+  const execute = vi.fn(async () => ({ ok: true, message: 'The Mac did it' }))
+  const client = { confirmDangerousAction: confirm, executeDangerousAction: execute, listFolders: vi.fn() } as unknown as DirectActionsClient
+  const setViewport = (width: number) => (window as unknown as { happyDOM: { setViewport(size: { width: number; height: number }): void } }).happyDOM.setViewport({ width, height: 800 })
+
+  const render = (briefing: Partial<RemoteAssistantBriefing>, { projects = {}, chats = [], direct = true }: { projects?: Partial<RemoteProject>; chats?: RemoteChat[]; direct?: boolean } = {}) => act(async () => {
+    const needs = briefing.trulyNeedsYou ?? []
+    const assistantBriefing: RemoteAssistantBriefing = {
+      generatedAt: at, windowDays: 7, shipped: [], decisionsMade: [], fixedInBackground: [], trulyNeedsYou: [], shadowReviewItems: [],
+      needsYouCount: needs.length, needsYouByProject: { [project]: needs.length }, ...briefing,
+    }
+    const device: RemoteDevice = { id: deviceID, owner, name: 'Mac', seen: '', revision: 1, projects: [project, second],
+      snapshot: { version: 1, chats, remoteCapabilities: ['assistant_briefing_v1'], projects: [{ id: project, name: 'Shop', assistantBriefing, ...projects }, { id: second, name: 'Lab' }] } }
+    const page = <OverviewPage engine={engine} state={{ ...engine.getState(), macs: new Map([[deviceID, null]]) }} device={device} onOpen={() => {}} />
+    root.render(direct ? <DirectActionsProvider transport={client}>{page}</DirectActionsProvider> : page)
+  })
+  const block = (title: string) => [...container.querySelectorAll('.briefing-block')].find((item) => item.querySelector('h2')!.textContent === title)!
+  const titles = (parent: ParentNode) => [...parent.querySelectorAll('.briefing-card h3')].map((item) => item.textContent)
+  const card = (title: string) => container.querySelector<HTMLElement>(`.briefing-card[aria-label="${title}"]`)!
+  const button = (parent: ParentNode, label: string) => [...parent.querySelectorAll('button')].find((item) => item.textContent === label)
+  const click = (parent: ParentNode, label: string) => act(async () => button(parent, label)!.click())
+  const sent = () => [...stored.values()].map((command) => [command.chat, command.project, JSON.parse(command.text) as Record<string, unknown>])
+  const dialog = () => document.querySelector<HTMLElement>('[role="dialog"]')!
+
+  beforeEach(() => {
+    ;(globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+    vi.clearAllMocks()
+    localStorage.clear()
+    setLanguage('en')
+    setViewport(1440)
+    style = document.head.appendChild(document.createElement('style'))
+    // happy-dom never matches a media query with a comma.
+    style.textContent = readFileSync('src/styles.css', 'utf8').replaceAll(', (pointer: coarse)', '')
+    stored = new Map()
+    engine = new Engine({} as SupabaseClient, owner)
+    Object.assign(engine, { stopped: false, requestUpdates() {}, loadWeb() {}, watch() {} })
+    Object.assign(engine.api, { submit: async (command: RemoteCommand) => { stored.set(command.id, command) }, command: async (id: string) => stored.get(id) ?? null })
+    container = document.body.appendChild(document.createElement('div'))
+    root = createRoot(container)
+  })
+  afterEach(() => { act(() => root.unmount()); container.remove(); style.remove(); setLanguage('en'); setViewport(1024) })
+
+  it.each([
+    ['en', ['Truly needs you', 'Shipped', 'Decisions made', 'Fixed in background'], 'Last 7 days', 'Redo queued'],
+    ['ru', ['Нужно от тебя', 'Вышло', 'Принятые решения', 'Исправлено в фоне'], 'Последние 7 дн.', 'Переделка в очереди'],
+  ] as const)('shows what waits first and then the three blocks in %s', async (lang, heads, window, redo) => {
+    setLanguage(lang)
+    await render({
+      trulyNeedsYou: [need('n', 'of_tomorrow', 3)], shipped: [shipped('s', { shippedSHA: '0123456789abcdef', detail: 'What changed' })],
+      decisionsMade: [decided('d', { rationale: 'Because', redoState: 'redo_queued', outcomeStatus: 'done' })], fixedInBackground: [done('f', { detail: 'Conflict' })],
+    })
+    expect([...container.querySelectorAll('.briefing-block h2')].map((item) => item.textContent)).toEqual(heads)
+    expect(container.querySelector('.briefing-window')!.textContent).toContain(window)
+    expect([...card('s').querySelectorAll('.item-chip, .item-detail')].map((item) => item.textContent)).toEqual(['01234567', 'Published', 'What changed'])
+    expect([...card('d').querySelectorAll('.item-chip, .item-detail')].map((item) => item.textContent)).toEqual([redo, 'Because'])
+    expect(card('f').textContent).toContain('Conflict')
+    expect(card('n').querySelector('.item-chip:not(.briefing-priority)')!.textContent).toBe(s('actionRequired'))
+  })
+
+  it('shows a calm page when nothing happened', async () => {
+    await render({})
+    expect(container.querySelector('.overview-calm')!.textContent).toContain(s('nothingNeedsYou'))
+    expect(container.querySelector('.briefing-block, .briefing-window')).toBeNull()
+  })
+
+  it('orders by urgency and shows four cards until the user asks for more', async () => {
+    await render({ trulyNeedsYou: [need('card', 'project_card', 5), need('chat', 'chat_approval', 4), need('plan', 'plan_gate', 3), need('yellow', 'yellow_branch_ready', 2), need('orphan', 'orphan_train', 1), need('app', 'watchdog', 0)] })
+    const list = block('Truly needs you')
+    expect(titles(list)).toEqual(['app', 'orphan', 'yellow', 'plan'])
+    expect([...list.querySelectorAll('.briefing-priority')].map((item) => item.textContent)).toEqual(['P0', 'P1', 'P2', 'P3'])
+    await click(list, 'Show 2 more')
+    expect(titles(list)).toEqual(['app', 'orphan', 'yellow', 'plan', 'chat', 'card'])
+    await click(list, 'Show less')
+    expect(titles(list)).toHaveLength(4)
+  })
+
+  it('closes one entry by its own name and everything seen, in all projects or in one', async () => {
+    const entries = { shipped: [shipped('s')], decisionsMade: [decided('d')], fixedInBackground: [done('f')] }
+    await render(entries)
+    for (const id of ['s', 'd', 'f']) await click(card(id), 'Dismiss')
+    await click(block('Shipped'), 'Clear seen')
+    await click(container, 'Clear seen in all blocks')
+    const action = 'assistant_briefing_dismiss'
+    expect(sent()).toEqual([
+      ['assistant-dismiss:episode:s', project, { action, scope: 'item', episodeKey: 'episode:s' }], ['assistant-dismiss:d', project, { action, scope: 'decision', id: 'd' }],
+      ['assistant-dismiss:episode:f', project, { action, scope: 'item', episodeKey: 'episode:f' }], ['assistant-dismiss:shipped', project, { action, scope: 'shipped', projectOnly: false }],
+      ['assistant-dismiss:allViewed', project, { action, scope: 'allViewed', projectOnly: false }],
+    ])
+    stored.clear()
+    act(() => root.unmount())
+    root = createRoot(container)
+    localStorage.setItem('switchboard.overviewProject', second)
+    await render({ ...entries, decisionsMade: [decided('other', { projectID: second.toUpperCase() })] })
+    expect(titles(container)).toEqual(['other'])
+    await click(block('Decisions made'), 'Clear seen')
+    expect(sent()).toEqual([['assistant-dismiss:decisionsMade', second, { action, scope: 'decisionsMade', projectOnly: true }]])
+  })
+
+  it('merges a yellow branch with the version on its card, and only when the Mac offers it', async () => {
+    const yellow = need('yellow', 'yellow_branch_ready', 2, { runID, files: ['a.swift', 'b.swift'], actions: ['merge_branch', 'dismiss'] })
+    await render({ trulyNeedsYou: [yellow] }, { projects: { backlogCards: [runCard('run-ready:' + runID, { actions: ['deliver'], diffURL: 'https://github.com/o/r/compare/b' })] } })
+    expect([...card('yellow').querySelectorAll('.backlog-files li')].map((file) => file.textContent)).toEqual(['a.swift', 'b.swift'])
+    expect(card('yellow').querySelector<HTMLAnchorElement>('.overview-link')!.href).toBe('https://github.com/o/r/compare/b')
+    await click(card('yellow'), 'Merge Yellow Branch')
+    expect(sent()).toEqual([['backlog-card:run-ready:' + runID, project, { action: 'backlog_action', card: 'run-ready:' + runID, cardAction: 'deliver', digest: 'tree' }]])
+    await render({ trulyNeedsYou: [yellow] }, { projects: { backlogCards: [runCard('run-ready:' + runID, { actions: ['deliver'] })] } })
+    expect(button(card('yellow'), 'Merge Yellow Branch')!.disabled).toBe(true)
+    for (const backlogCards of [[], [runCard('run-ready:' + runID, { actions: [] })]]) {
+      await render({ trulyNeedsYou: [yellow] }, { projects: { backlogCards } })
+      expect(button(card('yellow'), 'Merge Yellow Branch')!.disabled).toBe(true)
+      expect(card('yellow').textContent).toContain(s('briefingMergeUnavailable'))
+    }
+  })
+
+  it.each<[string, Partial<Need>, string, string, string]>([
+    ['needs_network', { runID, actions: ['run_standard_role'] }, 'Run with standard role', 'run_needs_network_standard', JSON.stringify({ project, value: runID })],
+    ['orphan_train', { trainID: 'train-1', actions: ['cancel_orphan_train'] }, 'Cancel orphan train', 'cancel_orphan_train', JSON.stringify({ project, value: 'train-1' })],
+    ['installed_unpublished', { confirmDigest: 'c1', actions: ['publish_unpublished'] }, 'Publish', 'confirm_manual_live', JSON.stringify({ confirmDigest: 'c1', kind: 'installed_unpublished' })],
+    ['watchdog', { projectID: null, actions: ['clear_autonomy_pause'] }, 'Clear pause', 'clear_autonomy_pause', 'autonomy'],
+  ])('asks the Mac before the action of %s', async (kind, fields, label, action, target) => {
+    await render({ trulyNeedsYou: [need('it', kind, 1, fields)] })
+    await click(card('it'), label)
+    expect(confirm.mock.calls).toEqual([[action, target]])
+    expect(execute).not.toHaveBeenCalled()
+    // The matter is settled elsewhere meanwhile; the open dialog stays.
+    await render({})
+    await act(async () => document.querySelector<HTMLButtonElement>('.direct-confirm-button')!.click())
+    expect(execute.mock.calls).toEqual([[action, target, 'token']])
+    expect(container.textContent).toContain('The Mac did it')
+    expect(sent()).toEqual([])
+
+    await render({ trulyNeedsYou: [need('it', kind, 1, fields)] }, { direct: false })
+    await click(card('it'), label)
+    expect(document.body.textContent).toContain(s('directOnlyAction'))
+  })
+
+  it('archives the notes of the inbox one by one, with what the Mac knows of them', async () => {
+    const event = { id: 'e1', kind: 'userDecision', tone: 'warning', title: 'Inbox', needsAttention: true, occurrences: 1, at, inboxNotes: [{ file: 'a.md', reason: 'unstructured', title: 'Idea', preview: 'Text' }] }
+    await render({ trulyNeedsYou: [need('inbox', 'inbox_unstructured', 5, { projectID: null, files: ['a.md', 'b.md'], actions: ['archive_inbox_note', 'dismiss'] })] }, { projects: { autonomyEvents: [event] } })
+    const rows = [...card('inbox').querySelectorAll('li')]
+    expect(rows).toHaveLength(2)
+    for (const text of ['Idea', s('inboxNoteUnstructured'), 'Text']) expect(rows[0]!.textContent).toContain(text)
+    await click(rows[1]!, 'Archive')
+    await click(card('inbox'), s('markResolved'))
+    expect(sent()).toEqual([['inbox-note:b.md', project, { action: 'archive_inbox_note', file: 'b.md' }], ['autonomy-event:e1', project, { action: 'resolve_autonomy_event', eventID: 'e1' }]])
+  })
+
+  it.each([['en', 'Full plan', 'Approve plan', 'Dismiss'], ['ru', 'Полный план', 'Одобрить план', 'Скрыть']] as const)('shows the whole plan in one click and answers it in %s', async (lang, full, approve, dismiss) => {
+    setLanguage(lang)
+    const plan = need('plan', 'plan_gate', 3, {
+      runID, digest: 'plan-v1', detail: 'Why this plan', files: ['a.swift', 'b.swift'], workerRoleID: 'developer', actions: ['approve_plan', 'dismiss_plan'],
+      planSteps: [{ title: 'Split', instructions: 'Move the\ncode', files: ['a.swift'] }, { title: 'Test', instructions: 'Add <b>tests</b>', files: ['b.swift'] }],
+    })
+    await render({ trulyNeedsYou: [plan] })
+    expect(card('plan').textContent).not.toContain('Move the')
+    expect(button(card('plan'), full)!.getAttribute('aria-expanded')).toBe('false')
+    await click(card('plan'), full)
+    expect(card('plan').querySelector('.expand-details')!.getAttribute('aria-expanded')).toBe('true')
+    expect([...card('plan').querySelectorAll('.briefing-plan-steps > li')].map((step) => step.textContent)).toEqual(['SplitMove the\ncodea.swift', 'TestAdd <b>tests</b>b.swift'])
+    for (const text of ['Why this plan', `${s('briefingWorkerRole')}: developer`]) expect(card('plan').textContent).toContain(text)
+    await click(card('plan'), approve)
+    const command = (planAction: string) => ['assistant-plan:' + runID.toLowerCase(), project, { action: 'assistant_plan_action', runID, planAction, digest: 'plan-v1' }]
+    expect(sent()).toEqual([command('approve')])
+    await render({ trulyNeedsYou: [plan] })
+    expect(button(card('plan'), dismiss)!.disabled).toBe(true)
+
+    stored.clear()
+    act(() => root.unmount())
+    root = createRoot(container)
+    await render({ trulyNeedsYou: [{ ...plan, runID: runID.replace(/^5/, '6') }] })
+    await click(card('plan'), dismiss)
+    expect(sent().map(([, , text]) => (text as { planAction: string }).planAction)).toEqual(['dismiss'])
+  })
+
+  it.each([['en', 'Expand full details', 'Review & decide'], ['ru', 'Подробнее', 'Ответить']] as const)('opens the source of a decision in place and its review in %s', async (lang, expand, review) => {
+    setLanguage(lang)
+    const fetched: unknown[][] = []
+    Object.assign(engine, { fetchBacklogDetail: async (...call: unknown[]) => { fetched.push(call); return { project, item: 'key', sourceText: 'The whole task', predictedFiles: ['a.swift', 'b.swift'], protectedFiles: ['b.swift'] } } })
+    const question = { question: 'A or B?', options: ['A', 'B'], recommended: 1 }
+    const cards = [runCard('backlog:other', { category: 'decisions', title: 'Other' }), runCard('backlog:key', { category: 'decisions', title: 'Pick one', questions: [question], actions: ['approve'] })]
+    await render({ trulyNeedsYou: [need('backlog:key', 'needs_decision', 3, { title: 'Pick one', itemKey: 'key', detail: 'Short', files: ['a.swift'], actions: ['decide_item'] })] }, { projects: { backlogCards: cards } })
+    expect(fetched).toEqual([])
+    await click(card('Pick one'), expand)
+    expect(fetched).toEqual([[deviceID, project, 'key']])
+    expect(card('Pick one').textContent).toContain('The whole task')
+    expect([...card('Pick one').querySelectorAll('.backlog-files li')].map((file) => file.firstChild!.textContent)).toEqual(['a.swift', 'b.swift'])
+    await click(card('Pick one'), review)
+    expect(dialog().querySelector('.decision-title')!.textContent).toBe('Pick one')
+    expect(dialog().textContent).toContain('A or B?')
+  })
+
+  it('opens the chat of a matter and closes a failed one', async () => {
+    const chat: RemoteChat = { id: 'c1', project, title: 'Build', running: false, messages: [], approvals: [], state: { section: 'waiting', reason: 'failed' } }
+    await render({ trulyNeedsYou: [need('chat:c1', 'chat_question', 4, { chatID: 'c1' }), need('gone', 'rollback', 0, { chatID: 'archived' })] }, { chats: [chat] })
+    await click(card('chat:c1'), 'Dismiss')
+    await click(card('gone'), 'Open chat')
+    expect([...stored.values()].map(({ kind, chat }) => [kind, chat])).toEqual([['control', 'chat-waiting:c1'], ['restore', 'archived']])
+    await click(card('chat:c1'), 'Open chat')
+    expect(container.querySelector('aside .toolbar-title')!.textContent).toBe('Build')
+  })
+
+  it('links only to a safe page', async () => {
+    const waiting = (url: string) => ({ projects: { waiting: [{ id: 'p1', kind: 'pullRequest', title: 'PR', url }] } })
+    const alert = { trulyNeedsYou: [need('pull-request:P1', 'pr_alert', 5)] }
+    await render(alert, waiting('https://github.com/o/r/pull/1'))
+    expect(container.querySelector<HTMLAnchorElement>('.briefing-card a')!.href).toBe('https://github.com/o/r/pull/1')
+    await render(alert, waiting('javascript:alert(1)'))
+    expect(container.querySelector('.briefing-card a')).toBeNull()
+  })
+
+  it.each([['en', 390], ['ru', 390], ['en', 1440], ['ru', 1440]] as const)('fits the window in %s at %i px', async (lang, width) => {
+    setLanguage(lang)
+    setViewport(width)
+    await render({ trulyNeedsYou: [need('VeryLongTitleWithoutSpaces'.repeat(12), 'plan_gate', 3, { chatID: 'c', runID, digest: 'd', actions: ['approve_plan', 'dismiss_plan'] })], shipped: [shipped('s')] })
+    const grid = getComputedStyle(container.querySelector('.briefing-grid')!), item = getComputedStyle(container.querySelector('.briefing-card')!)
+    expect(grid.gridTemplateColumns).toBe(width === 390 ? 'minmax(0, 1fr)' : 'repeat(2, minmax(0, 1fr))')
+    expect([grid.minWidth, grid.maxWidth, item.minWidth, item.maxWidth, item.overflowWrap]).toEqual(['0', '100%', '0', '100%', 'anywhere'])
+    expect(getComputedStyle(container.querySelector('.briefing-card .attention-card-actions')!).flexWrap).toBe('wrap')
+    if (width !== 390) return
+    const targets = [...container.querySelectorAll('.assistant-briefing button')]
+    expect(targets.length).toBeGreaterThan(5)
+    for (const target of targets) {
+      const { minHeight, height } = getComputedStyle(target)
+      expect(Math.max(parseFloat(minHeight) || 0, parseFloat(height) || 0), target.textContent ?? '').toBeGreaterThanOrEqual(40)
+    }
+  })
+})

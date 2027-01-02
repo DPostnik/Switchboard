@@ -3,7 +3,7 @@ import { t } from '../i18n'
 import { s, trainBatchLabel, type StringKey } from '../i18n/strings'
 import { chatReferenceLink } from '../protocol/links'
 import { actionBlocker, safeLink, type OverviewCategory } from '../protocol/overview'
-import type { RemoteAttentionItem, RemoteBacklogActionID, RemoteBacklogCard, RemoteBacklogItem, RemoteBacklogQuestion, RemoteChat, RemoteOverviewAction, RemoteOverviewCard, RemoteOverviewCardBody, RemoteProject, RemoteVerificationTrain, RemoteWaitingItem } from '../protocol/types'
+import type { RemoteAssistantPlanStep, RemoteAttentionItem, RemoteBacklogActionID, RemoteBacklogCard, RemoteBacklogItem, RemoteBacklogQuestion, RemoteChat, RemoteOverviewAction, RemoteOverviewCard, RemoteOverviewCardBody, RemoteProject, RemoteVerificationTrain, RemoteWaitingItem } from '../protocol/types'
 import { overviewCardActionTarget, projectActionTarget } from '../protocol/directTransport'
 import { uiActions, UIElementID } from '../telemetry/uiActions'
 import { ActionMenu } from './ComposerMenus'
@@ -37,6 +37,12 @@ export interface OverviewItem {
   chatID?: string | null
   /** A backlog decision whose source the Mac sends on demand; `version` changes with the card. */
   source?: { item: string; version: string }
+  /** What only the expanded card shows: the whole text where `detail` is cut, the questions, the plan, its files and who works on it. */
+  fullDetail?: string | null
+  questions?: RemoteBacklogQuestion[]
+  planSteps?: RemoteAssistantPlanStep[] | null
+  affectedFiles?: string[] | null
+  workerRoleID?: string | null
   busy?: boolean
   /** True for project-wide autonomy blocker/notice banners rendered above cards. */
   banner?: boolean
@@ -135,6 +141,28 @@ export function VerificationTrainStrip({ entries }: { entries: readonly Verifica
   )
 }
 
+export function Calm({ title, text }: { title: string; text?: string }) {
+  return (
+    <div className="overview-calm">
+      <strong><Icon name="check" size={15} />{title}</strong>
+      {text && <p>{text}</p>}
+    </div>
+  )
+}
+
+export function Section({ title, count, action, className, children }: { title: string; count?: number; action?: ReactNode; className?: string; children: ReactNode }) {
+  return (
+    <section className={'attention-section' + (className ? ' ' + className : '')}>
+      <div className="attention-section-head">
+        <h2>{title}</h2>
+        {count !== undefined && <span className="attention-count">{count}</span>}
+        {action}
+      </div>
+      {children}
+    </section>
+  )
+}
+
 export type Progress = 'idle' | 'busy' | 'failed'
 
 export const categoryTitles: Record<OverviewCategory, StringKey> = {
@@ -192,19 +220,76 @@ export function ItemChips({ item }: { item: OverviewItem }) {
   return <div className="item-chips">{item.selfHealing && <span className="item-chip warning self-healing">{s('backlogSourceSelfHealing')}</span>}{item.chips?.map((chip) => <span key={chip} className="item-chip plain">{chip}</span>)}</div>
 }
 
+/** Opens and closes the rest of a card in place. */
+export function ExpandButton({ open, label, onToggle }: { open: boolean; label: StringKey; onToggle: () => void }) {
+  return (
+    <button type="button" className="button text small expand-details" aria-expanded={open} onClick={onToggle}>
+      <Icon name="chevronRight" size={12} className={'chevron' + (open ? ' open' : '')} />{s(open ? 'collapse' : label)}
+    </button>
+  )
+}
+
+export function FileList({ files, title }: { files: readonly string[] | null | undefined; title: StringKey }) {
+  return files?.length ? <ul className="backlog-files" aria-label={s(title)}>{files.map((file, index) => <li key={index}>{file}</li>)}</ul> : null
+}
+
+/** The expanded part of a card: nothing in it is cut. */
+export function ItemDetails({ detail, questions, planSteps, files, filesTitle = 'backlogPredictedFiles', workerRoleID, children }: {
+  detail?: string | null
+  questions?: readonly RemoteBacklogQuestion[]
+  planSteps?: readonly RemoteAssistantPlanStep[] | null
+  files?: readonly string[] | null
+  filesTitle?: StringKey
+  workerRoleID?: string | null
+  children?: ReactNode
+}) {
+  return (
+    <div className="briefing-expand-body">
+      {detail && <p className="expanded-detail">{detail}</p>}
+      {questions?.map((question, index) => (
+        <div key={index}>
+          <h4>{question.question}</h4>
+          {question.options.length > 0 && (
+            <ol>{question.options.map((option, value) => <li key={value}>{option}{question.recommended === value && <span className="item-option-mark">{s('recommended')}</span>}</li>)}</ol>
+          )}
+        </div>
+      ))}
+      {!!planSteps?.length && (
+        <>
+          <h4>{s('briefingPlanSteps')}</h4>
+          <ol className="briefing-plan-steps">
+            {planSteps.map((step, index) => (
+              <li key={index}><strong>{step.title}</strong><p>{step.instructions}</p><FileList files={step.files} title="briefingStepFiles" /></li>
+            ))}
+          </ol>
+        </>
+      )}
+      {!!files?.length && <><h4>{s(filesTitle)}</h4><FileList files={files} title={filesTitle} /></>}
+      {workerRoleID && <p>{s('briefingWorkerRole')}: <code>{workerRoleID}</code></p>}
+      {children}
+    </div>
+  )
+}
+
 /** The project of the card around a form: the Mac needs it for `run_overview_card_action`. */
 const CardProjectContext = createContext<string | null>(null)
 
 export function ItemCard({ item, projectName, now }: { item: OverviewItem; projectName: string | null; now: number }) {
-  const detail = item.brief ?? item.detail
+  const [open, setOpen] = useState(false)
+  const detail = item.brief ?? item.detail, hasPlan = !!item.planSteps?.length
+  const expandable = hasPlan || (item.category === 'decisions' && Boolean(item.fullDetail || item.detail || item.questions?.length || item.affectedFiles?.length))
+  const expanded = expandable && open, meta = expanded ? item.reviewMeta ?? item.meta : item.meta
   return (
     <article className="item-card" aria-label={item.title}>
       <ItemHead item={item} projectName={projectName} now={now} />
       <h3 className="item-title">{item.title}</h3>
-      {detail && <p className="item-detail">{detail}</p>}
+      {expanded
+        ? <ItemDetails detail={item.fullDetail ?? item.detail} questions={item.questions} planSteps={item.planSteps} files={item.affectedFiles} workerRoleID={item.workerRoleID} />
+        : detail && <p className="item-detail">{detail}</p>}
       {item.recommendation && <p className="item-recommendation">{t(`Рекомендация: ${item.recommendation}`, `Recommendation: ${item.recommendation}`)}</p>}
       <ItemChips item={item} />
-      {item.meta && <div className="attention-card-meta">{item.meta}</div>}
+      {meta && <div className="attention-card-meta">{meta}</div>}
+      {expandable && <ExpandButton open={open} label={hasPlan ? 'showFullPlan' : 'expandFullDetails'} onToggle={() => setOpen(!open)} />}
       <div className="item-foot"><CardProjectContext.Provider value={item.project?.id ?? null}>{item.actions(false)}</CardProjectContext.Provider></div>
       <CopyChatLink chatID={item.chatID ?? item.chat?.id} />
     </article>

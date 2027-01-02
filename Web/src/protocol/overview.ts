@@ -1,7 +1,7 @@
 // The Overview page's data. The Mac decides where a chat stands (`RemoteChat.state`) and publishes everything else that
 // waits for the user; this file only groups it, so both pages show the same list.
 import { findProject, openAttentionItems } from './snapshot'
-import type { RemoteAttentionItem, RemoteAutonomyEvent, RemoteAutoReadyItem, RemoteBacklogCard, RemoteBacklogItem, RemoteChat, RemoteChatState, RemoteDevice, RemoteHandoffPlan, RemoteOverview, RemoteOverviewAction, RemoteOverviewCard, RemoteProject, RemoteRecentDoneItem, RemoteWaitingItem } from './types'
+import type { RemoteAssistantBriefing, RemoteAssistantBriefingNeedsYouItem, RemoteAssistantStatus, RemoteAttentionItem, RemoteAutonomyEvent, RemoteAutoReadyItem, RemoteBacklogCard, RemoteBacklogItem, RemoteChat, RemoteChatState, RemoteDevice, RemoteHandoffPlan, RemoteOverview, RemoteOverviewAction, RemoteOverviewCard, RemoteProject, RemoteRecentDoneItem, RemoteWaitingItem } from './types'
 
 /** Older than this, a project's data is out of date (`ProjectOverview.staleAfter`). */
 export const staleAfter = 24 * 3_600_000
@@ -153,9 +153,69 @@ export function backlogItems(device: RemoteDevice, projectID?: string): Array<{ 
     .flatMap((project) => (project.backlogItems ?? []).map((item) => ({ item, project })))
 }
 
-/** What the page's tiles ask of the user. The app icon's badge keeps `waitingCount`, which the Mac counts the same way. */
-export function needsYouCount(device: RemoteDevice | undefined, now = Date.now()): number {
-  return device ? waitingCount(device, now) + backlogCards(device).filter(({ category }) => needsUser(category)).length : 0
+/** The kinds of `AssistantNeedsYouKind`, in their order inside one priority. */
+const needsYouKindOrder = new Map([
+  ['installed_unpublished', 0], ['watchdog', 1], ['rollback', 2],
+  ['quarantine', 0], ['batch_failure', 1], ['orphan_train', 2],
+  ['needs_network', 0], ['yellow_branch_ready', 1],
+  ['plan_gate', 0], ['needs_decision', 1],
+  ['chat_approval', 0], ['settings_proposal', 1], ['browser_assist', 2], ['chat_question', 3],
+  ['inbox_unstructured', 0], ['pr_alert', 1], ['project_card', 2],
+])
+
+/** The order of the Mac (`AssistantBriefingBuilder`). A kind that this page does not know comes last in its priority. */
+function compareNeedsYou(a: RemoteAssistantBriefingNeedsYouItem, b: RemoteAssistantBriefingNeedsYouItem): number {
+  const order = ({ kind }: RemoteAssistantBriefingNeedsYouItem) => needsYouKindOrder.get(kind) ?? needsYouKindOrder.size
+  return a.priority - b.priority || order(a) - order(b) || time(b.updatedAt) - time(a.updatedAt) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)
+}
+
+const isSameID = (a: string | null | undefined, b: string): boolean => a?.toLowerCase() === b.toLowerCase()
+
+/** The assistant's briefing, or that of one project; null when the Mac has none. `needsYouByProject` always names every project. */
+export function assistantBriefing(device: RemoteDevice, projectID?: string): RemoteAssistantBriefing | null {
+  const briefing = hasRemoteCapability(device, 'assistant_briefing_v1') ? device.snapshot.projects.find((project) => project.assistantBriefing)?.assistantBriefing : null
+  if (!briefing) return null
+  const trulyNeedsYou = [...briefing.trulyNeedsYou].sort(compareNeedsYou)
+  if (projectID === undefined) return { ...briefing, trulyNeedsYou }
+  const own = <Item extends { projectID?: string | null }>(items: Item[]) => items.filter((item) => isSameID(item.projectID, projectID))
+  const needed = own(trulyNeedsYou)
+  return {
+    ...briefing, shipped: own(briefing.shipped), decisionsMade: own(briefing.decisionsMade), fixedInBackground: own(briefing.fixedInBackground),
+    trulyNeedsYou: needed, shadowReviewItems: own(briefing.shadowReviewItems), needsYouCount: needed.length,
+  }
+}
+
+export function assistantStatus(device: RemoteDevice): RemoteAssistantStatus | null {
+  if (!hasRemoteCapability(device, 'assistant_briefing_v1')) return null
+  return device.snapshot.projects.find((project) => project.assistantStatus)?.assistantStatus ?? null
+}
+
+/** The projects of everything that the page's tiles ask of the user, one entry for each matter. */
+function neededOwners(device: RemoteDevice, now: number): Array<RemoteProject | undefined> {
+  return [...waitingEntries(device, now).map((entry) => entry.project), ...backlogCards(device).filter(({ category }) => needsUser(category)).map(({ project }) => project)]
+}
+
+/** What waits for the user by the project's ID in the snapshot. `total` also has the matters of no project. */
+export function needsYouByProject(device: RemoteDevice, now = Date.now()): { counts: Map<string, number>; total: number } {
+  const counts = new Map<string, number>()
+  const add = (id: string, count: number) => counts.set(id, (counts.get(id) ?? 0) + count)
+  const briefing = assistantBriefing(device)
+  if (briefing) {
+    for (const [id, count] of Object.entries(briefing.needsYouByProject)) add(findProject(device, id)?.id ?? id, count)
+    return { counts, total: briefing.needsYouCount }
+  }
+  const owners = neededOwners(device, now)
+  for (const owner of owners) if (owner) add(owner.id, 1)
+  return { counts, total: owners.length }
+}
+
+/** What the page asks of the user, in every project or in one. The app icon's badge keeps `waitingCount`, which the Mac counts the same way. */
+export function needsYouCount(device: RemoteDevice | undefined, now = Date.now(), projectID?: string): number {
+  if (!device) return 0
+  const briefing = assistantBriefing(device, projectID)
+  if (briefing) return briefing.needsYouCount
+  const owners = neededOwners(device, now)
+  return projectID === undefined ? owners.length : owners.filter((owner) => isSameID(owner?.id, projectID)).length
 }
 
 export function waitingCount(device: RemoteDevice | undefined, now = Date.now()): number {

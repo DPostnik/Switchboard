@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { t } from '../i18n'
 import { s } from '../i18n/strings'
 import { chatReferenceLink } from '../protocol/links'
@@ -8,7 +8,7 @@ import type { RemoteBacklogDetail, RemoteDevice } from '../protocol/types'
 import { uiActions, UIElementID } from '../telemetry/uiActions'
 import type { EngineLike } from './engineLike'
 import { Icon } from './Icon'
-import { CopyChatLink, ItemChips, ItemHead, type OverviewItem } from './OverviewCards'
+import { CopyChatLink, ExpandButton, ItemChips, ItemDetails, ItemHead, type OverviewItem } from './OverviewCards'
 import { SheetModal } from './SheetModal'
 import { readNewChatDraft, writeNewChatDraft } from './storage'
 
@@ -119,7 +119,7 @@ export function DecisionsModal({ engine, device, online, title, items, first, in
         <div className="decision-track" role="progressbar" aria-label={title} aria-valuemin={0} aria-valuemax={round.length} aria-valuenow={position + 1}>
           {round.map((key, index) => <span key={key} className={index === position ? 'current' : index < position ? 'passed' : ''} />)}
         </div>
-        <ReviewCard key={item.key} item={item} now={now}><BacklogSource {...source} /></ReviewCard>
+        <ReviewCard key={item.key} item={item} source={source} now={now} />
         <div className="decision-steps">
           <button type="button" className="button text" disabled={previous < 0} onClick={() => {
             uiActions.record({ element: UIElementID.autonomyDecisionsStep, action: 'click', category: 'autonomy', project: item.project?.id, chat: item.chat?.id, outcome: 'back' })
@@ -140,8 +140,8 @@ interface BacklogSourceState {
   detail: RemoteBacklogDetail | null
 }
 
-/** The source of the backlog decision on screen. Loaded ones stay while the review is open. */
-function useBacklogDetail(engine: EngineLike, device: RemoteDevice, item: OverviewItem | undefined, online: boolean): BacklogSourceState {
+/** The source of the backlog decision on screen. Loaded ones stay while the component that asked is open. */
+export function useBacklogDetail(engine: EngineLike, device: RemoteDevice, item: Pick<OverviewItem, 'project' | 'source'> | undefined, online: boolean): BacklogSourceState {
   const [loaded, setLoaded] = useState<Record<string, RemoteBacklogDetail | 'failed'>>({})
   const projectID = item?.project?.id, source = item?.source
   const key = projectID && source ? [projectID, source.item, source.version].join('|') : null
@@ -165,7 +165,13 @@ function detailFiles(detail: RemoteBacklogDetail): { file: string; isProtected: 
   return [...new Set([...(detail.predictedFiles ?? []), ...guarded])].map((file) => ({ file, isProtected: guarded.has(file) }))
 }
 
-function BacklogSource({ state, detail }: BacklogSourceState) {
+/** Files that the source on screen does not list. */
+export function unlistedFiles(files: readonly string[] | null | undefined, detail: RemoteBacklogDetail | null): string[] {
+  const listed = new Set(detail ? detailFiles(detail).map(({ file }) => file) : [])
+  return (files ?? []).filter((file) => !listed.has(file))
+}
+
+export function BacklogSource({ state, detail }: BacklogSourceState) {
   if (state === 'none') return null
   if (state === 'loading') return <p className="attention-card-detail" role="status"><span className="spinner small" aria-hidden="true" /> {s('backlogSourceLoading')}</p>
   if (state === 'failed' || !detail) return <p className="attention-card-detail">{s('backlogSourceFailed')}</p>
@@ -207,8 +213,12 @@ function discussionText(item: OverviewItem, detail: RemoteBacklogDetail | null):
   ].filter(Boolean).join('\n\n')
 }
 
-function ReviewCard({ item, now, children }: { item: OverviewItem; now: number; children?: ReactNode }) {
+function ReviewCard({ item, source, now }: { item: OverviewItem; source: BacklogSourceState; now: number }) {
   const meta = item.reviewMeta ?? item.meta
+  const [open, setOpen] = useState(false)
+  const hasPlan = !!item.planSteps?.length
+  const expandable = hasPlan || source.state === 'loaded' || Boolean((item.fullDetail && item.fullDetail !== item.detail) || item.affectedFiles?.length || item.workerRoleID)
+  const expanded = expandable && open
   const [armed, setArmed] = useState(false)
   useEffect(() => {
     const timer = window.setTimeout(() => setArmed(true), armDelay)
@@ -218,10 +228,17 @@ function ReviewCard({ item, now, children }: { item: OverviewItem; now: number; 
     <article className="decision">
       <ItemHead item={item} projectName={item.project?.name ?? null} now={now} />
       <h2 className="decision-title">{item.title}</h2>
-      {item.detail && <p className="decision-detail">{item.detail}</p>}
+      {!expanded && item.detail && <p className="decision-detail">{item.detail}</p>}
       <ItemChips item={item} />
       {meta && <div className="attention-card-meta">{meta}</div>}
-      {children}
+      {expanded ? (
+        <div className="decision-expanded">
+          <ItemDetails detail={item.fullDetail ?? item.detail} planSteps={item.planSteps} files={unlistedFiles(item.affectedFiles, source.detail)} workerRoleID={item.workerRoleID}>
+            <BacklogSource {...source} />
+          </ItemDetails>
+        </div>
+      ) : <BacklogSource {...source} />}
+      {expandable && <ExpandButton open={open} label={hasPlan ? 'showFullPlan' : 'expandFullDetails'} onToggle={() => setOpen(!open)} />}
       <div className="decision-actions" inert={!armed || undefined}>{item.actions(true)}</div>
       <CopyChatLink chatID={item.chatID ?? item.chat?.id} />
     </article>

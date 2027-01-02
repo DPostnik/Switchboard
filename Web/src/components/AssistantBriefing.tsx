@@ -1,0 +1,305 @@
+import { useMemo, useState, type ReactNode } from 'react'
+import { t } from '../i18n'
+import { s, type StringKey } from '../i18n/strings'
+import { assistantDismissPrefix, assistantPlanPrefix, commands } from '../protocol/commands'
+import { autonomyTarget, confirmManualLiveTarget, projectActionTarget, type DirectDangerousAction } from '../protocol/directTransport'
+import { backlogCards, isOpenEvent, safeLink } from '../protocol/overview'
+import { findProject } from '../protocol/snapshot'
+import type {
+  AssistantBriefingDismissScope, AssistantPlanUserAction, RemoteAssistantBriefing, RemoteAssistantBriefingDecisionItem, RemoteAssistantBriefingNeedsYouItem,
+  RemoteBacklogCard, RemoteBacklogDeliveryActionID, RemoteBacklogInboxNote, RemoteCommand, RemoteDevice,
+} from '../protocol/types'
+import { BacklogSource, unlistedFiles, useBacklogDetail } from './DecisionsModal'
+import { DirectConfirmDialog } from './DirectActionsContext'
+import type { EngineLike } from './engineLike'
+import { formatFullDateTime, formatRelative } from './format'
+import { Calm, CopyChatLink, ExpandButton, FileList, ItemDetails, Section, SiteLink, type OverviewItem, type Progress } from './OverviewCards'
+
+type Base = { owner: string; device: string; project: string }
+type Need = RemoteAssistantBriefingNeedsYouItem
+
+/** What the page around the briefing knows and does: it owns the commands that were sent from Overview. */
+export interface BriefingHost {
+  engine: EngineLike
+  device: RemoteDevice
+  online: boolean
+  now: number
+  /** The project that the page is filtered by. */
+  projectID: string | undefined
+  /** How the last command of a synthetic chat column went. */
+  progressOf: (chat: string) => Progress
+  isSubmitted: (chat: string) => boolean
+  isBlocked: (chat: string) => boolean
+  /** Tells about a command that did not reach the Mac. */
+  delivery: (chat: string) => ReactNode
+  perform: (make: (base: Base) => RemoteCommand, projectID: string) => void
+  /** Opens the chat; one that left the list is restored first. */
+  openChat: (chatID: string | null | undefined, projectID: string | undefined, primary?: boolean) => ReactNode
+  /** The notes of the backlog inbox, each with its own button. */
+  inboxNotes: (notes: RemoteBacklogInboxNote[], eventID: string, projectID: string) => ReactNode
+  /** The button that closes the matter without an answer; null when the Mac has no such command for it. */
+  dismissNeed: (need: Need) => ReactNode
+  backlogProgress: (card: Pick<RemoteBacklogCard, 'id' | 'digest'>) => Progress
+  deliver: (card: Pick<RemoteBacklogCard, 'id' | 'digest'>, projectID: string, action: RemoteBacklogDeliveryActionID) => void
+  /** The card of the same matter that the one-by-one review can show. */
+  reviewItemOf: (need: Need) => OverviewItem | undefined
+  review: (item: OverviewItem) => void
+}
+
+interface Confirmation { action: DirectDangerousAction; target: string; title: string; danger?: boolean }
+
+const blockLimit = 4, fileLimit = 4
+
+const needKinds = new Map<string, StringKey>([
+  ['installed_unpublished', 'needKindUnpublished'], ['watchdog', 'needKindWatchdog'], ['rollback', 'needKindRollback'], ['quarantine', 'needKindQuarantine'],
+  ['batch_failure', 'autonomyBatchFailure'], ['orphan_train', 'needKindOrphanTrain'], ['needs_network', 'needKindNetwork'], ['yellow_branch_ready', 'needKindYellow'],
+  ['plan_gate', 'needKindPlan'], ['needs_decision', 'needKindDecision'], ['chat_approval', 'needKindApproval'], ['settings_proposal', 'needKindSettings'],
+  ['browser_assist', 'needKindBrowser'], ['chat_question', 'waitingForAnswer'], ['inbox_unstructured', 'needKindInbox'], ['pr_alert', 'needKindPullRequest'], ['project_card', 'projectCard'],
+])
+const outcomes = new Map<string, StringKey>([
+  ['done', 'outcomeDone'], ['finished', 'autoReadyFinished'], ['queued', 'autoReadyQueued'], ['running', 'autoReadyRunning'],
+  ['published', 'outcomePublished'], ['publishedClosePending', 'outcomePublished'], ['mergedByUser', 'outcomePublished'], ['branchReady', 'outcomeBranchReady'],
+  ['quarantined', 'outcomeStopped'], ['cancelled', 'outcomeStopped'], ['escalated', 'outcomeEscalated'], ['waiting_user_plan', 'outcomeWaitsForPlan'],
+])
+const redoStates = new Map<string, StringKey>([
+  ['redo_reopened', 'redoReopened'], ['redo_queued', 'redoQueued'], ['redo_running', 'redoRunning'], ['redo_shipped', 'redoShipped'], ['redo_failed', 'redoFailed'],
+])
+
+/** The start page of Overview on a Mac with the assistant: first what waits for the user, then what happened without them. */
+export function AssistantBriefing({ briefing, host }: { briefing: RemoteAssistantBriefing; host: BriefingHost }) {
+  // The dialog outlives its card: the Mac may drop the matter while the answer is still open.
+  const [confirmation, setConfirmation] = useState<Confirmation | null>(null)
+  const [result, setResult] = useState('')
+  const confirm = (next: Confirmation) => { setResult(''); setConfirmation(next) }
+  const { trulyNeedsYou, shipped, decisionsMade, fixedInBackground } = briefing
+  const filled = [shipped, decisionsMade, fixedInBackground].filter((items) => items.length > 0).length
+  return (
+    <div className="assistant-briefing">
+      {result && <p className="status-line" role="status">{result}</p>}
+      {trulyNeedsYou.length > 0 ? (
+        <Block title={s('briefingNeedsYou')} items={trulyNeedsYou} render={(need) => <NeedCard key={need.id} need={need} host={host} onConfirm={confirm} />} />
+      ) : <Calm title={s('nothingNeedsYou')} text={s('nothingNeedsYouHint')} />}
+      {filled > 0 && (
+        <div className="briefing-window">
+          <span>{t(`Последние ${briefing.windowDays} дн.`, `Last ${briefing.windowDays} days`)}</span>
+          {filled > 1 && <ClearButton scope="allViewed" label="briefingClearAll" host={host} />}
+        </div>
+      )}
+      {shipped.length > 0 && (
+        <Block title={s('briefingShipped')} items={shipped} action={<ClearButton scope="shipped" host={host} />} render={(item) => (
+          <DoneCard key={item.id} item={item} text={item.summary} detail={item.detail} host={host} scope="item" chips={item.shippedSHA && <code className="item-chip plain">{item.shippedSHA.slice(0, 8)}</code>} />
+        )} />
+      )}
+      {decisionsMade.length > 0 && (
+        <Block title={s('briefingDecisions')} items={decisionsMade} action={<ClearButton scope="decisionsMade" host={host} />} render={(item) => (
+          <DoneCard key={item.id} item={item} detail={item.rationale} host={host} scope="decision" chips={<DecisionState item={item} />} />
+        )} />
+      )}
+      {fixedInBackground.length > 0 && (
+        <Block title={s('briefingFixed')} items={fixedInBackground} action={<ClearButton scope="fixedInBackground" host={host} />} render={(item) => (
+          <DoneCard key={item.id} item={item} detail={item.detail} host={host} scope="item" />
+        )} />
+      )}
+      {confirmation && (
+        <DirectConfirmDialog action={confirmation.action} target={confirmation.target} title={confirmation.title} danger={confirmation.danger} confirmLabel={confirmation.title}
+          onClose={() => setConfirmation(null)} onSuccess={(response) => setResult(response.message ?? '')} />
+      )}
+    </div>
+  )
+}
+
+function Block<Item>({ title, items, action, render }: { title: string; items: Item[]; action?: ReactNode; render: (item: Item) => ReactNode }) {
+  const [all, setAll] = useState(false)
+  const hidden = items.length - blockLimit
+  return (
+    <Section title={title} count={items.length} action={action} className="briefing-block">
+      <div className="briefing-grid">{(all ? items : items.slice(0, blockLimit)).map(render)}</div>
+      {hidden > 0 && (
+        <button type="button" className="button small briefing-more" aria-expanded={all} onClick={() => setAll(!all)}>
+          {all ? s('briefingShowLess') : t(`Показать ещё ${hidden}`, `Show ${hidden} more`)}
+        </button>
+      )}
+    </Section>
+  )
+}
+
+/** Closes everything that a block shows, or only what belongs to the project that the page is filtered by. */
+function ClearButton({ scope, label = 'briefingClearSeen', host }: { scope: Exclude<AssistantBriefingDismissScope, 'item' | 'decision'>; label?: StringKey; host: BriefingHost }) {
+  const chat = assistantDismissPrefix + scope, owner = host.projectID ?? host.device.snapshot.projects[0]?.id
+  // The Mac took it; entries that come later can be cleared again.
+  const progress = host.isSubmitted(chat) ? 'idle' : host.progressOf(chat)
+  return (
+    <>
+      <button type="button" className="button text small" disabled={!host.online || progress === 'busy' || !owner}
+        onClick={() => owner && host.perform((base) => commands.assistantBriefingDismiss(base, scope, { projectOnly: host.projectID !== undefined }), owner)}>
+        {s(progress === 'busy' ? 'briefingClearing' : label)}
+      </button>
+      {progress === 'failed' && <span className="attention-error">{s('briefingActionFailed')}</span>}
+    </>
+  )
+}
+
+function DecisionState({ item }: { item: RemoteAssistantBriefingDecisionItem }) {
+  const key = redoStates.get(item.redoState ?? '') ?? outcomes.get(item.outcomeStatus ?? '')
+  return key ? <span className="item-chip plain">{s(key)}</span> : null
+}
+
+function CardTime({ at, now }: { at: string; now: number }) {
+  const text = formatRelative(at, now)
+  return text && <time className="item-time" dateTime={at} title={formatFullDateTime(at) ?? undefined}>{text}</time>
+}
+
+/** One thing that is already done. Its text is short, so a long one opens in place. */
+function DoneCard({ item, text, detail, chips, scope, host }: {
+  item: { id: string; episodeKey: string; projectID: string; projectName: string; title: string; chatID?: string | null; timestamp: string }
+  text?: string
+  detail?: string | null
+  chips?: ReactNode
+  scope: 'item' | 'decision'
+  host: BriefingHost
+}) {
+  const [open, setOpen] = useState(false)
+  const owner = findProject(host.device, item.projectID)?.id
+  const progress = host.progressOf(assistantDismissPrefix + (scope === 'decision' ? item.id : item.episodeKey))
+  const isLong = detail != null && (detail.length > 160 || detail.split('\n').length > 4)
+  return (
+    <article className={'item-card briefing-card' + (open ? ' open' : '')} aria-label={item.title}>
+      <div className="item-head">{chips}<span className="item-source ellipsis">{item.projectName}</span><CardTime at={item.timestamp} now={host.now} /></div>
+      <h3 className="item-title">{item.title}</h3>
+      {text && <p className="item-detail">{text}</p>}
+      {detail && (open ? <ItemDetails detail={detail} /> : <p className="item-detail">{detail}</p>)}
+      {isLong && <ExpandButton open={open} label="expandFullDetails" onToggle={() => setOpen(!open)} />}
+      <div className="item-foot">
+        <div className="attention-card-actions">
+          {host.openChat(item.chatID, owner)}
+          <button type="button" className="button small" disabled={!host.online || progress === 'busy' || !owner}
+            onClick={() => owner && host.perform((base) => commands.assistantBriefingDismiss(base, scope, scope === 'decision' ? { id: item.id } : { episodeKey: item.episodeKey }), owner)}>
+            {s(progress === 'busy' ? 'autonomyEventDismissing' : 'dismiss')}
+          </button>
+          {progress === 'failed' && <span className="attention-error">{s('autonomyEventDismissFailed')}</span>}
+        </div>
+      </div>
+      <CopyChatLink chatID={item.chatID} />
+    </article>
+  )
+}
+
+/** One matter that waits for the user. Which buttons it has follows from the `actions` that the Mac allows. */
+function NeedCard({ need, host, onConfirm }: { need: Need; host: BriefingHost; onConfirm: (next: Confirmation) => void }) {
+  const [open, setOpen] = useState(false)
+  const { device, online } = host
+  const project = findProject(device, need.projectID), owner = project?.id
+  const allows = (action: string) => need.actions.includes(action)
+  const isPlan = need.kind === 'plan_gate', isInbox = need.kind === 'inbox_unstructured', isYellow = need.kind === 'yellow_branch_ready'
+  const runCardID = need.runID ? ((isYellow ? 'run-ready:' : 'run-stopped:') + need.runID).toLowerCase() : null
+  const card = useMemo(() => backlogCards(device, owner).find((entry) => entry.card.id.toLowerCase() === runCardID)?.card, [device, owner, runCardID])
+  const files = need.files?.length ? need.files : card?.matchedFiles ?? []
+  const readsSource = allows('decide_item') && need.itemKey != null && project !== undefined
+  const source = useBacklogDetail(host.engine, device, open && readsSource ? { project, source: { item: need.itemKey!, version: need.digest ?? need.updatedAt } } : undefined, online)
+  const filesTitle: StringKey = isYellow || need.kind === 'quarantine' ? 'backlogMatchedFiles' : 'backlogPredictedFiles'
+  const expandable = !isInbox && (isPlan || readsSource || Boolean(need.detail) || files.length > fileLimit)
+  const expanded = expandable && open
+  const reviewItem = isPlan || isInbox ? undefined : host.reviewItemOf(need)
+  const waiting = device.snapshot.projects.flatMap((value) => value.waiting ?? []).find((item) => need.id.toLowerCase().endsWith(':' + item.id.toLowerCase()))
+  return (
+    <article className={`item-card briefing-card briefing-priority-${Math.min(5, Math.max(0, need.priority))}` + (expanded ? ' open' : '')} aria-label={need.title}>
+      <div className="item-head">
+        <span className="item-chip briefing-priority">P{need.priority}</span>
+        <span className="item-chip">{s(needKinds.get(need.kind) ?? 'actionRequired')}</span>
+        <span className="item-source ellipsis">{need.projectName}</span>
+        <CardTime at={need.updatedAt} now={host.now} />
+      </div>
+      <h3 className="item-title">{need.title}</h3>
+      {need.summary && need.summary !== need.title && <p className={expanded ? 'expanded-detail' : 'item-detail'}>{need.summary}</p>}
+      {!expanded && need.detail && need.detail !== need.summary && !isInbox && <p className="item-detail">{need.detail}</p>}
+      {!expanded && isYellow && <FileList files={files.slice(0, fileLimit)} title={filesTitle} />}
+      {expanded && (
+        <ItemDetails detail={need.detail} planSteps={need.planSteps} files={unlistedFiles(files, source.detail)} filesTitle={filesTitle} workerRoleID={need.workerRoleID}>
+          <BacklogSource {...source} />
+        </ItemDetails>
+      )}
+      {need.kind === 'browser_assist' && <p className="attention-card-detail">{s('browserOnMac')}</p>}
+      {safeLink(card?.diffURL) && <SiteLink url={card!.diffURL} label={s('viewDiff')} />}
+      <SiteLink url={waiting?.url} />
+      {expandable && <ExpandButton open={open} label={isPlan ? 'briefingFullPlan' : 'expandFullDetails'} onToggle={() => setOpen(!open)} />}
+      {isInbox && allows('archive_inbox_note') && <InboxNotes need={need} host={host} />}
+      <div className="item-foot">
+        {isPlan && need.runID && need.digest && owner && <PlanActions need={need} runID={need.runID} digest={need.digest} owner={owner} host={host} />}
+        {allows('merge_branch') && owner && need.runID && <DeliveryActions action="deliver" label="briefingMergeYellow" card={card} fallback={need.digest ? { id: 'run-ready:' + need.runID, digest: need.digest } : undefined} owner={owner} host={host} />}
+        {allows('retry_publish') && owner && need.runID && <DeliveryActions action="retryPublish" label="briefingRetryPublish" card={card} owner={owner} host={host} />}
+        <div className="attention-card-actions">
+          {need.confirmDigest && (
+            <button type="button" className="button small primary" disabled={!online}
+              onClick={() => onConfirm({ action: 'confirm_manual_live', target: confirmManualLiveTarget(need.confirmDigest!), title: s('poolConfirmManualLive') })}>{s('poolConfirmManualLive')}</button>
+          )}
+          {allows('clear_autonomy_pause') && (
+            <button type="button" className="button small primary" disabled={!online}
+              onClick={() => onConfirm({ action: 'clear_autonomy_pause', target: autonomyTarget, title: s('autonomyClearPause') })}>{s('autonomyClearPause')}</button>
+          )}
+          {allows('run_standard_role') && need.projectID && need.runID && (
+            <button type="button" className="button small primary" disabled={!online}
+              onClick={() => onConfirm({ action: 'run_needs_network_standard', target: projectActionTarget({ project: need.projectID!, value: need.runID! }), title: s('briefingRunStandard') })}>{s('briefingRunStandard')}</button>
+          )}
+          {allows('cancel_orphan_train') && need.projectID && need.trainID && (
+            <button type="button" className="button small danger" disabled={!online}
+              onClick={() => onConfirm({ action: 'cancel_orphan_train', target: projectActionTarget({ project: need.projectID!, value: need.trainID! }), title: s('briefingCancelTrain'), danger: true })}>{s('briefingCancelTrain')}</button>
+          )}
+          {reviewItem && (
+            <button type="button" className={'button small' + (need.kind === 'needs_decision' ? ' primary' : '')} onClick={() => host.review(reviewItem)}>{s(need.kind === 'needs_decision' ? 'briefingDecide' : 'briefingReview')}</button>
+          )}
+          {host.openChat(need.chatID, owner, need.kind.startsWith('chat_') && !reviewItem)}
+          {host.dismissNeed(need)}
+        </div>
+      </div>
+      <CopyChatLink chatID={need.chatID} />
+    </article>
+  )
+}
+
+function PlanActions({ need, runID, digest, owner, host }: { need: Need; runID: string; digest: string; owner: string; host: BriefingHost }) {
+  const chat = assistantPlanPrefix + runID.toLowerCase(), progress = host.progressOf(chat)
+  const disabled = !host.online || progress === 'busy' || host.isBlocked(chat)
+  const answer = (action: AssistantPlanUserAction) => host.perform((base) => commands.assistantPlanAction(base, runID, action, digest), owner)
+  return (
+    <>
+      <div className="attention-card-actions">
+        {need.actions.includes('approve_plan') && <button type="button" className="button small primary" disabled={disabled} onClick={() => answer('approve')}>{s('briefingApprovePlan')}</button>}
+        {need.actions.includes('dismiss_plan') && <button type="button" className="button small" disabled={disabled} onClick={() => answer('dismiss')}>{s('dismiss')}</button>}
+        {progress === 'busy' && <span className="attention-card-detail">{s('cardSending')}</span>}
+        {progress === 'failed' && <span className="attention-error">{s('briefingActionFailed')}</span>}
+      </div>
+      {host.delivery(chat)}
+    </>
+  )
+}
+
+/** Merges or publishes the branch of a run. The Mac accepts only the version on its run card. */
+function DeliveryActions({ action, label, card, fallback, owner, host }: {
+  action: RemoteBacklogDeliveryActionID
+  label: StringKey
+  card: RemoteBacklogCard | undefined
+  /** Names the branch when the snapshot has no run card. */
+  fallback?: Pick<RemoteBacklogCard, 'id' | 'digest'>
+  owner: string
+  host: BriefingHost
+}) {
+  const target = card ? (card.actions.includes(action) ? card : undefined) : fallback
+  const progress = target ? host.backlogProgress(target) : 'idle', isWorking = card?.busy === true
+  return (
+    <div className="attention-card-actions">
+      <button type="button" className="button small primary" disabled={!host.online || !target || isWorking || progress === 'busy'} onClick={() => target && host.deliver(target, owner, action)}>{s(label)}</button>
+      {!target && !isWorking && <span className="attention-card-detail">{s('briefingMergeUnavailable')}</span>}
+      {isWorking ? <span className="attention-card-detail">{s('backlogWorking')}</span> : progress === 'busy' && <span className="attention-card-detail">{s('cardSending')}</span>}
+      {card?.error ? <span className="attention-error">{card.error}</span> : progress === 'failed' && <span className="attention-error">{s('backlogRefused')}</span>}
+    </div>
+  )
+}
+
+function InboxNotes({ need, host }: { need: Need; host: BriefingHost }) {
+  const { projects } = host.device.snapshot
+  const found = projects.flatMap((project) => (project.autonomyEvents ?? []).map((event) => ({ event, project }))).find(({ event }) => isOpenEvent(event) && event.inboxNotes?.length)
+  const known = new Map((found?.event.inboxNotes ?? []).map((note) => [note.file, note]))
+  const notes = need.files?.length ? need.files.map((file) => known.get(file) ?? { file, reason: '' }) : [...known.values()]
+  const owner = findProject(host.device, need.projectID)?.id ?? found?.project.id ?? projects[0]?.id
+  return notes.length > 0 && owner ? host.inboxNotes(notes, found?.event.id ?? need.id, owner) : null
+}

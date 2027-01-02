@@ -26,6 +26,14 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 - Agents with app state can read the history of the assistant's decisions with `assistant_decision_history`.
 
+- Add a Web-only 4-block Assistant Briefing on Overview (gated on `assistant_briefing_v1` with graceful fallback for older Macs): Truly needs you in strict priority order, Shipped, Decisions made, and Fixed in background, each capped at 4 cards with "Show N more" and 7-day dismiss / Clear seen controls.
+
+- Add inline Block 4 actions for Merge Yellow Branch, Run with standard role (Direct confirm), Cancel orphan train (Direct confirm), Publish unpublished (Direct confirm), Archive inbox notes, and Bucket B Plan Gate approve/dismiss.
+
+- Filter all 4 briefing blocks and `needsYouCount` by the selected project while keeping a compact cross-project attention badge next to the selector.
+
+- Add 1-click "Expand full details" / "Full plan" toggles on `DecisionsModal`, `needs_decision`, and Bucket B Plan Gate cards so full descriptions, source text, plan steps, affected/protected files, and worker roles are readable before approval (closes L62).
+
 - Clean up orphaned verification trains and standalone `awaiting_live` batches via Swift host directives, with a conservative 24h queue backstop and Direct-only Web `cancel_orphan_train` fallback.
 
 - Rebase stale autonomous backlog runs onto `tip(run.baseBranch)` before checking `mayReplaceInstalledBuild` (capped at 2 automatic rebases, then `rebase_cap_exceeded`).

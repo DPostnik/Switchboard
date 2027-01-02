@@ -3217,3 +3217,46 @@ button.direct-crumb:hover { background: var(--row-hover); }
   /* The menus of the filters are outside the page. */
   :root:has(.backlog-page) .composer-popover-choice .composer-menu-row { min-height: 42px; }
 }
+
+/* The assistant's briefing: what waits for the user, then what happened without them */
+.assistant-briefing { display: flex; flex-direction: column; gap: 24px; min-width: 0; max-width: 100%; }
+.briefing-block { min-width: 0; max-width: 100%; }
+.briefing-block > .attention-section-head { flex-wrap: wrap; }
+.briefing-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--card-gap); min-width: 0; max-width: 100%; }
+.briefing-card { max-width: 100%; overflow-wrap: anywhere; }
+.briefing-card > .item-head { flex-wrap: wrap; }
+.briefing-card > .item-head > .item-chip { --tone: var(--card-tone, var(--ink-soft)); }
+.briefing-priority-0 { --card-tone: var(--problem); border-color: color-mix(in srgb, var(--problem) 45%, var(--border)); }
+.briefing-priority-1 { --card-tone: var(--problem); }
+.briefing-priority-2 { --card-tone: var(--attention); }
+.briefing-priority-3 { --card-tone: var(--tone-question); }
+.briefing-priority-4 { --card-tone: var(--tone-notice); }
+.briefing-priority-5 { --card-tone: var(--ink-soft); }
+/* In a column the full basis of the list would be a height. */
+.briefing-card .backlog-files, .briefing-expand-body .backlog-files { flex: none; }
+.briefing-more { align-self: flex-start; }
+.briefing-window { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: -12px; color: var(--ink-soft); font-size: 13px; }
+.button.expand-details { align-self: flex-start; padding-left: 0; }
+.briefing-expand-body { display: flex; flex-direction: column; gap: 10px; min-width: 0; max-width: 100%; color: var(--ink-soft); font-size: 13.5px; line-height: 1.5; overflow-wrap: anywhere; }
+.briefing-expand-body h4 { margin: 0; color: var(--ink); font-size: 13px; font-weight: 600; }
+.briefing-expand-body p { margin: 0; white-space: pre-wrap; }
+.briefing-expand-body ol { display: flex; flex-direction: column; gap: 6px; margin: 4px 0 0; padding-left: 22px; }
+.briefing-expand-body > .briefing-plan-steps { gap: 12px; }
+.briefing-plan-steps li { min-width: 0; }
+.briefing-plan-steps strong { color: var(--ink); }
+.briefing-expand-body .backlog-source .overview-card-body { max-height: none; overflow-y: visible; }
+.expanded-detail { margin: 0; color: var(--ink-soft); font-size: 13.5px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
+.decision-expanded { min-width: 0; max-width: 100%; }
+.decision-expanded .briefing-expand-body, .decision-expanded .expanded-detail { font-size: 15px; }
+.overview-cross-project-badge { flex: 0 1 auto; min-width: 0; max-width: 100%; color: var(--attention); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+@media (min-width: 1200px) {
+  .briefing-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .briefing-card.open { grid-column: 1 / -1; }
+}
+@media (max-width: 900px), (pointer: coarse) {
+  .assistant-briefing .button, .expand-details, .overview-cross-project-badge { min-height: 40px; }
+  .assistant-briefing .icon-button { min-width: 40px; height: 40px; }
+  .assistant-briefing .copy-chat-link { top: 6px; right: 4px; }
+  .assistant-briefing .item-card:has(> .copy-chat-link) > .item-head { padding-right: 32px; }
+  .assistant-briefing .overview-link { display: inline-flex; align-items: center; min-height: 40px; }
+}

@@ -1,9 +1,11 @@
 // Command construction and validation, mirroring RemoteCommand in MobileRemote.swift.
 // A command ID is generated once; the row is immutable once stored.
 import type { Language } from '../i18n'
-import type { LimitResumeChoice,
+import type {
+  AssistantBriefingDismissScope, AssistantMode, AssistantPlanUserAction,
+  LimitResumeChoice,
   ProjectAutonomyMode,
-  RemoteBacklogActionID, RemoteBacklogCardEntryAction,
+  RemoteBacklogActionID, RemoteBacklogCardEntryAction, RemoteBacklogDeliveryActionID,
   RemoteBackupConfig,
   RemoteChatOptions,
   RemoteChatSettings,
@@ -51,6 +53,7 @@ export const limits = {
   controlBytes: 65_536,
   taskIDLength: 200,
   narrowingValueBytes: 4096,
+  assistantFeedbackLength: 2000,
 } as const
 
 /** Kinds that bring a message to the agent; the cloud queue runs them one at a time per chat. */
@@ -192,6 +195,14 @@ export const hostNoticeDismissPrefix = 'host-notice-dismiss:'
 export const hostHealthDismissPrefix = 'host-health-dismiss:'
 export const flushPoolPrefix = 'flush-verification-pool:'
 export const poolFailureDismissPrefix = 'pool-failure-dismiss:'
+/** Synthetic chat columns of the assistant: before the entry or the scope of a dismissal, and before a lowercase run or decision ID. */
+export const assistantDismissPrefix = 'assistant-dismiss:'
+export const assistantPlanPrefix = 'assistant-plan:'
+export const assistantDecisionPrefix = 'assistant-decision:'
+export const assistantRedoPrefix = 'assistant-redo:'
+/** Synthetic chat columns of the assistant's settings, before the lowercase project ID. */
+export const setAssistantModePrefix = 'assistant-mode:'
+export const setOfflineBacklogWorkerPrefix = 'offline-backlog-worker:'
 /** Synthetic chat column of `narrow_project_access`, before the lowercase project ID. */
 export const projectNarrowPrefix = 'project-narrow:'
 /** Synthetic chat columns of the autonomy and coordinator settings, before the lowercase project ID. */
@@ -222,7 +233,11 @@ const projectControlPrefixes = new Map([
   ['flush_verification_pool', flushPoolPrefix], ['dismiss_pool_failure', poolFailureDismissPrefix],
   ['narrow_project_access', projectNarrowPrefix], ['set_autonomy_enabled', autonomyEnabledPrefix], ['set_project_autonomy_mode', autonomyModePrefix],
   ['set_coordinator_agent', coordinatorAgentPrefix], ['set_language', appLanguagePrefix],
+  ['set_assistant_mode', setAssistantModePrefix], ['set_offline_backlog_worker', setOfflineBacklogWorkerPrefix],
 ])
+const assistantModes = new Set<unknown>(['off', 'shadow', 'live'] satisfies AssistantMode[])
+const assistantPlanActions = new Set<unknown>(['approve', 'dismiss'] satisfies AssistantPlanUserAction[])
+const assistantBlockScopes = new Set<unknown>(['shipped', 'decisionsMade', 'fixedInBackground', 'allViewed'] satisfies AssistantBriefingDismissScope[])
 /** Synthetic chat column of `set_project_hidden`, before the lowercase project ID. */
 export const projectHiddenPrefix = 'project-hidden:'
 /** Synthetic chat column of `set_default_model`, before the lowercase project ID. */
@@ -352,6 +367,14 @@ export function isQueueControlText(text: string): boolean {
 export function coordinatorStartText(text: string, expectedChatID?: string | null, agent?: string): string {
   return JSON.stringify({ action: 'start_coordinator', input: text, ...(expectedChatID ? { chat: expectedChatID } : {}), ...(agent ? { agent } : {}) })
 }
+
+/** What `assistant_briefing_dismiss` names in its chat column. */
+function dismissedEntry(scope: unknown, id: unknown, episodeKey: unknown): unknown {
+  return scope === 'item' ? episodeKey ?? id : scope === 'decision' ? id : assistantBlockScopes.has(scope) ? scope : undefined
+}
+
+/** Feedback that the Mac keeps whole. */
+const isAssistantFeedback = (value: unknown): boolean => typeof value === 'string' && value.trim() !== '' && [...value].length <= limits.assistantFeedbackLength
 
 export const commands = {
   /** A message to an idle chat. Carries the observed turn, as the phone does. */
@@ -535,7 +558,7 @@ export const commands = {
     return make(base, autoReadyChatPrefix + itemKey, 'control', { text: JSON.stringify({ action: 'cancel_auto_ready', itemKey }) })
   },
   /** A click on a backlog card. `answers` holds the chosen option of each question, -1 for none; `input` the user's own answer. */
-  backlogAction(base: Base, card: { id: string; digest: string }, action: RemoteBacklogActionID, answers?: number[], input?: string): RemoteCommand {
+  backlogAction(base: Base, card: { id: string; digest: string }, action: RemoteBacklogActionID | RemoteBacklogDeliveryActionID, answers?: number[], input?: string): RemoteCommand {
     return make(base, backlogChatPrefix + card.id, 'control', {
       text: JSON.stringify({ action: 'backlog_action', card: card.id, cardAction: action, digest: card.digest, ...(answers?.length ? { answers } : {}), ...(input ? { input } : {}) }),
     })
@@ -549,6 +572,35 @@ export const commands = {
   /** Prepares an open backlog item with `groomingFailed` again. */
   retryBacklogGrooming(base: Base, card: { id: string; digest: string }): RemoteCommand {
     return make(base, backlogCardPrefix + card.id, 'control', { text: JSON.stringify({ action: 'retry_backlog_grooming', card: card.id, digest: card.digest }) })
+  },
+  /** Closes one entry of the briefing (`item` by its episode key or ID, `decision` by its ID) or everything that a block shows.
+   *  With `projectOnly` only what belongs to the command's project. */
+  assistantBriefingDismiss(base: Base, scope: AssistantBriefingDismissScope, { id, episodeKey, projectOnly }: { id?: string; episodeKey?: string; projectOnly?: boolean } = {}): RemoteCommand {
+    return make(base, assistantDismissPrefix + (dismissedEntry(scope, id, episodeKey) ?? ''), 'control', {
+      text: JSON.stringify({ action: 'assistant_briefing_dismiss', scope, id, episodeKey, projectOnly }),
+    })
+  },
+  /** Answers the waiting plan of a run; `digest` is the plan the user saw. */
+  assistantPlanAction(base: Base, runID: string, planAction: AssistantPlanUserAction, digest: string): RemoteCommand {
+    return make(base, assistantPlanPrefix + runID.toLowerCase(), 'control', { text: JSON.stringify({ action: 'assistant_plan_action', runID, planAction, digest }) })
+  },
+  /** Saves what the user thinks of a decision of the assistant. */
+  assistantDecisionFeedback(base: Base, decisionID: string, input: string, overrideReason?: string): RemoteCommand {
+    return make(base, assistantDecisionPrefix + decisionID.toLowerCase(), 'control', {
+      text: JSON.stringify({ action: 'assistant_decision_feedback', decisionID, input, overrideReason }),
+    })
+  },
+  /** Takes back an unpublished decision; `digest` is its `redoDigest`. A published one needs the dangerous action of the same name. */
+  assistantRedoDecision(base: Base, decisionID: string, input: string, digest: string): RemoteCommand {
+    return make(base, assistantRedoPrefix + decisionID.toLowerCase(), 'control', { text: JSON.stringify({ action: 'assistant_redo_decision', decisionID, input, digest }) })
+  },
+  /** Lowers the assistant's mode. The Mac refuses a higher one, which needs the dangerous action of the same name. */
+  setAssistantMode(base: Base, mode: AssistantMode): RemoteCommand {
+    return make(base, setAssistantModePrefix + base.project.toLowerCase(), 'control', { text: JSON.stringify({ action: 'set_assistant_mode', mode }) })
+  },
+  /** Takes the network from the project's backlog workers. The Mac refuses `false`, which needs the dangerous action of the same name. */
+  setOfflineBacklogWorker(base: Base, enabled: boolean): RemoteCommand {
+    return make(base, setOfflineBacklogWorkerPrefix + base.project.toLowerCase(), 'control', { text: JSON.stringify({ action: 'set_offline_backlog_worker', enabled }) })
   },
   /** Removes one deliverables event from Overview, or all of them with `allDeliverables`. */
   dismissAutonomyEvent(base: Base, eventID: string): RemoteCommand {
@@ -952,9 +1004,11 @@ export function validateCommand(command: RemoteCommand): void {
     if (total > limits.answersTotalBytes) fail('answers size')
   } else if (answers != null) fail('answers')
   if (kind === 'control') {
-    let action: unknown, input: unknown, chat: unknown, proposalID: unknown, hidden: unknown, backupConfig: unknown, confirmed: unknown, model: unknown, effort: unknown, projectOnly: unknown, digest: unknown, enabled: unknown, cardAction: unknown, interaction: unknown, formAnswers: unknown, job: unknown, request: unknown, agent: unknown, scope: unknown, language: unknown
+    let action: unknown, input: unknown, chat: unknown, proposalID: unknown, hidden: unknown, backupConfig: unknown, confirmed: unknown, model: unknown, effort: unknown, projectOnly: unknown, digest: unknown, enabled: unknown, cardAction: unknown, interaction: unknown, formAnswers: unknown, job: unknown, request: unknown, agent: unknown, scope: unknown, language: unknown,
+      decisionID: unknown, overrideReason: unknown, id: unknown, episodeKey: unknown, runID: unknown, planAction: unknown, mode: unknown
     try {
-      ({ action, input, chat, proposalID, hidden, backupConfig, confirmed, model, effort, projectOnly, digest, enabled, cardAction, interaction, answers: formAnswers, job, request, agent, scope, language } = (JSON.parse(text) as Record<string, unknown> | null) ?? {})
+      ({ action, input, chat, proposalID, hidden, backupConfig, confirmed, model, effort, projectOnly, digest, enabled, cardAction, interaction, answers: formAnswers, job, request, agent, scope, language,
+        decisionID, overrideReason, id, episodeKey, runID, planAction, mode } = (JSON.parse(text) as Record<string, unknown> | null) ?? {})
     } catch {
       fail('control json')
     }
@@ -996,6 +1050,18 @@ export function validateCommand(command: RemoteCommand): void {
     if (action === 'dismiss_host_health_alert' && (typeof digest !== 'string' || digest === '')) fail('host health')
     if (action === 'dismiss_pool_failure' && (typeof digest !== 'string' || digest === '')) fail('pool failure')
     if (action === 'flush_verification_pool' && !isValidSHA256Hex(typeof digest === 'string' ? digest : null)) fail('flush pool')
+    if (action === 'assistant_briefing_dismiss') {
+      const entry = dismissedEntry(scope, id, episodeKey)
+      if (typeof entry !== 'string' || entry === '' || command.chat !== assistantDismissPrefix + entry || (projectOnly !== undefined && typeof projectOnly !== 'boolean')) fail('assistant dismiss')
+    }
+    if (action === 'assistant_plan_action' && (typeof runID !== 'string' || !isUUID(runID) || command.chat !== assistantPlanPrefix + runID.toLowerCase()
+      || !assistantPlanActions.has(planAction) || typeof digest !== 'string' || digest === '')) fail('assistant plan')
+    if (action === 'assistant_decision_feedback' && (typeof decisionID !== 'string' || !isUUID(decisionID) || command.chat !== assistantDecisionPrefix + decisionID.toLowerCase()
+      || !isAssistantFeedback(input) || (overrideReason !== undefined && (typeof overrideReason !== 'string' || [...overrideReason].length > limits.assistantFeedbackLength)))) fail('assistant feedback')
+    if (action === 'assistant_redo_decision' && (typeof decisionID !== 'string' || !isUUID(decisionID) || command.chat !== assistantRedoPrefix + decisionID.toLowerCase()
+      || !isAssistantFeedback(input) || !isValidSHA256Hex(typeof digest === 'string' ? digest : null))) fail('assistant redo')
+    if (action === 'set_assistant_mode' && !assistantModes.has(mode)) fail('assistant mode')
+    if (action === 'set_offline_backlog_worker' && typeof enabled !== 'boolean') fail('offline backlog worker')
     const jobControl = jobControls.get(action)
     if (jobControl) {
       const id = jobControl.id === 'job' ? job : request

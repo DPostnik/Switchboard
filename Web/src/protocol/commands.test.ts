@@ -825,6 +825,40 @@ describe('stops, retries and notices of the Mac', () => {
     invalid(changed(rows[6]!, { agent: '' }))
   })
 
+  it('builds and checks the commands of the assistant', () => {
+    const changed = (command: RemoteCommand, patch: Record<string, unknown>) => ({ ...command, text: JSON.stringify({ ...JSON.parse(command.text), ...patch }) })
+    const id = approval.toUpperCase().replace(/5/g, 'B'), digest = 'a'.repeat(64)
+    const rows = [
+      commands.assistantBriefingDismiss(base, 'item', { id: 'i', episodeKey: 'plan:1' }), commands.assistantBriefingDismiss(base, 'item', { id: 'i' }),
+      commands.assistantBriefingDismiss(base, 'decision', { id: 'groomer:k', projectOnly: true }), commands.assistantBriefingDismiss(base, 'allViewed', { projectOnly: false }),
+      commands.assistantPlanAction(base, id, 'approve', 'd'), commands.assistantDecisionFeedback(base, id, 'Good', 'Why'), commands.assistantRedoDecision(base, id, 'Again', digest),
+      commands.setAssistantMode(base, 'off'), commands.setOfflineBacklogWorker(base, true),
+      commands.backlogAction(base, { id: 'run-ready:r', digest: 't' }, 'deliver'), commands.backlogAction(base, { id: 'run-stopped:r', digest: 't' }, 'retryPublish'),
+    ]
+    for (const row of rows) expect(() => validateCommand(row)).not.toThrow()
+    expect(rows.map((row) => [row.chat, JSON.parse(row.text)])).toEqual([
+      ['assistant-dismiss:plan:1', { action: 'assistant_briefing_dismiss', scope: 'item', id: 'i', episodeKey: 'plan:1' }],
+      ['assistant-dismiss:i', { action: 'assistant_briefing_dismiss', scope: 'item', id: 'i' }],
+      ['assistant-dismiss:groomer:k', { action: 'assistant_briefing_dismiss', scope: 'decision', id: 'groomer:k', projectOnly: true }],
+      ['assistant-dismiss:allViewed', { action: 'assistant_briefing_dismiss', scope: 'allViewed', projectOnly: false }],
+      ['assistant-plan:' + id.toLowerCase(), { action: 'assistant_plan_action', runID: id, planAction: 'approve', digest: 'd' }],
+      ['assistant-decision:' + id.toLowerCase(), { action: 'assistant_decision_feedback', decisionID: id, input: 'Good', overrideReason: 'Why' }],
+      ['assistant-redo:' + id.toLowerCase(), { action: 'assistant_redo_decision', decisionID: id, input: 'Again', digest }],
+      ['assistant-mode:' + lower, { action: 'set_assistant_mode', mode: 'off' }],
+      ['offline-backlog-worker:' + lower, { action: 'set_offline_backlog_worker', enabled: true }],
+      ['backlog-card:run-ready:r', { action: 'backlog_action', card: 'run-ready:r', cardAction: 'deliver', digest: 't' }],
+      ['backlog-card:run-stopped:r', { action: 'backlog_action', card: 'run-stopped:r', cardAction: 'retryPublish', digest: 't' }],
+    ])
+    for (const row of rows.slice(0, 9)) invalid({ ...row, chat: row.chat + 'x' })
+    for (const bad of [
+      commands.assistantBriefingDismiss(base, 'item'), commands.assistantBriefingDismiss(base, 'decision', { episodeKey: 'e' }), changed(rows[3]!, { scope: 'everything' }),
+      commands.assistantPlanAction(base, 'run', 'approve', 'd'), commands.assistantPlanAction(base, id, 'approve', ''), changed(rows[4]!, { planAction: 'later' }),
+      commands.assistantDecisionFeedback(base, id, ' '), commands.assistantDecisionFeedback(base, id, 'x'.repeat(2001)), commands.assistantDecisionFeedback(base, id, 'x', 'x'.repeat(2001)),
+      commands.assistantRedoDecision(base, id, 'x', 'z'.repeat(64)), commands.assistantRedoDecision(base, id, '', digest),
+      changed(rows[7]!, { mode: 'fast' }), changed(rows[8]!, { enabled: 'yes' }),
+    ]) invalid(bad)
+  })
+
   it('stops a chat without a turn', () => {
     const row = commands.stop(base, 'c', undefined)
     expect(() => validateCommand(row)).not.toThrow()

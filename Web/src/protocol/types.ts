@@ -180,6 +180,11 @@ export interface RemoteProject {
   appSettings?: RemoteAppSettingsSummary | null
   /** The project's other settings, read-only; absent on older hosts. */
   projectSettings?: RemoteProjectSettingsSummary | null
+  /** The briefing about all shared projects and the state of the assistant, on the first shared project. Absent on older hosts. */
+  assistantBriefing?: RemoteAssistantBriefing | null
+  assistantStatus?: RemoteAssistantStatus | null
+  /** Backlog workers of the project run without network. Absent on older hosts. */
+  allowOfflineBacklogWorker?: boolean | null
 }
 
 export interface RemoteFolderSummary {
@@ -264,6 +269,157 @@ export interface RemoteProjectSettingsSummary {
   autonomyProtectedPaths?: string[] | null
   extraRootsCount: number
 }
+
+/** What the assistant and the app did without the user, and what still waits for the user. Dates are ISO 8601. */
+export interface RemoteAssistantBriefing {
+  generatedAt: string
+  windowDays: number
+  shipped: RemoteAssistantBriefingShippedItem[]
+  decisionsMade: RemoteAssistantBriefingDecisionItem[]
+  fixedInBackground: RemoteAssistantBriefingFixedItem[]
+  trulyNeedsYou: RemoteAssistantBriefingNeedsYouItem[]
+  /** Decisions of the shadow period, which the user judges. */
+  shadowReviewItems: RemoteAssistantBriefingDecisionItem[]
+  needsYouCount: number
+  /** By project ID; a matter of no project is only in `needsYouCount`. */
+  needsYouByProject: Record<string, number>
+}
+
+export interface RemoteAssistantBriefingShippedItem {
+  id: string
+  episodeKey: string
+  /** `batch_pool`, `backlog_execution`, `handoff_plan`, `assistant_briefing` or `child_chat`. */
+  sourceKind: string
+  projectID: string
+  projectName: string
+  title: string
+  summary: string
+  detail?: string | null
+  chatID?: string | null
+  planID?: string | null
+  itemKey?: string | null
+  shippedSHA?: string | null
+  timestamp: string
+}
+
+export interface RemoteAssistantBriefingDecisionItem {
+  /** The ID of the decision, or `groomer:<item key>`. */
+  id: string
+  decisionID?: string | null
+  episodeKey: string
+  /** `assistant_live`, `assistant_shadow` or `groomer_ready_light`. */
+  sourceKind: string
+  projectID: string
+  projectName: string
+  action: string
+  title: string
+  rationale?: string | null
+  itemKey?: string | null
+  chatID?: string | null
+  shippedSHA?: string | null
+  userFeedback?: string | null
+  overrideReason?: string | null
+  outcomeStatus?: string | null
+  redoState?: string | null
+  canRedo: boolean
+  /** True: `assistant_redo_decision` needs the direct connection; false: the command of the same name does it. */
+  redoRequiresDirect: boolean
+  redoDigest?: string | null
+  timestamp: string
+}
+
+export interface RemoteAssistantBriefingFixedItem {
+  id: string
+  episodeKey: string
+  /** `assistant_briefing`, `self_healing`, `batch_integrator`, `stall_recovery` or `orphan_train`. */
+  sourceKind: string
+  projectID: string
+  projectName: string
+  title: string
+  detail?: string | null
+  chatID?: string | null
+  timestamp: string
+}
+
+export interface RemoteAssistantPlanStep {
+  title: string
+  instructions: string
+  files: string[]
+}
+
+export interface RemoteAssistantBriefingNeedsYouItem {
+  id: string
+  dedupKey: string
+  /** 0 is the most urgent, 5 the least. */
+  priority: number
+  /** `AssistantNeedsYouKind`; a newer Mac can send one this client does not know. */
+  kind: string
+  /** Absent for a matter of the whole app. */
+  projectID?: string | null
+  projectName?: string | null
+  title: string
+  summary: string
+  detail?: string | null
+  createdAt: string
+  updatedAt: string
+  episodeKey?: string | null
+  chatID?: string | null
+  itemKey?: string | null
+  runID?: string | null
+  releaseID?: string | null
+  planID?: string | null
+  trainID?: string | null
+  cardID?: string | null
+  /** The version the user sees; an answer names it. */
+  digest?: string | null
+  /** The same for an action that needs a confirmation. */
+  confirmDigest?: string | null
+  planSteps?: RemoteAssistantPlanStep[] | null
+  files?: string[] | null
+  workerRoleID?: string | null
+  canDirectApprove: boolean
+  /** Stable codes of what the user may do. */
+  actions: string[]
+}
+
+export interface RemoteAssistantBudgetSummary {
+  investigationsLastHour: number
+  investigationsPerHour: number
+  investigationsToday: number
+  investigationsPerDay: number
+  reversibleDecisionsToday: number
+  reversibleDecisionsPerDay: number
+  nonUrgentFixesToday: number
+  nonUrgentFixesPerDay: number
+  urgentFixesToday: number
+  urgentFixesPerDay: number
+}
+
+export interface RemoteAssistantStatus {
+  /** `AssistantMode`. */
+  mode: string
+  enabledProjectIDs: string[]
+  shadowStartedAt?: string | null
+  shadowExpiresAt?: string | null
+  shadowExtended: boolean
+  shadowDaysRemaining?: number | null
+  liveEnabledAt?: string | null
+  rampRaised: boolean
+  shadowEvaluatedCount: number
+  shadowTotalCount: number
+  shadowRecommendedTarget: number
+  evalsPassed: boolean
+  evalsPassedAt?: string | null
+  canEnableEarlyLive: boolean
+  budget: RemoteAssistantBudgetSummary
+  openRunsCount: number
+  waitingUserPlansCount: number
+  activeRedoCount: number
+}
+
+export type AssistantBriefingDismissScope = 'item' | 'decision' | 'shipped' | 'decisionsMade' | 'fixedInBackground' | 'allViewed'
+export type AssistantPlanUserAction = 'approve' | 'dismiss'
+export type AssistantMode = 'off' | 'shadow' | 'live'
 
 /** Routine commands other than stopping an active run need `ready`. */
 export interface RemoteSchedulerState {
@@ -554,7 +710,9 @@ export interface RemoteBackupStatus extends RemoteBackupConfig {
   canControl?: boolean | null
 }
 
-/** The Mac also offers `deliver` and `retryPublish`. The site has no buttons for them: an agent sorts out finished branches. */
+/** Actions that only the assistant's briefing offers; the other cards leave finished branches to an agent. */
+export type RemoteBacklogDeliveryActionID = 'deliver' | 'retryPublish'
+
 export type RemoteBacklogActionID =
   | 'approve' | 'coordinator' | 'postpone' | 'confirm'
   | 'retry' | 'fixMerge' | 'resume' | 'stop' | 'closePending' | 'discard'

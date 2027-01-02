@@ -122,17 +122,20 @@ function HostAlertBanner({ engine, device, alert }: { engine: EngineLike; device
 }
 
 /** The release pool on Overview. On the page of another project only a pool that needs the user shows, as a link to its project. */
-export function OverviewReleasePool({ engine, device, projectID, restart, onSelectProject }: {
+export function OverviewReleasePool({ engine, device, projectID, restart, suppressIdleUnpublished = false, onSelectProject }: {
   engine: EngineLike
   device: RemoteDevice
   /** The project Overview is filtered by. */
   projectID: string | undefined
   restart: MacRestart | null
+  /** The page already offers to publish the installed changes, so a pool with nothing else to say stays away. */
+  suppressIdleUnpublished?: boolean
   onSelectProject: (id: string) => void
 }) {
   const pooled = findActiveReleasePool(device)
   if (!pooled || (restart && onlyWaitsForRestart(pooled.pool))) return null
   const { pool, projectID: owner, projectName } = pooled
+  if (suppressIdleUnpublished && pool.phaseCode === 'idle' && pool.readyCount === 0 && !pool.errorCode && !pool.failureID) return null
   if (projectID === undefined || projectID === owner) return <ReleasePoolBanner key={'pool' + device.id + owner} engine={engine} device={device.id} project={owner} pool={pool} />
   const tone = poolTone(pool)
   return tone && (

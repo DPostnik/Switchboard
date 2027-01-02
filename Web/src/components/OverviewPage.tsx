@@ -5,12 +5,13 @@ import { APP_NAME } from '../identity'
 import { allDeliverables, allProjectsScope, attentionChatPrefix, autonomyEventChatPrefix, autonomyHandoffPrefix, autoReadyChatPrefix, backlogChatPrefix, cardChatPrefix, chatAnswerPrefix, chatWaitingPrefix, commands, inboxNotePrefix, jobChatPrefix, webChatID } from '../protocol/commands'
 import { uiActions, UIElementID } from '../telemetry/uiActions'
 import type { LiveHostLoad } from '../protocol/live'
-import { activePlans, autonomyEvents, autoReadyItems, backlogCards, backlogItems, doneChats, entryCategory, hasRemoteCapability, isDoneEvent, isHandoffCard, isRunBannerCard, isStale, needsUser, overviewCategories, planNeedsAttention, progressChats, recentDoneItems, waitingEntries, type ActivePlanEntry, type OverviewCategory, type WaitingEntry } from '../protocol/overview'
+import { activePlans, assistantBriefing, autonomyEvents, autoReadyItems, backlogCards, backlogItems, doneChats, entryCategory, hasRemoteCapability, isDoneEvent, isHandoffCard, isOpenEvent, isRunBannerCard, isStale, needsUser, needsYouByProject, overviewCategories, planNeedsAttention, progressChats, recentDoneItems, waitingEntries, type ActivePlanEntry, type OverviewCategory, type WaitingEntry } from '../protocol/overview'
 import type { MacRestart } from '../protocol/realtime'
 import { chatKey } from '../protocol/receipts'
-import { findCoordinatorHome, isChatUnread } from '../protocol/snapshot'
-import type { RemoteAttentionItem, RemoteAutonomyEvent, RemoteAutoReadyItem, RemoteBacklogInboxNote, RemoteBacklogActionID, RemoteBacklogCard, RemoteChat, RemoteChatState, RemoteCommand, RemoteDevice, RemoteOverview, RemoteOverviewCard, RemoteOverviewEvent, RemoteOverviewRoutine, RemoteProject, RemoteRecentDoneItem } from '../protocol/types'
+import { findCoordinatorHome, findProject, isChatUnread } from '../protocol/snapshot'
+import type { RemoteAssistantBriefingNeedsYouItem, RemoteAttentionItem, RemoteAutonomyEvent, RemoteAutoReadyItem, RemoteBacklogInboxNote, RemoteBacklogActionID, RemoteBacklogCard, RemoteBacklogDeliveryActionID, RemoteChat, RemoteChatState, RemoteCommand, RemoteDevice, RemoteOverview, RemoteOverviewCard, RemoteOverviewEvent, RemoteOverviewRoutine, RemoteProject, RemoteRecentDoneItem } from '../protocol/types'
 import type { EngineState } from '../sync/engine'
+import { AssistantBriefing, type BriefingHost } from './AssistantBriefing'
 import { BacklogCardsView } from './BacklogCardsView'
 import { ChatView } from './ChatView'
 import { ChoiceMenu } from './ComposerMenus'
@@ -23,7 +24,7 @@ import { HandoffPlanCard } from './HandoffPlanCard'
 import { HostAlertsSection, OverviewReleasePool } from './HostBanners'
 import { Icon } from './Icon'
 import { blockerTexts, deviceRoutines, routineTone, runStatusTexts } from './RoutinesPage'
-import { AutonomyBanners, autoReadyStateTexts, BacklogActions, BacklogItemCard, backlogMeta, backlogReadinessKey, backlogReadinessText, categoryTitles, CategoryTile, dateText, formatMeta, ItemCard, kindTitle, ProjectCardForm, reasonText, recommendationText, recommendedAnswers, SiteLink, toneText, VerificationTrainStrip, waitingItemText, type AutonomyBannerEntry, type CardProps, type OverviewItem, type Progress } from './OverviewCards'
+import { AutonomyBanners, autoReadyStateTexts, BacklogActions, BacklogItemCard, backlogMeta, backlogReadinessKey, backlogReadinessText, Calm, categoryTitles, CategoryTile, dateText, formatMeta, ItemCard, kindTitle, ProjectCardForm, reasonText, recommendationText, recommendedAnswers, Section, SiteLink, toneText, VerificationTrainStrip, waitingItemText, type AutonomyBannerEntry, type CardProps, type OverviewItem, type Progress } from './OverviewCards'
 import { NewConversationButton, NewCoordinatorView, useCoordinatorStart } from './NewCoordinatorView'
 import { QuickMessage } from './QuickMessage'
 import { store, stored } from './storage'
@@ -62,6 +63,9 @@ const inboxReasonTexts: Record<string, StringKey> = {
   waiting_external_refused: 'inboxNoteWaitingExternal', promotion_refused: 'inboxNotePromotion', lint_failed: 'inboxNoteLintFailed',
 }
 
+/** A chat that waits for one of these can be closed without an answer. */
+const canSettleReason = (reason: string | null | undefined) => reason === 'reply' || reason === 'failed' || reason === 'coordinatorPaused'
+
 type Base = { owner: string; device: string; project: string }
 type ChatEntry = { chat: RemoteChat; state: RemoteChatState; project: RemoteProject | undefined }
 
@@ -84,7 +88,7 @@ export function OverviewPage({ engine, state, device, restart = null, covered = 
   // The last command of each card. Its chat column names the card's old version, so a changed card still finds it here.
   const [sentCards, setSentCards] = useState<Record<string, { commandID: string; chat: string }>>({})
   // The version, action, and snapshot revision of a backlog card when its last command was sent.
-  const [sentBacklog, setSentBacklog] = useState<Record<string, { digest: string; action: RemoteBacklogActionID; revision: number }>>({})
+  const [sentBacklog, setSentBacklog] = useState<Record<string, { digest: string; action: RemoteBacklogActionID | RemoteBacklogDeliveryActionID; revision: number }>>({})
   const [opening, setOpening] = useState<string | null>(null)
   const narrow = useMediaQuery(narrowQuery)
   const [tab, setTab] = useState<'summary' | 'coordinator'>('summary')
@@ -119,12 +123,10 @@ export function OverviewPage({ engine, state, device, restart = null, covered = 
   )
   const backlogPages = Math.max(1, Math.ceil(visibleBacklogItems.length / listLimit))
   const currentBacklogPage = Math.min(backlogPage, backlogPages - 1)
-  const waitingCounts = useMemo(() => {
-    const counts = new Map<string, number>()
-    const owners = [...everything.map((entry) => entry.project), ...allBacklog.filter((entry) => needsUser(entry.category)).map((entry) => entry.project)]
-    for (const owner of owners) if (owner) counts.set(owner.id, (counts.get(owner.id) ?? 0) + 1)
-    return { counts, total: owners.length }
-  }, [everything, allBacklog])
+  const waitingCounts = useMemo(() => needsYouByProject(device, now), [device, now])
+  const briefing = useMemo(() => assistantBriefing(device, projectID), [device, projectID])
+  /** What waits outside the selected project, also the matters of no project. */
+  const waitsElsewhere = briefing && projectID !== undefined ? waitingCounts.total - (waitingCounts.counts.get(projectID) ?? 0) : 0
   const online = state.macs.has(device.id.toLowerCase())
   const hostLoad = online ? state.hostLoad.get(device.id.toLowerCase()) : undefined
   const lang = language()
@@ -327,12 +329,12 @@ export function OverviewPage({ engine, state, device, restart = null, covered = 
       </div>
     )
   }
-  const performBacklog = (card: RemoteBacklogCard, owner: RemoteProject, ...[action, answers, input]: Parameters<Parameters<typeof BacklogActions>[0]['onAction']>) => {
-    uiActions.record({ element: UIElementID.overviewBacklogAction, action: 'submit', category: 'card', project: owner.id, target: action })
+  const performBacklog = (card: Pick<RemoteBacklogCard, 'id' | 'digest'>, ownerID: string, action: RemoteBacklogActionID | RemoteBacklogDeliveryActionID, answers?: number[], input?: string) => {
+    uiActions.record({ element: UIElementID.overviewBacklogAction, action: 'submit', category: 'card', project: ownerID, target: action })
     setSentBacklog((current) => ({ ...current, [card.id]: { digest: card.digest, action, revision: device.revision ?? 0 } }))
-    return perform((base) => commands.backlogAction(base, card, action, answers, input), owner.id)
+    return perform((base) => commands.backlogAction(base, card, action, answers, input), ownerID)
   }
-  const backlogSend = (card: RemoteBacklogCard): Progress => {
+  const backlogSend = (card: Pick<RemoteBacklogCard, 'id' | 'digest'>): Progress => {
     const last = sentBacklog[card.id]
     // Another version is another question.
     if (!last || last.digest !== card.digest) return 'idle'
@@ -341,12 +343,24 @@ export function OverviewPage({ engine, state, device, restart = null, covered = 
     return progressOf(chat)
   }
 
+  const dismissChatButton = (chat: RemoteChat) => {
+    const value = progressOf(chatWaitingPrefix + chat.id)
+    return (
+      <button type="button" className="button small" disabled={!online || value === 'busy'}
+        onClick={() => {
+          uiActions.record({ element: UIElementID.overviewWaitingDismiss, action: 'dismiss', category: 'card', friction: 'card_dismissed', project: chat.project, chat: chat.id })
+          void perform((base) => commands.dismissChatWaiting(base, chat.id, true), chat.project)
+        }}>
+        {value === 'busy' ? s('dismissingChatWaiting') : s('dismiss')}
+      </button>
+    )
+  }
   const chatItem = ({ chat, state: where, project: owner }: ChatEntry, category: OverviewCategory): OverviewItem => {
     const key = `chat:${chat.id}`
     const asks = needsUser(category) && (chat.approvals.length > 0 || (chat.interactions ?? []).length > 0)
     const question = where.reason === 'reply' ? where.question : null
     const quickOptions = question && !question.reply ? question.options : []
-    const canSettle = needsUser(category) && (where.reason === 'reply' || where.reason === 'failed' || where.reason === 'coordinatorPaused')
+    const canSettle = needsUser(category) && canSettleReason(where.reason)
     const canContinue = canContinueStoppedChat(chat) && !asks && quickOptions.length === 0
     const continueBlocked = canContinue && (!online || engine.isBlocked(chatKey(device.id, chat.id)))
     const dismissProgress = canSettle ? progressOf(chatWaitingPrefix + chat.id) : 'idle'
@@ -399,15 +413,7 @@ export function OverviewPage({ engine, state, device, restart = null, covered = 
               </button>
             )}
             {openButton(chat.id, false, chat.project, 'openChat', needsUser(category) && !asks && quickOptions.length === 0 && !canContinue)}
-            {canSettle && (
-              <button type="button" className="button small" disabled={!online || dismissProgress === 'busy'}
-                onClick={() => {
-                  uiActions.record({ element: UIElementID.overviewWaitingDismiss, action: 'dismiss', category: 'card', friction: 'card_dismissed', project: chat.project, chat: chat.id })
-                  void perform((base) => commands.dismissChatWaiting(base, chat.id, true), chat.project)
-                }}>
-                {dismissProgress === 'busy' ? s('dismissingChatWaiting') : s('dismiss')}
-              </button>
-            )}
+            {canSettle && dismissChatButton(chat)}
             {answerProgress === 'busy' && <span className="attention-card-detail">{s('chatAnswerSending')}</span>}
             {answerProgress === 'failed' && <span className="attention-error">{s('chatAnswerFailed')}</span>}
             {dismissProgress === 'failed' && <span className="attention-error">{s('dismissChatWaitingFailed')}</span>}
@@ -464,12 +470,13 @@ export function OverviewPage({ engine, state, device, restart = null, covered = 
       recommendation: recommendationText(card), chips: card.chips, project: owner, chat: listedChat(card.chatID), chatID: card.chatID, busy: card.busy === true || category === 'working',
       meta: backlogMeta(card, onReview), reviewMeta: backlogMeta(card),
       // Only a task of the backlog has a source; runs name none.
+      questions: category === 'decisions' ? card.questions : undefined,
       source: category === 'decisions' && !card.id.startsWith('run-') ? { item: card.id, version: card.digest } : undefined,
       actions: (inReview) => (
         <>
           {/* A new version starts with its own recommendations and without the answers to the old one. */}
           <BacklogActions key={card.digest} card={card} review={inReview} unavailable={!online || engine.isBlocked(commandKey)} send={backlogSend(card)}
-            onAction={(...click) => void performBacklog(card, owner, ...click)} onReview={onReview}>
+            onAction={(...click) => void performBacklog(card, owner.id, ...click)} onReview={onReview}>
             {/* The card cuts its text. One with questions opens the review with "Answer" instead. */}
             {!inReview && category === 'decisions' && <button type="button" className="button small" onClick={onReview}>{s('readInFull')}</button>}
             {openButton(card.chatID, card.canRestoreChat === true, owner.id, 'openChat')}
@@ -529,7 +536,51 @@ export function OverviewPage({ engine, state, device, restart = null, covered = 
       .sort((a, b) => (Date.parse(b.at ?? '') || 0) - (Date.parse(a.at ?? '') || 0)),
   ]
   const itemsOf = (category: OverviewCategory, owner?: string) => items.filter((item) => item.category === category && (owner === undefined || item.project?.id === owner))
-  const needed = items.filter((item) => needsUser(item.category)).length
+  const needed = items.filter((item) => needsUser(item.category)).length, waiting = briefing?.needsYouCount ?? needed
+
+  const itemsByKey = new Map(items.filter((item) => needsUser(item.category) && !item.banner).map((item) => [item.key.toLowerCase(), item]))
+  /** The card of the same matter. Only a chat's own matter is matched by the chat: other matters merely name the chat that reported them. */
+  const reviewItemOf = (need: RemoteAssistantBriefingNeedsYouItem): OverviewItem | undefined => {
+    const owner = findProject(device, need.projectID)?.id ?? device.snapshot.projects[0]?.id, local = need.id.slice(need.id.indexOf(':') + 1)
+    const keys = [
+      `backlog:${owner}:${need.id}`, need.itemKey && `backlog:${owner}:${need.itemKey}`, need.itemKey && `backlog:${owner}:backlog:${need.itemKey}`,
+      need.runID && `backlog:${owner}:run-stopped:${need.runID}`, need.runID && `backlog:${owner}:run-ready:${need.runID}`,
+      need.cardID && `card:${owner}:${need.cardID}`, `item:${owner}:${local}`, need.kind.startsWith('chat_') && need.chatID && `chat:${need.chatID}`,
+    ]
+    return keys.flatMap((key) => (key && itemsByKey.get(key.toLowerCase())) || [])[0]
+  }
+  /** What the review adds to a card from the briefing: the longer text and who would do the work. */
+  const briefed = new Map((briefing?.trulyNeedsYou ?? []).flatMap((need) => {
+    const item = reviewItemOf(need)
+    return item ? [[item.key, {
+      fullDetail: (need.detail?.length ?? 0) > (item.detail?.length ?? 0) ? need.detail : undefined,
+      planSteps: need.planSteps, affectedFiles: need.kind === 'needs_decision' ? need.files : undefined, workerRoleID: need.workerRoleID,
+    } satisfies Partial<OverviewItem>] as const] : []
+  }))
+  const dismissNeed = (need: RemoteAssistantBriefingNeedsYouItem) => {
+    const events = projects.flatMap((value) => (value.autonomyEvents ?? []).map((event) => ({ event, owner: value })))
+    const reported = events.find(({ event }) => isOpenEvent(event) && (need.kind === 'inbox_unstructured' ? !!event.inboxNotes?.length : need.id.toLowerCase() === `event:${event.id}`.toLowerCase()))
+    if (reported) return resolveEventButton(reported.event.id, reported.owner.id)
+    const chat = need.kind.startsWith('chat_') ? listedChat(need.chatID) : undefined
+    if (chat && canSettleReason(chat.state?.reason)) {
+      return <>{dismissChatButton(chat)}{progressOf(chatWaitingPrefix + chat.id) === 'failed' && <span className="attention-error">{s('dismissChatWaitingFailed')}</span>}</>
+    }
+    const incident = allBacklog.find(({ card }) => card.id.toLowerCase() === need.id.toLowerCase() && card.actions.includes('dismiss'))
+    return incident && (
+      <button type="button" className="button small" disabled={!online || backlogSend(incident.card) === 'busy'} onClick={() => void performBacklog(incident.card, incident.project.id, 'dismiss')}>{s('dismiss')}</button>
+    )
+  }
+  const briefingHost: BriefingHost = {
+    engine, device, online, now, projectID, progressOf, backlogProgress: backlogSend, dismissNeed, reviewItemOf,
+    isSubmitted: (chat) => commandOf(chat)?.status === 'submitted',
+    isBlocked: (chat) => engine.isBlocked(chatKey(device.id, chat)),
+    delivery: (chat) => <DeliveryNotice engine={engine} state={state} keyValue={chatKey(device.id, chat)} />,
+    perform: (make, owner) => void perform(make, owner),
+    openChat: (chat, owner, primary) => openButton(chat, true, owner, 'openChat', primary),
+    inboxNotes: inboxNoteList,
+    deliver: (card, owner, action) => void performBacklog(card, owner, action),
+    review: (item) => openReview({ category: item.category, key: item.key }),
+  }
 
   const tiles = (user: boolean) => overviewCategories.filter((category) => needsUser(category) === user).map((category) => ({ category, listed: itemsOf(category) })).filter(({ listed }) => listed.length > 0)
   const backlogDecisions = backlogCounts.reduce((sum, value) => sum + value.needsDecision, 0)
@@ -703,7 +754,7 @@ export function OverviewPage({ engine, state, device, restart = null, covered = 
               </div>
               <button type="button" className="button" disabled={!online} onClick={() => void (async () => {
                 uiActions.record({ element: UIElementID.overviewBacklogBatchAccept, action: 'submit', category: 'autonomy', project: page?.project ?? projectID, target: String(batch.length) })
-                for (const entry of batch) await performBacklog(entry.card, entry.project, 'approve', recommendedAnswers(entry.card))
+                for (const entry of batch) await performBacklog(entry.card, entry.project.id, 'approve', recommendedAnswers(entry.card))
               })()}>{t(`Принять ${batch.length}`, `Accept ${batch.length}`)}</button>
             </div>
           </Section>
@@ -753,6 +804,11 @@ export function OverviewPage({ engine, state, device, restart = null, covered = 
                 options={[{ id: '', label: projectLabel(s('allProjects'), waitingCounts.total) },
                   ...projects.map((value) => ({ id: value.id, label: projectLabel(value.name, waitingCounts.counts.get(value.id) ?? 0) }))]} />
             )}
+            {!page && !showsBacklog && waitsElsewhere > 0 && (
+              <button type="button" className="button small overview-cross-project-badge" title={s('briefingAllProjects')} onClick={() => select('')}>
+                {t(`Ещё ждут: ${waitsElsewhere}`, `${waitsElsewhere} more elsewhere`)}
+              </button>
+            )}
             {/* The coordinator's own toolbar is hidden in a narrow window. */}
             {!showsSummary && coordinator && (start.composing
               ? <button type="button" className="button text" onClick={start.cancel}>{s('cancel')}</button>
@@ -766,7 +822,7 @@ export function OverviewPage({ engine, state, device, restart = null, covered = 
                 setTab('summary')
               }}>
                 {s('overviewSummary')}
-                {needed > 0 && <span className="nav-badge">{needed}</span>}
+                {waiting > 0 && <span className="nav-badge">{waiting}</span>}
               </button>
               <button type="button" aria-pressed={!showsSummary} onClick={() => {
                 if (tab !== 'coordinator') uiActions.record({ element: UIElementID.navCoordinator, action: 'click', category: 'navigation', project: projectID, chat: coordinator?.id })
@@ -795,12 +851,15 @@ export function OverviewPage({ engine, state, device, restart = null, covered = 
                     </ul>
                   )}
                   {restart === 'pending' && <div className="banner neutral overview-restart-banner" role="status"><Icon name="refresh" /><span>{s('appRestartPending')}</span></div>}
-                  <OverviewReleasePool engine={engine} device={device} projectID={projectID} restart={restart} onSelectProject={select} />
+                  <OverviewReleasePool engine={engine} device={device} projectID={projectID} restart={restart} onSelectProject={select}
+                    suppressIdleUnpublished={briefing?.trulyNeedsYou.some((need) => need.kind === 'installed_unpublished' && need.confirmDigest)} />
                   <HostAlertsSection engine={engine} device={device} />
                   <AutonomyBanners banners={homeBanners} />
-                  {projectID !== undefined && handoffBar(projectID)}
+                  {/* The briefing has no page of a category, which holds this bar for all projects. */}
+                  {(projectID !== undefined || briefing) && handoffBar(projectID)}
                   <VerificationTrainStrip entries={trainEntries} />
-                  {needed > 0 ? <Section title={s('neededFromYou')} count={needed}>{tileGrid(true)}</Section> : <Calm title={s('nothingNeedsYou')} text={s('nothingNeedsYouHint')} />}
+                  {briefing ? <AssistantBriefing key={projectID ?? ''} briefing={briefing} host={briefingHost} />
+                    : needed > 0 ? <Section title={s('neededFromYou')} count={needed}>{tileGrid(true)}</Section> : <Calm title={s('nothingNeedsYou')} text={s('nothingNeedsYouHint')} />}
                   {shownPlans.length > 0 && (
                     <Section title={s(project ? 'activePlans' : 'plansToCheck')} count={shownPlans.length}><div className="overview-plans">{shownPlans.map(planCard)}</div></Section>
                   )}
@@ -895,7 +954,7 @@ export function OverviewPage({ engine, state, device, restart = null, covered = 
           )}
         </div>
         {review && (
-          <DecisionsModal engine={engine} device={device} online={online} title={s(categoryTitles[review.category])} items={itemsOf(review.category, review.project).filter((item) => !item.banner)} first={review.key}
+          <DecisionsModal engine={engine} device={device} online={online} title={s(categoryTitles[review.category])} items={itemsOf(review.category, review.project).filter((item) => !item.banner).map((item) => ({ ...item, ...briefed.get(item.key) }))} first={review.key}
             inline={!narrow} now={now} onChat={setReviewChat} onDiscuss={onNewChat} onClose={() => { setReview(null); setReviewChat(null) }} />
         )}
       </div>
@@ -955,28 +1014,6 @@ function shares(items: readonly OverviewItem[]): Array<{ project: RemoteProject 
 /** "switchboard 8 · acedia 4 · super-wiki 2", and "…" for the projects after the third. */
 function breakdown(groups: ReturnType<typeof shares>): string {
   return [...groups.slice(0, 3).map((group) => `${group.project?.name ?? s('noProject')} ${group.items.length}`), ...(groups.length > 3 ? ['…'] : [])].join(' · ')
-}
-
-function Calm({ title, text }: { title: string; text?: string }) {
-  return (
-    <div className="overview-calm">
-      <strong><Icon name="check" size={15} />{title}</strong>
-      {text && <p>{text}</p>}
-    </div>
-  )
-}
-
-function Section({ title, count, action, children }: { title: string; count?: number; action?: ReactNode; children: ReactNode }) {
-  return (
-    <section className="attention-section">
-      <div className="attention-section-head">
-        <h2>{title}</h2>
-        {count !== undefined && <span className="attention-count">{count}</span>}
-        {action}
-      </div>
-      {children}
-    </section>
-  )
 }
 
 function Metrics({ metrics }: { metrics: NonNullable<RemoteOverview['metrics']> }) {
