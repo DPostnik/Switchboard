@@ -110,7 +110,7 @@ public enum TurnRecap {
             if trimmed.hasPrefix("```") || trimmed.hasPrefix("~~~") { fenced.toggle(); continue }
             if fenced || trimmed.hasPrefix("|") || trimmed.hasPrefix("<") { continue }
             var line = trimmed.replacingOccurrences(of: #"!?\[([^\]]*)\]\([^)]*\)"#, with: "$1", options: .regularExpression)
-            line = line.replacingOccurrences(of: #"^((#{1,6}|[-*+]|\d+[.)]|>)\s+|\[[ xX]\]\s+)*"#, with: "", options: .regularExpression)
+            line = line.replacingOccurrences(of: #"^((#{1,6}|[-*+]|\d+[.)]|>)\s+|\[[ xX]\]\s+|\[![A-Za-z]+\]\s*)*"#, with: "", options: .regularExpression)
             line = line.replacingOccurrences(of: #"\*\*|__|`"#, with: "", options: .regularExpression)
             line = line.trimmingCharacters(in: .whitespaces)
             if !line.isEmpty, line.contains(where: \.isLetter) { result.append(line) }

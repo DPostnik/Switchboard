@@ -50,6 +50,10 @@ import AppCore
     ])
 }
 
+@Test func markdownActionCalloutIsRecognized() {
+    #expect(MarkdownBlocks.parse("> [!ACTION]\n> Which one?") == [.callout(MarkdownCallout(kind: .action, body: "Which one?"))])
+}
+
 @Test func markdownCodeFencesStayLiteralAndStreamWhileOpen() {
     let blocks = MarkdownBlocks.parse("Before\n```swift title\n# not heading\n- not list\n```\n~~~\nopen fence\n| a | b |\n| --- | --- |")
     #expect(blocks == [

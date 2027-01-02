@@ -3181,7 +3181,9 @@ struct ChatRunState: Equatable {
         }
     }
     /// `completion` is the engine's own report; a caller that only repeats a known end passes none, so a failure counts once.
-    func finishActiveTurn(threadID: String?, turnID: String?, status: AgentExecutionOutcome, hasError: Bool, completion: AgentTurnCompletion? = nil) {
+    /// `answer` is the turn's final answer when it is known.
+    func finishActiveTurn(threadID: String?, turnID: String?, status: AgentExecutionOutcome, hasError: Bool, completion: AgentTurnCompletion? = nil,
+                          answer: String? = nil) {
         guard let threadID, let turnID else { return }
         if let completion { autonomyIntake.turnFinished(chatID: threadID, completion: completion, stopRequested: runs[threadID]?.stopRequested == true) }
         completedTurns[threadID + ":" + turnID] = (status, hasError)
@@ -3238,7 +3240,7 @@ struct ChatRunState: Equatable {
             discardCodingWorkerRequests(for: threadID)
         }
         // A chat that handed its work to a coding worker is judged after the turn the worker wakes.
-        if hasChat(threadID), !isCodingWorkerActive(chatID: threadID) { scheduleTurnCheck(threadID) }
+        if hasChat(threadID), !isCodingWorkerActive(chatID: threadID), !checkTurnByAction(threadID, answer: answer) { scheduleTurnCheck(threadID) }
         reconcileCoordinatorDigests()
         planQueue.reconcile()
         reconcileAutonomyBacklogGrooming()
@@ -3738,7 +3740,7 @@ struct ChatRunState: Equatable {
         case .completed(let completion):
             flushDeltas()
             let turnID = completion.id
-            var announce: (() -> Void)?
+            var announce: (() -> Void)?, answer: String?
             if let threadID = thread,
                notifiedTurns.insert(threadID + ":" + turnID).inserted {
                 let observed = ResponseTiming(startedAt: turnStarts.removeValue(forKey: threadID + ":" + turnID), completedAt: Date(),
@@ -3752,7 +3754,7 @@ struct ChatRunState: Equatable {
                                     + (completion.hasError ? ", error: " + (completion.error ?? "-") : ""))
                 let title = completion.hasError || (status != .completed && status != .cancelled) ? L10n.text("Ошибка в разговоре", "Conversation error") : status == .cancelled ? L10n.text("Ответ остановлен", "Response stopped") : L10n.text("Ответ готов", "Response ready")
                 let completionID = "turn:" + threadID + ":" + turnID
-                recordRecap(threadID: threadID, failed: completion.hasError || (status != .completed && status != .cancelled), error: completion.error)
+                answer = recordRecap(threadID: threadID, failed: completion.hasError || (status != .completed && status != .cancelled), error: completion.error)
                 if !(await suspendScheduledQuota(threadID: threadID, completion: completion)) {
                     noteLimitStop(threadID: threadID, completion: completion)
                 }
@@ -3774,7 +3776,7 @@ struct ChatRunState: Equatable {
             }
             let wasStopped = (completion.status == .cancelled) || (thread.flatMap { runs[$0]?.stopRequested } == true)
             finishActiveTurn(threadID: thread, turnID: turnID,
-                             status: completion.status, hasError: completion.hasError, completion: completion)
+                             status: completion.status, hasError: completion.hasError, completion: completion, answer: answer)
             // A refused request started no worker, so the turn did finish the chat's work.
             if let thread, !isCodingWorkerActive(chatID: thread) { announce?() }
             if let thread {

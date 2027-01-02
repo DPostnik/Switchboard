@@ -4,6 +4,11 @@ import AgentContract
 /// Whether a finished turn waits for the user, with a short summary of where the chat stands.
 /// It belongs to one version of the chat: a later turn changes `Chat.updated` and makes it stale.
 public struct TurnCheck: Codable, Hashable, Sendable {
+    public enum Source: String, Codable, Sendable {
+        /// The agent's own final `[!ACTION]` block (`StructuredActionParser`).
+        case action
+    }
+
     public var checkedUpdatedAt: Date
     public var waits: Bool
     public var summary: String
@@ -14,13 +19,17 @@ public struct TurnCheck: Codable, Hashable, Sendable {
     public var reply: String?
     /// `TurnTriage.version` that made the check; nil before questions existed.
     public var version: Int?
+    /// Nil when a model or the offline heuristic made the check.
+    public var source: Source?
 
-    public init(checkedUpdatedAt: Date, waits: Bool, summary: String, question: AgentTurnQuestion? = nil, version: Int? = TurnTriage.version) {
+    public init(checkedUpdatedAt: Date, waits: Bool, summary: String, question: AgentTurnQuestion? = nil, version: Int? = TurnTriage.version,
+                source: Source? = nil) {
         self.checkedUpdatedAt = checkedUpdatedAt
         self.waits = waits
         self.summary = summary
         self.question = question
         self.version = version
+        self.source = source
     }
 
     /// Made by older rules: a chat that still waits is checked once more. An answered question is not, or it could be offered again.
@@ -31,7 +40,7 @@ public struct TurnCheck: Codable, Hashable, Sendable {
 /// does the finished turn wait for the user. The same answer carries the chat's short summary and the question itself.
 public enum TurnTriage {
     /// Increased when saved checks must be made again.
-    public static let version = 3
+    public static let version = 4
 
     public enum Decision: String, Codable, Equatable, Sendable {
         case waiting
@@ -42,11 +51,13 @@ public enum TurnTriage {
         public let decision: Decision
         public let summary: String
         public let question: AgentTurnQuestion?
+        public let source: TurnCheck.Source?
 
-        public init(decision: Decision, summary: String, question: AgentTurnQuestion? = nil) {
+        public init(decision: Decision, summary: String, question: AgentTurnQuestion? = nil, source: TurnCheck.Source? = nil) {
             self.decision = decision
             self.summary = summary
             self.question = question
+            self.source = source
         }
     }
 
@@ -102,9 +113,21 @@ public enum TurnTriage {
     public static let maximumSummaryLength = 240
     public static let maximumQuestionLength = 160
     public static let maximumContextLength = 320
-    public static let maximumOptions = 3
+    public static let maximumOptions = 4
     /// A longer option is dropped, never cut: the button sends exactly what it shows.
-    public static let maximumOptionLength = 80
+    public static let maximumOptionLength = 90
+
+    /// The language the agent answers in: the user reads the question next to that answer. Russian when there is nothing to judge by.
+    public static func language(of excerpt: Excerpt) -> AppLanguage {
+        for role in ["assistant", "user"] {
+            let text = excerpt.messages.filter { $0.role == role }.flatMap { TurnRecap.plainLines($0.text) }.joined(separator: " ")
+            let letters = text.unicodeScalars.filter(\.properties.isAlphabetic)
+            guard !letters.isEmpty else { continue }
+            // Russian answers about code hold many Latin names; English ones hardly any Cyrillic.
+            return letters.count { (0x0400...0x04FF).contains($0.value) } * 5 >= letters.count ? .russian : .english
+        }
+        return .russian
+    }
 
     /// Without the explicit "even when" the light models answer in the language of the conversation.
     public static func instructions(language: AppLanguage) -> String {
@@ -127,9 +150,9 @@ public enum TurnTriage {
     A user message with "origin" "coordinator" was sent by the Switchboard Overview coordinator on the user's behalf. It sets the task like any user message, but the user did not write it: do not say that the user wrote, confirmed or approved it.
     Write a summary of one or two short sentences, under 200 characters in total, no Markdown. When waiting, state the concrete question and key proposed items or choices — never write a vague meta-summary like "proposed four changes" or "offered several options" without naming them. When done, say what was achieved or what still runs.
     When waiting, also fill "question", "context" and "options" for a person who does not remember this chat and will not open it:
-    - "question": the one thing to decide or do, as one direct question under 100 characters. Name the subject, not "this" or "the plan".
+    - "question": the one thing to decide or do, as one direct question to the user in the second person ("Do you want ...?"), under 100 characters. Never write about "the user" in the third person. Name the subject, not "this" or "the plan".
     - "context": one or two short sentences, under 250 characters in total: what happened, the concrete proposed items or choices, and why the decision matters, with a deadline if there is one. Use everyday words. Leave out file names, commit and chat IDs, code and internal terms, and do not repeat the question.
-    - "options": up to 3 replies that the assistant itself offered in its final message, most recommended first. A next step it proposes and asks to approve is one option. "text" is the user's complete reply, under 60 characters, clear without the question, for example "Start with the long chats". "quote" is a short exact copy of the words in the final message that offer it. Never invent an option, a refusal or a delay that the final message does not offer. Use an empty list when it offers none, offers more than 3, or needs the user's own words, a file, a secret, or an action outside the chat such as a click, a sign-in or a launch.
+    - "options": up to \(maximumOptions) replies that the assistant itself offered in its final message, most recommended first. A next step it proposes and asks to approve is one option. "text" is the user's complete reply, under 80 characters, clear without the question, for example "Start with the long chats". "quote" is a short exact copy of the words in the final message that offer it. Never invent an option, a refusal or a delay that the final message does not offer. Use an empty list when it offers none, offers more than \(maximumOptions), or needs the user's own words, a file, a secret, or an action outside the chat such as a click, a sign-in or a launch.
     When done, "question" and "context" are empty strings and "options" is an empty list.
     Return only the JSON object required by the schema.
     """
@@ -198,16 +221,21 @@ public enum TurnTriage {
             options: options(offers, in: final?.role == "assistant" ? final?.text ?? "" : "")))
     }
 
-    /// All offered replies or none: a list with a gap would mislead. The text goes to the chat as the user's message, so it must
-    /// be plain words: no app or CLI command ("/", "!", "#", "@") and no ID, which would open another chat to this one.
+    /// An option goes to the chat as the user's message, so it must be plain words: no app or CLI command ("/", "!", "#", "@")
+    /// and no ID, which would open another chat to this one.
+    static func isSendable(_ text: String) -> Bool {
+        guard text.count <= maximumOptionLength, let first = text.first else { return false }
+        return (first.isLetter || first.isNumber) && !text.contains("@") && ChatReferences.identifiers(in: text).isEmpty
+    }
+
+    /// All offered replies or none: a list with a gap would mislead.
     private static func options(_ offers: [(text: String, quote: String)], in message: String) -> [String] {
         guard offers.count <= maximumOptions else { return [] }
         let source = comparable(message)
         var result: [String] = []
         for offer in offers {
             let text = singleLine(offer.text), quote = comparable(offer.quote)
-            guard text.count <= maximumOptionLength, let first = text.first, first.isLetter || first.isNumber, !text.contains("@"),
-                  ChatReferences.identifiers(in: text).isEmpty, quote.count >= 2, source.contains(quote), !result.contains(text) else { return [] }
+            guard isSendable(text), quote.count >= 2, source.contains(quote), !result.contains(text) else { return [] }
             result.append(text)
         }
         return result
@@ -246,12 +274,12 @@ public enum TurnTriage {
             ?? L10n.text("Нет открытых вопросов", "No open questions", language: language))
     }
 
-    private static func singleLine(_ text: String) -> String {
+    static func singleLine(_ text: String) -> String {
         text.unicodeScalars.map { CharacterSet.controlCharacters.contains($0) ? " " : String($0) }.joined()
             .split(whereSeparator: \.isWhitespace).joined(separator: " ")
     }
 
-    private static func sanitize(_ text: String, limit: Int = maximumSummaryLength) -> String {
+    static func sanitize(_ text: String, limit: Int = maximumSummaryLength) -> String {
         let line = singleLine(text)
         guard line.count > limit else { return line }
         return String(line.prefix(limit - 1)).trimmingCharacters(in: .whitespaces) + "…"

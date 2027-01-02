@@ -2,7 +2,8 @@ import Foundation
 import AgentContract
 import AppCore
 
-/// Asks a light model whether a finished turn waits for the user and what the chat came to (`TurnTriage`).
+/// Finds out whether a finished turn waits for the user and what the chat came to: from the answer's final `[!ACTION]` block
+/// (`StructuredActionParser`), otherwise from a light model (`TurnTriage`).
 /// The answer is stored with that version of the chat, so each finished turn costs at most one model call.
 extension WorkspaceModel {
     struct TurnTriageTarget: Hashable {
@@ -73,13 +74,28 @@ extension WorkspaceModel {
               let index = chatIndex(id), state.chats[index].updated == chat.updated,
               // The user settled or answered an outdated question while it was checked again.
               state.chats[index].turnCheck == chat.turnCheck else { return nil }
+        return recordTurnCheck(outcome, at: index)
+    }
+
+    /// Checks a turn that just ended by the `[!ACTION]` block of its final answer, without a model and a delay.
+    /// False when there is no block or an exact rule already decides the chat's state.
+    func checkTurnByAction(_ id: String, answer: String?) -> Bool {
+        guard let outcome = answer.flatMap(StructuredActionParser.parse)?.outcome, !shuttingDown, needsTurnCheck(id),
+              chat(id)?.isUnattendedIntegrator != true, let index = chatIndex(id) else { return false }
+        cancelTurnCheck(id)
+        _ = recordTurnCheck(outcome, at: index)
+        return true
+    }
+
+    private func recordTurnCheck(_ outcome: TurnTriage.Outcome, at index: Int) -> TurnCheck {
+        let chat = state.chats[index]
         let check = TurnCheck(checkedUpdatedAt: chat.updated, waits: outcome.decision == .waiting && !TurnTriage.repeats(outcome, resolved: chat.resolvedQuestion),
-                              summary: outcome.summary, question: outcome.question)
+                              summary: outcome.summary, question: outcome.question, source: outcome.source)
         state.chats[index].turnCheck = check
         persist(); refreshDockBadge()
         reconcileCoordinatorDigests()
         if check.waits { wakeups.reconcileIdleTakeovers() }
-        if let planID = state.chats[index].handoffPlanRef?.planID {
+        if let planID = chat.handoffPlanRef?.planID {
             Task { [weak self] in _ = await self?.autoArchiveCompletedPlanChats(planID: planID) }
         }
         return check
@@ -98,6 +114,8 @@ extension WorkspaceModel {
         let excerpt = TurnTriage.excerpt(title: chat.title, turns: turns, backgroundWork: backgroundWorkChatIDs.contains(id), launchedHandoff: launched,
                                          resolvedQuestion: chat.resolvedQuestion)
         let answer = turns.last?.items.last { $0.kind == "assistant" }?.text
+        // A launch settles the request to launch, which the block cannot know.
+        if !launched, let outcome = answer.flatMap(StructuredActionParser.parse)?.outcome { return outcome }
         guard !excerpt.messages.isEmpty, let encoded = try? TurnTriage.encode(excerpt) else { return TurnTriage.heuristic(excerpt, answer: answer) }
         let sourceSession = try? sessionForChat(chat.id)
         let quota = await coordinatorQuotaSnapshot(turnTriageTargets(for: chat))
@@ -112,7 +130,7 @@ extension WorkspaceModel {
                 model: target.model,
                 route: target.route,
                 environment: generationEnvironment(connection: target.connection, workspace: ".summary-workspace"),
-                language: L10n.language
+                language: TurnTriage.language(of: excerpt)
             )
             func count(_ value: Int?) -> String { value.map(String.init) ?? "-" }
             AppLog.lifecycle.notice("Turn check of \(chat.id, privacy: .public): \(outcome.decision.rawValue, privacy: .public), \(target.model, privacy: .public), \(encoded.utf8.count, privacy: .public) bytes, tokens input \(count(usage?.input), privacy: .public) (cached \(count(usage?.cachedInput), privacy: .public)), output \(count(usage?.output), privacy: .public), \(Date().timeIntervalSince(started), format: .fixed(precision: 1), privacy: .public) s")

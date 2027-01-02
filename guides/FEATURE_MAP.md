@@ -51,7 +51,7 @@ Concise index of Switchboard's user-facing screens, panels, and flows mapped to 
 | Turn file changes, diffs & checkpoints (изменения хода, диффы, чекпоинты) | `Sources/AppUI/TurnChangesView.swift`, `Sources/AppTranscript/TranscriptChangesCard.swift`, `Sources/AppUI/TurnCheckpointing.swift` |
 | Subagents panel & timeline (субагенты, дочерние агенты) | `Sources/AppUI/SubagentsView.swift`, `Sources/AppUI/SubagentWatching.swift`, `Sources/AppCore/SubagentTimeline.swift` |
 | Chat files, project files & document preview (файлы чата и проекта) | `Sources/AppUI/ChatFilesView.swift`, `Sources/AppUI/ProjectFilesView.swift`, `Sources/AppTranscript/DocumentPreview.swift` |
-| Interactive questions & user answers (вопросы агента, карточки ответов) | `Sources/AppUI/QuestionAnswers.swift`, `Sources/AppUI/ActionView.swift` |
+| Interactive questions & user answers (вопросы агента, карточки ответов, блок [!ACTION]) | `Sources/AppUI/QuestionAnswers.swift`, `Sources/AppUI/ActionView.swift`, `Sources/AppCore/StructuredActionParser.swift` |
 | Inline diff comments & file links (комментарии к диффу, кликабельные ссылки) | `Sources/AppCore/DiffComments.swift`, `Sources/AppTranscript/TranscriptLinks.swift`, `Sources/AppTranscript/EditorLauncher.swift` |
 | Background chats & chat-to-chat references (фоновые чаты, `switchboard-chat:`) | `Sources/AppUI/WorkspaceModel+BackgroundChats.swift`, `Sources/AppUI/ChatReference.swift`, `Sources/AppCore/ChatReferences.swift` |
 

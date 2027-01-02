@@ -1569,7 +1569,7 @@ public struct RemoteWaitingItem: Codable, Identifiable, Sendable, Equatable {
 /// A chat's open question from `TurnCheck`, ready for quick-reply buttons on remote clients.
 public struct RemoteChatQuestion: Codable, Sendable, Equatable {
     public static let textLimit = TurnTriage.maximumQuestionLength
-    public static let contextLimit = TurnTriage.maximumContextLength
+    public static let contextLimit = StructuredActionParser.maximumContextLength
     public static let optionLimit = TurnTriage.maximumOptionLength
     public var text: String
     public var context: String?

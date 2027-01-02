@@ -67,6 +67,15 @@ describe('chat references in messages', () => {
     expect(button.title).toBe(s('opening'))
   })
 
+  it('shows the closing action block under a label instead of its marker', () => {
+    const html = renderMarkdown('> [!ACTION]\n> **Publish it?**\n>\n> 1. Publish\n> 2. Wait')
+    expect(html).not.toContain('[!ACTION]')
+    expect(html).not.toContain('data-copy-quote')
+    expect(html).toContain(s('actionRequired'))
+    expect(html).toContain('<strong>Publish it?</strong>')
+    expect(html.match(/<li>/g)).toHaveLength(2)
+  })
+
   it('reserves ordered list indent for the widest number', () => {
     // happy-dom makes DOMPurify drop the outermost tag, so a blockquote keeps the sanitized list intact.
     const digits = (text: string, links: ChatLinkRender | null = null) => {

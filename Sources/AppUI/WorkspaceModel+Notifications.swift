@@ -13,9 +13,12 @@ import AgentContract
         } catch { self.error = error.localizedDescription }
     }
     /// The turn's answer (or error) as one short line; persisted with the chat by `recordUnreadCompletion`.
-    func recordRecap(threadID: String, failed: Bool, error: String?) {
-        guard let index = chatIndex(threadID) else { return }
-        let answer = latestAnswers.removeValue(forKey: threadID)
+    /// Returns the final answer of this turn.
+    @discardableResult
+    func recordRecap(threadID: String, failed: Bool, error: String?) -> String? {
+        guard let index = chatIndex(threadID) else { return nil }
+        let final = latestAnswers.removeValue(forKey: threadID)
+        let answer = final
             ?? (chatID == threadID ? items.last(where: { $0.kind == "assistant" })?.text : nil)
         state.chats[index].lastTurnFailed = failed ? true : nil
         if state.chats[index].userJoined == true,
@@ -24,6 +27,7 @@ import AgentContract
             attentionState.followUpAttentionClearance[threadID] = clean ? .clean : .blocked
         }
         if let recap = TurnRecap.make((failed ? error : nil) ?? answer ?? "") { state.chats[index].recap = recap }
+        return final
     }
     /// Chats that wait for the user (`ChatState`), most urgent first, without those whose reason has its own card on the page.
     /// Memoized per `AttentionChatsMemoKey` so repeated reads in `overviewWaiting`, `attentionNotices`, and `OverviewView`

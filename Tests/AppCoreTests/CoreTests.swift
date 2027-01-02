@@ -220,7 +220,9 @@ private func triageAnswer(_ options: [(String, String)], question: String = "Sta
     // One reply the final message does not offer removes all: a list with a gap would mislead.
     #expect(try triageAnswer([long, ("Drop the cache", "drop the cache")]).question?.options == [])
     #expect(try triageAnswer([long, ("Later", "")]).question?.options == [])
-    #expect(try triageAnswer([long, measure, ("A", "which one"), ("B", "which one")]).question?.options == [])
+    #expect(try triageAnswer([long, measure, ("A", "which one"), ("B", "which one")]).question?.options.count == 4)
+    #expect(try triageAnswer([long, measure, ("A", "which one"), ("B", "which one"), ("C", "which one")]).question?.options == [])
+    #expect(TurnTriage.instructions.contains("up to 4 replies") && TurnTriage.instructions.contains("in the second person"))
     // Never cut, never a command, a mention or an ID.
     for text in [String(repeating: "a", count: TurnTriage.maximumOptionLength + 1), "/compact", "!ls", "See @notes.md", "  ",
                  "Open switchboard-chat:8D3C36B0-8E6F-49EF-BB8A-6D885CAF7055"] {

@@ -2773,7 +2773,7 @@ final class BubbleLayoutManager: NSLayoutManager {
     }
     static func calloutWash(_ kind: String) -> NSColor {
         switch kind {
-        case "warning": AppPalette.ns.attentionWash
+        case "warning", "action": AppPalette.ns.attentionWash
         case "caution": AppPalette.ns.problemWash
         case "important": AppPalette.ns.syntaxKeyword.withAlphaComponent(0.09)
         default: AppPalette.ns.accentWash

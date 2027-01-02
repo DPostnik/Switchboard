@@ -78,7 +78,7 @@ public struct MarkdownCode: Equatable, Sendable {
 }
 
 public struct MarkdownCallout: Equatable, Sendable {
-    public enum Kind: String, CaseIterable, Sendable { case note, tip, important, warning, caution }
+    public enum Kind: String, CaseIterable, Sendable { case note, tip, important, warning, caution, action }
     public var kind: Kind
     public var title: String?
     public var body: String

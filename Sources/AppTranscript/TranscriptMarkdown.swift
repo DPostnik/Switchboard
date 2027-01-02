@@ -671,7 +671,7 @@ final class TableBox: NSObject {
         line.append(NSAttributedString(string: "  ", attributes: body))
         // The icon keeps the kind's hue; the title uses its darker ink so it reads on the wash.
         let titleColor: NSColor = switch callout.kind {
-        case .warning: AppPalette.ns.attentionInk
+        case .warning, .action: AppPalette.ns.attentionInk
         case .caution: AppPalette.ns.problemInk
         case .important: color
         default: AppPalette.ns.accentDeep
@@ -1025,6 +1025,7 @@ final class TableBox: NSObject {
         case .important: ("exclamationmark.bubble.fill", Syntax.keyword, L10n.text("Важно", "Important"))
         case .warning: ("exclamationmark.triangle.fill", AppPalette.ns.attention, L10n.text("Внимание", "Warning"))
         case .caution: ("xmark.octagon.fill", AppPalette.ns.problem, L10n.text("Осторожно", "Caution"))
+        case .action: ("hand.raised.fill", AppPalette.ns.attention, L10n.text("Нужен ваш ответ", "Your answer is needed"))
         }
     }
 

@@ -32,13 +32,13 @@ public enum CoordinatorTakeoverTriage {
     }
 
     /// Extracts consecutive numbered options (`1. ...`, `2. ...`, `1) ...`, `(1) ...`) offered by the chat's latest assistant message.
-    /// Redacts secrets and caps each label so no raw secrets or oversized lines are echoed back.
+    /// The list may stand in a quote, as in an `[!ACTION]` block. Redacts secrets and caps each label so no raw secrets or oversized lines are echoed back.
     public static func extractOptions(from text: String) -> [OfferedOption] {
         let lines = text.replacingOccurrences(of: "\r\n", with: "\n").split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
         var best: [OfferedOption] = []
         var current: [OfferedOption] = []
         var expected = 1
-        let pattern = /^\s*(?:[-*]\s+)?(?:\((\d{1,2})\)|(\d{1,2})[.)])\s+(.+)$/
+        let pattern = /^\s*(?:>\s*)?(?:[-*]\s+)?(?:\((\d{1,2})\)|(\d{1,2})[.)])\s+(.+)$/
         for line in lines {
             if let match = line.firstMatch(of: pattern),
                let number = Int(match.output.1 ?? match.output.2 ?? "") {

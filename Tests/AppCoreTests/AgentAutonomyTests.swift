@@ -187,6 +187,21 @@ private func section(_ heading: String, in text: String) -> String {
     }
 }
 
+@Test func repliesThatNeedTheUserEndWithAnActionBlock() {
+    func format(_ context: AgentAutonomy.Context) -> String { section("Answer format in Switchboard", in: AgentAutonomy.instructions(context)) }
+    for compact in [false, true] {
+        let text = format(.init(compactToolGuidance: compact))
+        for token in ["> [!ACTION]", "self-contained", "2-4 options", "PNG mockups", "directly above"] { #expect(text.contains(token), "\(token)") }
+        #expect(text.contains("Claude coding worker") == compact)
+    }
+    // Without a shell nothing can render a mockup; a scheduled run has nobody to answer.
+    #expect(format(.init(shellEnabled: false)).contains("[!ACTION]") && !format(.init(shellEnabled: false)).contains("PNG"))
+    #expect(!AgentAutonomy.instructions(.init(scheduled: true)).contains("[!ACTION]"))
+    // The parser reads the form that the instructions show.
+    let example = "> [!ACTION]\n> Go on?\n>\n> 1. **Short reply** *(recommended)* — effect"
+    #expect(StructuredActionParser.parse(example)?.options == [.init(text: "Short reply", detail: "effect", recommended: true)])
+}
+
 @Test func handoffGuidanceReachesEveryChat() {
     for compact in [false, true] {
         let full = AgentAutonomy.instructions(.init(compactToolGuidance: compact))

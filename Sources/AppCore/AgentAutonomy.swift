@@ -71,7 +71,7 @@ public enum AgentAutonomy {
             sections += switchboardTools(capabilities, compact: context.compactToolGuidance)
             if capabilities.coordinator { sections.append(CoordinatorNote.systemPrompt) }
         }
-        sections.append(answerFormat(scheduled: context.scheduled))
+        sections.append(answerFormat(context))
         return sections.joined(separator: "\n\n")
     }
 
@@ -230,16 +230,24 @@ public enum AgentAutonomy {
         return sections
     }
 
-    /// Concise response format (~0.80 KB EN interactive; ~0.56 KB EN scheduled). Always included.
-    private static func answerFormat(scheduled: Bool) -> String {
+    /// Concise response format. Always included; the final `[!ACTION]` block, which `StructuredActionParser` reads, only in
+    /// interactive chats, and mockups only where a shell can render them.
+    private static func answerFormat(_ context: Context) -> String {
         let base = """
             Answer format in Switchboard (Mac and phone):
             - Start with the conclusion or status, then short points. Keep normal answers under ~1,800 characters unless asked for detail.
             - Write about 80% to ASD-STE100: sentences up to 20 words, active voice, one idea per sentence, one term per concept, no everyday metaphors.
             - Do not paste large tables, code, logs or reports in full: link or save to a project-relative path in backticks, e.g. `docs/report.md`.
             """
-        guard !scheduled else { return base }
-        let questions = "- Ask clarifying questions as plain text in the chat, not through interactive question cards or forms (`ask_question`, `AskUserQuestion`, `requestUserInput`); give numbered options and mark the recommended one."
-        return base + "\n" + questions
+        guard !context.scheduled else { return base }
+        var rules = [base, """
+            - When you need the user's decision, approval or answer, end the reply with one self-contained `> [!ACTION]` block (`>` on every line) and nothing below it; completed facts stay above. Its first line is the direct question. Then name each proposed item in a bullet (never "these 4 edits" or "as above"). Then give 2-4 options as `1. **Short reply** *(recommended)* — effect`, or no list for an open question. Write it in the chat's language (`*(рекомендую)*`). No block in completed reports or for optional offers.
+            - Ask clarifying questions in that block, not through interactive question cards or forms (`ask_question`, `AskUserQuestion`, `requestUserInput`).
+            """]
+        if context.shellEnabled {
+            rules.append("- When you propose a UI, layout, modal, card or navigation change (not a small copy fix), render 1-3 PNG mockups without being asked (Option A / Option B, or Before / After) and embed them as `![short label](/abs/path/file.png)` directly above the `[!ACTION]` block."
+                + (context.compactToolGuidance ? " With a Claude coding worker attached, delegate the drawing to it." : ""))
+        }
+        return rules.joined(separator: "\n")
     }
 }

@@ -4,6 +4,14 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Agents now end a reply that needs you with one self-contained question block: the question, the proposed items and up to 4 ready answers.
+
+- Such a question appears in Overview at once, without a model check; its card keeps the list of proposed items.
+
+- Questions in Overview are written in the language of the chat instead of the app language.
+
+- Agents attach PNG mockups when they propose interface changes.
+
 - Decisions: if you write "Close as duplicate" or "Defer" as your own answer in Switchboard Web, the backlog item is now closed or deferred instead of started, even when another option is selected.
 
 - Add an offline role for autonomous backlog workers: no network, secrets, outside folders or browser. It is off by default for every project.

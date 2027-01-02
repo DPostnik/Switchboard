@@ -224,6 +224,12 @@ marked.use({
         + ` <button type="button" class="code-copy" data-copy-section="1" data-copy-icon-only="1" aria-label="${label}" title="${label}"></button></h${token.depth}>\n`
     },
     blockquote(token: Tokens.Blockquote) {
+      // The agent's closing question to the user, as in the Mac transcript; it is no text to copy.
+      const action = /^\[!ACTION\][ \t]*/i.exec(token.text)
+      if (action) {
+        const body = renderNested(true, () => this.parser.parse(marked.lexer(token.text.slice(action[0].length))))
+        return `<blockquote><p><strong>${escapeHTML(s('actionRequired'))}</strong></p>\n${body}</blockquote>\n`
+      }
       const quote = renderNested(true, () => Renderer.prototype.blockquote.call(this, token))
       if (nesting.quote) return quote
       return `<div class="quote-block"><button type="button" class="code-copy" data-copy-quote="1">${escapeHTML(s('copy'))}</button>${quote}</div>\n`

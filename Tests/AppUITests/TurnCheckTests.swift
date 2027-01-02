@@ -169,6 +169,35 @@ import AgentContract
     #expect(waits)
 }
 
+@Test @MainActor func aFinalActionBlockIsCheckedAtOnceWithoutAModel() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let model = try turnCheckModel(root, chats: ["chat"])
+    let chat = model.state.chats[0]
+    var calls = 0
+    model.turnTriageOverride = { _ in calls += 1; return .init(decision: .done, summary: "Done.") }
+    model.turnCheckDelay = .seconds(30)
+    let answer = "Built.\n\n> [!ACTION]\n> Publish it?\n>\n> 1. **Publish** *(recommended)* — users get it today\n> 2. **Wait**"
+    await run(model, chat, turn: "t1", answer: answer)
+    let check = try #require(model.chat(chat.id)?.currentTurnCheck)
+    #expect(check.waits && check.source == .action && check.question == .init(text: "Publish it?", options: ["Publish", "Wait"]))
+    #expect(model.attentionChats.first?.waiting == .reply && model.turnCheckTimers.isEmpty)
+    #expect(try JSONDecoder().decode(TurnCheck.self, from: JSONEncoder().encode(check)) == check)
+
+    // A resolved question stays away when the next turn repeats it.
+    model.clearChatWaiting(chat.id, resolved: true)
+    await run(model, chat, turn: "t2", answer: answer)
+    #expect(model.chat(chat.id)?.currentTurnCheck?.waits == false && model.attentionChats.isEmpty && calls == 0)
+
+    // A turn without an answer of its own does not reuse the earlier block, and a failed turn is no question.
+    model.noteUserJoined(chat.id)
+    await run(model, chat, turn: "t3", answer: "")
+    #expect(model.chat(chat.id)?.currentTurnCheck == nil && model.turnCheckTimers.count == 1)
+    await run(model, chat, turn: "t4", answer: answer, failed: true)
+    #expect(model.attentionChats.first?.waiting == .failed && model.chat(chat.id)?.currentTurnCheck == nil)
+    model.stopTurnChecks()
+}
+
 @Test @MainActor func aSettledFailureIsNotCheckedForAQuestion() async throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: root) }
