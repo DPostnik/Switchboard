@@ -81,7 +81,7 @@ struct AutonomyConflictGraphTests {
         func held(_ run: AutonomyBacklogRun, _ spec: AutonomyTaskSpec?, alive: Bool = true) -> Set<String>? {
             AutonomyConflictGraph.locks(of: .init(run: run, spec: spec, isWorkerAlive: alive), policy: other).map { $0.projectWide ? ["*"] : $0.files }
         }
-        let free: Set<AutonomyBacklogExecutionState> = [.queued, .queuedConflict, .queuedQuotaWait, .queuedCapacityWait, .published, .publishedClosePending, .mergedByUser, .dismissed, .superseded]
+        let free: Set<AutonomyBacklogExecutionState> = [.handedOffToUser, .queued, .queuedConflict, .queuedQuotaWait, .queuedCapacityWait, .published, .publishedClosePending, .mergedByUser, .dismissed, .superseded]
         let waiting: Set<AutonomyBacklogExecutionState> = [.branchReady, .branchReadyUnverified, .installedUnpublished, .quarantined, .cancelled]
         for state in AutonomyBacklogExecutionState.allCases {
             let expected: Set<String>? = free.contains(state) ? nil : waiting.contains(state) ? ["REAL.TS"] : ["REAL.TS", "PREDICTED.TS"]
@@ -156,10 +156,10 @@ struct AutonomyConflictGraphTests {
 
     @Test func theStatesHoldSlotsAsPlannedAndUnknownOnesWaitForTheUser() throws {
         let states = AutonomyBacklogExecutionState.allCases
-        #expect(states.count == 25)
+        #expect(states.count == 26)
         #expect(Set(states.filter(\.holdsLiveSlot)) == [.preparing, .running, .verifying, .evaluating])
-        #expect(Set(states.filter(\.releasesItem)) == [.published, .mergedByUser, .dismissed, .superseded])
-        #expect(Set(states.filter(\.completesContent)) == [.published, .publishedClosePending, .mergedByUser, .dismissed])
+        #expect(Set(states.filter(\.releasesItem)) == [.published, .mergedByUser, .dismissed, .superseded, .handedOffToUser])
+        #expect(Set(states.filter(\.completesContent)) == [.published, .publishedClosePending, .mergedByUser, .dismissed, .handedOffToUser])
         #expect(try JSONDecoder().decode([AutonomyBacklogExecutionState].self, from: Data(#"["mergedByRefinery"]"#.utf8)) == [.quarantined])
         for reason in AutonomyBacklogQuarantineReason.allCases { #expect(reason.localizedDescription(language: .russian) != reason.localizedDescription(language: .english)) }
         for mode in AutonomyBacklogDeliveryMode.allCases { #expect(mode.localizedDescription(language: .russian) != mode.localizedDescription(language: .english)) }

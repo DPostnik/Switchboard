@@ -372,6 +372,7 @@ struct AutonomyBacklogRunsView: View {
         case .cancelled: L10n.text("Отменено", "Cancelled", language: language)
         case .dismissed: L10n.text("Удалено", "Dismissed", language: language)
         case .superseded: L10n.text("Заменено", "Replaced", language: language)
+        case .handedOffToUser: L10n.text("Передано человеку", "Handed off", language: language)
         }
     }
     static func verificationTitle(_ isVerified: Bool, language: AppLanguage = L10n.language) -> String {

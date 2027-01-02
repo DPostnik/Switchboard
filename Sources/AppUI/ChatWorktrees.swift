@@ -136,7 +136,7 @@ enum WorktreeText {
     var warmSlotPool: WorktreeSlotPool { WorktreeSlotPool(worktrees: worktrees, stateRoot: warmSlotStateRoot, freeDiskGB: warmSlotFreeDiskGB) }
 
     /// Agents may write to `host-resources.json`, so the disk minimum never goes below the one of this Mac.
-    private var warmSlotLimits: (slots: Int, freeDiskGB: Int) {
+    var warmSlotLimits: (slots: Int, freeDiskGB: Int) {
         (hostResources.maxWarmWorktreeSlots, max(hostResources.minFreeDiskGB, hostResourceProvider.hardwareProfile().tier.defaultMinFreeDiskGB))
     }
 

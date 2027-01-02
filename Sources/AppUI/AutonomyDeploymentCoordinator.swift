@@ -82,7 +82,8 @@ import Foundation
         case .queuedForVerify, .verifying: .verifying
         case .queuedForEvaluation, .evaluating: .evaluating
         case .branchReady: run.deliveryMode == .fullCycle && !run.awaitsYellowApproval ? .evaluating : .quarantined
-        case .branchReadyUnverified, .quarantined, .cancelled: .quarantined
+        // The incident stays open for the user until the handed over work is done.
+        case .branchReadyUnverified, .quarantined, .cancelled, .handedOffToUser: .quarantined
         case .awaitingWindow: .awaitingWindow
         case .installing: .installing
         case .restartIssued: .restartIssued

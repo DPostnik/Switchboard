@@ -142,6 +142,83 @@ describe('the briefing of the assistant', () => {
     }
   })
 
+  const direct = (title: string) => [...card(title).querySelectorAll<HTMLButtonElement>('.attention-card-actions > button')].map((item) => item.textContent + (item.classList.contains('primary') ? '*' : ''))
+  const openMenu = (title: string) => act(async () => card(title).querySelector<HTMLButtonElement>('.action-overflow-trigger')!.click())
+  const menu = () => [...document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')]
+  const stopped = 'run-stopped:' + runID, ready = 'run-ready:' + runID
+  const handoff = { runID, chatID: 'old-run' }
+  const sentActions = () => sent().map(([, , text]) => { const { card, cardAction, digest } = text as Record<string, unknown>; return [card, cardAction, digest] })
+
+  it.each<[string, string, string[], string, Partial<RemoteBacklogCard>, string[], string[]]>([
+    ['a stopped run with code', 'quarantine', ['take_over', 'release_to_user', 'discard'], stopped, { actions: ['takeOver', 'releaseToUser'] },
+      ['Take over*', 'Already handling', 'Review'], ['takeOver', 'releaseToUser']],
+    ['a stopped run without code', 'quarantine', ['retry', 'discard'], stopped, { actions: ['retry'] }, ['Retry*', 'Review'], ['retry']],
+    ['a run that changed protected files', 'quarantine', ['coordinator', 'release_to_user', 'discard'], stopped, { actions: ['coordinator'], secondaryActions: ['releaseToUser', 'discard'] },
+      ['Run via Coordinator*', 'Already handling', 'Review'], ['coordinator', 'releaseToUser']],
+    ['a yellow branch', 'yellow_branch_ready', ['merge_branch', 'take_over', 'discard'], ready, { actions: ['deliver'], secondaryActions: ['takeOver', 'releaseToUser', 'discard'] },
+      ['Merge Yellow Branch*', 'Take over', 'Review'], ['deliver', 'takeOver']],
+    ['a run that needs network and has code', 'needs_network', ['run_standard_role', 'take_over', 'discard'], stopped, { actions: ['takeOver', 'releaseToUser'] },
+      ['Run with standard role*', 'Take over', 'Review'], ['', 'takeOver']],
+    ['a run that needs network and has no code', 'needs_network', ['run_standard_role', 'discard'], stopped, { actions: ['retry'] }, ['Run with standard role*', 'Review'], []],
+    ['an installed run that is not published', 'installed_unpublished', ['retry_publish', 'release_to_user', 'discard'], stopped, { actions: ['retryPublish'], secondaryActions: ['releaseToUser', 'discard'] },
+      ['Retry publishing*', 'Already handling', 'Review'], ['retryPublish', 'releaseToUser']],
+  ])('hands over %s from its card', async (_, kind, actions, id, fields, labels, commands) => {
+    const show = (digest: string) => render({ trulyNeedsYou: [need('run', kind, 1, { ...handoff, actions })] }, { projects: { backlogCards: [runCard(id, { category: 'attention', secondaryActions: ['discard'], ...fields, digest })] } })
+    await show('v0')
+    expect(direct('run')).toEqual(labels)
+    for (const [index, action] of commands.entries()) {
+      if (!action) continue
+      // Another version of the card: the answer to the last one no longer holds its buttons.
+      stored.clear()
+      act(() => root.unmount())
+      root = createRoot(container)
+      engine = new Engine({} as SupabaseClient, owner)
+      Object.assign(engine, { stopped: false, requestUpdates() {}, loadWeb() {}, watch() {} })
+      Object.assign(engine.api, { submit: async (command: RemoteCommand) => { stored.set(command.id, command) }, command: async (command: string) => stored.get(command) ?? null })
+      await show('v' + index)
+      await click(card('run'), labels[index]!.replace('*', ''))
+      expect(sentActions()).toEqual([[id, action, 'v' + index]])
+    }
+    await openMenu('run')
+    expect(menu().map((item) => item.textContent)).toEqual(['Agent history', id === ready ? 'Discard branch' : 'Dismiss / Discard'])
+  })
+
+  const stoppedRun = (fields: Partial<RemoteBacklogCard> = {}) => ({ projects: { backlogCards: [runCard(stopped, { category: 'attention', actions: ['takeOver', 'releaseToUser'], secondaryActions: ['discard'], ...fields })] } })
+  const quarantine = need('run', 'quarantine', 1, { ...handoff, actions: ['take_over', 'release_to_user', 'discard'] })
+
+  it.each([['en', 'Take over', 'Already handling', 'Agent history'], ['ru', 'Взять в работу', 'Уже делаю сам', 'История агента']] as const)('asks before it discards a run, for the version on the card, in %s', async (lang, takeOver, release, history) => {
+    setLanguage(lang)
+    await render({ trulyNeedsYou: [quarantine] }, stoppedRun())
+    expect(direct('run')).toEqual([takeOver + '*', release, s('briefingReview')])
+    await openMenu('run')
+    expect(menu()[0]!.textContent).toBe(history)
+    await act(async () => menu()[1]!.click())
+    expect(card('run').textContent).toContain(s('backlogDiscardConfirmMessage'))
+    await click(card('run'), s('cancel'))
+    expect(direct('run')).toHaveLength(3)
+    await openMenu('run')
+    await act(async () => menu()[1]!.click())
+    await render({ trulyNeedsYou: [quarantine] }, stoppedRun({ digest: 'next' }))
+    expect(card('run').querySelector('.item-confirm')).toBeNull()
+    expect(sent()).toEqual([])
+    await openMenu('run')
+    await act(async () => menu()[1]!.click())
+    await click(card('run'), s('backlogDiscardConfirmButton'))
+    expect(sentActions()).toEqual([[stopped, 'discard', 'next']])
+  })
+
+  it('opens the old chat of a run from the menu and tells what the Mac does with the run', async () => {
+    await render({ trulyNeedsYou: [quarantine] }, stoppedRun({ busy: true }))
+    expect(button(card('run'), 'Take over')!.disabled).toBe(true)
+    expect(card('run').textContent).toContain(s('backlogWorking'))
+    await render({ trulyNeedsYou: [quarantine] }, stoppedRun({ error: 'No free slot' }))
+    expect(button(card('run'), 'Take over')!.disabled).toBe(false)
+    expect(card('run').querySelector('.attention-error')!.textContent).toBe('No free slot')
+    await openMenu('run')
+    await act(async () => menu()[0]!.click())
+    expect([...stored.values()].map(({ kind, chat }) => [kind, chat])).toEqual([['restore', 'old-run']])
+  })
+
   it.each<[string, Partial<Need>, string, string, string]>([
     ['needs_network', { runID, actions: ['run_standard_role'] }, 'Run with standard role', 'run_needs_network_standard', JSON.stringify({ project, value: runID })],
     ['orphan_train', { trainID: 'train-1', actions: ['cancel_orphan_train'] }, 'Cancel orphan train', 'cancel_orphan_train', JSON.stringify({ project, value: 'train-1' })],

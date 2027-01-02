@@ -75,12 +75,13 @@ struct RemoteBacklogRunsTests {
             run.clonePath = folder.appendingPathComponent("clone-protected").path
             run.branch = "switchboard/touch-protected"
         }
-        // 4. Quarantined due to testsFailed (fixMerge primary + discard secondary, failure + review details).
+        // 4. Quarantined due to testsFailed (takeOver and releaseToUser primary + discard secondary, failure + review details).
         let failedRun = try await Self.seedRun(model: model, project: project, title: "Fix tests") { run in
             run.state = .quarantined
             run.quarantineReason = .testsFailed
             run.lastFailureDetail = "OverviewTests failed"
             run.evaluationSummary = "Missing edge case"
+            run.clonePath = folder.appendingPathComponent("clone-failed").path
             run.branch = "switchboard/fix-tests"
         }
         // 5. Published but close pending (closePending primary, no discard).
@@ -121,7 +122,7 @@ struct RemoteBacklogRunsTests {
         let protected = try card("run-stopped:\(protectedRun.runID.uuidString)")
         #expect(protected.category == "attention")
         #expect(protected.actions == ["coordinator"])
-        #expect(protected.secondaryActions == ["discard"])
+        #expect(protected.secondaryActions == ["releaseToUser", "discard"])
         #expect(protected.warns == nil)
         #expect(protected.chips.contains("switchboard/touch-protected"))
         #expect(protected.chips.count == 2)
@@ -129,7 +130,7 @@ struct RemoteBacklogRunsTests {
         #expect(protected.detail?.contains("автоматически") == true || protected.texts?["ru"]?.detail?.contains("автоматически") == true)
 
         let failed = try card("run-stopped:\(failedRun.runID.uuidString)")
-        #expect(failed.actions == ["fixMerge"])
+        #expect(failed.actions == ["takeOver", "releaseToUser"])
         #expect(failed.secondaryActions == ["discard"])
         #expect(failed.detail?.contains("OverviewTests failed") == true)
         #expect(failed.detail?.contains("Missing edge case") == true)
@@ -142,14 +143,14 @@ struct RemoteBacklogRunsTests {
 
         let unpublished = try card("run-stopped:\(unpublishedRun.runID.uuidString)")
         #expect(unpublished.actions == ["retryPublish"])
-        #expect(unpublished.secondaryActions == ["discard"])
+        #expect(unpublished.secondaryActions == ["releaseToUser", "discard"])
         #expect(unpublished.warns == true)
         #expect(unpublished.detail?.contains("main") == true)
 
         let ready = try card("run-ready:\(readyRun.runID.uuidString)")
         #expect(ready.category == "merge")
         #expect(ready.actions == ["deliver"])
-        #expect(ready.secondaryActions == ["discard"])
+        #expect(ready.secondaryActions == ["takeOver", "releaseToUser", "discard"])
         #expect(ready.detail?.contains("automatically") == true || ready.texts?["en"]?.detail?.contains("automatically") == true)
     }
 
@@ -192,11 +193,11 @@ struct RemoteBacklogRunsTests {
                                      (legacy, "protectedPathViolation", ["Sources/Legacy.swift"]), (conflict, "rebaseConflict", ["Sources/Y.swift"])] {
             let stopped = try card(run)
             #expect(stopped.reasonCode == code && stopped.matchedFiles == matched && stopped.warns == nil)
-            #expect(stopped.actions == ["coordinator"] && stopped.secondaryActions == ["discard"])
+            #expect(stopped.actions == ["coordinator"] && stopped.secondaryActions == ["releaseToUser", "discard"])
             #expect(AutonomyBacklogRunsView.goesToCoordinator(run) && !AutonomyBacklogRunsView.isFixAndMerge(run))
         }
         let other = try card(merge)
-        #expect(other.reasonCode == nil && other.matchedFiles == nil && other.actions == ["fixMerge"])
+        #expect(other.reasonCode == nil && other.matchedFiles == nil && other.actions == ["retry"])
 
         func waiting(_ reason: AutonomyBacklogExecutor.WaitReason) -> RemoteBacklogCard {
             model.remoteRunCard(.active(.init(id: "key", projectID: project.id, title: "Wait", run: nil, reason: reason)), .english)
@@ -370,6 +371,41 @@ struct RemoteBacklogRunsTests {
 
         // Replaying the same discard command is idempotent.
         #expect(try await model.executeRemote(discardCommand) == "submitted")
+    }
+
+    @Test @MainActor func aReleasedRunLeavesTheCardsAndTheBriefing() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("remote-release-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let (model, project) = Self.makeModel(folder: folder), clone = folder.appendingPathComponent("clone").path
+        let coded = try await Self.seedRun(model: model, project: project, title: "Coded") { $0.state = .quarantined; $0.quarantineReason = .testsFailed; $0.clonePath = clone }
+        let empty = try await Self.seedRun(model: model, project: project, title: "Empty") { $0.state = .quarantined; $0.quarantineReason = .preparingFailed }
+        let sealed = try await Self.seedRun(model: model, project: project, title: "Sealed") { $0.state = .quarantined; $0.quarantineReason = .cloneTampered; $0.clonePath = clone }
+        let network = try await Self.seedRun(model: model, project: project, title: "Network") { $0.state = .quarantined; $0.quarantineReason = .needsNetwork }
+        let networkCoded = try await Self.seedRun(model: model, project: project, title: "NetworkCoded") { $0.state = .quarantined; $0.quarantineReason = .needsNetwork; $0.clonePath = clone }
+        let protectedRun = try await Self.seedRun(model: model, project: project, title: "Protected") { $0.state = .quarantined; $0.quarantineReason = .protectedPathViolation; $0.clonePath = clone }
+        let yellow = try await Self.seedRun(model: model, project: project, title: "Yellow") { $0.state = .branchReady; $0.yellowProtectedFiles = ["Y.swift"] }
+        let installed = try await Self.seedRun(model: model, project: project, title: "Installed") { $0.state = .installedUnpublished }
+        await model.autonomyBacklogExecutor.loadRuns()
+        func actions(_ run: AutonomyBacklogRun) async -> [String]? {
+            await model.assistantBriefing(projectIDs: [project.id]).trulyNeedsYou.first { $0.id == "run:" + run.runID.uuidString }?.actions
+        }
+        #expect(await actions(coded) == ["take_over", "release_to_user", "discard"])
+        #expect(await actions(empty) == ["retry", "discard"])
+        #expect(await actions(sealed) == ["retry", "discard"])
+        #expect(await actions(network) == ["run_standard_role", "discard"])
+        #expect(await actions(networkCoded) == ["run_standard_role", "take_over", "discard"])
+        #expect(await actions(protectedRun) == ["coordinator", "release_to_user", "discard"])
+        #expect(await actions(yellow) == ["merge_branch", "take_over", "discard"])
+        #expect(await actions(installed) == ["retry_publish", "release_to_user", "discard"])
+
+        let card = try #require(model.remoteBacklogCards(projectID: project.id).first { $0.id == "run-stopped:\(coded.runID.uuidString)" })
+        let command = try RemoteCommand.backlogAction(owner: "o", device: "d", project: project.id.uuidString, card: card.id, action: .releaseToUser, digest: card.digest)
+        #expect(try await model.executeRemote(command) == "submitted")
+        #expect(try await model.autonomyIntake.ledger.backlogRun(coded.runID)?.state == .handedOffToUser)
+        #expect(await actions(coded) == nil && model.remoteBacklogCards(projectID: project.id).allSatisfy { $0.id != card.id })
+        // The same click again changes nothing and is no failure.
+        #expect(try await model.executeRemote(command) == "submitted")
     }
 
     /// A picked option, or the user's own words while the recommended "Do it" is still selected.

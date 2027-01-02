@@ -108,7 +108,7 @@ public enum AutonomyConflictGraph {
             return held == Locks() ? nil : held
         }
         switch run.state {
-        case .queued, .queuedConflict, .queuedQuotaWait, .queuedCapacityWait, .published, .publishedClosePending, .mergedByUser, .dismissed, .superseded:
+        case .queued, .queuedConflict, .queuedQuotaWait, .queuedCapacityWait, .published, .publishedClosePending, .mergedByUser, .dismissed, .superseded, .handedOffToUser:
             return nil
         case .cancelled, .quarantined:
             // A stopped branch may wait for the user for days, so it holds nothing once its worker has ended.

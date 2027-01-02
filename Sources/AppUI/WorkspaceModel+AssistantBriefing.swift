@@ -219,11 +219,19 @@ extension WorkspaceModel {
             guard let project = projects[run.projectID] else { return nil }
             let kind: AssistantNeedsYouKind, files: [String]?, actions: [String]
             switch run.state {
-            case .installedUnpublished: (kind, files, actions) = (.installedUnpublished, nil, ["retry_publish"])
-            case .quarantined where AutonomyBacklogExecutor.awaitsNetworkDecision(run): (kind, files, actions) = (.needsNetwork, nil, ["run_standard_role", "dismiss"])
+            case .installedUnpublished: (kind, files, actions) = (.installedUnpublished, nil, ["retry_publish", "release_to_user", "discard"])
+            case .quarantined where AutonomyBacklogExecutor.awaitsNetworkDecision(run):
+                let hasCode = run.clonePath != nil && !AutonomyBacklogExecutor.isSealed(run)
+                (kind, files, actions) = (.needsNetwork, nil, hasCode ? ["run_standard_role", "take_over", "discard"] : ["run_standard_role", "discard"])
             // The user's own chat has the work.
-            case .quarantined where run.quarantineReason != .userTookOver: (kind, files, actions) = (.quarantine, run.redProtectedFiles, ["retry", "take_over", "dismiss"])
-            case .branchReady where run.awaitsYellowApproval: (kind, files, actions) = (.yellowBranchReady, run.yellowProtectedFiles, ["merge_branch", "dismiss"])
+            case .quarantined where run.quarantineReason != .userTookOver:
+                if AutonomyBacklogRunsView.goesToCoordinator(run) {
+                    (kind, files, actions) = (.quarantine, run.redProtectedFiles, ["coordinator", "release_to_user", "discard"])
+                } else {
+                    let hasCode = run.clonePath != nil && !AutonomyBacklogExecutor.isSealed(run)
+                    (kind, files, actions) = (.quarantine, run.redProtectedFiles, hasCode ? ["take_over", "release_to_user", "discard"] : ["retry", "discard"])
+                }
+            case .branchReady where run.awaitsYellowApproval: (kind, files, actions) = (.yellowBranchReady, run.yellowProtectedFiles, ["merge_branch", "take_over", "discard"])
             default: return nil
             }
             return .init(id: "run:" + run.runID.uuidString, kind: kind, projectID: project.id.uuidString, projectName: project.name, title: autonomyBacklogExecutor.title(of: run),

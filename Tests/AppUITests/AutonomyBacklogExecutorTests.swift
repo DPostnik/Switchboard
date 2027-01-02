@@ -1758,7 +1758,7 @@ private typealias Failure = AutonomyBacklogExecutor.ActionFailure
         if isTakeover { _ = try await executor.launchManuallyFullAccess(run.runID) } else { try await executor.retryRun(run.runID) }
         try await fixture.eventually { model.overviewAutonomyDecisions.isEmpty }
         #expect(try await fixture.ledger.overviewEvent(episodeKey: key)?.resolvedAt != nil)
-        if isTakeover { #expect(executor.run(run.runID)?.state == .quarantined) }
+        if isTakeover { #expect((try await fixture.ledger.backlogRun(run.runID))?.state == .handedOffToUser) }
         await fixture.finish()
     }
 
@@ -2137,7 +2137,8 @@ private typealias Failure = AutonomyBacklogExecutor.ActionFailure
         #expect(prompt.contains(Executor.backupRef(run.runID)) && prompt.contains(restored) && !prompt.contains("isolated shallow clone"))
         #expect(try await fixture.git(["show", "refs/heads/\(restored):A.swift"]) == "let value = 2")
         #expect(try await fixture.git(["rev-parse", "refs/heads/" + branch]) == fixture.base)
-        #expect(try await fixture.git(["status", "--porcelain"]).isEmpty && executor.run(run.runID)?.quarantineReason == .userTookOver)
+        let handedOff = try #require(try await fixture.ledger.backlogRun(run.runID))
+        #expect(try await fixture.git(["status", "--porcelain"]).isEmpty && executor.runs.isEmpty && handedOff.state == .handedOffToUser && handedOff.handedOffChatID == chat.id)
         await fixture.finish()
     }
 
@@ -2370,7 +2371,7 @@ private typealias Failure = AutonomyBacklogExecutor.ActionFailure
         // The user's own chat with the rights of the project, never the narrowed integrator of the release pool.
         #expect(!chat.isBatchIntegrator && chat.roleID == nil && chat.resolvedRole(in: fixture.project, catalog: model.roleCatalog).id == AgentRoleID.developer)
         #expect(model.chatID == chat.id)
-        #expect(executor.run(run.runID)?.quarantineReason == .userTookOver)
+        #expect(try await fixture.ledger.backlogRun(run.runID)?.handedOffChatID == chat.id && executor.runs.isEmpty)
         #expect(executor.actionErrors[run.runID] == nil)
 
         // The quarantined run's changes are imported onto the local branch in the main repository without disturbing main's HEAD.
@@ -2428,6 +2429,48 @@ private typealias Failure = AutonomyBacklogExecutor.ActionFailure
         #expect(importedFile == "let b = 7")
         let prompt = try #require(await fixture.agent.submitted.first?.prompt)
         #expect(prompt.contains("Imported branch (in this main repository): \(expectedBranch)"))
+        await fixture.finish()
+    }
+
+    @Test(arguments: [State.quarantined, .branchReady]) private func aTakeoverWorksInAWarmSlot(_ state: State) async throws {
+        let fixture = try await Fixture(), executor = fixture.executor, model = fixture.model
+        model.warmSlotStateRoot = fixture.root.appendingPathComponent("slots"); model.warmSlotFreeDiskGB = { _ in 500 }
+        let script = fixture.repository.appendingPathComponent("scripts/verify-project.py")
+        try FileManager.default.createDirectory(at: script.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("#\n".utf8).write(to: script)
+        try await fixture.commit("queue")
+        let run = try await fixture.store(state, clone: true) { if state == .quarantined { $0.quarantineReason = .testsFailed } }
+        try fixture.edit(run)
+        try await fixture.start(); try await fixture.settle()
+        let shown = model.chatID, chat = try await executor.takeOverIntoSlot(run.runID, openChat: false)
+        let slot = try #require(chat.worktree)
+        #expect(slot.poolOwnerID == SlotOwnerID.chat(chat.id) && slot.branchSettled == true && slot.path != run.clonePath && model.chatID == shown)
+        #expect(try String(contentsOfFile: slot.path + "/A.swift", encoding: .utf8).contains("let value = 2"))
+        #expect(model.draft(chatID: chat.id).contains(slot.path))
+        #expect(FileManager.default.fileExists(atPath: try #require(run.clonePath)))
+        #expect(await fixture.agent.submitted.isEmpty)
+        let handedOff = try #require(try await fixture.ledger.backlogRun(run.runID))
+        #expect(handedOff.state == .handedOffToUser && handedOff.handedOffChatID == chat.id && executor.runs.isEmpty)
+        await fixture.finish()
+    }
+
+    /// Both ways leave the work where it is: the user writes in the chat, or takes the run without a message.
+    @Test(arguments: [State.quarantined, .branchReady, .branchReadyUnverified, .installedUnpublished, .cancelled], [false, true])
+    private func aStoppedRunIsHandedOffWithItsChatAndCheckout(_ state: State, isMessage: Bool) async throws {
+        let fixture = try await Fixture(), executor = fixture.executor, model = fixture.model
+        let run = try await fixture.store(state, clone: true) { $0.chatID = "worker"; if state == .quarantined { $0.quarantineReason = .testsFailed } }
+        let clone = try #require(run.clonePath)
+        var chat = Chat(session: AgentSessionReference(connection: fixture.connection, nativeID: "worker"), projectID: fixture.project.id, title: "worker", model: "")
+        chat.id = "worker"; chat.autonomyBacklogItemKey = run.itemKey; chat.worktree = ChatWorktree(path: clone, branch: run.branch, existing: true)
+        model.state.chats.append(chat)
+        // Only the handover is under test, not what the schedule does with the run.
+        await executor.loadRuns()
+        if isMessage { model.noteUserJoined("worker") } else { try await executor.releaseRunToUser(run.runID) }
+        try await fixture.eventually { executor.runs.isEmpty }
+        let handedOff = try #require(try await fixture.ledger.backlogRun(run.runID))
+        #expect(handedOff.state == .handedOffToUser && handedOff.handedOffChatID == "worker" && handedOff.clonePath == clone)
+        #expect(FileManager.default.fileExists(atPath: clone) && !model.isArchived("worker") && model.chat("worker")?.userJoined == true)
+        #expect(try await fixture.ledger.handedOffClonePaths() == [clone])
         await fixture.finish()
     }
 
@@ -2490,8 +2533,9 @@ private typealias Failure = AutonomyBacklogExecutor.ActionFailure
         try await fixture.start()
 
         let chat = try await executor.launchManuallyFullAccess(run.runID)
-        #expect(chat.worktree?.path == clone)
-        #expect(chat.worktree?.branch == "switchboard/backlog-92556ca7")
+        // Without a verification queue there is no warm slot, so the chat works in the project folder.
+        #expect(chat.worktree == nil && FileManager.default.fileExists(atPath: clone))
+        #expect(try await fixture.git(["show", "refs/heads/switchboard/backlog-92556ca7:A.swift"]) == "let value = 99")
         #expect(chat.inheritsProjectAccess == true)
         #expect(model.chatID == chat.id)
         #expect(model.composerFocusRequest != nil)
@@ -2534,9 +2578,10 @@ private typealias Failure = AutonomyBacklogExecutor.ActionFailure
 
         run.quarantineReason = .mergeConflict
         let manualPrompt = Executor.quarantinedRunPrompt(run: run, title: "Web limits", projectName: "shop", clonePath: "/tmp/wt",
-                                                         headSHA: "65e8076abcdef", isSwitchboard: false, mode: .manualFullAccess)
+                                                         headSHA: "65e8076abcdef", isSwitchboard: false, mode: .manualFullAccess,
+                                                         importedBranch: "b", importedCommitSHA: "c", worktreePath: "/tmp/slot-0")
         #expect(manualPrompt.contains("manually with full project access"))
-        #expect(manualPrompt.contains("isolated shallow clone"))
+        #expect(manualPrompt.contains("- Worktree path: /tmp/slot-0") && manualPrompt.contains("`park_branch`"))
         #expect(manualPrompt.contains("mergeConflict"))
         #expect(manualPrompt.contains("Rebase or merge against the latest `main`"))
         #expect(!manualPrompt.contains("call `request_app_restart`"))
@@ -2545,7 +2590,8 @@ private typealias Failure = AutonomyBacklogExecutor.ActionFailure
         run.runSource = .incident(incidentID: UUID(), severity: .p1)
         for isSwitchboard in [true, false] {
             for mode in [Executor.TakeoverMode.fixAndMerge, .manualFullAccess] {
-                let prompt = Executor.quarantinedRunPrompt(run: run, title: "Repair", projectName: "p", clonePath: "/tmp/wt", headSHA: nil, isSwitchboard: isSwitchboard, mode: mode)
+                let prompt = Executor.quarantinedRunPrompt(run: run, title: "Repair", projectName: "p", clonePath: "/tmp/wt", headSHA: nil, isSwitchboard: isSwitchboard, mode: mode,
+                                                           importedBranch: "b", importedCommitSHA: "c")
                 #expect(prompt.contains("incident repair") && prompt.contains("- Incident: Repair") && prompt.contains("confirm that the incident no longer occurs"))
                 #expect(!prompt.contains("backlog item") && !prompt.contains("backlog run"))
             }

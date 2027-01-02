@@ -4,9 +4,9 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { setLanguage } from '../i18n'
 import { s } from '../i18n/strings'
-import type { RemoteOverviewAction, RemoteOverviewCard, RemoteVerificationTrain } from '../protocol/types'
+import type { RemoteBacklogCard, RemoteOverviewAction, RemoteOverviewCard, RemoteVerificationTrain } from '../protocol/types'
 import { DirectActionsProvider, type DirectActionsClient } from './DirectActionsContext'
-import { ItemCard, ProjectCardForm, VerificationTrainStrip } from './OverviewCards'
+import { BacklogActions, ItemCard, ProjectCardForm, VerificationTrainStrip } from './OverviewCards'
 
 const project = '33333333-3333-4333-8333-333333333333'
 const digest = 'd'.repeat(64)
@@ -130,5 +130,34 @@ describe('An abandoned verification train', () => {
     await act(async () => buttons('Cancel batch')[0]!.click())
     expect(document.body.textContent).toContain(s('directOnlyAction'))
     expect(confirm).not.toHaveBeenCalled()
+  })
+})
+
+describe('The actions of a run card', () => {
+  let container: HTMLElement
+  let root: Root
+  const onAction = vi.fn()
+  beforeEach(() => {
+    ;(globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+    vi.clearAllMocks()
+    container = document.body.appendChild(document.createElement('div'))
+    root = createRoot(container)
+  })
+  afterEach(() => { act(() => root.unmount()); container.remove(); setLanguage('en') })
+
+  it.each([['en', 'Take over', 'Already handling'], ['ru', 'Взять в работу', 'Уже делаю сам']] as const)('hand the work over at once and ask before a discard in %s', async (lang, takeOver, release) => {
+    setLanguage(lang)
+    const card: RemoteBacklogCard = { id: 'run-stopped:1', category: 'attention', tag: 'Stopped', title: 'Run', chips: [], questions: [], digest, actions: ['takeOver', 'releaseToUser', 'of_tomorrow'], secondaryActions: ['discard'] }
+    await act(async () => root.render(<BacklogActions card={card} review={false} unavailable={false} send="idle" onAction={onAction} onReview={() => {}}>{null}</BacklogActions>))
+    const buttons = () => [...container.querySelectorAll<HTMLButtonElement>('.attention-card-actions > button')]
+    expect(buttons().map((item) => [item.textContent, item.classList.contains('primary')])).toEqual([[takeOver, true], [release, false]])
+    for (const item of buttons()) await act(async () => item.click())
+    expect(onAction.mock.calls).toEqual([['takeOver'], ['releaseToUser']])
+    await act(async () => container.querySelector<HTMLButtonElement>('.action-overflow-trigger')!.click())
+    await act(async () => document.querySelector<HTMLButtonElement>('[role="menuitem"]')!.click())
+    expect(onAction).toHaveBeenCalledTimes(2)
+    expect(container.querySelector('.item-confirm')!.textContent).toContain(s('backlogDiscardConfirmMessage'))
+    await act(async () => buttons()[0]!.click())
+    expect(onAction.mock.calls[2]).toEqual(['discard'])
   })
 })

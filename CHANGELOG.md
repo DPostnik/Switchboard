@@ -4,6 +4,12 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Add a "Handed off" end state for autonomous runs: writing in the chat of a stopped or finished run makes the work yours, and the app keeps its chat and checkout.
+
+- Take over a stopped run or a finished branch in a new chat on its imported branch, in a warm worktree slot where the project has them.
+
+- Show direct "Take over" and "Already handling" actions on Web Overview run cards, tucking "Discard" and "Agent history" into the overflow menu.
+
 - Raised the Antigravity read-only review tool-call cap (`10x maxTurns`, 150 calls for plan review) and updated Antigravity review instructions to keep `read_file` batches focused instead of scanning large files in chunks.
 
 - Fixed Antigravity cross-review and read-only investigations stopping early on parallel `read_file` batches by scaling the ACP tool-call budget from `maxTurns` (`4x`) and splitting prohibited-tool vs. tool-limit stop errors with diagnostic logging.

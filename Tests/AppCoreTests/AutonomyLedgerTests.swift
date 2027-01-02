@@ -599,6 +599,32 @@ struct AutonomyLedgerTests {
         }
     }
 
+    @Test func aHandedOffRunFreesItsItemAlsoWithTheIndexOfAnOlderBuild() async throws {
+        let state = AutonomyBacklogExecutionState.handedOffToUser
+        #expect(state.releasesItem && state.completesContent && !state.isRetryable && !state.holdsLiveSlot && !state.holdsDeploymentLane && !state.isPastPointOfNoReturn)
+        try await withLedger { ledger, file in
+            let fix = entry("Fix", .ready), edited = entry("Fix", .ready, details: "new")
+            try await ledger.upsertBacklogWorkItem(item(fix, .ready, .userUI))
+            var first = run(fix)
+            #expect(try await ledger.claimBacklogRun(first) == .claimed)
+            sql(file, """
+                DROP INDEX backlog_executions_item_active_unique;
+                CREATE UNIQUE INDEX backlog_executions_item_active_unique ON backlog_executions(item_key) WHERE state NOT IN ('published', 'mergedByUser', 'dismissed', 'superseded')
+                """)
+            let current = AutonomyLedger(file: file)
+            first.state = .handedOffToUser; first.handedOffChatID = "mine"; first.clonePath = "/tmp/clone"
+            #expect(try await current.updateBacklogRun(first, from: .queued, now: now))
+            #expect(try await current.backlogRun(first.runID)?.handedOffChatID == "mine")
+            #expect(try await current.handedOffClonePaths() == ["/tmp/clone"])
+            #expect(try await current.activeBacklogRuns().isEmpty)
+            #expect(try await current.claimBacklogRun(run(fix)) == .alreadyCompleted)
+            try await current.upsertBacklogWorkItem(item(edited, .ready, .userUI))
+            #expect(try await current.claimBacklogRun(run(edited)) == .claimed)
+            // Opening it again keeps the index, which still allows only one active run.
+            #expect(try await AutonomyLedger(file: file).claimBacklogRun(run(edited)) == .alreadyActive)
+        }
+    }
+
     @Test func aRunSurvivesARestartAndChangesOnlyFromTheExpectedState() async throws {
         try await withLedger { ledger, file in
             let fix = entry("Fix", .ready)

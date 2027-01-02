@@ -123,7 +123,7 @@ extension WorkspaceModel {
     private static func keepsChatFromAutoArchive(_ run: AutonomyBacklogRun, now: Date) -> Bool {
         switch run.state {
         case .quarantined: now.timeIntervalSince(run.updatedAt) < 7 * 86_400
-        case .cancelled, .published, .mergedByUser, .dismissed, .superseded: false
+        case .cancelled, .published, .mergedByUser, .dismissed, .superseded, .handedOffToUser: false
         case .queued, .queuedConflict, .queuedQuotaWait, .queuedCapacityWait, .preparing, .running, .queuedForVerify, .verifying, .queuedForEvaluation, .evaluating,
              .branchReady, .branchReadyUnverified, .awaitingWindow, .installing, .restartIssued, .postRestartSoak, .publishing, .publishedClosePending, .installedUnpublished: true
         }

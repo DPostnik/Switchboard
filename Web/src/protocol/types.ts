@@ -726,6 +726,10 @@ export type RemoteBacklogDeliveryActionID = 'deliver' | 'retryPublish'
 export type RemoteBacklogActionID =
   | 'approve' | 'coordinator' | 'postpone' | 'confirm'
   | 'retry' | 'fixMerge' | 'resume' | 'stop' | 'closePending' | 'discard'
+  /** A new chat of the user goes on with the work of a run. */
+  | 'takeOver'
+  /** Ends the automatic work on a run; its chat and checkout stay for the user. */
+  | 'releaseToUser'
   /** Hides an incident. */
   | 'dismiss'
   /** Closes the backlog item of a decision without starting it. */

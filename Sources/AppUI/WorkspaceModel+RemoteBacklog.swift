@@ -4,7 +4,7 @@ import CryptoKit
 import Foundation
 
 /// The backlog autonomy on the web's Overview: the same cards as on the Mac, and the clicks that come back.
-/// Reverting a build, full-access launches, pushing a local merge, and delivering an unverified branch stay on the Mac.
+/// Reverting a build, pushing a local merge, and delivering an unverified branch stay on the Mac.
 extension WorkspaceModel {
     /// Open structured backlog items for Web Overview cards, with the groomed effort and summary when there are some.
     func remoteBacklogItems(projectID: UUID) -> [RemoteBacklogItem] {
@@ -194,7 +194,7 @@ extension WorkspaceModel {
             return RemoteBacklogCard(id: item.id, category: category, tag: View.verificationTitle(branch.isVerified, language: language),
                                      warns: !branch.isVerified || branch.run.source.isIncident && branch.run.awaitsYellowApproval ? true : nil, title: branch.title, detail: detail, chips: chips,
                                      digest: tree ?? branch.run.state.rawValue, actions: canDeliver ? [.deliver] : [],
-                                     secondaryActions: [.discard],
+                                     secondaryActions: [.takeOver, .releaseToUser, .discard],
                                      confirmation: canDeliver ? .init(title: View.confirmTitle(branch, language: language), message: View.confirmMessage(branch, language: language), button: View.confirmButton(branch, language: language)) : nil,
                                      busy: executor.acting.contains(branch.id) ? true : nil, chatID: branch.run.chatID,
                                      reasonCode: isYellow ? "yellowProtectedPaths" : branch.fastLaneDeferral?.reasonCode, matchedFiles: isYellow ? branch.run.yellowProtectedFiles : nil,
@@ -319,12 +319,12 @@ extension WorkspaceModel {
         case .publishedClosePending:
             return ([.closePending], [])
         case .installedUnpublished:
-            return run.revertNonce == nil ? ([.retryPublish], [.discard]) : ([], [])
+            return run.revertNonce == nil ? ([.retryPublish], [.releaseToUser, .discard]) : ([], [])
         case .quarantined:
             if AutonomyBacklogRunsView.goesToCoordinator(run) {
-                return ([.coordinator], [.discard])
+                return ([.coordinator], [.releaseToUser, .discard])
             }
-            return ([AutonomyBacklogRunsView.isFixAndMerge(run) ? .fixMerge : .retry], [.discard])
+            return run.clonePath != nil && !AutonomyBacklogExecutor.isSealed(run) ? ([.takeOver, .releaseToUser], [.discard]) : ([.retry], [.discard])
         case .cancelled:
             return ([.retry], [.discard])
         default:
@@ -414,9 +414,15 @@ extension WorkspaceModel {
         return incident.projectID?.uuidString == command.project && incident.state == .ignored
     }
 
-    /// A repeated discard: the run card is gone because the user already dismissed this backlog run.
+    /// A repeated discard or release: the run card is gone because the user already settled this backlog run.
     private func isRunAlreadyDismissed(_ command: RemoteCommand, _ control: RemoteControl) async -> Bool {
-        guard control.cardAction == RemoteBacklogCard.Action.discard.rawValue, let card = control.card, command.chat == RemoteControl.backlogChatPrefix + card,
+        let settled: AutonomyBacklogExecutionState
+        switch control.cardAction.flatMap(RemoteBacklogCard.Action.init) {
+        case .discard: settled = .dismissed
+        case .releaseToUser: settled = .handedOffToUser
+        default: return false
+        }
+        guard let card = control.card, command.chat == RemoteControl.backlogChatPrefix + card,
               state.remoteProjectIDs.contains(command.project), state.projects.contains(where: { $0.id.uuidString == command.project && !$0.isRemoved }) else { return false }
         let rawID: String? = if card.hasPrefix("run-stopped:") {
             String(card.dropFirst("run-stopped:".count))
@@ -427,7 +433,7 @@ extension WorkspaceModel {
         await autonomyIntake.settle()
         guard !autonomyBacklogExecutor.runs.contains(where: { $0.runID == id }),
               let run = try? await autonomyIntake.ledger.backlogRun(id) else { return false }
-        return run.projectID.uuidString == command.project && run.state == .dismissed
+        return run.projectID.uuidString == command.project && run.state == settled
     }
 
     /// The source of a decision that waits in `project`, for the web client that opens it. `item` is the item's key or its card's ID.
@@ -477,11 +483,15 @@ extension WorkspaceModel {
             return { await executor.stopRun(run.runID) }
         case (.ready(let branch)?, .deliver): return { try await AutonomyBacklogRunsView.deliver(branch, confirmed: true, executor: executor) }
         case (.ready(let branch)?, .discard): return { try await executor.discardRun(branch.id) }
+        case (.ready(let branch)?, .takeOver): return { _ = try await executor.takeOverIntoSlot(branch.id, openChat: false) }
+        case (.ready(let branch)?, .releaseToUser): return { try await executor.releaseRunToUser(branch.id) }
+        case (.stopped(let run)?, .takeOver): return { _ = try await executor.takeOverIntoSlot(run.runID, openChat: false) }
         case (.stopped(let run)?, .retry): return { try await executor.retryRun(run.runID) }
         case (.stopped(let run)?, .fixMerge): return { _ = try await executor.fixAndMergeWithAgent(run.runID, openChat: false) }
         case (.stopped(let run)?, .coordinator): return { _ = try await executor.routeQuarantinedRunToCoordinator(run.runID) }
         case (.stopped(let run)?, .closePending): return { try await executor.closeBacklogItemPending(run.runID) }
         case (.stopped(let run)?, .retryPublish): return { try await executor.retryUnpublishedPublish(run.runID) }
+        case (.stopped(let run)?, .releaseToUser): return { try await executor.releaseRunToUser(run.runID) }
         case (.stopped(let run)?, .discard): return { try await executor.discardRun(run.runID) }
         default: throw RemoteFailure.invalidCommand
         }

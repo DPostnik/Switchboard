@@ -816,6 +816,10 @@ public actor AutonomyLedger {
     public func activeBacklogRuns() throws -> [AutonomyBacklogRun] {
         try withDatabase { try Self.backlogRuns($0, where: "state NOT IN (\(Self.releasedStates))", []) }.sorted { ($0.createdAt, $0.itemKey) < ($1.createdAt, $1.itemKey) }
     }
+    /// The checkouts that now belong to the user, although their runs are over.
+    public func handedOffClonePaths() throws -> Set<String> {
+        try withDatabase { Set(try Self.backlogRuns($0, where: "state = 'handedOffToUser'", []).compactMap(\.clonePath)) }
+    }
     /// How this content of an item ended; nil while it may still run.
     public func completedBacklogOutcome(itemKey: String, contentHash: String) throws -> AutonomyBacklogExecutionState? {
         try withDatabase { try Self.completedOutcome($0, itemKey: itemKey, contentHash: contentHash) }
@@ -1629,6 +1633,9 @@ public actor AutonomyLedger {
     private static let attentionKinds = OverviewAutonomyEvent.Kind.allCases.filter(\.isAttentionKind).map { "'\($0.rawValue)'" }.joined(separator: ",")
     private static let closedStates = AutonomyIncidentState.allCases.filter(\.isTerminal).map { "'\($0.rawValue)'" }.joined(separator: ",")
     private static let releasedStates = AutonomyBacklogExecutionState.allCases.filter(\.releasesItem).map { "'\($0.rawValue)'" }.joined(separator: ",")
+    private static let activeRunIndex = """
+        CREATE UNIQUE INDEX IF NOT EXISTS backlog_executions_item_active_unique ON backlog_executions(item_key) WHERE state NOT IN (\(releasedStates))
+        """
     private static let supersededStatuses = BatchPoolStatus.allCases.filter { !$0.isIntegrating && !$0.isTerminal }.map { "'\($0.rawValue)'" }.joined(separator: ",")
     private static let integratingStatuses = BatchPoolStatus.allCases.filter(\.isIntegrating).map { "'\($0.rawValue)'" }.joined(separator: ",")
     private static let closedAssistantStates = AssistantRunState.allCases.filter(\.isClosed).map { "'\($0.rawValue)'" }.joined(separator: ",")
@@ -1748,8 +1755,7 @@ public actor AutonomyLedger {
             CREATE INDEX IF NOT EXISTS backlog_work_items_content ON backlog_work_items(project_id, content_hash);
             CREATE TABLE IF NOT EXISTS backlog_executions (run_id TEXT PRIMARY KEY, item_key TEXT NOT NULL, project_id TEXT NOT NULL, content_hash TEXT NOT NULL,
                 epoch INTEGER NOT NULL DEFAULT 0, state TEXT NOT NULL, updated_at REAL NOT NULL, run_json TEXT NOT NULL);
-            CREATE UNIQUE INDEX IF NOT EXISTS backlog_executions_item_active_unique ON backlog_executions(item_key)
-                WHERE state NOT IN ('published', 'mergedByUser', 'dismissed', 'superseded');
+            \(Self.activeRunIndex);
             CREATE TABLE IF NOT EXISTS backlog_completed_tombstones (item_key TEXT NOT NULL, content_hash TEXT NOT NULL, outcome TEXT NOT NULL,
                 completed_at REAL NOT NULL, PRIMARY KEY (item_key, content_hash));
             CREATE TABLE IF NOT EXISTS overview_autonomy_events (id TEXT PRIMARY KEY, episode_key TEXT NOT NULL UNIQUE, kind TEXT NOT NULL, tone TEXT NOT NULL,
@@ -1787,6 +1793,7 @@ public actor AutonomyLedger {
             CREATE INDEX IF NOT EXISTS assistant_briefing_items_project ON assistant_briefing_items(project_id, created_at);
             CREATE TABLE IF NOT EXISTS shared_episode_claims (episode_key TEXT PRIMARY KEY, owner TEXT NOT NULL, updated_at REAL NOT NULL);
             """)
+        try Self.updateActiveRunIndex(db)
         try Self.addColumn(db, "deployments", "backlog_item_key", "TEXT")
         try Self.addColumn(db, "deployments", "boot_session_id", "TEXT")
         try Self.addColumn(db, "deployments", "issued_uptime", "REAL")
@@ -1802,6 +1809,26 @@ public actor AutonomyLedger {
         return db
     }
 
+    /// An index of an older build still counts a run that was handed to the user as active, so its item could not get another one.
+    private static func updateActiveRunIndex(_ db: OpaquePointer) throws {
+        func isCurrent() throws -> Bool {
+            let statement = try prepare(db, "SELECT instr(sql, ?) FROM sqlite_master WHERE type = 'index' AND name = 'backlog_executions_item_active_unique'",
+                                        [.text("'\(AutonomyBacklogExecutionState.handedOffToUser.rawValue)'")])
+            defer { sqlite3_finalize(statement) }
+            switch sqlite3_step(statement) {
+            case SQLITE_ROW: return sqlite3_column_int64(statement, 0) > 0
+            case SQLITE_DONE: return false
+            default: throw failure
+            }
+        }
+        guard try !isCurrent() else { return }
+        try exec(db, "BEGIN IMMEDIATE")
+        do {
+            // Another process may have replaced it before the lock.
+            if try !isCurrent() { try exec(db, "DROP INDEX IF EXISTS backlog_executions_item_active_unique; \(activeRunIndex)") }
+            try exec(db, "COMMIT")
+        } catch { sqlite3_exec(db, "ROLLBACK", nil, nil, nil); throw error }
+    }
     /// Older builds name every column they read and write, so they keep working with a new one.
     private static func addColumn(_ db: OpaquePointer, _ table: String, _ column: String, _ type: String) throws {
         func exists() throws -> Bool {

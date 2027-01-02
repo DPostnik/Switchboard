@@ -428,7 +428,7 @@ extension BatchPoolStatus {
         case .published, .publishedClosePending: self = .shipped
         case .quarantined: self = .needsAttention
         case .queued, .queuedConflict, .queuedQuotaWait, .queuedCapacityWait, .preparing, .running, .queuedForVerify, .queuedForEvaluation, .evaluating,
-             .branchReadyUnverified, .mergedByUser, .cancelled, .dismissed, .superseded: return nil
+             .branchReadyUnverified, .mergedByUser, .cancelled, .dismissed, .superseded, .handedOffToUser: return nil
         }
     }
 }
@@ -720,6 +720,8 @@ public enum AutonomyBacklogExecutionState: String, Codable, Hashable, Sendable, 
     case awaitingWindow, installing, restartIssued, postRestartSoak, publishing
     case published, publishedClosePending, mergedByUser
     case installedUnpublished, quarantined, cancelled, dismissed, superseded
+    /// The user goes on with the work in `AutonomyBacklogRun.handedOffChatID`; the app never touches the item or the checkout again.
+    case handedOffToUser
     public static var unknownFallback: Self { .quarantined }
 
     /// An agent or a check works now, so the run takes one of the `AutonomyConcurrencyPolicy` slots.
@@ -734,14 +736,14 @@ public enum AutonomyBacklogExecutionState: String, Codable, Hashable, Sendable, 
     /// The run is over and its item may get another one. The partial unique index of `backlog_executions` names the same states.
     public var releasesItem: Bool {
         switch self {
-        case .published, .mergedByUser, .dismissed, .superseded: true
+        case .published, .mergedByUser, .dismissed, .superseded, .handedOffToUser: true
         default: false
         }
     }
     /// This content of the item is done for good, so it never runs again.
     public var completesContent: Bool {
         switch self {
-        case .published, .publishedClosePending, .mergedByUser, .dismissed: true
+        case .published, .publishedClosePending, .mergedByUser, .dismissed, .handedOffToUser: true
         default: false
         }
     }
@@ -864,6 +866,8 @@ public struct AutonomyBacklogRun: Codable, Hashable, Sendable {
     public var clonePath: String?
     public var branch: String?
     public var chatID: String?
+    /// The chat in which the user goes on after `handedOffToUser`; nil when the run had none, and in the rows of older builds.
+    public var handedOffChatID: String? = nil
     public var connection: AgentConnectionID?
     public var candidateTree: String?
     public var changelogFragmentPath: String?

@@ -449,7 +449,7 @@ final class AssistantEngine {
     /// Ends the wait for this worker, or takes the next attempt. True when a run waited for it.
     @discardableResult private func settleWorker(_ worker: AutonomyBacklogRun) async -> Bool {
         switch worker.state {
-        case .published, .mergedByUser, .branchReady, .quarantined, .cancelled, .dismissed, .superseded: break
+        case .published, .mergedByUser, .branchReady, .quarantined, .cancelled, .dismissed, .superseded, .handedOffToUser: break
         default: return false
         }
         guard !isStopping, model.state.resolvedAssistantMode == .live else { return false }
@@ -459,7 +459,7 @@ final class AssistantEngine {
             knownWorkers.insert(worker.runID)
             switch worker.state {
             case .quarantined: await settleQuarantine(worker, wait, &run, in: session)
-            case .cancelled, .dismissed, .superseded: await finish(&run, .cancelled, in: session, .init(), outcome: "worker_" + worker.state.rawValue)
+            case .cancelled, .dismissed, .superseded, .handedOffToUser: await finish(&run, .cancelled, in: session, .init(), outcome: "worker_" + worker.state.rawValue)
             default:
                 let isPublished = worker.state != .branchReady, title = wait.episode.title, now = clock()
                 let text = isPublished ? L10n.text("Починено: \(title)", "Repaired: \(title)") : L10n.text("Починка проверена и готова: \(title)", "The repair is checked and ready: \(title)")

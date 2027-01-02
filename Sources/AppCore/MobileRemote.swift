@@ -1346,6 +1346,10 @@ public struct RemoteBacklogCard: Codable, Identifiable, Sendable, Equatable {
     /// What a click on the web may do. `WorkspaceModel` checks it again when the click arrives.
     public enum Action: String, Codable, Sendable {
         case approve, coordinator, postpone, confirm, deliver, retry, fixMerge, resume, stop, closePending, retryPublish, discard
+        /// A new chat of the user goes on with the work of a run.
+        case takeOver
+        /// Ends the automatic work on a run; its chat and checkout stay for the user.
+        case releaseToUser
         /// Hides an incident.
         case dismiss
         /// Closes the backlog item of a decision without starting it.

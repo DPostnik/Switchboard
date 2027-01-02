@@ -577,8 +577,10 @@ export function OverviewPage({ engine, state, device, restart = null, covered = 
     delivery: (chat) => <DeliveryNotice engine={engine} state={state} keyValue={chatKey(device.id, chat)} />,
     perform: (make, owner) => void perform(make, owner),
     openChat: (chat, owner, primary) => openButton(chat, true, owner, 'openChat', primary),
+    openChatID: (chat, owner) => void openOrRestore(chat, owner),
     inboxNotes: inboxNoteList,
     deliver: (card, owner, action) => void performBacklog(card, owner, action),
+    backlogAction: (card, owner, action) => void performBacklog(card, owner, action),
     review: (item) => openReview({ category: item.category, key: item.key }),
   }
 

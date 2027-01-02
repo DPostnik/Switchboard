@@ -411,12 +411,14 @@ const backlogActionTexts: Record<RemoteBacklogActionID, StringKey> = {
   stop: 'backlogStop',
   closePending: 'backlogClosePending',
   discard: 'backlogDiscard',
+  takeOver: 'backlogTakeOver',
+  releaseToUser: 'backlogReleaseToUser',
   dismiss: 'backlogDismiss',
   close: 'backlogClose',
   regroom: 'backlogRegroom',
 }
 
-function backlogActionLabel(card: RemoteBacklogCard, action: RemoteBacklogActionID): string {
+export function backlogActionLabel(card: Pick<RemoteBacklogCard, 'id'>, action: RemoteBacklogActionID): string {
   if (action === 'discard' && card.id.startsWith('run-ready:')) return s('backlogDiscardBranch')
   return s(backlogActionTexts[action])
 }
@@ -429,8 +431,34 @@ function outcomeLabel(card: RemoteBacklogCard, answers: number[]): string | null
   return key ? s(key) : null
 }
 
+/** How the last action of a backlog card goes. */
+export function BacklogNote({ card, send }: { card: Pick<RemoteBacklogCard, 'busy' | 'error'>; send: Progress }) {
+  return (
+    <>
+      {card.busy === true && <span className="attention-card-detail">{s('backlogWorking')}</span>}
+      {send === 'busy' && <span className="attention-card-detail">{s('cardSending')}</span>}
+      {send === 'failed' && !card.error && <span className="attention-error">{s('backlogRefused')}</span>}
+      {card.error && <span className="attention-error">{card.error}</span>}
+    </>
+  )
+}
+
+/** Asks in place before the checkout of a run is deleted. */
+export function DiscardConfirmation({ disabled, onConfirm, onCancel, children }: { disabled: boolean; onConfirm: () => void; onCancel: () => void; children?: ReactNode }) {
+  return (
+    <>
+      <div className="item-confirm" role="status"><strong>{s('backlogDiscardConfirmTitle')}</strong><span>{s('backlogDiscardConfirmMessage')}</span></div>
+      <div className="attention-card-actions">
+        <button type="button" className="button small danger" disabled={disabled} onClick={onConfirm}>{s('backlogDiscardConfirmButton')}</button>
+        <button type="button" className="button text small" onClick={onCancel}>{s('cancel')}</button>
+        {children}
+      </div>
+    </>
+  )
+}
+
 /** The buttons of a backlog card. A decision with questions is answered in the review, where its options are.
- *  Run cards show at most one primary action plus Open chat, with secondary actions tucked in the `…` overflow menu. */
+ *  The first action of a run card is the primary one; secondary actions are in the `…` overflow menu. */
 export function BacklogActions({ card, review, unavailable, send, onAction, onReview, children }: {
   card: RemoteBacklogCard
   review: boolean
@@ -457,14 +485,7 @@ export function BacklogActions({ card, review, unavailable, send, onAction, onRe
     if (decides(action)) onAction(action, answers, own.trim())
     else onAction(action)
   }
-  const note = (
-    <>
-      {card.busy === true && <span className="attention-card-detail">{s('backlogWorking')}</span>}
-      {send === 'busy' && <span className="attention-card-detail">{s('cardSending')}</span>}
-      {send === 'failed' && !card.error && <span className="attention-error">{s('backlogRefused')}</span>}
-      {card.error && <span className="attention-error">{card.error}</span>}
-    </>
-  )
+  const note = <BacklogNote card={card} send={send} />
   if (!review && asks) {
     return (
       <div className="attention-card-actions">
@@ -474,7 +495,6 @@ export function BacklogActions({ card, review, unavailable, send, onAction, onRe
       </div>
     )
   }
-  const isConfirming = confirming === card.digest
   return (
     <>
       {asks && card.questions.map((question, index) => (
@@ -493,41 +513,22 @@ export function BacklogActions({ card, review, unavailable, send, onAction, onRe
       {review && actions.some(decides) && (
         <textarea className="overview-card-input" rows={2} maxLength={1_000} value={own} placeholder={s('ownAnswer')} aria-label={s('ownAnswer')} onChange={(event) => setOwn(event.target.value)} />
       )}
-      {isConfirming && <div className="item-confirm" role="status"><strong>{s('backlogDiscardConfirmTitle')}</strong><span>{s('backlogDiscardConfirmMessage')}</span></div>}
-      <div className="attention-card-actions">
-        {isConfirming ? (
-          <>
-            <button type="button" className="button small danger" disabled={disabled} onClick={() => press('discard')}>
-              {s('backlogDiscardConfirmButton')}
+      {confirming === card.digest ? (
+        <DiscardConfirmation disabled={disabled} onConfirm={() => press('discard')} onCancel={() => setConfirming(null)}>{note}</DiscardConfirmation>
+      ) : (
+        <div className="attention-card-actions">
+          {actions.map((action, index) => (
+            <button key={action} type="button" className={'button small' + (index === 0 && action !== 'dismiss' ? ' primary' : '')} data-answer={(action === 'approve' && review) || undefined}
+              disabled={disabled || (decides(action) && !answered)} onClick={() => press(action)}>
+              {(decides(action) && outcomeLabel(card, answers)) || backlogActionLabel(card, action)}
             </button>
-            <button type="button" className="button text small" onClick={() => setConfirming(null)}>{s('cancel')}</button>
-          </>
-        ) : (
-          <>
-            {actions.map((action, index) => (
-              <button key={action} type="button" className={'button small' + (index === 0 && action !== 'dismiss' ? ' primary' : '')} data-answer={(action === 'approve' && review) || undefined}
-                disabled={disabled || (decides(action) && !answered)} onClick={() => press(action)}>
-                {(decides(action) && outcomeLabel(card, answers)) || backlogActionLabel(card, action)}
-              </button>
-            ))}
-            {children}
-            {secondary.length > 0 && (
-              <ActionMenu
-                label={s('moreActions')}
-                disabled={disabled}
-                items={secondary.map((action) => ({
-                  id: action,
-                  label: backlogActionLabel(card, action),
-                  danger: action === 'discard',
-                  disabled,
-                  onSelect: () => press(action),
-                }))}
-              />
-            )}
-          </>
-        )}
-        {note}
-      </div>
+          ))}
+          {children}
+          <ActionMenu label={s('moreActions')} disabled={disabled}
+            items={secondary.map((action) => ({ id: action, label: backlogActionLabel(card, action), danger: action === 'discard', disabled, onSelect: () => press(action) }))} />
+          {note}
+        </div>
+      )}
     </>
   )
 }

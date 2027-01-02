@@ -570,11 +570,12 @@ extension AutonomyVerificationFailure {
                         mergeWait: mergeWaits[run.runID], fastLaneDeferral: fastLaneDeferrals[run.runID])
         }
     }
-    /// Full access may open the checkout unless its files or git's own files were attacked; without a checkout it gets the backup.
-    func canLaunchManually(_ run: Run) -> Bool {
-        guard [.quarantined, .cancelled, .branchReadyUnverified].contains(run.state) else { return false }
-        return run.clonePath != nil ? run.quarantineReason != .cloneTampered : backedUpRunIDs.contains(run.runID) && !Self.isSealed(run)
+    /// The work of a stopped or finished run may go to the user's repository unless its files or git's own files were attacked; without a
+    /// checkout it comes from the backup.
+    func canTakeOver(_ run: Run) -> Bool {
+        run.state.isRetryable && !Self.isSealed(run) && (run.clonePath != nil || backedUpRunIDs.contains(run.runID))
     }
+    func canLaunchManually(_ run: Run) -> Bool { run.state != .branchReady && canTakeOver(run) }
 
     // MARK: - Schedule
 
@@ -794,7 +795,7 @@ extension AutonomyVerificationFailure {
         case .queued, .queuedConflict, .queuedQuotaWait, .queuedCapacityWait, .preparing, .running, .queuedForVerify, .verifying, .queuedForEvaluation, .evaluating: true
         case .branchReady: run.deliveryMode == .fullCycle && !run.awaitsYellowApproval && !run.isSupersededContent && deliversByItself(run)
         case .branchReadyUnverified, .awaitingWindow, .installing, .restartIssued, .postRestartSoak, .publishing, .published, .publishedClosePending, .mergedByUser,
-             .installedUnpublished, .quarantined, .cancelled, .dismissed, .superseded: false
+             .installedUnpublished, .quarantined, .cancelled, .dismissed, .superseded, .handedOffToUser: false
         }
     }
     /// Diagnosed incidents of this app that may get a run now, the most severe first.
@@ -845,7 +846,7 @@ extension AutonomyVerificationFailure {
 
     /// The user has to act on a serious repair, and did not stop it.
     private static func waitsUrgently(_ run: Run) -> Bool {
-        run.source.isSeriousIncident && run.state != .cancelled && run.quarantineReason != .userTookOver && run.quarantineReason != .revertedByUser && AutonomyDeploymentCoordinator.incidentState(for: run) == .quarantined
+        run.source.isSeriousIncident && run.state != .cancelled && run.state != .handedOffToUser && run.quarantineReason != .userTookOver && run.quarantineReason != .revertedByUser && AutonomyDeploymentCoordinator.incidentState(for: run) == .quarantined
     }
     static func repairEpisode(_ incidentID: UUID) -> String { "self-healing-waits:" + incidentID.uuidString }
     /// Brings the incident to the state of its run at once, and tells the user when the repair begins or ends to wait for them.
@@ -1304,7 +1305,7 @@ extension AutonomyVerificationFailure {
                 await move(run.runID) { $0.isSupersededContent = true }
             case .installing, .restartIssued, .postRestartSoak, .publishing, .installedUnpublished:
                 await move(run.runID) { $0.suppressHostClose = true }
-            case .published, .publishedClosePending, .mergedByUser, .cancelled, .dismissed, .superseded: break
+            case .published, .publishedClosePending, .mergedByUser, .cancelled, .dismissed, .superseded, .handedOffToUser: break
             }
         }
     }
@@ -1984,8 +1985,9 @@ extension AutonomyVerificationFailure {
             Task { await end(run.runID, .userTookOver) }
             // The slot is free at once, before the first wait.
             if tasks[run.runID] != nil { requestStop(run.runID, .userTookOver) }
-        // A finished branch is compared again before it is merged.
-        default: break
+        case .branchReady, .branchReadyUnverified, .installedUnpublished, .quarantined, .cancelled:
+            Task { try? await act(run.runID, requireReady: false) { guard await handOff(run.runID, to: chatID) else { throw ActionFailure.unavailable } } }
+        case .awaitingWindow, .installing, .restartIssued, .postRestartSoak, .publishing, .published, .publishedClosePending, .mergedByUser, .dismissed, .superseded, .handedOffToUser: break
         }
     }
 
@@ -2354,7 +2356,8 @@ extension AutonomyVerificationFailure {
     }
     /// Checkouts that earlier runs of the item left behind; the branch in their `HEAD` names the item.
     private func removeLeftovers(of itemKey: String, besides kept: String?) async {
-        let head = "ref: refs/heads/" + Self.branch(itemKey), used = Set(runs.compactMap(\.clonePath)), manager = FileManager.default
+        guard let handedOff = try? await intake.ledger.handedOffClonePaths() else { return }
+        let head = "ref: refs/heads/" + Self.branch(itemKey), used = handedOff.union(runs.compactMap(\.clonePath)), manager = FileManager.default
         for project in (try? manager.contentsOfDirectory(at: clonesRoot, includingPropertiesForKeys: nil)) ?? [] {
             for folder in (try? manager.contentsOfDirectory(at: project, includingPropertiesForKeys: nil)) ?? [] where folder.lastPathComponent.hasPrefix("backlog-") {
                 guard folder.path != kept, !used.contains(folder.path), let text = try? String(contentsOf: folder.appendingPathComponent(".git/HEAD"), encoding: .utf8),
@@ -2881,7 +2884,7 @@ extension AutonomyVerificationFailure {
                     await move(id, to: .publishedClosePending) { $0.publishedCommit = commit }
                 }
             case .queued, .queuedConflict, .queuedQuotaWait, .queuedCapacityWait, .queuedForVerify, .queuedForEvaluation, .published, .publishedClosePending, .mergedByUser,
-                 .quarantined, .cancelled, .dismissed, .superseded: break
+                 .quarantined, .cancelled, .dismissed, .superseded, .handedOffToUser: break
             }
         }
         mirrorIncidents()
@@ -4259,9 +4262,7 @@ extension AutonomyVerificationFailure {
                       run.revertNonce == nil || !model.restartRequested else { throw ActionFailure.unavailable }
                 let others = run.state == .installedUnpublished ? train(of: run).dropFirst() : []
                 guard await move(id, to: .dismissed, from: run.state) else { throw ActionFailure.unavailable }
-                // Their build is given up with this run, but not their work.
-                for other in others { await move(other.runID, to: .branchReady, from: .installedUnpublished) { Self.forgetBuild(&$0); $0.unpublishedReason = nil } }
-                if run.state == .installedUnpublished { await discardStage(nonce: nil, batch: run.batchID, run, "dismissed_by_user") }
+                if run.state == .installedUnpublished { await giveUpBuild(of: run, others: others, "dismissed_by_user") }
                 if run.state == .quarantined, run.clonePath != nil { _ = await backUpQuarantinedClone(run) }
                 if let path = run.clonePath { await deleteClone(path, chatID: run.chatID) }
                 await removeLeftovers(of: run.itemKey, besides: nil)
@@ -4531,7 +4532,7 @@ extension AutonomyVerificationFailure {
             await end(id, .autoReadyCancelled)
             return true
         case .installing, .restartIssued, .postRestartSoak, .publishing, .published, .publishedClosePending, .mergedByUser, .installedUnpublished,
-             .quarantined, .cancelled, .dismissed, .superseded: return false
+             .quarantined, .cancelled, .dismissed, .superseded, .handedOffToUser: return false
         }
     }
     /// The same for one item, on the user's request: its run ends or its finished branch waits for the user, and an item without a run waits for
@@ -4623,20 +4624,28 @@ extension AutonomyVerificationFailure {
 
     enum TakeoverMode: Equatable, Sendable { case fixAndMerge, manualFullAccess }
 
-    /// The user's own chat with the project's full rights in the checkout of a stopped run, prefilled with full run context.
+    /// The user's own chat with the project's full rights on the work of a stopped run, prefilled with full run context.
     @discardableResult
     func launchManuallyFullAccess(_ id: UUID) async throws -> Chat {
+        try await takeOver(id, elementID: UIElementID.autonomyRunLaunchManual, openChat: true, isAllowed: canLaunchManually)
+    }
+    /// The same for a stopped run or a finished branch, also from the web, which opens the chat itself.
+    @discardableResult
+    func takeOverIntoSlot(_ id: UUID, openChat: Bool = true) async throws -> Chat {
+        try await takeOver(id, elementID: UIElementID.autonomyRunTakeOver, openChat: openChat, isAllowed: canTakeOver)
+    }
+    private func takeOver(_ id: UUID, elementID: String, openChat: Bool, isAllowed: (Run) -> Bool) async throws -> Chat {
         let existing = run(id)
         do {
             let chat: Chat = try await act(id) {
-                guard let run = run(id), canLaunchManually(run), tasks[id] == nil,
+                guard let run = run(id), isAllowed(run), tasks[id] == nil,
                       let project = model.project(run.projectID), !project.isRemoved else { throw ActionFailure.unavailable }
-                return try await openTakeoverChat(for: run, project: project, clone: run.clonePath, mode: .manualFullAccess, openChat: true)
+                return try await openTakeoverChat(for: run, project: project, clone: run.clonePath, mode: .manualFullAccess, openChat: openChat)
             }
-            recordRunUIAction(elementID: UIElementID.autonomyRunLaunchManual, action: .click, run: existing, runID: id, outcome: "launched")
+            recordRunUIAction(elementID: elementID, action: .click, run: existing, runID: id, outcome: "launched")
             return chat
         } catch {
-            recordRunUIAction(elementID: UIElementID.autonomyRunLaunchManual, action: .click, run: existing, runID: id, outcome: "error")
+            recordRunUIAction(elementID: elementID, action: .click, run: existing, runID: id, outcome: "error")
             throw error
         }
     }
@@ -4677,68 +4686,59 @@ extension AutonomyVerificationFailure {
         return (targetBranch, commitSHA)
     }
 
+    /// A chat of the user with the project's full rights on a local branch with the run's work, in a warm slot where the project has them.
     private func openTakeoverChat(for run: Run, project: Project, clone: String?, mode: TakeoverMode, openChat: Bool) async throws -> Chat {
+        // Unsafe files must not reach the user's repository.
+        guard !Self.isSealed(run) else { throw ActionFailure.unavailable }
         let clone = clone.flatMap { FileManager.default.fileExists(atPath: $0) ? $0 : nil }
         if let clone { guard AutonomyBacklogClone.tampering(in: clone) == nil else { throw Halt.quarantine(.cloneTampered) } }
-        else if Self.isSealed(run) { throw ActionFailure.unavailable }
         guard let used = preferredTakeoverConnection(for: run), let client = model.client(used) else { throw ActionFailure.agentUnavailable }
         var headSHA: String?
         if let clone { headSHA = try? await AutonomyGit.text(["rev-parse", "HEAD"], in: clone) }
-        let place = try await AutonomyBacklogClone.locate(project)
-        let runTitle = title(of: run)
-        let chatID = UUID().uuidString
-        let worktree: ChatWorktree?
-        let sessionProjectPath: String
-        let importedBranch: String?
-        let importedCommitSHA: String?
-        switch (mode, clone) {
-        case (_, nil):
-            let restored = try await Self.restoreBackup(of: run, in: place.repository)
-            worktree = nil
-            sessionProjectPath = project.path
-            importedBranch = restored.branch
-            importedCommitSHA = restored.commitSHA
-        case (.fixAndMerge, let clone?):
-            // Import the quarantined clone's changes into the main repository and run the repair chat in the main checkout
-            // so it has `origin`, full git history/tags, `.build/verification`, and `request_app_restart`.
-            let imported = try await importQuarantinedBranch(for: run, from: clone, into: place.repository, title: runTitle)
-            worktree = nil
-            sessionProjectPath = project.path
-            importedBranch = imported.branch
-            importedCommitSHA = imported.commitSHA
-        case (.manualFullAccess, let clone?):
-            let wt = ChatWorktree(path: clone, branch: run.branch, subfolder: place.subfolder, existing: true)
-            worktree = wt
-            sessionProjectPath = wt.workingDirectory
-            importedBranch = nil
-            importedCommitSHA = nil
-        }
-        let role = project.chatRole(model.roleCatalog)
-        let permissions = role.profile(for: project, addOns: WorkspaceModel.projectAddOns(project), sharedRoots: model.sharedRoots, catalog: model.roleCatalog)
+        let repository = try await AutonomyBacklogClone.locate(project).repository
+        let runTitle = title(of: run), chatID = UUID().uuidString
+        let imported = if let clone { try await importQuarantinedBranch(for: run, from: clone, into: repository, title: runTitle) }
+            else { try await Self.restoreBackup(of: run, in: repository) }
         let choice = model.resolveValidatedHandoffModelAndEffort(agent: used, model: nil, effort: nil, project: project.id)
-        let session = try await client.createSession(projectPath: sessionProjectPath, permissions: permissions, model: choice.model, route: .direct,
-            chatDirectory: model.initialChatDirectoryArguments(id: chatID, agent: used, projectPath: sessionProjectPath, projectID: project.id, projectName: project.name,
-                                                               permissions: permissions, roleID: role.id))
-        var chat = Chat(session: session, projectID: project.id, title: runTitle, model: choice.model)
-        chat.id = chatID; chat.effort = choice.effort; chat.route = .direct; chat.worktree = worktree; chat.inheritsProjectAccess = true
+        // One slot operation until the chat is stored, or the periodic pass would take its slot for an abandoned one.
+        let chat = try await model.warmSlotOperation(chatID) { [self] () -> Result<Chat, any Error> in
+            let worktree = await takeoverSlot(project, branch: imported.branch, chatID: chatID)
+            do {
+                let folder = worktree?.workingDirectory ?? project.path, role = project.chatRole(model.roleCatalog)
+                let permissions = role.profile(for: project, addOns: WorkspaceModel.projectAddOns(project), sharedRoots: model.sharedRoots, catalog: model.roleCatalog)
+                let session = try await client.createSession(projectPath: folder, permissions: permissions, model: choice.model, route: .direct,
+                    chatDirectory: model.initialChatDirectoryArguments(id: chatID, agent: used, projectPath: folder, projectID: project.id, projectName: project.name,
+                                                                       permissions: permissions, roleID: role.id))
+                var chat = Chat(session: session, projectID: project.id, title: runTitle, model: choice.model)
+                chat.id = chatID; chat.effort = choice.effort; chat.route = .direct; chat.worktree = worktree; chat.inheritsProjectAccess = true
+                model.state.chats.append(chat)
+                model.tokenTotals[chatID] = .zero
+                model.loadedThreads.insert(chatID)
+                do { try await model.store.save(model.state) } catch {
+                    model.state.chats.removeAll { $0.id == chatID }
+                    model.tokenTotals[chatID] = nil
+                    model.loadedThreads.remove(chatID)
+                    throw error
+                }
+                return .success(chat)
+            } catch {
+                if let worktree { await giveBackTakeoverSlot(worktree, project, chatID: chatID) }
+                return .failure(error)
+            }
+        }.get()
         let prompt = Self.quarantinedRunPrompt(run: run, title: runTitle, projectName: project.name, clonePath: clone ?? "", headSHA: headSHA,
                                                isSwitchboard: isSwitchboard(project), mode: mode,
-                                               importedBranch: importedBranch, importedCommitSHA: importedCommitSHA,
-                                               backupRef: clone == nil ? Self.backupRef(run.runID) : nil)
-        model.state.chats.append(chat)
-        model.tokenTotals[chatID] = .zero
-        model.loadedThreads.insert(chatID)
-        try await model.store.save(model.state)
+                                               importedBranch: imported.branch, importedCommitSHA: imported.commitSHA,
+                                               backupRef: clone == nil ? Self.backupRef(run.runID) : nil, worktreePath: chat.worktree?.path)
+        if await !handOff(run.runID, to: chatID) { AppLog.lifecycle.error("Backlog run \(run.runID.uuidString.prefix(8), privacy: .public) has a takeover chat but was not handed over") }
         switch mode {
         case .manualFullAccess:
             model.updateDraft(chatID: chatID) { _ in prompt }
-            await move(run.runID, to: .quarantined) { $0.quarantineReason = .userTookOver }
             if openChat {
                 await model.openChat(chat)
                 model.focusComposer()
             }
         case .fixAndMerge:
-            await move(run.runID, to: .quarantined) { $0.quarantineReason = .userTookOver }
             if openChat { await model.openChat(chat) }
             let outcome = await model.deliver(text: prompt, project: project, threadID: chatID,
                                               localID: "local-user:fix-merge:\(run.runID.uuidString)",
@@ -4751,6 +4751,68 @@ extension AutonomyVerificationFailure {
         }
         return chat
     }
+    /// The branch in a warm slot; nil means the project folder, which then keeps its own branch.
+    private func takeoverSlot(_ project: Project, branch: String, chatID: String) async -> ChatWorktree? {
+        let path = project.path, pool = model.warmSlotPool, limits = model.warmSlotLimits
+        guard ChatDirectory.supportsVerifyBuild(projectPath: path) else { return nil }
+        do {
+            var worktree = try await Task.detached {
+                try await pool.reacquire(projectPath: path, ownerID: SlotOwnerID.chat(chatID), branch: branch, preferredSlotIndex: nil,
+                                         maxSlots: limits.slots, minFreeDiskGB: limits.freeDiskGB).worktree
+            }.value
+            // The prompt names the branch, so the chat's title must not rename it.
+            worktree.branchSettled = true
+            return worktree
+        } catch {
+            AppLog.lifecycle.error("No warm slot for a takeover chat: \(error.localizedDescription, privacy: .public)")
+            return nil
+        }
+    }
+    private func giveBackTakeoverSlot(_ worktree: ChatWorktree, _ project: Project, chatID: String) async {
+        if worktree.poolSlotIndex == nil { _ = await model.worktrees.remove(worktree, projectPath: project.path) }
+        else { _ = try? await model.warmSlotPool.release(projectPath: project.path, ownerID: SlotOwnerID.chat(chatID)) }
+    }
+
+    /// Ends the automatic work on a stopped or finished run for good. Its checkout and its chat stay as they are. False when the run went on meanwhile.
+    private func handOff(_ id: UUID, to chatID: String?) async -> Bool {
+        guard let run = run(id), run.state.isRetryable || run.state == .installedUnpublished, run.revertNonce == nil || !model.restartRequested else { return false }
+        let others = run.state == .installedUnpublished ? train(of: run).dropFirst() : []
+        guard await move(id, to: .handedOffToUser, from: run.state, { $0.handedOffChatID = chatID }) else { return false }
+        if run.state == .installedUnpublished { await giveUpBuild(of: run, others: others, "handed_off_to_user") }
+        model.overviewChanges.send()
+        model.refreshDockBadge()
+        model.mobileRemote.requestPublication(immediate: true)
+        return true
+    }
+    /// The build of a run that left `installedUnpublished`. The others in it lose the build, but not their work.
+    private func giveUpBuild(of run: Run, others: ArraySlice<Run>, _ reason: String) async {
+        for other in others { await move(other.runID, to: .branchReady, from: .installedUnpublished) { Self.forgetBuild(&$0); $0.unpublishedReason = nil } }
+        await discardStage(nonce: nil, batch: run.batchID, run, reason)
+    }
+
+    /// The user takes a stopped or finished run as it is: nothing is deleted or archived, and the run's own chat becomes theirs.
+    func releaseRunToUser(_ id: UUID) async throws {
+        if !isReady { await reload() }
+        let existing = run(id)
+        do {
+            try await act(id, requireReady: false) {
+                guard let run = run(id), tasks[id] == nil else { throw ActionFailure.unavailable }
+                @MainActor func setJoined(_ joined: Bool?) {
+                    guard let index = run.chatID.flatMap(model.chatIndex) else { return }
+                    model.state.chats[index].userJoined = joined
+                    model.persist()
+                }
+                // Before the run is over, or the clean-up of finished worker chats may archive it.
+                let joined = run.chatID.flatMap(model.chat)?.userJoined
+                setJoined(true)
+                guard await handOff(id, to: run.chatID) else { setJoined(joined); throw ActionFailure.unavailable }
+            }
+            recordRunUIAction(elementID: UIElementID.autonomyRunReleaseToUser, action: .click, run: existing, runID: id, outcome: "released")
+        } catch {
+            recordRunUIAction(elementID: UIElementID.autonomyRunReleaseToUser, action: .click, run: existing, runID: id, outcome: "error")
+            throw error
+        }
+    }
 
     private func recordRunUIAction(elementID: String, action: UIActionKind, run: Run?, runID: UUID, outcome: String) {
         model.recordUIAction(elementID: elementID, action: action, category: .autonomy,
@@ -4760,7 +4822,9 @@ extension AutonomyVerificationFailure {
     /// Self-contained English agent prompt for continuing or fixing and merging a quarantined autonomous run.
     static func quarantinedRunPrompt(run: Run, title: String, projectName: String, clonePath: String, headSHA: String?,
                                      isSwitchboard: Bool, mode: TakeoverMode,
-                                     importedBranch: String? = nil, importedCommitSHA: String? = nil, backupRef: String? = nil) -> String {
+                                     importedBranch: String, importedCommitSHA: String, backupRef: String? = nil, worktreePath: String? = nil) -> String {
+        let isFinished = run.state == .branchReady || run.state == .branchReadyUnverified
+        let status = isFinished ? "finished" : run.state == .cancelled ? "cancelled" : "quarantined"
         let reasonCode = run.quarantineReason?.rawValue ?? run.state.rawValue
         let reasonSummary = AutonomyBacklogRunsView.stopReason(run, language: .english)
         let kind = run.source.isIncident ? "incident repair" : "backlog run"
@@ -4768,43 +4832,34 @@ extension AutonomyVerificationFailure {
         var lines: [String] = []
         switch mode {
         case .fixAndMerge:
-            lines.append("Fix, verify, and merge the quarantined autonomous \(kind) below.")
+            lines.append("Fix, verify, and merge the \(status) autonomous \(kind) below.")
         case .manualFullAccess:
-            lines.append("Continue this quarantined autonomous \(kind) manually with full project access.")
+            lines.append("Continue this \(status) autonomous \(kind) manually with full project access.")
         }
         lines.append("")
         lines.append("Context:")
         lines.append("- \(run.source.isIncident ? "Incident" : "Task"): \(title)")
         lines.append("- Project: \(projectName)")
-        if let importedBranch, !importedBranch.isEmpty {
-            lines.append("- Imported branch (in this main repository): \(importedBranch) (base: \(run.baseBranch) @ \(String(run.baseSHA.prefix(12))))")
-            if let importedCommitSHA, !importedCommitSHA.isEmpty {
-                lines.append("- Imported commit SHA: \(importedCommitSHA)")
-            }
-            if let backupRef {
-                lines.append("- Restored from backup ref: \(backupRef) (the original checkout was cleaned up; this branch has all of its work)")
-            } else {
-                lines.append("- Original quarantined clone (reference only; do not `git fetch` from it): \(clonePath)")
-            }
-            if let sha = headSHA?.trimmingCharacters(in: .whitespacesAndNewlines), !sha.isEmpty {
-                lines.append("- Original clone HEAD SHA: \(sha)")
-            }
+        let place = worktreePath == nil ? "in this main repository" : "checked out in this worktree"
+        lines.append("- Imported branch (\(place)): \(importedBranch) (base: \(run.baseBranch) @ \(String(run.baseSHA.prefix(12))))")
+        if let worktreePath { lines.append("- Worktree path: \(worktreePath)") }
+        lines.append("- Imported commit SHA: \(importedCommitSHA)")
+        if let backupRef {
+            lines.append("- Restored from backup ref: \(backupRef) (the original checkout was cleaned up; this branch has all of its work)")
         } else {
-            lines.append("- Branch: \(run.branch ?? "(detached)") (base: \(run.baseBranch) @ \(String(run.baseSHA.prefix(12))))")
-            lines.append("- Worktree path: \(clonePath)")
-            if let sha = headSHA?.trimmingCharacters(in: .whitespacesAndNewlines), !sha.isEmpty {
-                lines.append("- Commit SHA: \(sha)")
-            } else if let tree = run.candidateTree, !tree.isEmpty {
-                lines.append("- Candidate tree: \(tree)")
-            }
-            if mode == .manualFullAccess {
-                lines.append("- Checkout note: this is an isolated shallow clone with no `origin` remote, no `.build/verification` queue, and no `request_app_restart` tool.")
-            }
+            lines.append("- Original clone of the run (reference only; do not `git fetch` from it): \(clonePath)")
+        }
+        if let sha = headSHA?.trimmingCharacters(in: .whitespacesAndNewlines), !sha.isEmpty {
+            lines.append("- Original clone HEAD SHA: \(sha)")
         }
         if let sourceChat = run.chatID, !sourceChat.isEmpty {
             lines.append("- Autonomous run chat: switchboard-chat:\(sourceChat)")
         }
-        lines.append("- Quarantine reason: \(reasonCode) — \(reasonSummary)")
+        if isFinished {
+            lines.append("- Status: \(reasonCode) (\(run.state == .branchReady ? "the automatic checks passed" : "the automatic checks did not pass or finish"))")
+        } else {
+            lines.append("- Quarantine reason: \(reasonCode) — \(reasonSummary)")
+        }
         if let detail = run.lastFailureDetail?.trimmingCharacters(in: .whitespacesAndNewlines), !detail.isEmpty {
             lines.append("- Last failure detail: \(detail)")
         }
@@ -4818,12 +4873,14 @@ extension AutonomyVerificationFailure {
         }
         lines.append("")
         lines.append("Next steps:")
-        if let importedBranch, !importedBranch.isEmpty {
-            lines.append("1. Check `git status` in this main repository checkout first (do not disturb unrelated local work), then inspect `git log -n 5 \(importedBranch)` and `git diff \(run.baseBranch)...\(importedBranch)`.")
-        } else {
+        if worktreePath != nil {
             lines.append("1. Inspect `git status`, `git log -n 5`, and `git diff \(run.baseBranch)...HEAD` in this worktree.")
+        } else {
+            lines.append("1. Check `git status` in this main repository checkout first (do not disturb unrelated local work), then inspect `git log -n 5 \(importedBranch)` and `git diff \(run.baseBranch)...\(importedBranch)`.")
         }
         switch run.quarantineReason {
+        case _ where isFinished:
+            lines.append("2. Review the diff, then finish what the user asks for.")
         case .diffTooLargeForAutoPublish, .diffTooLarge, .autoReadyScopeExceeded:
             lines.append("2. Review the diff thoroughly (it exceeded automatic size/scope limits) and trim any unintended changes.")
         case .mergeConflict, .rebaseConflict, .realDiffConflict, .mainKeepsMoving, .rebaseCapExceeded:
@@ -4837,8 +4894,8 @@ extension AutonomyVerificationFailure {
         default:
             lines.append("2. Diagnose and resolve the quarantine cause (`\(reasonCode)`) and finish any incomplete work.")
         }
-        if mode == .manualFullAccess, backupRef == nil {
-            lines.append("3. Run the relevant local lint and test checks in this clone; perform any merge, install, restart, and publish from the main repository checkout (or use Fix & Merge with Agent) and \(ending).")
+        if worktreePath != nil {
+            lines.append("3. Run fast lint and the targeted tests for the changed files, commit with a `changelog.d/<slug>.md` fragment, deliver the branch through the release pool with `park_branch`, and \(ending).")
         } else if isSwitchboard {
             lines.append("3. Run the relevant lint, tests, and verification checks for the changed files, then submit through the project's verification workflow (`python3 scripts/verify-project.py`), install the verified build, call `request_app_restart` once, verify live after restart, publish to `origin/\(run.baseBranch)`, and \(ending).")
         } else {

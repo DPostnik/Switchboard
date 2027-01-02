@@ -126,6 +126,8 @@ public enum UIElementID {
     public static let autonomyRunRetry = "autonomy.run.retry"
     public static let autonomyRunLaunchManual = "autonomy.run.launch_manual"
     public static let autonomyRunCoordinator = "autonomy.run.coordinator"
+    public static let autonomyRunTakeOver = "autonomy.run.take_over"
+    public static let autonomyRunReleaseToUser = "autonomy.run.release_to_user"
 
     // Chat actions (never log message text or titles)
     public static let chatCreate = "chat.create"

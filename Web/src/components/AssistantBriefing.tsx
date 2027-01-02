@@ -2,19 +2,20 @@ import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } 
 import { fetchAssistantVideoToken } from '../direct'
 import { t } from '../i18n'
 import { s, showMoreLabel, type StringKey } from '../i18n/strings'
-import { assistantDismissPrefix, assistantPlanPrefix, assistantRedoPrefix, commands } from '../protocol/commands'
+import { assistantDismissPrefix, assistantPlanPrefix, assistantRedoPrefix, backlogChatPrefix, commands } from '../protocol/commands'
 import { assistantRedoTarget, autonomyTarget, confirmManualLiveTarget, projectActionTarget, type DirectDangerousAction } from '../protocol/directTransport'
 import { backlogCards, isOpenEvent, safeLink } from '../protocol/overview'
 import { findProject } from '../protocol/snapshot'
 import type {
   AssistantBriefingDismissScope, AssistantPlanUserAction, RemoteAssistantBriefing, RemoteAssistantBriefingDecisionItem, RemoteAssistantBriefingNeedsYouItem, RemoteAssistantBriefingShippedItem, RemoteAssistantStatus,
-  RemoteBacklogCard, RemoteBacklogDeliveryActionID, RemoteBacklogInboxNote, RemoteCommand, RemoteDevice,
+  RemoteBacklogActionID, RemoteBacklogCard, RemoteBacklogDeliveryActionID, RemoteBacklogInboxNote, RemoteCommand, RemoteDevice,
 } from '../protocol/types'
+import { ActionMenu } from './ComposerMenus'
 import { BacklogSource, unlistedFiles, useBacklogDetail } from './DecisionsModal'
 import { DirectConfirmDialog, useDirectActions } from './DirectActionsContext'
 import type { EngineLike } from './engineLike'
 import { formatFullDateTime, formatRelative } from './format'
-import { Calm, CopyChatLink, ExpandButton, FileList, ItemDetails, Section, SiteLink, type OverviewItem, type Progress } from './OverviewCards'
+import { backlogActionLabel, BacklogNote, Calm, CopyChatLink, DiscardConfirmation, ExpandButton, FileList, ItemDetails, Section, SiteLink, type OverviewItem, type Progress } from './OverviewCards'
 import { ShadowReviewBar } from './ShadowReviewBar'
 
 type Base = { owner: string; device: string; project: string }
@@ -37,12 +38,15 @@ export interface BriefingHost {
   perform: (make: (base: Base) => RemoteCommand, projectID: string) => void
   /** Opens the chat; one that left the list is restored first. */
   openChat: (chatID: string | null | undefined, projectID: string | undefined, primary?: boolean) => ReactNode
+  /** The same for a menu item, which brings its own label. */
+  openChatID: (chatID: string, projectID: string) => void
   /** The notes of the backlog inbox, each with its own button. */
   inboxNotes: (notes: RemoteBacklogInboxNote[], eventID: string, projectID: string) => ReactNode
   /** The button that closes the matter without an answer; null when the Mac has no such command for it. */
   dismissNeed: (need: Need) => ReactNode
   backlogProgress: (card: Pick<RemoteBacklogCard, 'id' | 'digest'>) => Progress
   deliver: (card: Pick<RemoteBacklogCard, 'id' | 'digest'>, projectID: string, action: RemoteBacklogDeliveryActionID) => void
+  backlogAction: (card: Pick<RemoteBacklogCard, 'id' | 'digest'>, projectID: string, action: RemoteBacklogActionID) => void
   /** The card of the same matter that the one-by-one review can show. */
   reviewItemOf: (need: Need) => OverviewItem | undefined
   review: (item: OverviewItem) => void
@@ -58,6 +62,10 @@ const needKinds = new Map<string, StringKey>([
   ['plan_gate', 'needKindPlan'], ['needs_decision', 'needKindDecision'], ['chat_approval', 'needKindApproval'], ['settings_proposal', 'needKindSettings'],
   ['browser_assist', 'needKindBrowser'], ['chat_question', 'waitingForAnswer'], ['inbox_unstructured', 'needKindInbox'], ['pr_alert', 'needKindPullRequest'], ['project_card', 'projectCard'],
 ])
+/** Matters of an autonomous run: the user acts on the run, and its chat is only history. */
+const runKinds = new Set(['quarantine', 'needs_network', 'yellow_branch_ready', 'installed_unpublished'])
+/** The direct actions on a run with the code in `need.actions` that allows each one. */
+const runActions: Array<[RemoteBacklogActionID, string]> = [['takeOver', 'take_over'], ['retry', 'retry'], ['coordinator', 'coordinator'], ['releaseToUser', 'release_to_user']]
 const outcomes = new Map<string, StringKey>([
   ['done', 'outcomeDone'], ['finished', 'autoReadyFinished'], ['queued', 'autoReadyQueued'], ['running', 'autoReadyRunning'],
   ['published', 'outcomePublished'], ['publishedClosePending', 'outcomePublished'], ['mergedByUser', 'outcomePublished'], ['branchReady', 'outcomeBranchReady'],
@@ -303,10 +311,20 @@ function NeedCard({ need, host, onConfirm }: { need: Need; host: BriefingHost; o
   const isPlan = need.kind === 'plan_gate', isInbox = need.kind === 'inbox_unstructured', isYellow = need.kind === 'yellow_branch_ready'
   const runCardID = need.runID ? ((isYellow ? 'run-ready:' : 'run-stopped:') + need.runID).toLowerCase() : null
   const card = useMemo(() => backlogCards(device, owner).find((entry) => entry.card.id.toLowerCase() === runCardID)?.card, [device, owner, runCardID])
+  const isRun = runKinds.has(need.kind), isQuarantine = need.kind === 'quarantine'
+  const offers = (action: RemoteBacklogActionID) => card !== undefined && (card.actions.includes(action) || card.secondaryActions?.includes(action) === true)
+  // The card version that the user is asked about before it is discarded: a changed card resets it.
+  const [confirming, setConfirming] = useState<string | null>(null)
+  const runChat = card && backlogChatPrefix + card.id, runProgress = card ? host.backlogProgress(card) : 'idle'
+  const runDisabled = !online || card?.busy === true || runProgress === 'busy' || (runChat !== undefined && host.isBlocked(runChat))
+  const delivers = owner !== undefined && need.runID != null && (allows('merge_branch') || allows('retry_publish'))
+  const act = (action: RemoteBacklogActionID) => { if (card && owner) host.backlogAction(card, owner, action) }
+  // A chat that left the list is restored first, which may take a while or fail.
+  const history = isRun && need.chatID && !device.snapshot.chats.some((chat) => chat.id === need.chatID) ? host.progressOf(need.chatID) : 'idle'
   const files = need.files?.length ? need.files : card?.matchedFiles ?? []
   const readsSource = allows('decide_item') && need.itemKey != null && project !== undefined
   const source = useBacklogDetail(host.engine, device, open && readsSource ? { project, source: { item: need.itemKey!, version: need.digest ?? need.updatedAt } } : undefined, online)
-  const filesTitle: StringKey = isYellow || need.kind === 'quarantine' ? 'backlogMatchedFiles' : 'backlogPredictedFiles'
+  const filesTitle: StringKey = isYellow || isQuarantine ? 'backlogMatchedFiles' : 'backlogPredictedFiles'
   const expandable = !isInbox && (isPlan || readsSource || Boolean(need.detail) || files.length > fileLimit)
   const expanded = expandable && open
   const reviewItem = isPlan || isInbox ? undefined : host.reviewItemOf(need)
@@ -336,7 +354,11 @@ function NeedCard({ need, host, onConfirm }: { need: Need; host: BriefingHost; o
       <SiteLink url={waiting?.url} />
       {expandable && <ExpandButton open={open} label={isPlan ? 'briefingFullPlan' : 'expandFullDetails'} onToggle={() => setOpen(!open)} />}
       {isInbox && allows('archive_inbox_note') && <InboxNotes need={need} host={host} />}
-      <div className="item-foot">
+      {isRun && card && confirming === card.digest ? (
+        <div className="item-foot">
+          <DiscardConfirmation disabled={runDisabled} onConfirm={() => { setConfirming(null); act('discard') }} onCancel={() => setConfirming(null)}><BacklogNote card={card} send={runProgress} /></DiscardConfirmation>
+        </div>
+      ) : <div className="item-foot">
         {isPlan && need.runID && need.digest && owner && <PlanActions need={need} runID={need.runID} digest={need.digest} owner={owner} host={host} />}
         {allows('merge_branch') && owner && need.runID && <DeliveryActions action="deliver" label="briefingMergeYellow" card={card} fallback={need.digest ? { id: 'run-ready:' + need.runID, digest: need.digest } : undefined} owner={owner} host={host} />}
         {allows('retry_publish') && owner && need.runID && <DeliveryActions action="retryPublish" label="briefingRetryPublish" card={card} owner={owner} host={host} />}
@@ -350,20 +372,32 @@ function NeedCard({ need, host, onConfirm }: { need: Need; host: BriefingHost; o
               onClick={() => onConfirm({ action: 'clear_autonomy_pause', target: autonomyTarget, title: s('autonomyClearPause') })}>{s('autonomyClearPause')}</button>
           )}
           {allows('run_standard_role') && need.projectID && need.runID && (
-            <button type="button" className="button small primary" disabled={!online}
+            <button type="button" className="button small primary" disabled={runDisabled}
               onClick={() => onConfirm({ action: 'run_needs_network_standard', target: projectActionTarget({ project: need.projectID!, value: need.runID! }), title: s('briefingRunStandard') })}>{s('briefingRunStandard')}</button>
           )}
           {allows('cancel_orphan_train') && need.projectID && need.trainID && (
             <button type="button" className="button small danger" disabled={!online}
               onClick={() => onConfirm({ action: 'cancel_orphan_train', target: projectActionTarget({ project: need.projectID!, value: need.trainID! }), title: s('briefingCancelTrain'), danger: true })}>{s('briefingCancelTrain')}</button>
           )}
+          {isRun && card && owner && runActions.filter(([action, code]) => offers(action) && (allows(code) || (isQuarantine && action === 'takeOver'))).map(([action]) => (
+            <button key={action} type="button" className={'button small' + (isQuarantine && action !== 'releaseToUser' ? ' primary' : '')} disabled={runDisabled} onClick={() => act(action)}>{backlogActionLabel(card, action)}</button>
+          ))}
           {reviewItem && (
             <button type="button" className={'button small' + (need.kind === 'needs_decision' ? ' primary' : '')} onClick={() => host.review(reviewItem)}>{s(need.kind === 'needs_decision' ? 'briefingDecide' : 'briefingReview')}</button>
           )}
-          {host.openChat(need.chatID, owner, need.kind.startsWith('chat_') && !reviewItem)}
+          {isRun ? (
+            <ActionMenu label={s('moreActions')} items={[
+              ...(need.chatID && owner ? [{ id: 'agentHistory', label: s('agentHistory'), disabled: history === 'busy', onSelect: () => host.openChatID(need.chatID!, owner) }] : []),
+              ...(card && owner && offers('discard') ? [{ id: 'discard', label: backlogActionLabel(card, 'discard'), danger: true, disabled: runDisabled, onSelect: () => setConfirming(card.digest) }] : []),
+            ]} />
+          ) : host.openChat(need.chatID, owner, need.kind.startsWith('chat_') && !reviewItem)}
           {host.dismissNeed(need)}
+          {history !== 'idle' && <span className={history === 'failed' ? 'attention-error' : 'attention-card-detail'}>{s(history === 'failed' ? 'restoreFailed' : 'opening')}</span>}
+          {/* The row that merges or publishes tells about the card itself. */}
+          {isRun && card && !delivers && <BacklogNote card={card} send={runProgress} />}
         </div>
-      </div>
+        {isRun && runChat && host.delivery(runChat)}
+      </div>}
       <CopyChatLink chatID={need.chatID} />
     </article>
   )
@@ -397,7 +431,7 @@ function DeliveryActions({ action, label, card, fallback, owner, host }: {
   host: BriefingHost
 }) {
   const target = card ? (card.actions.includes(action) ? card : undefined) : fallback
-  const progress = target ? host.backlogProgress(target) : 'idle', isWorking = card?.busy === true
+  const version = target ?? card, progress = version ? host.backlogProgress(version) : 'idle', isWorking = card?.busy === true
   return (
     <div className="attention-card-actions">
       <button type="button" className="button small primary" disabled={!host.online || !target || isWorking || progress === 'busy'} onClick={() => target && host.deliver(target, owner, action)}>{s(label)}</button>

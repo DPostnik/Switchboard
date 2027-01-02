@@ -533,8 +533,10 @@ Transport and formatting flags (excluded from functional gate checks): `--chat`,
     `WorkspaceModel+RemoteBacklog.swift`: only an action the published card offers, in its own project and with the
     current card digest; refuses a stale, missing or busy card and an unanswered question with options, and never
     fills in a recommendation silently), `set_project_hidden` (2026-12-30: hides a shared project in the Mac's sidebar or
-    shows it again; it changes neither the project's files nor its web access); all others rejected. Discard, revert, full-access launch, push of a local
-    merge and delivery of an unverified branch stay on the Mac.
+    shows it again; it changes neither the project's files nor its web access); all others rejected. Since 2027-01-02 `takeOver` on a stopped run or a
+    finished branch opens a new chat of the user with the project's own role on the run's imported branch (prompt stays a draft; never for
+    `cloneTampered` or `unsafeFiles`), and `releaseToUser` only ends the automatic work. Revert, push of a local merge and delivery of an
+    unverified branch stay on the Mac.
   - Mac-only card actions (`requires: "mac"`, 2026-12-30): `card_action` refuses them on both transports. The Direct
     dangerous action `run_overview_card_action` runs them after a confirmation that the Mac writes (`DirectConfirmationGate`).
     Its target is `DirectOverviewCardActionTarget`: project, card, action, card digest, the user's text or choice, and whether
