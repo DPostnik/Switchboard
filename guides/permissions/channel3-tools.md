@@ -215,7 +215,7 @@ Transport and formatting flags (excluded from functional gate checks): `--chat`,
   2026-12-19, 2026-12-26):** paths strictly from project root and `SavedState.backlogHub` (validated
   against `SharedRoots.refusal` and symlinks, invariant 2); returned items marked `untrusted_data: true`.
   Open statuses: `raw`, `needs_decision`, `waiting_external`, `ready`, `deferred`; an untagged item has
-  none. `update_backlog_item` re-reads under `flock`, refuses an ambiguous title and a changed
+  none, and `add_backlog_item` without a `status` writes `raw`. `update_backlog_item` re-reads under `flock`, refuses an ambiguous title and a changed
   `expected_content_hash`, and never moves `needs_decision` to `ready` for an agent (invariant 5).
   `ChatDirectoryRuntime/backlog.py` is the only writer of backlog files and never opens SQLite; the app
   runs it as `backlog.py --host-update` and `--host-close` (`WorkspaceModel+Backlog.swift`), with `--allow-promotion` only
@@ -227,6 +227,9 @@ Transport and formatting flags (excluded from functional gate checks): `--chat`,
   data, so by itself it never makes an item `ready`. With `--approvals-stdin` (2027-01-02) the app passes the user-confirmed
   `ready` decisions of that ledger, each bound to section, title and the content hashes before and after the change; only an
   exactly matching `update` is applied. New items that ask for `ready` and `waiting_external` items are still refused.
+  It moves a note to `inbox/done/` without an edit only when it is a `close` note whose single target in its section is
+  already `[x]`; every other refused note stays and is shown with a redacted preview. Its `--archive-note` runs only for a
+  user click (Web `archive_inbox_note`: one listed `.md` basename, no links).
 - **Switchboard state & schedule control (`--app-state`, `--schedule-control`, 2026-12-19, 2026-12-21):**
   `--app-state` strictly for interactive built-in `Developer`/`Operator` and the coordinator (all-project read scope,
   `PRAGMA query_only=ON`, `untrusted_data: true`, redaction, non-secret metadata only, invariant 11;

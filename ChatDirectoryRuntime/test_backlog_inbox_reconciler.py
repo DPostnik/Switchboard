@@ -222,6 +222,72 @@ class ReconcilerTests(unittest.TestCase):
         self.file.write_text(BACKLOG + "\n### shop\n- [ ] **Other shop** [raw]\n")
         self.assert_refused(update("Raw one", "deferred"), "ambiguous")
 
+    def test_a_close_note_of_one_closed_item_is_only_archived(self):
+        closed = BACKLOG.replace("- [ ] **Later**", "- [x] **Later**").replace("- [ ] **Twin**", "- [x] **Twin**").replace("- [ ] **Foreign**", "- [x] **Foreign**")
+        self.file.write_text(closed)
+        before = self.file.stat()
+        self.note(close("Later", content_hash="0" * 64))
+        report = self.run_it()
+        self.assertEqual([(entry["file"], entry["already_closed"]) for entry in report["applied"]], [("note.md", True)])
+        self.assertEqual((report["changed"], report["unprocessable"]), (False, []))
+        self.assertEqual((self.file.stat().st_ino, self.file.stat().st_mtime_ns, self.file.read_text()), (before.st_ino, before.st_mtime_ns, closed))
+        self.assertEqual([path.name for path in self.done.iterdir()], ["note.md"])
+        self.assert_refused(update("Later", "deferred"), "target_already_closed")
+        self.assert_refused(update("Twin", details="x"), "target_already_closed")
+        self.assert_refused(close("Twin"), "ambiguous")
+        # Closed in another section only.
+        self.assert_refused(close("Foreign"), "unmatched")
+        self.assert_refused(close("Later", mode="stop"), "unsupported_mode")
+        # An open item with the same title is the target.
+        self.file.write_text(closed.replace("- [x] **Twin** [raw] — b", "- [ ] **Twin** [raw] — b"))
+        self.note(close("Twin"))
+        report = self.run_it()
+        self.assertTrue(report["changed"] and "already_closed" not in report["applied"][0])
+
+    def test_a_refused_note_has_a_bounded_clean_preview(self):
+        secret = "sk-" + "a1B2" * 8
+        self.note(frontmatter(mode="stop") + f"# Stop\n\nUse\x00 {secret} \u202eand\n" + "long " * 100, "a.md")
+        self.note(frontmatter() + "# A thought\n\nDo it.\n", "b.md")
+        self.note(frontmatter() + "x" * (reconciler.PREVIEW_CHARS - 10) + " " + secret, "c.md")
+        self.note(update("Twin", "deferred"), "d.md")
+        previews = {entry["file"]: entry["preview"] for entry in self.run_it()["unprocessable"]}
+        self.assertTrue(previews["a.md"].startswith("# Stop Use [redacted] and long"), previews["a.md"])
+        self.assertEqual(previews["b.md"], "# A thought Do it.")
+        self.assertNotIn("sk-", previews["c.md"])
+        self.assertIn("Twin", previews["d.md"])
+        for preview in previews.values():
+            self.assertLessEqual(len(preview), reconciler.PREVIEW_CHARS)
+            self.assertTrue(preview.isprintable(), preview)
+
+    def archive(self, name):
+        return subprocess.run(["/usr/bin/python3", "-I", "-B", str(SCRIPT), "--hub-dir", str(self.hub), "--archive-note=" + name], capture_output=True, text=True)
+
+    def test_one_note_is_archived_by_name(self):
+        self.note("a", "-one.md")
+        self.note("b", "two.md")
+        self.done.mkdir()
+        (self.done / "-one.md").write_text("old")
+        done = self.archive("-one.md")
+        self.assertEqual(json.loads(done.stdout), {"archived": True, "file": "-one.md", "done_file": "-one-2.md"}, done.stderr)
+        self.assertEqual(((self.done / "-one.md").read_text(), (self.done / "-one-2.md").read_text()), ("old", "a"))
+        self.assertEqual([path.name for path in self.inbox.iterdir()], ["two.md"])
+        self.assertEqual(self.file.read_text(), BACKLOG)
+        self.assertEqual(self.archive("-one.md").returncode, 1)
+
+    def test_archive_refuses_everything_but_a_note_of_the_inbox(self):
+        outside = self.hub / "inbox/outside.md"
+        outside.write_text("x")
+        self.note("x", ".hidden.md")
+        self.note("x", "x.txt")
+        (self.inbox / "folder.md").mkdir()
+        (self.inbox / "link.md").symlink_to(outside)
+        before = sorted(path.name for path in self.inbox.iterdir())
+        for name in ("", ".md", ".hidden.md", "x.txt", "folder.md", "link.md", "missing.md", "../outside.md", "..\\outside.md", "a..md", str(outside), "hub/x.md", "x\n.md"):
+            with self.subTest(name):
+                done = self.archive(name)
+                self.assertEqual((done.returncode, done.stdout), (1, ""))
+        self.assertEqual((sorted(path.name for path in self.inbox.iterdir()), outside.exists(), self.done.exists()), (before, True, False))
+
     def test_notes_without_the_known_form_are_refused(self):
         self.assert_refused(update("Raw one", "deferred", mode="stop"), "unsupported_mode")
         self.assert_refused(update("Raw one", "deferred", mode=None), "unsupported_mode")

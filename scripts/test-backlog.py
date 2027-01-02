@@ -212,7 +212,7 @@ class BacklogTests(unittest.TestCase):
         for status in STATUSES:
             backlog.add_backlog_item(self.options(), {"title": "T " + status, "status": status})
         backlog.add_backlog_item(self.options(), {"title": "Default"})
-        self.assertEqual([r["readiness"] for r in self.items()], STATUSES + ["ready"])
+        self.assertEqual([r["readiness"] for r in self.items()], STATUSES + ["raw"])
 
     # Entry points
 

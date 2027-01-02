@@ -1,6 +1,7 @@
 """Applies the structured notes of `backlog.py` from the hub inbox to the hub backlog file, without a model.
 
 Run by the app itself: `/usr/bin/python3 -I -B backlog_inbox_reconciler.py --hub-dir PATH [--hub-file REL] [--hub-inbox REL] [--approvals-stdin]`.
+With `--archive-note FILENAME` it only moves that note to the `done` folder: the user's decision, made in the app.
 One JSON report goes to stdout. Exit code 1 means a configuration or file error; a refused note is part of a normal report.
 
 A note is a file that any agent may write, so it is no decision of the user: nothing here makes an item `ready`, adds text to
@@ -20,6 +21,7 @@ import json
 import os
 import re
 import subprocess
+import unicodedata
 from pathlib import Path
 
 
@@ -44,6 +46,7 @@ backlog = _sibling("backlog")
 
 LINT_TIMEOUT = 60
 MAX_APPROVALS_BYTES = 4 * 1024 * 1024
+PREVIEW_CHARS = 240
 MAX_BULLET_BYTES = backlog.BACKLOG_MAX_TITLE_BYTES + backlog.BACKLOG_MAX_DETAILS_BYTES + 256
 # Also what `splitlines` takes for a line end: such a character would hide a second line inside a field.
 CONTROL_RE = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f\u2028\u2029]")
@@ -68,6 +71,14 @@ class Refusal(Exception):
         super().__init__(detail)
         self.reason = reason
         self.detail = detail
+
+
+def _preview(text):
+    """The start of the note's text on one line, without control characters and secrets. It is redacted before it is cut, so no cut secret is left."""
+    body = backlog._parse_frontmatter(text)[1].strip() or text
+    # The category `C*` also has the characters that reverse or hide text.
+    visible = "".join(" " if unicodedata.category(char).startswith("C") else char for char in body[:PREVIEW_CHARS * 20])
+    return backlog._one_line(_sibling("_common").redact_text(visible), PREVIEW_CHARS)
 
 
 def _single_line(raw, max_bytes, field):
@@ -230,8 +241,8 @@ def apply_note(text, note, hub_name, approvals=()):
     if note["from"] and sender != backlog._backlog_normalize_key(hub_name) and sender not in aliases:
         raise Refusal("cross_section_refused", "The sender may change only its own section")
     title = backlog._fold(note["title"])
-    matches = [item for item in backlog._parse_backlog_markdown(text)[0]
-               if start < item["line"] < end and not item["checked"] and backlog._fold(item["title"]) == title]
+    named = [item for item in backlog._parse_backlog_markdown(text)[0] if start < item["line"] < end and backlog._fold(item["title"]) == title]
+    matches, closed = [item for item in named if not item["checked"]], [item for item in named if item["checked"]]
 
     if note["action"] == "add":
         bullet = note["bullet"]
@@ -243,6 +254,13 @@ def apply_note(text, note, hub_name, approvals=()):
             raise Refusal("ambiguous", "An open item already has this title")
         return _insert_line(text, bullet, note["section"])
 
+    if not matches and closed:
+        if note["action"] == "update":
+            raise Refusal("target_already_closed", "The item is already closed")
+        if len(closed) > 1:
+            raise Refusal("ambiguous", "Several closed items have this title")
+        note["already_closed"] = True
+        return text
     if len(matches) != 1:
         raise Refusal("ambiguous" if matches else "unmatched", "Several open items have this title" if matches else "No open item has this title")
     item = matches[0]
@@ -336,8 +354,10 @@ def reconcile(hub_dir, hub_file, hub_inbox, hub_name=None, approvals=()):
     if not inbox.is_dir():
         return report
 
+    previews = {}
+
     def refuse(name, refusal, title=None):
-        entry = {"file": name, "reason": refusal.reason, "detail": refusal.detail}
+        entry = {"file": name, "reason": refusal.reason, "detail": refusal.detail, "preview": previews.get(name, "")}
         if title:
             entry["title"] = backlog._one_line(title, backlog.BACKLOG_MAX_TITLE_BYTES)
         report["promotion_requested" if refusal.reason == "promotion_refused" else "unprocessable"].append(entry)
@@ -360,6 +380,7 @@ def reconcile(hub_dir, hub_file, hub_inbox, hub_name=None, approvals=()):
                     raise Refusal("invalid_payload", "The note cannot be read") from None
                 if raw is None or (backlog._parse_frontmatter(raw)[0].get("status") or "open").lower() != "open":
                     continue
+                previews[path.name] = _preview(raw)
                 note = parse_note(raw, hub_file)
                 text = apply_note(text, note, hub_name, approvals)
                 accepted.append((path, note))
@@ -393,12 +414,35 @@ def reconcile(hub_dir, hub_file, hub_inbox, hub_name=None, approvals=()):
                 raise
             report["changed"] = text != original
             report["applied"] = [{"file": path.name, "done_file": name, "action": note["action"], "section": note["section"],
-                                  "title": backlog._one_line(note["title"], backlog.BACKLOG_MAX_TITLE_BYTES)}
+                                  "title": backlog._one_line(note["title"], backlog.BACKLOG_MAX_TITLE_BYTES),
+                                  **({"already_closed": True} if note.get("already_closed") else {})}
                                  for (path, note), name in zip(accepted, names)]
         # Time before content: an edit in between gives a pair that matches no later state of the file.
         report["backlog_mtime_ns"] = backlog_path.stat().st_mtime_ns
         report["backlog_sha256"] = hashlib.sha256(backlog_path.read_bytes()).hexdigest()
     return report
+
+
+def archive_note(hub_dir, hub_file, hub_inbox, hub_name, name):
+    """Moves one note of the hub's own inbox to the `done` folder; the backlog file stays as it is."""
+    if (name != os.path.basename(name) or "\\" in name or ".." in name or name.startswith(".") or not name.lower().endswith(".md")
+            or any(unicodedata.category(char) == "Cc" for char in name)):
+        raise ValueError("Invalid note file name")
+    hub_dir = Path(os.path.realpath(hub_dir))
+    if not hub_dir.is_dir():
+        raise ValueError("The hub folder does not exist")
+    hub_name = hub_name or hub_dir.name
+    if "/" in hub_name:
+        raise ValueError("Invalid hub name")
+    backlog_path = backlog._backlog_safe_child(hub_dir, hub_file, allow_missing=True)
+    inbox = backlog._backlog_safe_child(hub_dir, f"{hub_inbox}/{hub_name}", allow_missing=True)
+    done_dir = backlog._backlog_safe_child(hub_dir, f"{hub_inbox}/done", allow_missing=True)
+    # The lock of `reconcile`, which must not see the note move.
+    with backlog._exclusive_file_lock(backlog._backlog_lock_path(backlog_path)):
+        source = inbox / name
+        if source.is_symlink() or not source.is_file():
+            raise ValueError("The note does not exist")
+        return {"archived": True, "file": name, "done_file": _move_all([source], done_dir)[0]}
 
 
 def main(argv=None):
@@ -408,10 +452,15 @@ def main(argv=None):
     parser.add_argument("--hub-inbox", default="inbox")
     parser.add_argument("--hub-name")
     parser.add_argument("--approvals-stdin", action="store_true", help="read the user's ready decisions as JSON from stdin")
+    parser.add_argument("--archive-note", metavar="FILENAME")
     args = parser.parse_args(argv)
     try:
-        approvals = parse_approvals(sys.stdin.buffer.read(MAX_APPROVALS_BYTES + 1)) if args.approvals_stdin else ()
-        report = reconcile(args.hub_dir, args.hub_file, args.hub_inbox, args.hub_name, approvals)
+        hub = (args.hub_dir, args.hub_file, args.hub_inbox, args.hub_name)
+        if args.archive_note is not None:
+            report = archive_note(*hub, args.archive_note)
+        else:
+            approvals = parse_approvals(sys.stdin.buffer.read(MAX_APPROVALS_BYTES + 1)) if args.approvals_stdin else ()
+            report = reconcile(*hub, approvals)
     except (ValueError, OSError, RuntimeError) as error:
         print(json.dumps({"error": str(error)}), file=sys.stderr)
         return 1

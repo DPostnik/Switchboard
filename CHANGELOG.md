@@ -16,6 +16,12 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 - Cross-review in Claude chats falls back from Codex to Gemini 4 Neon on low quota, unless the reviewer is fixed by `--reviewer`.
 
+- New backlog items that agents add without a status are now `raw` instead of `ready`.
+
+- A close note for a backlog item that is already closed goes to the archive by itself; an update note for a closed item is shown with its own reason.
+
+- The Web Overview lists the backlog inbox notes that need you, with the reason and a short preview, and archives a note with one click.
+
 - The coordinator now sees settings requests, handoff cards and parked browser tabs that wait for you, next to approvals, and its state updates when they or running tasks change.
 
 - Web: a card in Decisions without questions has a "Read in full" button that opens its whole description before you approve, postpone or close it.

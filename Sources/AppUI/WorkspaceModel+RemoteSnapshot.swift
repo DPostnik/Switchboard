@@ -801,8 +801,14 @@ struct RemoteRoleRefusalsKey: Equatable {
                 id: event.id.uuidString.lowercased(), kind: event.kind.rawValue, tone: event.tone.rawValue, title: event.title, detail: event.detail,
                 chatID: chatID, canRestoreChat: chatID.flatMap(chat).flatMap { remoteCanRestore($0, in: entry.project) }, planID: event.planID,
                 needsAttention: event.isOpen, resolved: event.resolvedAt == nil ? nil : true, occurrences: event.occurrences,
-                at: Self.remoteTimestampFormatter.string(from: event.updatedAt)))
+                at: Self.remoteTimestampFormatter.string(from: event.updatedAt), inboxNotes: event.isOpen ? remoteInboxNotes(event) : nil))
         }
+    }
+    private func remoteInboxNotes(_ event: OverviewAutonomyEvent) -> [RemoteBacklogInboxNote]? {
+        guard event.episodeKey == BacklogStore.inboxEpisodeKey, let report = backlogStore.inboxReconcileReport else { return nil }
+        // A name that the archive command refuses is only in the event's text.
+        let notes = report.problems.lazy.filter { RemoteControl.isInboxNoteFile($0.file) }.prefix(RemoteBacklogInboxNote.eventLimit)
+        return notes.isEmpty ? nil : notes.map { RemoteBacklogInboxNote(file: $0.file, reason: $0.reason, title: $0.title, detail: $0.detail, preview: $0.preview) }
     }
     /// The page's entries that no other published field carries, by project. An entry without a known project stays on the Mac,
     /// except an autonomy event (`remoteEventProject`).

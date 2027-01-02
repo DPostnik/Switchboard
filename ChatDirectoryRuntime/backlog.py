@@ -889,7 +889,7 @@ def add_backlog_item(options, arguments):
         raise ValueError("Unexpected arguments")
     title = _sanitize_single_line(arguments.get("title"), BACKLOG_MAX_TITLE_BYTES, "title")
     details = _sanitize_multi_line(arguments.get("details"), BACKLOG_MAX_DETAILS_BYTES, "details", required=False)
-    status = arguments.get("status") or "ready"
+    status = arguments.get("status") or "raw"
     if status not in BACKLOG_OPEN_STATUSES:
         raise ValueError(f"Invalid status (expected {', '.join(BACKLOG_OPEN_STATUSES)})")
     effort = arguments.get("effort")

@@ -1006,6 +1006,27 @@ public struct RemoteAppVersion: Codable, Sendable, Equatable {
     public var builtAt: String?
     public init(label: String, commit: String?, builtAt: String?) { self.label = label; self.commit = commit; self.builtAt = builtAt }
 }
+/// A note of the hub inbox that `backlog_inbox_reconciler.py` left there. Agents write the notes, so every text is redacted and short.
+public struct RemoteBacklogInboxNote: Codable, Sendable, Equatable {
+    /// Of one event; the event's `detail` has the full counts.
+    public static let eventLimit = 10
+    public static let textLimit = 240
+    /// The file name, the argument of `RemoteControl.archiveInboxNote`.
+    public var file: String
+    /// A code of the script, for example `target_already_closed`.
+    public var reason: String
+    public var title: String?
+    public var detail: String?
+    /// The start of the note's text.
+    public var preview: String?
+    public init(file: String, reason: String, title: String? = nil, detail: String? = nil, preview: String? = nil) {
+        func clean(_ text: String?) -> String? {
+            guard let text, !text.isEmpty else { return nil }
+            return String(CodingWorkerRedaction.redact(text).prefix(Self.textLimit))
+        }
+        self.file = file; self.reason = reason; self.title = clean(title); self.detail = clean(detail); self.preview = clean(preview)
+    }
+}
 /// Something the Mac did or could not do without the user (`OverviewAutonomyEvent`), published inside its shared `RemoteProject`.
 public struct RemoteAutonomyEvent: Codable, Identifiable, Sendable, Equatable {
     /// Of one snapshot, for all its projects together.
@@ -1028,8 +1049,11 @@ public struct RemoteAutonomyEvent: Codable, Identifiable, Sendable, Equatable {
     public var occurrences: Int
     /// ISO 8601, the last time it happened.
     public var at: String
+    /// The open event of the backlog inbox only: the notes that wait for the user.
+    public var inboxNotes: [RemoteBacklogInboxNote]?
     public init(id: String, kind: String, tone: String, title: String, detail: String? = nil, chatID: String? = nil, canRestoreChat: Bool? = nil,
-                planID: String? = nil, needsAttention: Bool = false, resolved: Bool? = nil, occurrences: Int = 1, at: String) {
+                planID: String? = nil, needsAttention: Bool = false, resolved: Bool? = nil, occurrences: Int = 1, at: String, inboxNotes: [RemoteBacklogInboxNote]? = nil) {
+        self.inboxNotes = inboxNotes
         self.id = id; self.kind = kind; self.tone = tone; self.title = String(title.prefix(Self.textLimit))
         self.detail = detail.map { String($0.prefix(Self.textLimit)) }; self.chatID = chatID; self.canRestoreChat = canRestoreChat
         self.planID = planID; self.needsAttention = needsAttention; self.resolved = resolved; self.occurrences = max(1, occurrences); self.at = at
@@ -4003,6 +4027,10 @@ public struct RemoteCommand: Codable, Identifiable, Sendable {
         return Self(owner: owner, device: device, project: project, chat: RemoteControl.autonomyEventChatPrefix + eventID, kind: controlKind,
                     text: String(decoding: try JSONEncoder().encode(control), as: UTF8.self))
     }
+    /// Moves one note of the backlog inbox to its `done` folder.
+    public static func archiveInboxNote(owner: String, device: String, project: String, file: String) throws -> Self {
+        try control(RemoteControl(action: RemoteControl.archiveInboxNote, file: file), column: RemoteControl.inboxNotePrefix + file, owner: owner, device: device, project: project)
+    }
     /// Settles a waiting chat (`reply`, `failed`, `coordinatorPaused`, or `important` with `resolved`) without sending a message to it.
     public static func dismissChatWaiting(owner: String, device: String, project: String, chat: String, resolved: Bool = true) throws -> Self {
         let control = RemoteControl(action: RemoteControl.dismissChatWaiting, chat: chat, resolved: resolved)
@@ -4550,6 +4578,15 @@ public struct RemoteControl: Codable, Sendable, Equatable {
     public static let dismissAutonomyEvent = "dismiss_autonomy_event"
     /// Resolves an open autonomy event of any kind, as the Mac's "Resolved".
     public static let resolveAutonomyEvent = "resolve_autonomy_event"
+    /// Moves the note `file` of the backlog inbox to its `done` folder.
+    public static let archiveInboxNote = "archive_inbox_note"
+    /// Followed by `file`.
+    public static let inboxNotePrefix = "inbox-note:"
+    /// The name of one visible Markdown file, never a path; `backlog_inbox_reconciler.py` checks the same.
+    public static func isInboxNoteFile(_ name: String) -> Bool {
+        name.utf8.count <= 255 && name.lowercased().hasSuffix(".md") && !name.hasPrefix(".") && !name.contains("..")
+            && !name.unicodeScalars.contains { $0 == "/" || $0 == "\\" || $0.properties.generalCategory == .control }
+    }
     /// Followed by `eventID`.
     public static let autonomyEventChatPrefix = "autonomy-event:"
     /// `eventID` that stands for every deliverables event of the shared projects.
@@ -4802,8 +4839,10 @@ public struct RemoteControl: Codable, Sendable, Equatable {
     public var scope: String?
     /// `AppLanguage` for `set_language`.
     public var language: String?
-    public init(action: String, job: String? = nil, card: String? = nil, cardAction: String? = nil, digest: String? = nil, input: String? = nil, request: String? = nil, itemKey: String? = nil, chat: String? = nil, typing: Bool? = nil, disabled: Bool? = nil, resolved: Bool? = nil, events: [RemoteUIActionEvent]? = nil, eventID: String? = nil, answers: [Int]? = nil, proposalID: String? = nil, hidden: Bool? = nil, backupConfig: RemoteBackupConfig? = nil, confirmed: Bool? = nil, bodyLoaded: Bool? = nil, model: String? = nil, effort: String? = nil, projectOnly: Bool? = nil, enabled: Bool? = nil, interaction: String? = nil, formAnswers: [String: String]? = nil, agent: String? = nil, scope: String? = nil, language: String? = nil) {
-        self.interaction = interaction; self.agent = agent; self.scope = scope; self.language = language
+    /// The file name for `archive_inbox_note`.
+    public var file: String?
+    public init(action: String, job: String? = nil, card: String? = nil, cardAction: String? = nil, digest: String? = nil, input: String? = nil, request: String? = nil, itemKey: String? = nil, chat: String? = nil, typing: Bool? = nil, disabled: Bool? = nil, resolved: Bool? = nil, events: [RemoteUIActionEvent]? = nil, eventID: String? = nil, answers: [Int]? = nil, proposalID: String? = nil, hidden: Bool? = nil, backupConfig: RemoteBackupConfig? = nil, confirmed: Bool? = nil, bodyLoaded: Bool? = nil, model: String? = nil, effort: String? = nil, projectOnly: Bool? = nil, enabled: Bool? = nil, interaction: String? = nil, formAnswers: [String: String]? = nil, agent: String? = nil, scope: String? = nil, language: String? = nil, file: String? = nil) {
+        self.file = file; self.interaction = interaction; self.agent = agent; self.scope = scope; self.language = language
         self.action = action; self.job = job; self.card = card; self.cardAction = cardAction; self.digest = digest; self.input = input; self.request = request; self.itemKey = itemKey; self.chat = chat; self.typing = typing; self.disabled = disabled; self.resolved = resolved; self.events = events; self.eventID = eventID; self.answers = answers.map(Answers.options) ?? formAnswers.map(Answers.values); self.proposalID = proposalID; self.hidden = hidden; self.backupConfig = backupConfig; self.confirmed = confirmed; self.bodyLoaded = bodyLoaded; self.model = model; self.effort = effort; self.projectOnly = projectOnly; self.enabled = enabled
     }
 }

@@ -911,7 +911,7 @@ ADD_BACKLOG_ITEM_TOOL = {
     "inputSchema": {"type": "object", "properties": {
         "title": {"type": "string"},
         "details": {"type": "string"},
-        "status": {"type": "string", "enum": BACKLOG_STATUSES, "description": "Default ready"},
+        "status": {"type": "string", "enum": BACKLOG_STATUSES, "description": "Default raw"},
         "effort": {"type": "string", "enum": ["light", "heavy"]},
         "source": {"type": "string", "enum": ["auto", "local", "hub"]},
         "project": {"type": "string", "description": "Target project section in central hub (defaults to current project)"}},

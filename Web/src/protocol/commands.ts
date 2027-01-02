@@ -142,6 +142,8 @@ export const backlogChatPrefix = 'backlog-card:'
 export const backlogCardPrefix = 'backlog-item:'
 /** Synthetic chat column of a `control` command dismissing a deliverables event, followed by its ID or `allDeliverables`. */
 export const autonomyEventChatPrefix = 'autonomy-event:'
+/** Synthetic chat column of a `control` command archiving a note of the backlog inbox, followed by its file name. */
+export const inboxNotePrefix = 'inbox-note:'
 /** Stands for every deliverables event of the Mac's shared projects. */
 export const allDeliverables = 'all-deliverables'
 /** Synthetic chat column of a `control` command reporting Web focus/typing presence. */
@@ -551,6 +553,10 @@ export const commands = {
   /** Marks one open autonomy event as resolved; it stays in the list. */
   resolveAutonomyEvent(base: Base, eventID: string): RemoteCommand {
     return make(base, autonomyEventChatPrefix + eventID, 'control', { text: JSON.stringify({ action: 'resolve_autonomy_event', eventID }) })
+  },
+  /** Moves one note of the backlog inbox to its `done` folder. */
+  archiveInboxNote(base: Base, file: string): RemoteCommand {
+    return make(base, inboxNotePrefix + file, 'control', { text: JSON.stringify({ action: 'archive_inbox_note', file }) })
   },
   /** Reports Web/mobile focus or typing presence so 5-minute idle chat takeover stays paused. */
   presenceHeartbeat(base: Base, chat?: string | null, typing = false): RemoteCommand {

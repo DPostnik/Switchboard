@@ -1167,6 +1167,24 @@ describe('projects, plans and texts on the page', () => {
     expect(sent.map(({ chat, text }) => [chat, JSON.parse(text)])).toEqual([['autonomy-event:e1', { action: 'resolve_autonomy_event', eventID: 'e1' }]])
   })
 
+  it('shows the notes of the backlog inbox and archives one', async () => {
+    await render([{
+      waiting: [{ id: 'e1', kind: 'autonomyEvent', title: 'Notes need you' }],
+      autonomyEvents: [{ id: 'e1', kind: 'userDecision', tone: 'warning', title: 'Notes need you', needsAttention: true, occurrences: 1, at: '2026-12-31T10:00:00Z', inboxNotes: [
+        { file: 'a.md', reason: 'target_already_closed', title: 'Old task', preview: 'Update the old task' },
+        { file: 'b.md', reason: 'new_code', detail: 'A later reason' },
+      ] }],
+    }])
+    await openTile(container, 'attention')
+    const notes = [...container.querySelectorAll('.item-card li')]
+    expect(notes).toHaveLength(2)
+    for (const text of ['Old task', s('inboxNoteClosedTarget'), 'Update the old task']) expect(notes[0]!.textContent).toContain(text)
+    for (const text of ['b.md', 'A later reason']) expect(notes[1]!.textContent).toContain(text)
+    await act(async () => button('Archive', notes[1])!.click())
+    expect(sent.map(({ project: owner, chat, kind, text }) => [owner, chat, kind, JSON.parse(text)]))
+      .toEqual([[project, 'inbox-note:b.md', 'control', { action: 'archive_inbox_note', file: 'b.md' }]])
+  })
+
   it('lists what was resolved lately, newest first, and copies the link of its chat', async () => {
     const writeText = vi.spyOn(navigator.clipboard, 'writeText').mockResolvedValue()
     await render([{ recentDone: [{ id: 'r1', title: 'Older', at: '2026-12-29T10:00:00Z' }] }, { recentDone: [{ id: 'r2', chatID: 'gone', title: 'Newer', at: '2026-12-30T10:00:00Z' }] }])

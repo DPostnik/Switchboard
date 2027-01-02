@@ -113,6 +113,8 @@ struct BacklogInboxReconcileReport: Decodable, Equatable, Sendable {
         var reason: String
         var title: String?
         var detail: String?
+        /// The start of the note's text, already redacted by the script.
+        var preview: String?
     }
     var applied: [Applied] = []
     var unprocessable: [Problem] = []
@@ -137,11 +139,13 @@ struct BacklogInboxReconcileReport: Decodable, Equatable, Sendable {
         var counts = Dictionary(grouping: unprocessable, by: \.reason).mapValues(\.count)
         func take(_ reasons: String...) -> Int { reasons.reduce(0) { $0 + (counts.removeValue(forKey: $1) ?? 0) } }
         let unmatched = take("unmatched", "ambiguous"), unsupported = take("unsupported_mode", "unstructured"), outdated = take("hash_conflict"), unchecked = take("lint_failed")
+        let closed = take("target_already_closed")
         let refused = counts.values.reduce(0, +)
         let groups: [(Int, String)] = [
             (promotionRequested.count, L10n.text("просят статус ready", "ask for the ready status")),
             (unmatched, L10n.text("нет однозначной задачи или раздела", "no single matching item or section")),
             (unsupported, L10n.text("старый или неизвестный формат", "legacy or unknown format")),
+            (closed, L10n.text("меняют уже закрытую задачу", "change an already closed item")),
             (outdated, L10n.text("задача изменилась после записки", "item changed after the note")),
             (unchecked, L10n.text("отменены проверкой хаба", "rolled back by the hub check")),
             (refused, L10n.text("отклонены правилами безопасности", "refused by the safety rules")),
@@ -177,13 +181,19 @@ private struct BacklogInboxReconciler {
     var script: URL
 
     func run(_ hub: BacklogHubConfig, inboxFolder: String, approvals: [BacklogInboxApproval]) async throws -> BacklogInboxReconcileReport {
+        try JSONDecoder().decode(BacklogInboxReconcileReport.self,
+                                 from: try await output(hub, inboxFolder, ["--approvals-stdin"], input: try JSONEncoder().encode(approvals)))
+    }
+    func archive(_ file: String, _ hub: BacklogHubConfig, inboxFolder: String) async throws {
+        _ = try await output(hub, inboxFolder, ["--archive-note=" + file])
+    }
+    private func output(_ hub: BacklogHubConfig, _ inboxFolder: String, _ more: [String] = [], input: Data? = nil) async throws -> Data {
         // Longer than the time that the script gives the check of the hub, so the script can still roll back.
         let runner = GitRunner(executable: SwitchboardMCPServers.pythonExecutable, timeout: 120, passesDirectoryFlag: false)
-        let output = try await runner.run(["-I", "-B", script.path, "--hub-dir", hub.hubPath, "--hub-file=" + hub.backlogFile, "--hub-inbox=" + inboxFolder,
-                                           "--approvals-stdin"],
-                                          in: script.deletingLastPathComponent().path, input: try JSONEncoder().encode(approvals))
+        let output = try await runner.run(["-I", "-B", script.path, "--hub-dir", hub.hubPath, "--hub-file=" + hub.backlogFile, "--hub-inbox=" + inboxFolder] + more,
+                                          in: script.deletingLastPathComponent().path, input: input)
         guard output.succeeded else { throw ClientFailure(String(output.errors.suffix(300))) }
-        return try JSONDecoder().decode(BacklogInboxReconcileReport.self, from: output.output)
+        return output.output
     }
 }
 
@@ -211,6 +221,7 @@ private struct BacklogInboxReconciler {
     var inboxDebounceInterval: Duration = .seconds(5)
     var reconcilerScript = Bundle.main.resourceURL?.appendingPathComponent("ChatDirectoryRuntime/backlog_inbox_reconciler.py")
     var reconcileOverride: (@MainActor (BacklogHubConfig) async throws -> BacklogInboxReconcileReport)?
+    var archiveOverride: (@MainActor (BacklogHubConfig, String) async throws -> Void)?
 
     /// The user's change of a hub item that lies in the inbox as a note. It counts while the note is there and the item is as it was.
     private struct InboxMark { var contentHash: String; var readiness: String?; var note: URL? }
@@ -491,6 +502,20 @@ private struct BacklogInboxReconciler {
             self.inboxTask = nil
             await self.reconcileInbox(model)
         }
+    }
+
+    /// The user's decision that a note needs nothing more. The inbox is checked again at once, so the card shows what is left.
+    /// A `ClientFailure` means that the note was not moved.
+    func archiveInboxNote(file: String, model: WorkspaceModel) async throws {
+        guard RemoteControl.isInboxNoteFile(file), let hub = model.backlogHub, let inboxFolder = hub.inboxFolder else { throw ClientFailure("No such inbox note") }
+        if let archiveOverride {
+            try await archiveOverride(hub, file)
+        } else if let reconcilerScript, FileManager.default.fileExists(atPath: reconcilerScript.path) {
+            try await BacklogInboxReconciler(script: reconcilerScript).archive(file, hub, inboxFolder: inboxFolder)
+        } else {
+            throw ClientFailure("The inbox script is missing")
+        }
+        await reconcileInbox(model)
     }
 
     private func reconcileInbox(_ model: WorkspaceModel) async {

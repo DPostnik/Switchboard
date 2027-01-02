@@ -745,6 +745,18 @@ export interface RemoteAutonomyEvent {
   resolved?: boolean | null
   occurrences: number
   at: string
+  /** The open event of the backlog inbox only: the notes that wait for the user. */
+  inboxNotes?: RemoteBacklogInboxNote[] | null
+}
+
+/** A note of the hub inbox that the Mac did not apply. Its texts come from an agent, redacted and short. */
+export interface RemoteBacklogInboxNote {
+  file: string
+  /** A code, for example `target_already_closed`. */
+  reason: string
+  title?: string | null
+  detail?: string | null
+  preview?: string | null
 }
 
 export interface RemoteWaitingItem {

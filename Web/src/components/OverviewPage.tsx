@@ -2,14 +2,14 @@ import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import { language, locale, t } from '../i18n'
 import { s, type StringKey } from '../i18n/strings'
 import { APP_NAME } from '../identity'
-import { allDeliverables, allProjectsScope, attentionChatPrefix, autonomyEventChatPrefix, autonomyHandoffPrefix, autoReadyChatPrefix, backlogChatPrefix, cardChatPrefix, chatAnswerPrefix, chatWaitingPrefix, commands, jobChatPrefix, webChatID } from '../protocol/commands'
+import { allDeliverables, allProjectsScope, attentionChatPrefix, autonomyEventChatPrefix, autonomyHandoffPrefix, autoReadyChatPrefix, backlogChatPrefix, cardChatPrefix, chatAnswerPrefix, chatWaitingPrefix, commands, inboxNotePrefix, jobChatPrefix, webChatID } from '../protocol/commands'
 import { uiActions, UIElementID } from '../telemetry/uiActions'
 import type { LiveHostLoad } from '../protocol/live'
 import { activePlans, autonomyEvents, autoReadyItems, backlogCards, backlogItems, doneChats, entryCategory, hasRemoteCapability, isDoneEvent, isHandoffCard, isRunBannerCard, isStale, needsUser, overviewCategories, planNeedsAttention, progressChats, recentDoneItems, waitingEntries, type ActivePlanEntry, type OverviewCategory, type WaitingEntry } from '../protocol/overview'
 import type { MacRestart } from '../protocol/realtime'
 import { chatKey } from '../protocol/receipts'
 import { findCoordinatorHome, isChatUnread } from '../protocol/snapshot'
-import type { RemoteAttentionItem, RemoteAutonomyEvent, RemoteAutoReadyItem, RemoteBacklogActionID, RemoteBacklogCard, RemoteChat, RemoteChatState, RemoteCommand, RemoteDevice, RemoteOverview, RemoteOverviewCard, RemoteOverviewEvent, RemoteOverviewRoutine, RemoteProject, RemoteRecentDoneItem } from '../protocol/types'
+import type { RemoteAttentionItem, RemoteAutonomyEvent, RemoteAutoReadyItem, RemoteBacklogInboxNote, RemoteBacklogActionID, RemoteBacklogCard, RemoteChat, RemoteChatState, RemoteCommand, RemoteDevice, RemoteOverview, RemoteOverviewCard, RemoteOverviewEvent, RemoteOverviewRoutine, RemoteProject, RemoteRecentDoneItem } from '../protocol/types'
 import type { EngineState } from '../sync/engine'
 import { BacklogCardsView } from './BacklogCardsView'
 import { ChatView } from './ChatView'
@@ -54,6 +54,13 @@ const pageLimit = 7
 const listLimit = 8
 /** What an open autonomy event asks for; any other kind shows its tone. */
 const eventKindTexts: Record<string, StringKey> = { manualLiveRequired: 'autonomyManualLive', batchFailure: 'autonomyBatchFailure' }
+
+/** Codes of `backlog_inbox_reconciler.py`. */
+const inboxReasonTexts: Record<string, StringKey> = {
+  target_already_closed: 'inboxNoteClosedTarget', unstructured: 'inboxNoteUnstructured', unsupported_mode: 'inboxNoteUnsupportedMode', invalid_payload: 'inboxNoteInvalid',
+  ambiguous: 'inboxNoteAmbiguous', unmatched: 'inboxNoteUnmatched', hash_conflict: 'inboxNoteHashConflict', cross_section_refused: 'inboxNoteCrossSection',
+  waiting_external_refused: 'inboxNoteWaitingExternal', promotion_refused: 'inboxNotePromotion', lint_failed: 'inboxNoteLintFailed',
+}
 
 type Base = { owner: string; device: string; project: string }
 type ChatEntry = { chat: RemoteChat; state: RemoteChatState; project: RemoteProject | undefined }
@@ -236,6 +243,31 @@ export function OverviewPage({ engine, state, device, restart = null, covered = 
       </>
     )
   }
+  const inboxNoteList = (notes: RemoteBacklogInboxNote[], eventID: string, projectID: string) => (
+    <ul className="overview-notices">
+      {notes.map((note) => {
+        const value = progressOf(inboxNotePrefix + note.file), reason = inboxReasonTexts[note.reason]
+        return (
+          <li key={note.file}>
+            <div>
+              <button type="button" className="button small" aria-label={`${s('inboxNoteArchive')}: ${note.file}`} disabled={!online || value === 'busy'} onClick={() => {
+                uiActions.record({ element: UIElementID.autonomyEventDismiss, action: 'dismiss', category: 'autonomy', project: projectID, target: eventID })
+                void perform((base) => commands.archiveInboxNote(base, note.file), projectID)
+              }}>
+                {value === 'busy' ? s('inboxNoteArchiving') : s('inboxNoteArchive')}
+              </button>
+            </div>
+            <span>
+              <strong>{note.title || note.file}</strong>
+              <br />{reason ? s(reason) : note.detail || note.reason}
+              {note.preview && <><br />{note.preview}</>}
+              {value === 'failed' && <><br /><span className="attention-error">{s('inboxNoteArchiveFailed')}</span></>}
+            </span>
+          </li>
+        )
+      })}
+    </ul>
+  )
   const dismissEvent = (eventID: string, projectID: string) => {
     uiActions.record({ element: UIElementID.autonomyEventDismiss, action: 'dismiss', category: 'autonomy', project: projectID, target: eventID })
     void perform((base) => commands.dismissAutonomyEvent(base, eventID), projectID)
@@ -410,10 +442,11 @@ export function OverviewPage({ engine, state, device, restart = null, covered = 
     const { item } = entry
     const text = waitingItemText(item)
     // The waiting item has only the tone; the event has the kind.
-    const label = item.kind === 'autonomyEvent' ? eventKindTexts[owner.autonomyEvents?.find((event) => event.id === item.id)?.kind ?? ''] : undefined
+    const event = item.kind === 'autonomyEvent' ? owner.autonomyEvents?.find((value) => value.id === item.id) : undefined
+    const label = eventKindTexts[event?.kind ?? '']
     return {
       key: `item:${owner.id}:${item.id}`, category, kind: label ? s(label) : text.kind ?? s('actionRequired'), title: text.title ?? item.title, detail: text.detail, project: owner,
-      meta: item.url && <SiteLink url={item.url} />, chat: listedChat(item.chat), chatID: item.chat,
+      meta: event?.inboxNotes?.length ? inboxNoteList(event.inboxNotes, event.id, owner.id) : item.url && <SiteLink url={item.url} />, chat: listedChat(item.chat), chatID: item.chat,
       actions: () => (
         <div className="attention-card-actions">
           {openButton(item.chat, item.canRestoreChat === true, owner.id, 'openChat', true)}

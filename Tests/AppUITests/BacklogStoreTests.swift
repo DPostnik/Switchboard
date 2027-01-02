@@ -199,6 +199,60 @@ import Testing
         try await fixture.eventually { store.cards.first { $0.item.title == "One" }?.effectiveStatus == .ready && store.inboxReconcileReport?.promotionRequested.map(\.file) == ["two.md"] }
     }
 
+    @Test func theWebArchivesInboxNotesOneByOne() async throws {
+        let fixture = try Fixture(), store = fixture.store, model = fixture.model, project = fixture.project.id.uuidString
+        defer { fixture.finish() }
+        let secret = "sk-" + String(repeating: "a1", count: 12)
+        let hub = try fixture.createHub("### Shop\n- [x] **One** [raw] — a\n",
+                                        notes: ["one.md": Self.updateNote("One", status: "deferred"), "two.md": "---\nstatus: open\nmode: stop\n---\n\n# Stop \(secret)\n"])
+        store.reconcilerScript = Fixture.script.deletingLastPathComponent().appendingPathComponent("backlog_inbox_reconciler.py")
+        store.start(model: model)
+        try await fixture.eventually { store.inboxReconcileReport?.problems.count == 2 }
+        #expect(try await fixture.inboxEvent()?.detail?.contains(L10n.text("меняют уже закрытую задачу", "change an already closed item") + ": 1") == true)
+        func notes() async -> [RemoteBacklogInboxNote]? {
+            await model.remoteSnapshot(projects: [project], useCache: false).projects.first?.autonomyEvents?.compactMap(\.inboxNotes).first
+        }
+        let shown = try #require(await notes())
+        #expect(shown.map(\.file) == ["one.md", "two.md"] && shown.map(\.reason) == ["target_already_closed", "unsupported_mode"] && shown[0].title == "One")
+        #expect(shown[1].preview?.hasPrefix("# Stop") == true && shown[1].preview?.contains(secret) == false)
+
+        func archive(_ file: String, in project: String = project) async throws -> String {
+            try await model.executeRemote(.archiveInboxNote(owner: "o", device: "d", project: project, file: file))
+        }
+        for file in ["", "../one.md", "other.md", ".one.md"] { await #expect(throws: RemoteFailure.self) { try await archive(file) } }
+        await #expect(throws: RemoteFailure.self) { try await archive("one.md", in: UUID().uuidString) }
+        #expect(try await archive("one.md") == "submitted")
+        #expect(FileManager.default.fileExists(atPath: hub.path + "/inbox/done/one.md"))
+        try await fixture.eventually { store.inboxReconcileReport?.problems.map(\.file) == ["two.md"] }
+        #expect(try await archive("two.md") == "submitted")
+        try await fixture.eventually { store.inboxReconcileReport?.needsAttention == false }
+        #expect(try await fixture.inboxEvent()?.resolvedAt != nil)
+        #expect(await notes() == nil)
+    }
+
+    @Test func aFailedArchiveIsReportedAndChecksNothing() async throws {
+        let fixture = try Fixture(), store = fixture.store
+        defer { fixture.finish() }
+        _ = try fixture.createHub("A\n")
+        var archived: [String] = [], runs = 0
+        store.reconcileOverride = { _ in runs += 1; return BacklogInboxReconcileReport() }
+        store.archiveOverride = { _, file in archived.append(file); throw ClientFailure("no") }
+        await #expect(throws: ClientFailure.self) { try await store.archiveInboxNote(file: "a/b.md", model: fixture.model) }
+        #expect(archived.isEmpty)
+        await #expect(throws: ClientFailure.self) { try await store.archiveInboxNote(file: "b.md", model: fixture.model) }
+        #expect(archived == ["b.md"] && runs == 0)
+        store.archiveOverride = { _, file in archived.append(file) }
+        try await store.archiveInboxNote(file: "b.md", model: fixture.model)
+        #expect(archived.count == 2 && runs == 1)
+    }
+
+    @Test func onlyTheNameOfAVisibleMarkdownFileIsAnInboxNote() {
+        for name in ["a.md", "2026-12-31-backlog-close-задача.md", "A.MD", "-a b.md"] { #expect(RemoteControl.isInboxNoteFile(name), "\(name)") }
+        for name in ["", "md", ".md", ".a.md", "a.txt", "a/b.md", "/a.md", "../a.md", "a..md", "a\\b.md", "a\n.md", "a\0.md", String(repeating: "a", count: 260) + ".md"] {
+            #expect(!RemoteControl.isInboxNoteFile(name), "\(name)")
+        }
+    }
+
     @Test func theReconcilersOwnWriteIsReadOnce() async throws {
         let fixture = try Fixture(), store = fixture.store
         defer { fixture.finish() }

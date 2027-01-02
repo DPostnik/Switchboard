@@ -203,6 +203,14 @@ extension RemoteCommand {
                 throw RemoteFailure.uncertain
             }
             return "submitted"
+        case RemoteControl.archiveInboxNote:
+            guard let file = control.file, RemoteControl.isInboxNoteFile(file), command.chat == RemoteControl.inboxNotePrefix + file,
+                  state.remoteProjectIDs.contains(command.project),
+                  state.projects.contains(where: { $0.id.uuidString == command.project && !$0.isRemoved }),
+                  // Only what the web can list.
+                  backlogStore.inboxReconcileReport?.problems.contains(where: { $0.file == file }) == true else { throw RemoteFailure.invalidCommand }
+            do { try await backlogStore.archiveInboxNote(file: file, model: self) } catch is ClientFailure { throw RemoteFailure.invalidCommand }
+            return "submitted"
         case RemoteControl.presenceHeartbeat:
             guard command.chat.hasPrefix(RemoteControl.presenceChatPrefix),
                   state.remoteProjectIDs.contains(command.project),
