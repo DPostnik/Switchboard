@@ -417,7 +417,9 @@ class ReconcilerTests(unittest.TestCase):
         done = subprocess.run(command + [str(self.hub)], capture_output=True, text=True)
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertEqual([entry["reason"] for entry in json.loads(done.stdout)["promotion_requested"]], ["promotion_refused"])
-        approved = subprocess.run(command + [str(self.hub), "--approvals-stdin"], input=json.dumps([self.approval("Decide")]), capture_output=True, text=True)
+        # Swift's JSONEncoder omits `applied_hash` when nil; the reconciler must treat an absent key as no text change.
+        omitted = {k: v for k, v in self.approval("Decide").items() if k != "applied_hash"}
+        approved = subprocess.run(command + [str(self.hub), "--approvals-stdin"], input=json.dumps([omitted]), capture_output=True, text=True)
         self.assertEqual(len(json.loads(approved.stdout)["applied"]), 1, approved.stderr)
         for invalid in ("", "{}", "[1]", '[{"title": "x"}]'):
             refused = subprocess.run(command + [str(self.hub), "--approvals-stdin"], input=invalid, capture_output=True, text=True)

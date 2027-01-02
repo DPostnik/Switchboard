@@ -231,7 +231,7 @@ def parse_approvals(raw):
 def _is_approved(approvals, aliases, item, updated):
     before, after = (backlog.compute_content_hash(state["title"], state["details"]) for state in (item, updated))
     return any(backlog._backlog_normalize_key(entry["section"]) in aliases and backlog._fold(entry["title"]) == backlog._fold(item["title"])
-               and entry["content_hash"] == before and (entry["applied_hash"] or before) == after for entry in approvals)
+               and entry["content_hash"] == before and (entry.get("applied_hash") or before) == after for entry in approvals)
 
 
 def apply_note(text, note, hub_name, approvals=()):

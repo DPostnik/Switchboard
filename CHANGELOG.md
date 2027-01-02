@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Fix a `KeyError` in `backlog_inbox_reconciler.py` when a user-confirmed `ready` approval omits `applied_hash` (as Swift's `JSONEncoder` does for `nil`), which blocked all hub inbox notes from being applied.
+
 - Fixed the assistant's Shadow mode: it now looks at backlog items, incidents, stopped tasks, failed releases and idle questions of its projects.
 
 - Shadow mode still holds nothing back: the existing automation handles the same events as before.
