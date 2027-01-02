@@ -142,6 +142,40 @@ import Testing
         #expect(use(.direct(sessionID: session), target) == .reusedToken)
     }
 
+    @Test func assistantTargetsHaveOneText() {
+        #expect(DirectAssistantModeTarget(mode: "shadow").target == #"{"mode":"shadow"}"#)
+        let live = DirectAssistantModeTarget(mode: "live", earlyLive: true)
+        #expect(live.target == #"{"earlyLive":true,"mode":"live"}"# && DirectAssistantModeTarget(#"{ "mode": "live", "earlyLive": true }"#) == live)
+        #expect(DirectAssistantModeTarget("live") == nil && DirectAssistantModeTarget(#"{"earlyLive":true}"#) == nil)
+        let redo = DirectAssistantRedoTarget(decisionID: "I", expectedDigest: "d", feedback: "a/b")
+        #expect(redo.target == #"{"decisionID":"I","expectedDigest":"d","feedback":"a/b"}"# && DirectAssistantRedoTarget(redo.target) == redo)
+        #expect(DirectAssistantRedoTarget(#"{"decisionID":"I","expectedDigest":"d"}"#) == nil)
+    }
+
+    @Test(.tags(.critical)) func assistantActionsAreConfirmedOnceAndOnlyDirectly() {
+        func project(_ value: String) -> String { DirectProjectActionTarget(project: "P", value: value).target }
+        func redo(_ digest: String, _ feedback: String) -> String { DirectAssistantRedoTarget(decisionID: "I", expectedDigest: digest, feedback: feedback).target }
+        // The confirmed target, and others that the same token must not open.
+        let cases: [(DirectDangerousAction, String, [String])] = [
+            (.setAssistantMode, DirectAssistantModeTarget(mode: "live").target, [DirectAssistantModeTarget(mode: "live", earlyLive: true).target, DirectAssistantModeTarget(mode: "shadow").target]),
+            (.setOfflineBacklogWorker, project("false"), [project("true"), DirectProjectActionTarget(project: "Q", value: "false").target]),
+            (.assistantRedoDecision, redo("d", "f"), [redo("e", "f"), redo("d", "g")]),
+            (.runNeedsNetworkStandard, project("run"), [project("other")])
+        ]
+        for (action, target, others) in cases {
+            let gate = DirectConfirmationGate(), session = UUID(), token = gate.issue(sessionID: session, action: action.rawValue, target: target).token
+            func use(_ origin: DangerousActionOrigin, _ target: String, _ name: String? = nil, token used: String? = nil) -> DirectConfirmationRefusal? {
+                refusal(gate.consume(token: used ?? token, origin: origin, action: name ?? action.rawValue, target: target))
+            }
+            #expect(use(.supabase, target) == .supabaseOrigin, "\(action)")
+            #expect(use(.direct(sessionID: UUID()), target) == .mismatched, "\(action)")
+            #expect(use(.direct(sessionID: session), target, DirectDangerousAction.addProject.rawValue) == .mismatched, "\(action)")
+            for other in others { #expect(use(.direct(sessionID: session), other) == .mismatched, "\(action) \(other)") }
+            #expect(use(.direct(sessionID: session), target) == nil, "\(action)")
+            #expect(use(.direct(sessionID: session), target) == .reusedToken, "\(action)")
+        }
+    }
+
     // MARK: folders
 
     /// In `/tmp`, because the usual temporary folder is inside `/var`, which is protected.

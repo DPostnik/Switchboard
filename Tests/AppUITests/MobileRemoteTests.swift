@@ -3589,8 +3589,8 @@ extension RemoteChatMenuFixture {
     #expect(try load(["project": bench.hidden.id.uuidString]) == nil && load(["project": "x"]) == nil && load(["status": "future"]) == nil)
 
     let snapshot = await model.remoteSnapshot(projects: bench.shared)
-    #expect(snapshot.remoteCapabilities == ["backlog_cards_v1", "confirm_manual_live_v1"])
-    #expect(snapshot.projects.map(\.remoteCapabilities) == [["backlog_cards_v1", "confirm_manual_live_v1"]] + Array(repeating: nil, count: snapshot.projects.count - 1))
+    #expect(snapshot.remoteCapabilities == ["assistant_briefing_v1", "backlog_cards_v1", "confirm_manual_live_v1"])
+    #expect(snapshot.projects.map(\.remoteCapabilities) == [["assistant_briefing_v1", "backlog_cards_v1", "confirm_manual_live_v1"]] + Array(repeating: nil, count: snapshot.projects.count - 1))
     let project = try #require(snapshot.projects.first { $0.id == main }), summary = try #require(project.backlogSummary)
     #expect(summary.total == 45 && summary.deferred == 1 && summary.raw == 44 && summary.pendingInbox == 0)
     #expect(try JSONEncoder().encode(summary).count < 1024)
@@ -3618,4 +3618,275 @@ extension RemoteChatMenuFixture {
     for bad in [try command(card: ""), try command(digest: ""), try command(input: String(repeating: "x", count: 1_001)), unknown] {
         #expect(throws: RemoteFailure.self) { try bad.validate() }
     }
+}
+
+// MARK: assistant
+
+/// A project with the assistant's decisions, and the two ways that the web reaches them.
+@MainActor private final class RemoteAssistantRig {
+    let fixture: BatchPoolFixture, session = UUID()
+    var model: WorkspaceModel { fixture.model }
+    var ledger: AutonomyLedger { model.autonomyIntake.ledger }
+    var project: Project { model.state.projects[0] }
+
+    init() async throws {
+        fixture = try await BatchPoolFixture()
+        model.assistantEngine.baseCommit = { _ in "base" }
+    }
+    func finish() async {
+        await model.setAssistantMode(.off)
+        await fixture.finish()
+    }
+
+    /// A live decision with its backlog item and its run; with `commit` the run is published.
+    func decide(_ key: String, commit: String? = nil) async throws -> AssistantDecisionRecord {
+        let start = Date().addingTimeInterval(-60), hash = String(repeating: "c", count: 64)
+        let decision = AssistantDecisionRecord(episodeKey: "episode:" + key, projectID: project.id, mode: .live, action: AssistantActionKind.makeReversibleDecisionAndEnqueue.rawValue, title: key,
+                                               itemKey: key, createdAt: start)
+        try await ledger.insertAssistantDecision(decision)
+        try await ledger.upsertBacklogWorkItem(.init(itemKey: key, projectID: project.id, source: "local", section: nil, title: key, contentHash: hash, backlogStatus: .ready,
+                                                     statusProvenance: .assistantReversible, spec: .init(summary: key, predictedFiles: ["Sources/App/Base.swift"]), updatedAt: start))
+        var run = AutonomyBacklogRun(itemKey: key, projectID: project.id, contentHash: hash, state: commit == nil ? .queued : .publishing, baseBranch: "main", baseSHA: try await fixture.main(),
+                                     createdAt: start.addingTimeInterval(1))
+        run.isAssistantReversible = true; run.deliveryMode = .fullCycle
+        #expect(try await ledger.claimBacklogRun(run, allowAssistantReversible: true) == .claimed)
+        if let commit {
+            run.state = .published; run.publishedCommit = commit
+            #expect(try await ledger.updateBacklogRun(run, from: .publishing))
+        }
+        await model.autonomyBacklogExecutor.reload()
+        return decision
+    }
+    func stored(_ decision: AssistantDecisionRecord) async throws -> AssistantDecisionRecord { try #require(try await ledger.assistantDecision(decision.id)) }
+    /// What the web shows.
+    func shown(_ decision: AssistantDecisionRecord) async throws -> RemoteAssistantBriefingDecisionItem {
+        let briefing = await model.remoteSnapshot(projects: model.state.remoteProjectIDs, useCache: false).projects.first?.assistantBriefing
+        return try #require(briefing?.decisionsMade.first { $0.decisionID == decision.id.uuidString })
+    }
+    func waitingPlan() async throws -> (run: UUID, digest: String) {
+        let plan = AssistantRefactorPlan(projectID: project.id, steps: [.init(title: "Step", instructions: "Do it", files: ["Sources/App/Base.swift"])],
+                                         workerRoleID: AgentRoleID.autonomyBacklogWorker, baseSHA: "base")
+        let run = AssistantRunRecord(episodeKey: "plan-" + UUID().uuidString, projectID: project.id, mode: .live, trigger: "test", state: .waitingUserPlan, intentPhase: AssistantEngine.planPhase,
+                                     intentJSON: String(decoding: try JSONEncoder().encode(plan), as: UTF8.self))
+        #expect(try await ledger.insertAssistantRun(run))
+        return (run.id, plan.digest)
+    }
+
+    func command(_ control: RemoteControl, _ column: String) throws -> RemoteCommand {
+        RemoteCommand(owner: "o", device: "d", project: project.id.uuidString, chat: column, kind: RemoteCommand.controlKind, text: String(decoding: try JSONEncoder().encode(control), as: UTF8.self))
+    }
+    func run(_ control: RemoteControl, _ column: String) async throws { #expect(try await model.executeRemote(command(control, column)) == "submitted") }
+    /// On both ways that a command can come.
+    func expectRefused(_ control: RemoteControl, _ column: String, sourceLocation: SourceLocation = #_sourceLocation) async throws {
+        let command = try command(control, column)
+        for run in [model.executeRemote, model.executeDirectRemote] {
+            do { _ = try await run(command); Issue.record("The command ran", sourceLocation: sourceLocation) }
+            catch RemoteFailure.invalidCommand {} catch { Issue.record(error, sourceLocation: sourceLocation) }
+        }
+    }
+    func confirm(_ action: DirectDangerousAction, _ target: String) async -> Result<DirectConfirmResponse, DirectActionError> {
+        await model.confirmDirectDangerousAction(.init(action: action.rawValue, target: target), sessionID: session)
+    }
+    func refusal(_ action: DirectDangerousAction, _ target: String) async -> String? {
+        if case .failure(let error) = await confirm(action, target) { "\(error.status) \(error.errorCode)" } else { nil }
+    }
+    func execute(_ action: DirectDangerousAction, _ target: String, _ token: String?) async -> Result<DirectExecuteActionResponse, DirectActionError> {
+        await model.executeDirectDangerousAction(.init(action: action.rawValue, target: target, confirmationToken: token), sessionID: session)
+    }
+    func executionRefusal(_ action: DirectDangerousAction, _ target: String, _ token: String?) async -> String? {
+        if case .failure(let error) = await execute(action, target, token) { error.errorCode } else { nil }
+    }
+}
+
+@Test(.tags(.critical)) @MainActor func theAssistantIsPublishedOnTheFirstSharedProject() async throws {
+    let rig = try await RemoteAssistantRig(), model = rig.model
+    let other = Project(path: rig.fixture.root.appendingPathComponent("other").path)
+    model.state.projects.append(other)
+    model.state.projects[1].allowOfflineBacklogWorker = true
+    model.state.assistantMode = .shadow; model.state.assistantShadowStartedAt = Date(); model.state.assistantEnabledProjects = [rig.project.id, other.id]
+    let decision = try await rig.decide("Own")
+    try await rig.ledger.insertAssistantDecision(.init(episodeKey: "foreign", projectID: other.id, mode: .live, action: AssistantActionKind.dispatchBoundedFix.rawValue, title: "Foreign"))
+    _ = await model.autonomyIntake.recordOverviewEvent(.init(episodeKey: BatchPoolEntry.revertedEpisodePrefix + UUID().uuidString, kind: .batchFailure, tone: .warning, title: "Rolled back",
+                                                             projectID: rig.project.id, needsAttention: true))
+
+    let all = await model.remoteSnapshot(projects: model.state.remoteProjectIDs, useCache: false)
+    #expect(all.remoteCapabilities?.contains("assistant_briefing_v1") == true)
+    #expect(all.projects.map { $0.assistantBriefing != nil } == [true, false] && all.projects.map { $0.assistantStatus != nil } == [true, false])
+    #expect(Set(all.projects[0].assistantBriefing?.decisionsMade.map(\.title) ?? []) == ["Own", "Foreign"])
+    #expect(all.projects.map(\.allowOfflineBacklogWorker) == [false, true])
+    #expect(all.projects[0].autonomyEvents?.isEmpty == false && all.projects[0].autonomy != nil, "The older fields stay")
+
+    // A project that is not shared leaves no trace.
+    let shared = await model.remoteSnapshot(projects: [rig.project.id.uuidString], useCache: false).projects
+    let briefing = try #require(shared.first?.assistantBriefing), status = try #require(shared.first?.assistantStatus)
+    #expect(briefing.decisionsMade.map(\.decisionID) == [decision.id.uuidString] && briefing.trulyNeedsYou.map(\.kind) == ["rollback"])
+    #expect(status.mode == "shadow" && status.enabledProjectIDs == [rig.project.id.uuidString] && status.shadowRecommendedTarget == 15 && !status.canEnableEarlyLive)
+    let dates = [briefing.generatedAt, briefing.decisionsMade.first?.timestamp, briefing.trulyNeedsYou.first?.createdAt, status.shadowStartedAt, status.shadowExpiresAt]
+    #expect(dates.allSatisfy { $0.flatMap(ISO8601DateFormatter().date(from:)) != nil })
+
+    // Both transports send the same JSON.
+    let cloud = JSONEncoder()
+    cloud.outputFormatting = DirectRemoteProtocol.encoder().outputFormatting
+    #expect(try cloud.encode(briefing) == DirectRemoteProtocol.encoder().encode(briefing) && cloud.encode(status) == DirectRemoteProtocol.encoder().encode(status))
+    await rig.finish()
+}
+
+@Test func anUnchangedBriefingStaysEqual() {
+    let first = Date(timeIntervalSince1970: 1_000), later = Date(timeIntervalSince1970: 2_000), format = ISO8601DateFormatter().string(from:)
+    func briefing(_ now: Date, _ title: String = "Dated") -> RemoteAssistantBriefing {
+        .init(AssistantBriefing(generatedAt: now, trulyNeedsYou: [.init(id: "dated", kind: .quarantine, title: title, createdAt: .distantPast), .init(id: "undated", kind: .needsDecision, title: "U", createdAt: now)]),
+              formatDate: format)
+    }
+    let published = briefing(first)
+    #expect(briefing(later) != published && briefing(later).keepingDates(of: published) == published)
+    let changed = briefing(later, "New").keepingDates(of: published)
+    #expect(changed.generatedAt == format(later) && changed.trulyNeedsYou.last?.createdAt == format(first) && changed.trulyNeedsYou.first?.title == "New")
+    #expect(briefing(later).keepingDates(of: nil) == briefing(later))
+}
+
+@Test(.tags(.critical)) @MainActor func commandsAnswerTheAssistantAndOnlyTakePowerAway() async throws {
+    let rig = try await RemoteAssistantRig(), model = rig.model, id = rig.project.id.uuidString.lowercased()
+    let judged = try await rig.decide("Judged"), name = judged.id.uuidString, column = RemoteControl.assistantDecisionPrefix + name.lowercased()
+    var changes = 0
+    let watch = model.overviewChanges.sink { changes += 1 }
+    defer { watch.cancel() }
+
+    try await rig.run(.init(action: RemoteControl.assistantDecisionFeedback, input: "Good", decisionID: name, overrideReason: "Cheaper"), column)
+    #expect(try await rig.stored(judged).userFeedback == "Good")
+    #expect(try await rig.stored(judged).overrideReason == "Cheaper" && changes > 0, "The direct connection hears of it too")
+    let unknown = UUID().uuidString
+    for (control, column) in [
+        (RemoteControl(action: RemoteControl.assistantDecisionFeedback, input: " ", decisionID: name), column),
+        (.init(action: RemoteControl.assistantDecisionFeedback, input: String(repeating: "x", count: AssistantDecisionRecord.textLimit + 1), decisionID: name), column),
+        (.init(action: RemoteControl.assistantDecisionFeedback, input: "Good", decisionID: name), "assistant-decision:other"),
+        (.init(action: RemoteControl.assistantDecisionFeedback, input: "Good", decisionID: unknown), RemoteControl.assistantDecisionPrefix + unknown.lowercased()),
+        (.init(action: RemoteControl.assistantRedoDecision, digest: String(repeating: "a", count: 64), input: "Again", decisionID: name), RemoteControl.assistantRedoPrefix + name.lowercased()),
+        (.init(action: RemoteControl.assistantBriefingDismiss, scope: "everything"), RemoteControl.assistantDismissPrefix + "everything"),
+        (.init(action: RemoteControl.assistantBriefingDismiss, scope: "item", episodeKey: "unknown"), RemoteControl.assistantDismissPrefix + "unknown")
+    ] { try await rig.expectRefused(control, column) }
+
+    // Unpublished work is taken back without a confirmation.
+    let shown = try await rig.shown(judged)
+    #expect(shown.canRedo && !shown.redoRequiresDirect)
+    try await rig.run(.init(action: RemoteControl.assistantRedoDecision, digest: shown.redoDigest, input: "Again", decisionID: name), RemoteControl.assistantRedoPrefix + name.lowercased())
+    #expect(try await rig.stored(judged).redoState == "redo_reopened")
+    try await rig.run(.init(action: RemoteControl.assistantBriefingDismiss, scope: "decision", id: name), RemoteControl.assistantDismissPrefix + name)
+    #expect(try await rig.stored(judged).dismissedAt != nil)
+    let viewed = try await rig.decide("Viewed")
+    try await rig.run(.init(action: RemoteControl.assistantBriefingDismiss, projectOnly: true, scope: "allViewed"), RemoteControl.assistantDismissPrefix + "allViewed")
+    #expect(try await rig.stored(viewed).dismissedAt != nil)
+
+    // A plan is answered with the digest that the user saw.
+    model.state.coordinatorAutonomyEnabled = true; model.state.assistantMode = .live; model.state.assistantEnabledProjects = [rig.project.id]
+    let plan = try await rig.waitingPlan(), planColumn = RemoteControl.assistantPlanPrefix + plan.run.uuidString.lowercased()
+    for (action, digest) in [("approve", "stale"), ("dismiss", "stale"), ("start", plan.digest)] {
+        try await rig.expectRefused(.init(action: RemoteControl.assistantPlanAction, digest: digest, runID: plan.run.uuidString, planAction: action), planColumn)
+    }
+    #expect(try await rig.ledger.assistantRun(plan.run)?.state == .waitingUserPlan)
+    try await rig.run(.init(action: RemoteControl.assistantPlanAction, digest: plan.digest, runID: plan.run.uuidString, planAction: "approve"), planColumn)
+    #expect(try await rig.ledger.assistantRun(plan.run)?.state == .approved)
+    try await rig.expectRefused(.init(action: RemoteControl.assistantPlanAction, digest: plan.digest, runID: plan.run.uuidString, planAction: "approve"), planColumn)
+
+    // The mode only goes down, and `off` always works.
+    let modeColumn = RemoteControl.setAssistantModePrefix + id
+    for (mode, allowed) in [(AssistantMode.shadow, true), (.live, false), (.off, true), (.shadow, false), (.live, false), (.off, true)] {
+        let control = RemoteControl(action: RemoteControl.setAssistantMode, mode: mode.rawValue), before = model.state.resolvedAssistantMode
+        if allowed { try await rig.run(control, modeColumn) } else { try await rig.expectRefused(control, modeColumn) }
+        #expect(model.state.resolvedAssistantMode == (allowed ? mode : before))
+    }
+    try await rig.expectRefused(.init(action: RemoteControl.setAssistantMode, mode: "off"), "assistant-mode:other")
+
+    let workerColumn = RemoteControl.setOfflineBacklogWorkerPrefix + id
+    try await rig.expectRefused(.init(action: RemoteControl.setOfflineBacklogWorker), workerColumn)
+    try await rig.run(.init(action: RemoteControl.setOfflineBacklogWorker, enabled: true), workerColumn)
+    try await rig.expectRefused(.init(action: RemoteControl.setOfflineBacklogWorker, enabled: false), workerColumn)
+    #expect(rig.project.usesOfflineBacklogWorker)
+    try await rig.expectRefused(.init(action: RemoteControl.runNeedsNetworkStandard, input: UUID().uuidString, confirmed: true), "x")
+    await rig.finish()
+}
+
+@Test(.tags(.critical)) @MainActor func theAssistantGetsPowerOnlyAfterADirectConfirmation() async throws {
+    let rig = try await RemoteAssistantRig(), model = rig.model
+    func target(_ mode: AssistantMode, early: Bool? = nil) -> String { DirectAssistantModeTarget(mode: mode.rawValue, earlyLive: early).target }
+    func evals(passed: Bool) throws {
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        let status = AssistantEvalGateStatus(layer1Passed: true, replaySuitePassed: passed, criticalBucketBMisses: 0, recordedAt: Date())
+        try encoder.encode(status).write(to: model.backupDataRoot.appendingPathComponent(AssistantEvalGateStatus.fileName))
+    }
+    #expect(await rig.refusal(.setAssistantMode, target(.off)) == "409 already_set")
+    #expect(await rig.refusal(.setAssistantMode, #"{"mode":"turbo"}"#) == "400 invalid_target")
+    let shadow = try await rig.confirm(.setAssistantMode, target(.shadow)).get()
+    #expect(await rig.executionRefusal(.setAssistantMode, target(.shadow), nil) == "confirmation_missing")
+    // A confirmation of one mode does not allow a higher one.
+    #expect(await rig.executionRefusal(.setAssistantMode, target(.live, early: true), shadow.token) == "confirmation_mismatch")
+    #expect(model.state.resolvedAssistantMode == .off)
+    #expect(try await rig.execute(.setAssistantMode, shadow.target, shadow.token).get().ok && model.state.resolvedAssistantMode == .shadow)
+    #expect(await rig.executionRefusal(.setAssistantMode, shadow.target, shadow.token) == "confirmation_reused")
+
+    // Before enough judged decisions `live` needs both passed evals and the user's explicit early start.
+    for early in [nil, true] { #expect(await rig.refusal(.setAssistantMode, target(.live, early: early)) == "409 assistant_live_not_ready") }
+    try evals(passed: false)
+    #expect(await rig.refusal(.setAssistantMode, target(.live, early: true)) == "409 assistant_live_not_ready")
+    try evals(passed: true)
+    #expect(await rig.refusal(.setAssistantMode, target(.live)) == "409 assistant_live_not_ready")
+    let early = try await rig.confirm(.setAssistantMode, target(.live, early: true)).get()
+    #expect(early.target == target(.live, early: true) && early.details?.contains { $0.contains("3") && $0.contains("4") } == true)
+    // The evals count at the moment of the change too.
+    try evals(passed: false)
+    #expect(await rig.executionRefusal(.setAssistantMode, early.target, early.token) == "assistant_live_not_ready")
+    #expect(model.state.resolvedAssistantMode == .shadow)
+    try evals(passed: true)
+    let again = try await rig.confirm(.setAssistantMode, target(.live, early: true)).get()
+    #expect(try await rig.execute(.setAssistantMode, again.target, again.token).get().ok && model.state.resolvedAssistantMode == .live)
+
+    // Enough judged decisions need no evals.
+    await model.setAssistantMode(.off)
+    try evals(passed: false)
+    for index in 0..<AssistantStatus.recommendedShadowFeedback {
+        try await rig.ledger.insertAssistantDecision(.init(episodeKey: "judged-\(index)", projectID: rig.project.id, mode: .shadow, action: AssistantActionKind.dispatchBoundedFix.rawValue, title: "J", userFeedback: "Good"))
+    }
+    let judged = try await rig.confirm(.setAssistantMode, target(.live, early: false)).get()
+    #expect(judged.target == target(.live))
+    #expect(try await rig.execute(.setAssistantMode, judged.target, judged.token).get().ok && model.state.resolvedAssistantMode == .live)
+
+    // The network of the backlog workers.
+    let project = rig.project.id.uuidString, online = DirectProjectActionTarget(project: project, value: "false").target
+    #expect(await rig.refusal(.setOfflineBacklogWorker, online) == "409 already_set")
+    model.setOfflineBacklogWorker(projectID: rig.project.id, enabled: true)
+    #expect(await rig.refusal(.setOfflineBacklogWorker, DirectProjectActionTarget(project: project, value: "true").target) == "400 invalid_target")
+    let network = try await rig.confirm(.setOfflineBacklogWorker, DirectProjectActionTarget(project: project.lowercased(), value: "false").target).get()
+    #expect(network.target == online && rig.project.usesOfflineBacklogWorker)
+    #expect(try await rig.execute(.setOfflineBacklogWorker, online, network.token).get().projectId == project && !rig.project.usesOfflineBacklogWorker)
+    await rig.finish()
+}
+
+@Test(.tags(.critical)) @MainActor func aPublishedDecisionIsTakenBackOnceAfterADirectConfirmation() async throws {
+    let rig = try await RemoteAssistantRig(), fixture = rig.fixture
+    try await fixture.git(["config", "user.name", "T"]); try await fixture.git(["config", "user.email", "t@example.invalid"])
+    let commit = try await fixture.commit(["Sources/App/Base.swift": "let base = 2\n"]), decision = try await rig.decide("Shipped", commit: commit), name = decision.id.uuidString
+    let shown = try await rig.shown(decision), digest = try #require(shown.redoDigest)
+    #expect(shown.redoRequiresDirect && shown.shippedSHA == commit)
+    try await rig.expectRefused(.init(action: RemoteControl.assistantRedoDecision, digest: digest, input: "Again", confirmed: true, decisionID: name), RemoteControl.assistantRedoPrefix + name.lowercased())
+
+    func target(_ digest: String, _ feedback: String = "Again", id: String? = nil) -> String { DirectAssistantRedoTarget(decisionID: id ?? name, expectedDigest: digest, feedback: feedback).target }
+    #expect(await rig.refusal(.assistantRedoDecision, target("stale")) == "409 stale_digest")
+    #expect(await rig.refusal(.assistantRedoDecision, target(digest, " ")) == "400 feedback_required")
+    #expect(await rig.refusal(.assistantRedoDecision, target(digest, id: UUID().uuidString)) == "404 decision_not_found")
+    #expect(await rig.refusal(.assistantRedoDecision, target(digest, id: "x")) == "400 invalid_target")
+    let open = try await rig.decide("Open"), openDigest = try #require(try await rig.shown(open).redoDigest)
+    #expect(await rig.refusal(.assistantRedoDecision, target(openDigest, id: open.id.uuidString)) == "409 redo_unavailable")
+
+    let confirmed = try await rig.confirm(.assistantRedoDecision, target(digest, id: name.lowercased())).get()
+    #expect(confirmed.target == target(digest) && confirmed.title.contains("Shipped") && confirmed.details?.contains { $0.contains(commit) } == true)
+    #expect(try await rig.stored(decision).redoState == nil, "A confirmation alone changes nothing")
+    #expect(await rig.executionRefusal(.assistantRedoDecision, target(digest, "Other"), confirmed.token) == "confirmation_mismatch")
+    let answer = try await rig.execute(.assistantRedoDecision, confirmed.target, confirmed.token).get()
+    #expect(answer.ok && answer.message == "redo_running")
+    #expect(await rig.executionRefusal(.assistantRedoDecision, confirmed.target, confirmed.token) == "confirmation_reused")
+    #expect(await rig.refusal(.assistantRedoDecision, confirmed.target) == "409 already_redone")
+    let saved = try await rig.stored(decision)
+    #expect(saved.redoTargetSHA == commit && saved.userFeedback == "Again")
+    #expect(try await rig.ledger.batchPoolEntries().count { $0.entryID == saved.redoRunID } == 1)
+    await rig.finish()
 }

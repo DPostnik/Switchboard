@@ -18,6 +18,14 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 - Complete Phase 1 checkpoint (offline backlog worker with APFS `Web/node_modules` clone, `HostGitReadOnlyHandler`, `--assistant-investigator` MCP relay, `AssistantPolicy`/`AssistantActionGate`/`AssistantInvestigator`/`AssistantEngine`, Kill Switch, and eval harness).
 
+- Web clients get a briefing of the Coordinator-Assistant: what shipped, what it decided and fixed by itself, and what still waits for you, with its mode, budget and eval status.
+
+- Decisions of the assistant can be judged, closed or redone remotely; taking back a published change needs a confirmation over the direct connection and goes through the release pool.
+
+- The assistant can be turned down or off from any connection, and a waiting plan can be answered. A higher mode, or network access for offline backlog workers, needs a confirmation over the direct connection.
+
+- Agents with app state can read the history of the assistant's decisions with `assistant_decision_history`.
+
 - Clean up orphaned verification trains and standalone `awaiting_live` batches via Swift host directives, with a conservative 24h queue backstop and Direct-only Web `cancel_orphan_train` fallback.
 
 - Rebase stale autonomous backlog runs onto `tip(run.baseBranch)` before checking `mayReplaceInstalledBuild` (capped at 2 automatic rebases, then `rebase_cap_exceeded`).

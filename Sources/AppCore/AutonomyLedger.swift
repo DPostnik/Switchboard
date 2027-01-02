@@ -147,6 +147,14 @@ public actor AutonomyLedger {
                                              issuedUptime: sqlite3_column_type(statement, 10) == SQLITE_NULL ? nil : sqlite3_column_double(statement, 10)))
         }
     }
+    /// Incidents that were solved since `date`, the latest first.
+    public func resolvedIncidents(projectID: UUID? = nil, since date: Date, limit: Int = 100) throws -> [AutonomyIncident] {
+        let project = projectID?.uuidString
+        return try withDatabase {
+            try Self.incidents($0, where: "state = 'resolved' AND updated >= ? AND (? IS NULL OR project = ?) ORDER BY updated DESC LIMIT ?",
+                               [.real(date), .text(project), .text(project), .int(limit)])
+        }
+    }
 
     // MARK: - Fixes
 
@@ -548,9 +556,11 @@ public actor AutonomyLedger {
         try demoteBacklogItem(itemKey, from: .assistantReversible, expectedContentHash: expectedContentHash, now: now)
     }
     private func demoteBacklogItem(_ itemKey: String, from provenance: AutonomyBacklogProvenance, expectedContentHash: String?, now: Date) throws -> Bool {
-        let decision = AutonomyBacklogUserDecision(status: .needsDecision, note: nil, decidedAt: now, provenance: .userUI)
-        let decisionJSON = String(decoding: try JSONEncoder().encode(decision), as: UTF8.self)
-        return try transaction { db in
+        try transaction { db in
+            // What the user wrote about the item stays, also when its run ends only after that.
+            let note = try Self.backlogItems(db, where: "item_key = ?", [.text(itemKey)]).first?.userDecision?.note
+            let decision = AutonomyBacklogUserDecision(status: .needsDecision, note: note, decidedAt: now, provenance: .userUI)
+            let decisionJSON = String(decoding: try JSONEncoder().encode(decision), as: UTF8.self)
             var sql = """
                 UPDATE backlog_work_items SET backlog_status = ?, status_provenance = ?, phase = ?, user_decision_json = ?, updated_at = ?
                 WHERE item_key = ? AND status_provenance = ? AND orphaned_at IS NULL
@@ -563,6 +573,18 @@ public actor AutonomyLedger {
             if let expectedContentHash { sql += " AND content_hash = ?"; values.append(.text(expectedContentHash)) }
             try Self.run(db, sql, values)
             return sqlite3_changes(db) > 0
+        }
+    }
+    /// Keeps what the user wrote about an item, redacted; its status stays.
+    @discardableResult
+    public func noteBacklogItem(itemKey: String, note: String, now: Date = Date()) throws -> Bool {
+        try transaction { db in
+            guard let item = try Self.backlogItems(db, where: "item_key = ? AND orphaned_at IS NULL", [.text(itemKey)]).first else { return false }
+            var decision = item.userDecision ?? .init(status: item.backlogStatus, decidedAt: now, provenance: .userUI)
+            decision.note = AutonomySignal.sanitized(note, limit: AssistantDecisionRecord.textLimit)
+            try Self.run(db, "UPDATE backlog_work_items SET user_decision_json = ?, updated_at = ? WHERE item_key = ?",
+                         [.text(String(decoding: try JSONEncoder().encode(decision), as: UTF8.self)), .real(now), .text(itemKey)])
+            return true
         }
     }
     /// Moves a `.groomerReadyLight` item out of auto-ready into manual `.groomerReady` (used when a finished branch is cancelled into manual review).
@@ -779,6 +801,13 @@ public actor AutonomyLedger {
     }
     public func backlogRun(_ runID: UUID) throws -> AutonomyBacklogRun? {
         try withDatabase { try Self.backlogRuns($0, where: "run_id = ?", [.text(runID.uuidString)]).first }
+    }
+    /// Runs whose change reached the main branch since `date`, the latest first.
+    public func completedBacklogRuns(projectID: UUID? = nil, since date: Date, limit: Int = 100) throws -> [AutonomyBacklogRun] {
+        try withDatabase {
+            try Self.backlogRuns($0, where: "state IN ('published', 'mergedByUser') AND updated_at >= ? AND project_id = COALESCE(?, project_id) ORDER BY updated_at DESC LIMIT ?",
+                                 [.real(date), .text(projectID?.uuidString), .int(limit)])
+        }
     }
     /// Every run whose item cannot get another one, oldest first.
     public func activeBacklogRuns() throws -> [AutonomyBacklogRun] {
@@ -1128,13 +1157,15 @@ public actor AutonomyLedger {
         try transaction { db in
             try Self.run(db, """
                 INSERT INTO assistant_decisions (id, run_id, episode_key, project_id, mode, action, title, rationale, item_key, chat_id, user_feedback,
-                    override_reason, feedback_at, outcome_status, redo_state, dismissed_at, created_at, updated_at)
-                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING
+                    override_reason, feedback_at, outcome_status, redo_state, dismissed_at, created_at, updated_at, redo_idempotency_key, redo_run_id,
+                    redo_started_at, redo_target_sha)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING
                 """, [.text(decision.id.uuidString), .text(decision.runID?.uuidString), .text(decision.episodeKey), .text(decision.projectID.uuidString),
                       .text(decision.mode.rawValue), .text(decision.action), .text(decision.title), .text(decision.rationale), .text(decision.itemKey),
                       .text(decision.chatID), .text(decision.userFeedback), .text(decision.overrideReason), .double(decision.feedbackAt?.timeIntervalSince1970),
                       .text(decision.outcomeStatus), .text(decision.redoState), .double(decision.dismissedAt?.timeIntervalSince1970),
-                      .real(decision.createdAt), .real(decision.updatedAt)])
+                      .real(decision.createdAt), .real(decision.updatedAt), .text(decision.redoIdempotencyKey), .text(decision.redoRunID?.uuidString),
+                      .double(decision.redoStartedAt?.timeIntervalSince1970), .text(decision.redoTargetSHA)])
         }
     }
     /// Stores the user's answer to a decision, redacted.
@@ -1149,6 +1180,35 @@ public actor AutonomyLedger {
     /// Moves the redo of a decision on; false when it is not in `old` any more, so a repeated request starts nothing twice.
     @discardableResult public func moveAssistantRedo(_ id: UUID, from old: String?, to new: String, now: Date = Date()) throws -> Bool {
         try updateAssistantDecision(id, "redo_state = ?", [.text(new)], where: "redo_state IS ?", [.text(old)], now: now)
+    }
+    /// Starts the redo of a decision, once: false when it already has one.
+    public func beginAssistantRedo(_ id: UUID, idempotencyKey: String, to newState: String, targetSHA: String?, runID: UUID?, now: Date) throws -> Bool {
+        try updateAssistantDecision(id, "redo_state = ?, redo_idempotency_key = ?, redo_target_sha = ?, redo_run_id = ?, redo_started_at = ?",
+                                    [.text(newState), .text(idempotencyKey), .text(targetSHA), .text(runID?.uuidString), .real(now)], where: "redo_state IS NULL", now: now)
+    }
+    /// Moves a redo on; false when it is not in `oldState` any more.
+    public func advanceAssistantRedo(_ id: UUID, from oldState: String, to newState: String, runID: UUID? = nil, now: Date) throws -> Bool {
+        try updateAssistantDecision(id, "redo_state = ?, redo_run_id = COALESCE(?, redo_run_id)", [.text(newState), .text(runID?.uuidString)],
+                                    where: "redo_state = ?", [.text(oldState)], now: now)
+    }
+    /// Redos that are under way, the oldest first.
+    public func activeAssistantRedoDecisions() throws -> [AssistantDecisionRecord] {
+        try withDatabase { try Self.assistantDecisions($0, where: "redo_state IN ('redo_queued', 'redo_running') ORDER BY created_at", []) }
+    }
+    /// Hides the decisions that the user has seen, made not after `date`; nil means every project or mode.
+    @discardableResult public func dismissAssistantDecisions(projectID: UUID?, mode: AssistantMode?, before date: Date, now: Date) throws -> Int {
+        try transaction { db in
+            try Self.run(db, """
+                UPDATE assistant_decisions SET dismissed_at = ?, updated_at = ?
+                WHERE dismissed_at IS NULL AND project_id = COALESCE(?, project_id) AND mode = COALESCE(?, mode) AND created_at <= ?
+                """, [.real(now), .real(now), .text(projectID?.uuidString), .text(mode?.rawValue), .real(date)])
+            return Int(sqlite3_changes(db))
+        }
+    }
+    /// How many decisions of the shadow period the user has judged.
+    public func assistantShadowFeedbackCounts(projectID: UUID? = nil) throws -> (evaluated: Int, total: Int) {
+        let shadow = "assistant_decisions WHERE mode = 'shadow' AND project_id = COALESCE(?, project_id)", project = Value.text(projectID?.uuidString)
+        return try withDatabase { (try Self.count($0, shadow + " AND user_feedback IS NOT NULL", [project]), try Self.count($0, shadow, [project])) }
     }
     @discardableResult public func dismissAssistantDecision(_ id: UUID, now: Date = Date()) throws -> Bool {
         try updateAssistantDecision(id, "dismissed_at = ?", [.real(now)], where: "dismissed_at IS NULL", now: now)
@@ -1173,7 +1233,7 @@ public actor AutonomyLedger {
     private static func assistantDecisions(_ db: OpaquePointer, where condition: String, _ values: [Value]) throws -> [AssistantDecisionRecord] {
         let statement = try prepare(db, """
             SELECT id, run_id, episode_key, project_id, mode, action, title, rationale, item_key, chat_id, user_feedback, override_reason, feedback_at,
-                outcome_status, redo_state, dismissed_at, created_at, updated_at
+                outcome_status, redo_state, dismissed_at, created_at, updated_at, redo_idempotency_key, redo_run_id, redo_started_at, redo_target_sha
             FROM assistant_decisions WHERE \(condition)
             """, values)
         defer { sqlite3_finalize(statement) }
@@ -1190,7 +1250,8 @@ public actor AutonomyLedger {
             result.append(AssistantDecisionRecord(
                 id: id, runID: text(1).flatMap(UUID.init(uuidString:)), episodeKey: episode, projectID: project, mode: known(4), action: text(5) ?? "",
                 title: text(6) ?? "", rationale: text(7), itemKey: text(8), chatID: text(9), userFeedback: text(10), overrideReason: text(11),
-                feedbackAt: optionalDate(12), outcomeStatus: text(13), redoState: text(14), dismissedAt: optionalDate(15), createdAt: date(16), updatedAt: date(17)))
+                feedbackAt: optionalDate(12), outcomeStatus: text(13), redoState: text(14), dismissedAt: optionalDate(15), createdAt: date(16), updatedAt: date(17),
+                redoIdempotencyKey: text(18), redoRunID: text(19).flatMap(UUID.init(uuidString:)), redoStartedAt: optionalDate(20), redoTargetSHA: text(21)))
         }
     }
 
@@ -1210,6 +1271,41 @@ public actor AutonomyLedger {
             try Self.run(db, "UPDATE assistant_briefing_items SET dismissed_at = ?, updated_at = ? WHERE id = ? AND dismissed_at IS NULL",
                          [.real(now), .real(now), .text(id.uuidString)])
             return sqlite3_changes(db) > 0
+        }
+    }
+    /// Hides one matter of the briefing, also one that is only read from other tables and has no row here yet.
+    public func dismissAssistantBriefingEpisode(kind: AssistantBriefingItemKind, episodeKey: String, projectID: UUID, title: String, now: Date) throws {
+        let item = AssistantBriefingItemRecord(kind: kind, episodeKey: episodeKey, projectID: projectID, title: title, createdAt: now)
+        try transaction { db in
+            try Self.run(db, """
+                INSERT INTO assistant_briefing_items (id, kind, episode_key, project_id, title, dismissed_at, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?)
+                ON CONFLICT(kind, episode_key) DO UPDATE SET dismissed_at = COALESCE(dismissed_at, excluded.dismissed_at), updated_at = excluded.updated_at
+                """, [.text(item.id.uuidString), .text(kind.rawValue), .text(episodeKey), .text(projectID.uuidString), .text(item.title), .real(now), .real(now), .real(now)])
+        }
+    }
+    public func dismissedBriefingEpisodeKeys(kind: AssistantBriefingItemKind? = nil, projectID: UUID? = nil) throws -> Set<String> {
+        try withDatabase { db in
+            let statement = try Self.prepare(db, """
+                SELECT episode_key FROM assistant_briefing_items WHERE dismissed_at IS NOT NULL AND kind = COALESCE(?, kind) AND project_id = COALESCE(?, project_id)
+                """, [.text(kind?.rawValue), .text(projectID?.uuidString)])
+            defer { sqlite3_finalize(statement) }
+            var result: Set<String> = []
+            while true {
+                let step = sqlite3_step(statement)
+                if step == SQLITE_DONE { return result }
+                guard step == SQLITE_ROW, let key = sqlite3_column_text(statement, 0) else { throw Self.failure }
+                result.insert(String(cString: key))
+            }
+        }
+    }
+    /// Hides the stored items that the user has seen, not changed after `date`.
+    @discardableResult public func dismissAssistantBriefingItems(kind: AssistantBriefingItemKind, projectID: UUID?, before date: Date, now: Date) throws -> Int {
+        try transaction { db in
+            try Self.run(db, """
+                UPDATE assistant_briefing_items SET dismissed_at = ?, updated_at = ?
+                WHERE dismissed_at IS NULL AND kind = ? AND project_id = COALESCE(?, project_id) AND updated_at <= ?
+                """, [.real(now), .real(now), .text(kind.rawValue), .text(projectID?.uuidString), .real(date)])
+            return Int(sqlite3_changes(db))
         }
     }
     /// Newest first, without the dismissed ones; `projectID` nil means every project.
@@ -1323,6 +1419,14 @@ public actor AutonomyLedger {
     public func batchPoolEntries(projectID: UUID, statuses: Set<BatchPoolStatus>? = nil) throws -> [BatchPoolEntry] {
         try withDatabase { try Self.batchPoolEntries($0, where: "project_id = ? ORDER BY created_at, entry_id", [.text(projectID.uuidString)]) }
             .filter { statuses?.contains($0.status) ?? true }
+    }
+    /// The latest change first. `projectID` and `statuses` nil mean all of them; `since` is about the latest change.
+    public func batchPoolEntries(projectID: UUID? = nil, statuses: Set<BatchPoolStatus>? = nil, since: Date? = nil, limit: Int = 100) throws -> [BatchPoolEntry] {
+        let statuses = statuses.map(Array.init), filter = statuses.map { " AND status IN (\(Self.marks($0.count)))" } ?? ""
+        let values: [Value] = [.text(projectID?.uuidString), .real(since ?? .distantPast)] + (statuses ?? []).map { .text($0.rawValue) } + [.int(limit)]
+        return try withDatabase {
+            try Self.batchPoolEntries($0, where: "project_id = COALESCE(?, project_id) AND updated_at >= ?\(filter) ORDER BY updated_at DESC, entry_id LIMIT ?", values)
+        }
     }
     public func batchPoolEntry(_ id: UUID) throws -> BatchPoolEntry? {
         try withDatabase { try Self.batchPoolEntries($0, where: "entry_id = ?", [.text(id.uuidString)]).first }
@@ -1524,7 +1628,7 @@ public actor AutonomyLedger {
     private static func incidents(_ db: OpaquePointer, where condition: String, _ values: [Value]) throws -> [AutonomyIncident] {
         let statement = try prepare(db, """
             SELECT id, fingerprint, kind, severity, state, code, project, chat, detail, occurrences, first_seen, last_seen,
-                diagnosed, agent, model, outcome FROM incidents LEFT JOIN incident_diagnoses ON incident = id WHERE \(condition)
+                diagnosed, agent, model, outcome, updated FROM incidents LEFT JOIN incident_diagnoses ON incident = id WHERE \(condition)
             """, values)
         defer { sqlite3_finalize(statement) }
         func text(_ index: Int32) -> String? { sqlite3_column_text(statement, index).map { String(cString: $0) } }
@@ -1541,9 +1645,11 @@ public actor AutonomyLedger {
             if step == SQLITE_DONE { return result }
             guard step == SQLITE_ROW else { throw failure }
             guard let id = text(0).flatMap(UUID.init) else { continue }
-            result.append(AutonomyIncident(id: id, fingerprint: text(1) ?? "", kind: known(2), severity: known(3), state: known(4), code: text(5) ?? "",
+            let state: AutonomyIncidentState = known(4)
+            result.append(AutonomyIncident(id: id, fingerprint: text(1) ?? "", kind: known(2), severity: known(3), state: state, code: text(5) ?? "",
                                            projectID: text(6).flatMap(UUID.init), chatID: text(7), detail: text(8),
-                                           occurrences: Int(sqlite3_column_int64(statement, 9)), firstSeen: date(10), lastSeen: date(11), diagnosis: diagnosis()))
+                                           occurrences: Int(sqlite3_column_int64(statement, 9)), firstSeen: date(10), lastSeen: date(11), diagnosis: diagnosis(),
+                                           closedAt: state.isTerminal ? date(16) : nil))
         }
     }
 
@@ -1647,6 +1753,10 @@ public actor AutonomyLedger {
         try Self.addColumn(db, "batch_pool", "integrated_head_sha", "TEXT")
         try Self.addColumn(db, "batch_pool", "episode_keys", "TEXT")
         try Self.addColumn(db, "batch_pool", "bundle_sha256", "TEXT")
+        try Self.addColumn(db, "assistant_decisions", "redo_idempotency_key", "TEXT")
+        try Self.addColumn(db, "assistant_decisions", "redo_run_id", "TEXT")
+        try Self.addColumn(db, "assistant_decisions", "redo_started_at", "REAL")
+        try Self.addColumn(db, "assistant_decisions", "redo_target_sha", "TEXT")
         connection = opened
         return db
     }

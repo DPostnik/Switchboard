@@ -93,6 +93,7 @@ struct RemoteRoleRefusalsKey: Equatable {
     func remoteSnapshot(projects: Set<String>, profile limits: RemoteSnapshotProfile = .supabase, useCache: Bool = true) async -> RemoteSnapshot {
         await refreshSettingsProposalsAsync()
         await refreshHandoffProposalsAsync()
+        let (assistantBriefing, assistantStatus) = await remoteAssistant(projects)
         let selected = (state.visibleProjects + state.hiddenProjects).filter { projects.contains($0.id.uuidString) }
         let selectedByID = Dictionary(uniqueKeysWithValues: selected.map { ($0.id, $0) })
         let selectedIDs = Set(selectedByID.keys)
@@ -506,6 +507,7 @@ struct RemoteRoleRefusalsKey: Equatable {
                 project.scheduler = remoteSchedulerState
                 project.autonomy = remoteAutonomyState(sharedProjectIDs: projects)
                 project.appSettings = remoteAppSettings(limits)
+                project.assistantBriefing = assistantBriefing; project.assistantStatus = assistantStatus
                 if let alert = hostHealthAlert, alert.eventID != dismissedHostHealthEventID {
                     project.hostHealthAlert = RemoteHostHealthAlert(alert, formatDate: Self.remoteTimestampFormatter.string(from:))
                 }
@@ -538,6 +540,7 @@ struct RemoteRoleRefusalsKey: Equatable {
             project.routines = remoteRoutines(selectedProject.id, runIndex, shared: projects)
             if selectedProject.isHidden { project.hidden = true }
             project.autonomyMode = selectedProject.resolvedAutonomyMode.rawValue
+            project.allowOfflineBacklogWorker = selectedProject.usesOfflineBacklogWorker
             if selectedProject.id == coordinatorHome {
                 project.canStartCoordinator = true
                 project.coordinatorAgent = coordinator.agent.map(remoteCoordinatorAgentTag)
@@ -570,6 +573,16 @@ struct RemoteRoleRefusalsKey: Equatable {
             backlogHubFile: hub?.backlogFile,
             backlogHubInbox: hub?.inboxFolder,
             autoArchive: .init(enabled: state.isAutoArchiveEnabled, timeoutMinutes: state.resolvedAutoArchiveTimeout.rawValue))
+    }
+    private func remoteAssistant(_ projects: Set<String>) async -> (RemoteAssistantBriefing, RemoteAssistantStatus) {
+        let format = Self.remoteTimestampFormatter.string(from:)
+        // Nil also brings the matters of no project.
+        let shared = projects.isSuperset(of: state.remoteProjectIDs) ? nil : Set(projects.compactMap(UUID.init(uuidString:)))
+        let briefing = RemoteAssistantBriefing(await assistantBriefing(projectIDs: shared), formatDate: format).keepingDates(of: latestRemoteBriefing)
+        latestRemoteBriefing = briefing
+        var status = await assistantStatus()
+        status.enabledProjectIDs.removeAll { !projects.contains($0) }
+        return (briefing, RemoteAssistantStatus(status, formatDate: format))
     }
     func remoteCoordinatorAgentTag(_ id: AgentConnectionID) -> String {
         profile(id)?.remoteAgent ?? AccountLimitsSnapshot.providerKind(id.agent)

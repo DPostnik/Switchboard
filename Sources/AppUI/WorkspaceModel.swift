@@ -125,6 +125,8 @@ struct ChatRunState: Equatable {
                                       totalMessages: Int, turnSummaries: [RemoteTurnSummary])] = [:]
     /// Chat ID -> cached `RemoteChat` snapshot entry, keyed by every input field of `RemoteChat`.
     var remoteChatCache: [String: (key: RemoteChatCacheKey, value: RemoteChat)] = [:]
+    /// The briefing of the latest snapshot; the next one keeps its dates.
+    var latestRemoteBriefing: RemoteAssistantBriefing?
     /// Project ID -> the roles its agents refuse, keyed by every input (`remoteRoleRefusals`).
     var remoteRoleRefusalsCache: [UUID: (key: RemoteRoleRefusalsKey, value: [String: [String: [String]]]?)] = [:]
     /// Chat ID -> the latest stored messages of a web chat in full (`WebChats.messageLimit`), keyed the same way.
@@ -561,6 +563,11 @@ struct ChatRunState: Equatable {
     lazy var autonomyDeployment = AutonomyDeploymentCoordinator(model: self)
     lazy var batchReleases = BatchReleaseCoordinator(model: self)
     lazy var assistantEngine = AssistantEngine(model: self)
+    /// Takes a published change of the assistant back (`WorkspaceModel+AssistantBriefing.swift`); tests replace it.
+    var assistantRedoRevert: @Sendable (AssistantRedoWorktree.Request) async throws -> BatchPoolCandidate = { try await AssistantRedoWorktree.revert($0) }
+    /// Redos whose commit is being made now.
+    var assistantRedosInFlight: Set<UUID> = []
+    var assistantRedoMonitor: Task<Void, Never>?
     /// Database backups (`WorkspaceModel+Backups.swift`), beside the job store like the ledgers.
     lazy var sqliteBackupManager = makeSQLiteBackupManager()
     /// The last known state of the backups; nil until it is read. Its changes publish a new remote snapshot.
@@ -1227,6 +1234,7 @@ struct ChatRunState: Equatable {
             autonomyBacklogExecutor.start()
             batchReleases.start()
             assistantEngine.start()
+            monitorAssistantRedos()
             autonomySelfCheck.start()
             startSQLiteBackups()
             startColdSessionReconcile()
@@ -3224,6 +3232,7 @@ struct ChatRunState: Equatable {
         if status == .completed && !hasError && !wasStopRequested {
             processCrossReviewRequests(for: threadID)
             processCodingWorkerRequests(for: threadID)
+            recordCompletedCoordinatorChildChatIfNeeded(threadID)
         } else {
             discardCrossReviewRequests(for: threadID)
             discardCodingWorkerRequests(for: threadID)

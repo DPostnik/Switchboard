@@ -346,7 +346,7 @@ final class AssistantEngine {
         if episode.trigger.isUrgentP0P1 || episode.recovery != nil { return budget.fix(for: episode.trigger) }
         return episode.trigger == .backlogItem ? budget.reversibleDecision : .available
     }
-    private func budget(_ mode: AssistantMode) async -> AssistantBudgetSnapshot? {
+    func budget(_ mode: AssistantMode) async -> AssistantBudgetSnapshot? {
         let ledger = model.autonomyIntake.ledger, now = clock(), hour = now.addingTimeInterval(-3600), day = now.addingTimeInterval(-86_400)
         // A move that is still on its way must count.
         await model.autonomyIntake.settle()
@@ -641,6 +641,7 @@ final class AssistantEngine {
         let stored = new, expected = run.state
         guard await model.autonomyIntake.commit({ try await $0.updateAssistantRun(stored, from: expected, now: stored.updatedAt) }) == true else { return false }
         run = stored
+        model.overviewChanges.send()
         return true
     }
     private func runs(_ states: Set<AssistantRunState>) async -> [AssistantRunRecord] { (try? await model.autonomyIntake.ledger.assistantRuns(states: states)) ?? [] }
@@ -681,7 +682,9 @@ final class AssistantEngine {
     @discardableResult private func decide(_ run: AssistantRunRecord, _ verdict: AssistantEpisodeVerdict, mode: AssistantMode, title: String, outcome: String) async -> Bool {
         let decision = AssistantDecisionRecord(id: run.id, runID: run.id, episodeKey: run.episodeKey, projectID: run.projectID, mode: mode, action: verdict.action.rawValue,
                                                title: title, rationale: verdict.brief, itemKey: verdict.itemKey, outcomeStatus: outcome, createdAt: clock())
-        return await model.autonomyIntake.commit { try await $0.insertAssistantDecision(decision) } != nil
+        guard await model.autonomyIntake.commit({ try await $0.insertAssistantDecision(decision) }) != nil else { return false }
+        model.overviewChanges.send()
+        return true
     }
     private func note(_ run: AssistantRunRecord, _ outcome: String) async {
         let now = clock()

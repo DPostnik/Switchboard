@@ -4483,30 +4483,57 @@ extension AutonomyVerificationFailure {
     func withdrawUnpublishedAssistantReversibleRuns() async -> Int {
         if !isReady { await reload() }
         var count = 0
-        for id in runs.map(\.runID) {
-            guard let run = run(id), !run.state.isPastPointOfNoReturn, await isAssistantReversibleRun(run) else { continue }
-            if let entryID = run.poolEntryID {
-                guard await model.batchReleases.withdrawUnpublished(entryID), await holdAssistantBranch(id) else { continue }
-            } else {
-                switch run.state {
-                case .branchReady, .branchReadyUnverified:
-                    guard run.autoReadyManualReview != true, await holdAssistantBranch(id) else { continue }
-                case .awaitingWindow:
-                    guard await returnFromWindow(run, "assistant_off", to: .branchReady, alone: true), await holdAssistantBranch(id) else { continue }
-                case .queued, .queuedConflict, .queuedQuotaWait, .queuedCapacityWait, .preparing, .running, .queuedForVerify, .verifying, .queuedForEvaluation, .evaluating:
-                    await end(id, .autoReadyCancelled)
-                case .installing, .restartIssued, .postRestartSoak, .publishing, .published, .publishedClosePending, .mergedByUser, .installedUnpublished,
-                     .quarantined, .cancelled, .dismissed, .superseded: continue
-                }
-            }
-            count += 1
-        }
+        for id in runs.map(\.runID) where await takeBackAssistantRun(id) { count += 1 }
         if count > 0 {
             await model.refreshBacklogDecisions()
             model.overviewChanges.send()
             reconcile()
         }
         return count
+    }
+
+    private func takeBackAssistantRun(_ id: UUID) async -> Bool {
+        guard let run = run(id), !run.state.isPastPointOfNoReturn, await isAssistantReversibleRun(run) else { return false }
+        if let entryID = run.poolEntryID {
+            guard await model.batchReleases.withdrawUnpublished(entryID) else { return false }
+            return await holdAssistantBranch(id)
+        }
+        switch run.state {
+        case .branchReady, .branchReadyUnverified:
+            guard run.autoReadyManualReview != true else { return false }
+            return await holdAssistantBranch(id)
+        case .awaitingWindow:
+            guard await returnFromWindow(run, "assistant_off", to: .branchReady, alone: true) else { return false }
+            return await holdAssistantBranch(id)
+        case .queued, .queuedConflict, .queuedQuotaWait, .queuedCapacityWait, .preparing, .running, .queuedForVerify, .verifying, .queuedForEvaluation, .evaluating:
+            await end(id, .autoReadyCancelled)
+            return true
+        case .installing, .restartIssued, .postRestartSoak, .publishing, .published, .publishedClosePending, .mergedByUser, .installedUnpublished,
+             .quarantined, .cancelled, .dismissed, .superseded: return false
+        }
+    }
+    /// The same for one item, on the user's request: its run ends or its finished branch waits for the user, and an item without a run waits for
+    /// a decision. False when the assistant's decision has nothing under way. Throws when the change is being installed or published.
+    func cancelAssistantReversible(itemKey: String) async throws -> Bool {
+        if !isReady { await reload() }
+        var isTakenBack = false
+        for run in runs where run.itemKey == itemKey && !run.state.releasesItem {
+            guard await isAssistantReversibleRun(run) else { continue }
+            guard !run.state.isPastPointOfNoReturn else { throw ActionFailure.unavailable }
+            await record(run, itemKey, .allowed, AgentCapabilityRecord.Reason.autonomyBacklogAutoReadyCancelled)
+            if await takeBackAssistantRun(run.runID) { isTakenBack = true; continue }
+            // A branch that already waits for the user has nothing left to take back; anything else is on its way to the release.
+            if let left = self.run(run.runID), left.poolEntryID != nil || left.state.holdsDeploymentLane || left.state.isPastPointOfNoReturn { throw ActionFailure.unavailable }
+        }
+        if !runs.contains(where: { $0.itemKey == itemKey && !$0.state.releasesItem }),
+           await intake.commit({ try await $0.demoteAssistantReversibleBacklogItem(itemKey: itemKey, now: Date()) }) == true { isTakenBack = true }
+        if isTakenBack {
+            await model.refreshBacklogDecisions()
+            model.overviewChanges.send()
+            model.mobileRemote.requestPublication(immediate: true)
+            reconcile()
+        }
+        return isTakenBack
     }
 
     enum TakeoverMode: Equatable, Sendable { case fixAndMerge, manualFullAccess }

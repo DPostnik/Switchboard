@@ -89,6 +89,7 @@
     "**/CodingWorker.swift",
     "**/WorkspaceModel+ChatDirectory.swift",
     "**/WorkspaceModel+Remote*.swift",
+    "**/WorkspaceModel+AssistantBriefing.swift",
     "**/MobileRemoteHost.swift",
     "**/VerificationQueue*.swift",
     "**/BacklogStore*.swift",

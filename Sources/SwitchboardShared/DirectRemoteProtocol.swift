@@ -224,6 +224,12 @@ public enum DirectDangerousAction: String, Codable, CaseIterable, Sendable {
     /// Starts a backlog item that the offline worker could not finish again with the standard role; the target is a
     /// `DirectProjectActionTarget` with the run in `value`.
     case runNeedsNetworkStandard = "run_needs_network_standard"
+    /// A higher mode of the assistant; the target is a `DirectAssistantModeTarget`. `RemoteControl.setAssistantMode` lowers it.
+    case setAssistantMode = "set_assistant_mode"
+    /// Gives the backlog workers of a project the standard role with network again; the target is a `DirectProjectActionTarget` with `false` in `value`.
+    case setOfflineBacklogWorker = "set_offline_backlog_worker"
+    /// Takes back a published change of the assistant with a new commit; the target is a `DirectAssistantRedoTarget`.
+    case assistantRedoDecision = "assistant_redo_decision"
 
     public static let autonomyTarget = "autonomy", watchdogTarget = "watchdog"
 }
@@ -299,6 +305,29 @@ public struct DirectSettingsProposalTarget: DirectActionTarget, Equatable, Senda
     public var digest: String
 
     public init(chat: String, handle: String, digest: String) { self.chat = chat; self.handle = handle; self.digest = digest }
+}
+
+/// The mode that the assistant gets.
+public struct DirectAssistantModeTarget: DirectActionTarget, Equatable, Sendable {
+    /// `AssistantMode` raw value.
+    public var mode: String
+    /// The user turns `live` on before the recommended number of judged shadow decisions; it needs passed evals.
+    public var earlyLive: Bool?
+
+    public init(mode: String, earlyLive: Bool? = nil) { self.mode = mode; self.earlyLive = earlyLive }
+}
+
+/// The published decision of the assistant that the user takes back.
+public struct DirectAssistantRedoTarget: DirectActionTarget, Equatable, Sendable {
+    public var decisionID: String
+    /// Names the decision and its commit as the user saw them; the Mac refuses any other.
+    public var expectedDigest: String
+    /// What to do differently.
+    public var feedback: String
+
+    public init(decisionID: String, expectedDigest: String, feedback: String) {
+        self.decisionID = decisionID; self.expectedDigest = expectedDigest; self.feedback = feedback
+    }
 }
 
 public struct DirectConfirmRequest: Codable, Equatable, Sendable {

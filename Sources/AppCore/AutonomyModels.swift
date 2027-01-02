@@ -94,6 +94,8 @@ public struct AutonomyIncident: Identifiable, Hashable, Sendable {
     public let firstSeen: Date
     public var lastSeen: Date
     public var diagnosis: AutonomyDiagnosis?
+    /// Nil while the incident is open.
+    public var closedAt: Date?
 }
 
 /// One line of what the app did or could not do without the user, for Overview. Repeats of one episode share a row.
@@ -1095,7 +1097,15 @@ public struct AssistantDecisionRecord: Identifiable, Hashable, Sendable {
     public let overrideReason: String?
     public let feedbackAt: Date?
     public let outcomeStatus: String?
+    /// `AssistantRedoState`.
     public let redoState: String?
+    /// The request that started the redo (`AssistantRedoPolicy.idempotencyKey`), so the same one starts nothing twice.
+    public let redoIdempotencyKey: String?
+    /// The entry of the release pool that takes a published change back.
+    public let redoRunID: UUID?
+    public let redoStartedAt: Date?
+    /// The published commit that the redo takes back; nil when nothing was published.
+    public let redoTargetSHA: String?
     public let dismissedAt: Date?
     public let createdAt: Date
     public let updatedAt: Date
@@ -1104,12 +1114,14 @@ public struct AssistantDecisionRecord: Identifiable, Hashable, Sendable {
     public init(id: UUID = UUID(), runID: UUID? = nil, episodeKey: String, projectID: UUID, mode: AssistantMode, action: String, title: String,
                 rationale: String? = nil, itemKey: String? = nil, chatID: String? = nil, userFeedback: String? = nil, overrideReason: String? = nil,
                 feedbackAt: Date? = nil, outcomeStatus: String? = nil, redoState: String? = nil, dismissedAt: Date? = nil,
-                createdAt: Date = Date(), updatedAt: Date? = nil) {
+                createdAt: Date = Date(), updatedAt: Date? = nil, redoIdempotencyKey: String? = nil, redoRunID: UUID? = nil, redoStartedAt: Date? = nil,
+                redoTargetSHA: String? = nil) {
         self.id = id; self.runID = runID; self.episodeKey = episodeKey; self.projectID = projectID; self.mode = mode; self.action = action
         self.title = AutonomySignal.sanitized(title, limit: Self.titleLimit) ?? ""; self.rationale = AutonomySignal.sanitized(rationale, limit: Self.textLimit)
         self.itemKey = itemKey; self.chatID = chatID; self.userFeedback = AutonomySignal.sanitized(userFeedback, limit: Self.textLimit)
         self.overrideReason = AutonomySignal.sanitized(overrideReason, limit: Self.textLimit); self.feedbackAt = feedbackAt
         self.outcomeStatus = outcomeStatus; self.redoState = redoState; self.dismissedAt = dismissedAt
+        self.redoIdempotencyKey = redoIdempotencyKey; self.redoRunID = redoRunID; self.redoStartedAt = redoStartedAt; self.redoTargetSHA = redoTargetSHA
         self.createdAt = createdAt; self.updatedAt = updatedAt ?? createdAt
     }
 }

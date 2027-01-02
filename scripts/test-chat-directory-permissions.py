@@ -15,9 +15,9 @@ from pathlib import Path
 SERVER = Path(__file__).resolve().parent.parent / "ChatDirectoryRuntime/server.py"
 CROSS_CHAT = ["list_chats", "read_chat", "search_chats", "chat_outline", "read_messages", "inspect_chat"]
 
-# Every tool with all flags on, and the compact UTF-8 JSON size of their `tools/list` (measured 2027-01-02, with `cold_offload` and `propose_settings_change`).
-TOOL_COUNT = 51
-TOOL_LIST_BYTES = 44_200
+# Every tool with all flags on, and the compact UTF-8 JSON size of their `tools/list` (measured 2027-01-02, with `cold_offload`, `propose_settings_change`, and `assistant_decision_history`).
+TOOL_COUNT = 52
+TOOL_LIST_BYTES = 45_200
 # The coordinator alone also gets the card and plan tools.
 COORDINATOR_PLAN_TOOLS = {"launch_handoff", "launch_plan", "pause_plan", "resume_plan", "set_plan_auto_advance", "append_plan_step",
                           "update_plan_step", "advance_plan_step", "queue_plan", "dequeue_plan"}
@@ -415,6 +415,97 @@ class AssistantInvestigatorTests(unittest.TestCase):
         project = self.OWN.lower()
         self.assertEqual(own, [{"projectID": project, "operation": "log", "rev": "HEAD~1", "limit": 5, "paths": ["a b/"], "includePatch": True},
                                {"projectID": project, "operation": "diff", "baseRev": "x", "headRev": "y"}, {"projectID": project, "operation": "status"}])
+
+
+class AssistantDecisionHistoryTests(unittest.TestCase):
+    """`assistant_decision_history` (`--app-state`) over `autonomy-ledger.sqlite`."""
+    TOOL = "assistant_decision_history"
+    APP, OTHER = "A1111111-2222-4333-8444-555555555555", "B2222222-2222-4333-8444-555555555555"
+    EMPTY = {"total": 0, "evaluated": 0, "shadow_total": 0, "shadow_evaluated": 0, "live_total": 0, "redos": 0}
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name).resolve()
+        database = sqlite3.connect(self.root / "metadata.sqlite")
+        with database:
+            database.execute("CREATE TABLE state (key TEXT PRIMARY KEY, value BLOB)")
+            database.execute("INSERT INTO state VALUES ('app', ?)", (json.dumps({"chats": [], "projects": [
+                {"id": self.APP, "name": "App", "path": "/app"}, {"id": self.OTHER, "name": "Other", "path": "/other"}]}).encode(),))
+        database.close()
+        self.arguments = ["--root", str(self.root), "--app-state"]
+
+    def write_ledger(self, redo_target=True):
+        """Four decisions, `d4` the newest: two judged ones of the shadow period, a live one with a redo, a dismissed live one."""
+        names = ["id", "run_id", "episode_key", "project_id", "mode", "action", "title", "rationale", "item_key", "chat_id", "user_feedback", "override_reason",
+                 "feedback_at", "outcome_status", "redo_state", "dismissed_at", "created_at", "updated_at", "redo_idempotency_key"] + ["redo_target_sha"] * redo_target
+        rows = [{"id": "d1", "project_id": self.APP, "mode": "shadow", "user_feedback": "agree", "feedback_at": 50},
+                {"id": "d2", "project_id": self.OTHER, "mode": "shadow", "rationale": "token ghp_" + "a" * 36},
+                {"id": "d3", "project_id": self.APP, "mode": "live", "redo_state": "redo_shipped", "redo_target_sha": "abc", "redo_idempotency_key": "private"},
+                {"id": "d4", "project_id": self.APP, "mode": "live", "user_feedback": "no", "dismissed_at": 60}]
+        database = sqlite3.connect(self.root / "autonomy-ledger.sqlite")
+        with database:
+            database.execute(f"CREATE TABLE assistant_decisions ({', '.join(names)})")
+            for index, row in enumerate(rows, 1):
+                row = {"episode_key": "e", "action": "dispatch_bounded_fix", "title": "T", "created_at": index, "updated_at": index, **row}
+                database.execute(f"INSERT INTO assistant_decisions VALUES ({', '.join('?' * len(names))})", [row.get(name) for name in names])
+        database.close()
+
+    def call(self, arguments=None, more=(), **values):
+        _, (reply,) = run_mcp((arguments or self.arguments) + list(more), [(self.TOOL, values)])
+        text = reply["content"][0]["text"]
+        return text if reply.get("isError") else json.loads(text)
+
+    def test_only_a_chat_with_app_state_has_it(self):
+        self.write_ledger()
+        self.assertIn(self.TOOL, [tool["name"] for tool in list_tools(self.arguments)])
+        references, scope = self.root / "references.json", self.root / "scope"
+        references.write_text("[]")
+        scope.mkdir(mode=0o700)
+        (scope / "scope.json").write_text(json.dumps({"version": 1, "projectID": self.APP, "projectName": "App"}))
+        for refused in (self.arguments[:2], self.arguments + ["--references", str(references)], self.arguments + ["--assistant-investigator", str(scope)]):
+            self.assertNotIn(self.TOOL, [tool["name"] for tool in list_tools(refused)], refused)
+            self.assertEqual(self.call(refused), "Unknown tool", refused)
+
+    def test_decisions_are_counted_filtered_and_redacted(self):
+        self.write_ledger()
+        before = (self.root / "autonomy-ledger.sqlite").read_bytes()
+        result = self.call()
+        self.assertEqual([entry["id"] for entry in result["decisions"]], ["d3", "d2", "d1"])
+        self.assertEqual(result["summary"], {"total": 3, "evaluated": 1, "shadow_total": 2, "shadow_evaluated": 1, "live_total": 1, "redos": 1})
+        self.assertEqual((result["total"], result["limit"], result["offset"]), (3, 30, 0))
+        newest = result["decisions"][0]
+        self.assertEqual((newest["project_name"], newest["redo_state"], newest["redo_target_sha"], newest["feedback_at"]), ("App", "redo_shipped", "abc", None))
+        self.assertNotIn("private", json.dumps(result))
+        self.assertNotIn("ghp_", json.dumps(result))
+
+        def ids(**values):
+            return [entry["id"] for entry in self.call(**values)["decisions"]]
+        self.assertEqual(ids(include_dismissed=True), ["d4", "d3", "d2", "d1"])
+        self.assertEqual(ids(include_dismissed=True, mode="live"), ["d4", "d3"])
+        self.assertEqual(ids(project="other"), ["d2"])
+        self.assertEqual(ids(project=self.APP.lower()), ["d3", "d1"])
+        page = self.call(limit=1, offset=1)
+        self.assertEqual(([entry["id"] for entry in page["decisions"]], page["total"]), (["d2"], 3))
+        for wrong in ({"mode": "off"}, {"limit": 0}, {"limit": 101}, {"limit": True}, {"offset": -1}, {"include_dismissed": 1}, {"project": " "}, {"project": "None"}, {"sql": "x"}):
+            self.assertIsInstance(self.call(**wrong), str, wrong)
+        self.assertEqual((self.root / "autonomy-ledger.sqlite").read_bytes(), before)
+
+    def test_a_small_budget_keeps_the_answer_valid(self):
+        self.write_ledger()
+        text = json.dumps(self.call(more=["--max-observation-bytes", "1200"]), ensure_ascii=False, separators=(",", ":"))
+        self.assertLessEqual(len(text.encode()), 1200)
+
+    def test_a_missing_ledger_table_or_column_is_no_error(self):
+        empty = self.call()
+        self.assertEqual((empty["summary"], empty["decisions"], empty["total"]), (self.EMPTY, [], 0))
+        database = sqlite3.connect(self.root / "autonomy-ledger.sqlite")
+        database.executescript("CREATE TABLE other (id)")
+        database.close()
+        self.assertEqual(self.call()["summary"], self.EMPTY)
+        (self.root / "autonomy-ledger.sqlite").unlink()
+        self.write_ledger(redo_target=False)
+        self.assertEqual([entry["redo_target_sha"] for entry in self.call()["decisions"]], [None] * 3)
 
 
 class PlanDeliveryTests(unittest.TestCase):

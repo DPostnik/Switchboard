@@ -313,6 +313,12 @@ public struct RemoteProject: Codable, Identifiable, Sendable, Equatable {
     public var appSettings: RemoteAppSettingsSummary?
     /// The project's settings that have no field of their own above, read-only. Nil on older hosts.
     public var projectSettings: RemoteProjectSettingsSummary?
+    /// The briefing about the shared projects and the state of the assistant, on the first shared project. Nil on older hosts.
+    public var assistantBriefing: RemoteAssistantBriefing?
+    public var assistantStatus: RemoteAssistantStatus?
+    /// Backlog workers of the project run without network. `RemoteControl.setOfflineBacklogWorker` turns it on,
+    /// `DirectDangerousAction.setOfflineBacklogWorker` off. Nil on older hosts.
+    public var allowOfflineBacklogWorker: Bool?
     public init(id: String, name: String, canCreateChat: Bool? = nil) {
         self.id = id; self.name = name; self.canCreateChat = canCreateChat
     }
@@ -472,6 +478,218 @@ public struct RemoteAutonomyState: Codable, Equatable, Sendable {
         self.breakerOpen = breakerOpen; self.breakerCorrupt = breakerCorrupt
         self.watchdogStatus = watchdogStatus; self.watchdogCanInstall = watchdogCanInstall; self.watchdogError = watchdogError
         self.triageChats = triageChats
+    }
+}
+/// `AssistantBriefing` with dates as text, so the cloud and the direct connection carry the same JSON.
+public struct RemoteAssistantBriefing: Codable, Equatable, Sendable {
+    public var generatedAt: String
+    public var windowDays: Int
+    public var shipped: [RemoteAssistantBriefingShippedItem]
+    public var decisionsMade: [RemoteAssistantBriefingDecisionItem]
+    public var fixedInBackground: [RemoteAssistantBriefingFixedItem]
+    /// The most urgent first.
+    public var trulyNeedsYou: [RemoteAssistantBriefingNeedsYouItem]
+    public var shadowReviewItems: [RemoteAssistantBriefingDecisionItem]
+    public var needsYouCount: Int
+    /// By project ID; a matter of no project is only in `needsYouCount`.
+    public var needsYouByProject: [String: Int]
+
+    public init(_ briefing: AssistantBriefing, formatDate: (Date) -> String) {
+        generatedAt = formatDate(briefing.generatedAt); windowDays = briefing.windowDays
+        shipped = briefing.shipped.map { .init($0, formatDate: formatDate) }
+        decisionsMade = briefing.decisionsMade.map { .init($0, formatDate: formatDate) }
+        fixedInBackground = briefing.fixedInBackground.map { .init($0, formatDate: formatDate) }
+        trulyNeedsYou = briefing.trulyNeedsYou.map { .init($0, formatDate: formatDate) }
+        shadowReviewItems = briefing.shadowReviewItems.map { .init($0, formatDate: formatDate) }
+        needsYouCount = briefing.needsYouCount; needsYouByProject = briefing.needsYouByProject
+    }
+
+    /// The same briefing built again stays equal, so `RemoteSnapshotPatch` can leave out an unchanged project list. An item without a date of its
+    /// own carries the date of the briefing; it keeps the one it had first.
+    public func keepingDates(of previous: RemoteAssistantBriefing?) -> RemoteAssistantBriefing {
+        guard let previous else { return self }
+        var result = self
+        let known = Dictionary(previous.trulyNeedsYou.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        for index in result.trulyNeedsYou.indices {
+            guard let old = known[result.trulyNeedsYou[index].id] else { continue }
+            if result.trulyNeedsYou[index].createdAt == generatedAt { result.trulyNeedsYou[index].createdAt = old.createdAt }
+            if result.trulyNeedsYou[index].updatedAt == generatedAt { result.trulyNeedsYou[index].updatedAt = old.updatedAt }
+        }
+        result.generatedAt = previous.generatedAt
+        if result != previous { result.generatedAt = generatedAt }
+        return result
+    }
+}
+public struct RemoteAssistantBriefingShippedItem: Codable, Identifiable, Equatable, Sendable {
+    public var id: String
+    public var episodeKey: String
+    /// `AssistantBriefingShippedItem.SourceKind` raw value.
+    public var sourceKind: String
+    public var projectID: String
+    public var projectName: String
+    public var title: String
+    public var summary: String
+    public var detail: String?
+    public var chatID: String?
+    public var planID: String?
+    public var itemKey: String?
+    public var shippedSHA: String?
+    public var timestamp: String
+
+    public init(_ item: AssistantBriefingShippedItem, formatDate: (Date) -> String) {
+        id = item.id; episodeKey = item.episodeKey; sourceKind = item.sourceKind.rawValue; projectID = item.projectID; projectName = item.projectName
+        title = item.title; summary = item.summary; detail = item.detail; chatID = item.chatID; planID = item.planID; itemKey = item.itemKey
+        shippedSHA = item.shippedSHA; timestamp = formatDate(item.timestamp)
+    }
+}
+public struct RemoteAssistantBriefingDecisionItem: Codable, Identifiable, Equatable, Sendable {
+    /// The ID of the decision, or `groomer:<item key>`.
+    public var id: String
+    public var decisionID: String?
+    public var episodeKey: String
+    /// `AssistantBriefingDecisionItem.SourceKind` raw value.
+    public var sourceKind: String
+    public var projectID: String
+    public var projectName: String
+    public var action: String
+    public var title: String
+    public var rationale: String?
+    public var itemKey: String?
+    public var chatID: String?
+    public var shippedSHA: String?
+    public var userFeedback: String?
+    public var overrideReason: String?
+    public var outcomeStatus: String?
+    public var redoState: String?
+    public var canRedo: Bool
+    /// True: `DirectDangerousAction.assistantRedoDecision`; false: `RemoteControl.assistantRedoDecision`.
+    public var redoRequiresDirect: Bool
+    public var redoDigest: String?
+    public var timestamp: String
+
+    public init(_ item: AssistantBriefingDecisionItem, formatDate: (Date) -> String) {
+        id = item.id; decisionID = item.decisionID?.uuidString; episodeKey = item.episodeKey; sourceKind = item.sourceKind.rawValue
+        projectID = item.projectID; projectName = item.projectName; action = item.action; title = item.title; rationale = item.rationale
+        itemKey = item.itemKey; chatID = item.chatID; shippedSHA = item.shippedSHA; userFeedback = item.userFeedback; overrideReason = item.overrideReason
+        outcomeStatus = item.outcomeStatus; redoState = item.redoState; canRedo = item.canRedo; redoRequiresDirect = item.redoRequiresDirect
+        redoDigest = item.redoDigest; timestamp = formatDate(item.timestamp)
+    }
+}
+public struct RemoteAssistantBriefingFixedItem: Codable, Identifiable, Equatable, Sendable {
+    public var id: String
+    public var episodeKey: String
+    /// `AssistantBriefingFixedItem.SourceKind` raw value.
+    public var sourceKind: String
+    public var projectID: String
+    public var projectName: String
+    public var title: String
+    public var detail: String?
+    public var chatID: String?
+    public var timestamp: String
+
+    public init(_ item: AssistantBriefingFixedItem, formatDate: (Date) -> String) {
+        id = item.id; episodeKey = item.episodeKey; sourceKind = item.sourceKind.rawValue; projectID = item.projectID; projectName = item.projectName
+        title = item.title; detail = item.detail; chatID = item.chatID; timestamp = formatDate(item.timestamp)
+    }
+}
+public struct RemoteAssistantPlanStep: Codable, Equatable, Sendable {
+    public var title: String
+    public var instructions: String
+    public var files: [String]
+    public init(_ step: AssistantPlanStep) { title = step.title; instructions = step.instructions; files = step.files }
+}
+public struct RemoteAssistantBriefingNeedsYouItem: Codable, Identifiable, Equatable, Sendable {
+    public var id: String
+    public var dedupKey: String
+    /// 0 is the most urgent.
+    public var priority: Int
+    /// `AssistantNeedsYouKind` raw value.
+    public var kind: String
+    /// Nil for a matter of the whole app.
+    public var projectID: String?
+    public var projectName: String?
+    public var title: String
+    public var summary: String
+    public var detail: String?
+    public var createdAt: String
+    public var updatedAt: String
+    public var episodeKey: String?
+    public var chatID: String?
+    public var itemKey: String?
+    public var runID: String?
+    public var releaseID: String?
+    public var planID: String?
+    public var trainID: String?
+    public var cardID: String?
+    public var digest: String?
+    public var confirmDigest: String?
+    public var planSteps: [RemoteAssistantPlanStep]?
+    public var files: [String]?
+    public var workerRoleID: String?
+    public var canDirectApprove: Bool
+    public var actions: [String]
+
+    public init(_ item: AssistantBriefingNeedsYouItem, formatDate: (Date) -> String) {
+        id = item.id; dedupKey = item.dedupKey; priority = item.priority; kind = item.kind.rawValue; projectID = item.projectID; projectName = item.projectName
+        title = item.title; summary = item.summary; detail = item.detail; createdAt = formatDate(item.createdAt); updatedAt = formatDate(item.updatedAt)
+        episodeKey = item.episodeKey; chatID = item.chatID; itemKey = item.itemKey; runID = item.runID; releaseID = item.releaseID; planID = item.planID
+        trainID = item.trainID; cardID = item.cardID; digest = item.digest; confirmDigest = item.confirmDigest
+        planSteps = item.planSteps?.map(RemoteAssistantPlanStep.init); files = item.files; workerRoleID = item.workerRoleID
+        canDirectApprove = item.canDirectApprove; actions = item.actions
+    }
+}
+public struct RemoteAssistantBudgetSummary: Codable, Equatable, Sendable {
+    public var investigationsLastHour: Int
+    public var investigationsPerHour: Int
+    public var investigationsToday: Int
+    public var investigationsPerDay: Int
+    public var reversibleDecisionsToday: Int
+    public var reversibleDecisionsPerDay: Int
+    public var nonUrgentFixesToday: Int
+    public var nonUrgentFixesPerDay: Int
+    public var urgentFixesToday: Int
+    public var urgentFixesPerDay: Int
+
+    public init(_ budget: AssistantBudgetSummary) {
+        investigationsLastHour = budget.investigationsLastHour; investigationsPerHour = budget.investigationsPerHour
+        investigationsToday = budget.investigationsToday; investigationsPerDay = budget.investigationsPerDay
+        reversibleDecisionsToday = budget.reversibleDecisionsToday; reversibleDecisionsPerDay = budget.reversibleDecisionsPerDay
+        nonUrgentFixesToday = budget.nonUrgentFixesToday; nonUrgentFixesPerDay = budget.nonUrgentFixesPerDay
+        urgentFixesToday = budget.urgentFixesToday; urgentFixesPerDay = budget.urgentFixesPerDay
+    }
+}
+/// `AssistantStatus` with dates as text.
+public struct RemoteAssistantStatus: Codable, Equatable, Sendable {
+    /// `AssistantMode` raw value.
+    public var mode: String
+    public var enabledProjectIDs: [String]
+    public var shadowStartedAt: String?
+    public var shadowExpiresAt: String?
+    public var shadowExtended: Bool
+    public var shadowDaysRemaining: Int?
+    public var liveEnabledAt: String?
+    public var rampRaised: Bool
+    public var shadowEvaluatedCount: Int
+    public var shadowTotalCount: Int
+    public var shadowRecommendedTarget: Int
+    public var evalsPassed: Bool
+    public var evalsPassedAt: String?
+    /// `DirectAssistantModeTarget.earlyLive` would be accepted now.
+    public var canEnableEarlyLive: Bool
+    public var budget: RemoteAssistantBudgetSummary
+    public var openRunsCount: Int
+    public var waitingUserPlansCount: Int
+    public var activeRedoCount: Int
+
+    public init(_ status: AssistantStatus, formatDate: (Date) -> String) {
+        mode = status.mode.rawValue; enabledProjectIDs = status.enabledProjectIDs
+        shadowStartedAt = status.shadowStartedAt.map(formatDate); shadowExpiresAt = status.shadowExpiresAt.map(formatDate)
+        shadowExtended = status.shadowExtended; shadowDaysRemaining = status.shadowDaysRemaining
+        liveEnabledAt = status.liveEnabledAt.map(formatDate); rampRaised = status.rampRaised
+        shadowEvaluatedCount = status.shadowEvaluatedCount; shadowTotalCount = status.shadowTotalCount; shadowRecommendedTarget = status.shadowRecommendedTarget
+        evalsPassed = status.evalsPassed; evalsPassedAt = status.evalsPassedAt.map(formatDate); canEnableEarlyLive = status.canEnableEarlyLive
+        budget = .init(status.budget); openRunsCount = status.openRunsCount
+        waitingUserPlansCount = status.waitingUserPlansCount; activeRedoCount = status.activeRedoCount
     }
 }
 /// What the Mac's window reports outside the chats. `RemoteControl.dismissHostNotice` clears one of them.
@@ -3529,7 +3747,8 @@ public struct RemoteSnapshot: Codable, Sendable, Equatable {
     public var remoteCapabilities: Set<String>?
     /// `backlog_cards_v1`: `RemoteBacklogCardsPage` and `RemoteControl.backlogCardAction`.
     /// `confirm_manual_live_v1`: `DirectDangerousAction.confirmManualLive`.
-    public static let currentCapabilities: Set<String> = ["backlog_cards_v1", "confirm_manual_live_v1"]
+    /// `assistant_briefing_v1`: `RemoteProject.assistantBriefing`, `assistantStatus` and the actions of the assistant.
+    public static let currentCapabilities: Set<String> = ["backlog_cards_v1", "confirm_manual_live_v1", "assistant_briefing_v1"]
     public init(projects: [RemoteProject], chats: [RemoteChat], remoteCapabilities: Set<String>? = nil) {
         self.projects = projects; self.chats = chats; self.remoteCapabilities = remoteCapabilities
     }
@@ -4426,6 +4645,30 @@ public struct RemoteCommand: Codable, Identifiable, Sendable {
                 guard control.digest?.isEmpty == false, chat == RemoteControl.dismissPoolFailurePrefix + project.lowercased() else { throw RemoteFailure.invalidCommand }
             case RemoteControl.flushVerificationPool:
                 guard control.digest?.utf8.count == 64, chat == RemoteControl.flushVerificationPoolPrefix + project.lowercased() else { throw RemoteFailure.invalidCommand }
+            case RemoteControl.assistantDecisionFeedback:
+                try requireID(control.decisionID, prefix: RemoteControl.assistantDecisionPrefix)
+                guard RemoteControl.isAssistantFeedback(control.input),
+                      (control.overrideReason?.count ?? 0) <= AssistantDecisionRecord.textLimit else { throw RemoteFailure.invalidCommand }
+            case RemoteControl.assistantRedoDecision:
+                try requireID(control.decisionID, prefix: RemoteControl.assistantRedoPrefix)
+                guard RemoteControl.isAssistantFeedback(control.input), control.digest?.utf8.count == 64 else { throw RemoteFailure.invalidCommand }
+            case RemoteControl.assistantBriefingDismiss:
+                guard let scope = control.scope.flatMap(AssistantBriefingDismissScope.init(rawValue:)) else { throw RemoteFailure.invalidCommand }
+                let entry: String?
+                switch scope {
+                case .item: entry = control.episodeKey ?? control.id
+                case .decision: entry = control.id
+                case .shipped, .decisionsMade, .fixedInBackground, .allViewed: entry = scope.rawValue
+                }
+                guard let entry, !entry.isEmpty, chat == RemoteControl.assistantDismissPrefix + entry else { throw RemoteFailure.invalidCommand }
+            case RemoteControl.assistantPlanAction:
+                try requireID(control.runID, prefix: RemoteControl.assistantPlanPrefix)
+                guard control.planAction.flatMap(AssistantPlanUserAction.init(rawValue:)) != nil, control.digest?.isEmpty == false else { throw RemoteFailure.invalidCommand }
+            case RemoteControl.setAssistantMode:
+                guard control.mode.flatMap(AssistantMode.init(rawValue:)) != nil,
+                      chat == RemoteControl.setAssistantModePrefix + project.lowercased() else { throw RemoteFailure.invalidCommand }
+            case RemoteControl.setOfflineBacklogWorker:
+                guard control.enabled != nil, chat == RemoteControl.setOfflineBacklogWorkerPrefix + project.lowercased() else { throw RemoteFailure.invalidCommand }
             default: break
             }
             guard approval == nil, turn == nil, (photos ?? []).isEmpty, settings == nil else { throw RemoteFailure.invalidCommand }
@@ -4768,6 +5011,38 @@ public struct RemoteControl: Codable, Sendable, Equatable {
     public static let dismissPoolFailure = "dismiss_pool_failure"
     /// Synthetic chat column prefix (`pool-failure-dismiss:<lowercase project ID>`).
     public static let dismissPoolFailurePrefix = "pool-failure-dismiss:"
+    /// Saves what the user thinks of the assistant's decision `decisionID`: `input`, and optionally `overrideReason`.
+    public static let assistantDecisionFeedback = "assistant_decision_feedback"
+    /// Synthetic chat column prefix (`assistant-decision:<lowercase decision ID>`).
+    public static let assistantDecisionPrefix = "assistant-decision:"
+    /// Takes back the unpublished decision `decisionID` with the feedback `input`; `digest` is its `redoDigest`. A published one needs
+    /// `DirectDangerousAction.assistantRedoDecision`.
+    public static let assistantRedoDecision = DirectDangerousAction.assistantRedoDecision.rawValue
+    /// Synthetic chat column prefix (`assistant-redo:<lowercase decision ID>`).
+    public static let assistantRedoPrefix = "assistant-redo:"
+    /// Closes entries of the briefing: `scope` is an `AssistantBriefingDismissScope`, `episodeKey` or `id` names the entry of `item` and `id` the one
+    /// of `decision`. With `projectOnly` only those of the command's project.
+    public static let assistantBriefingDismiss = "assistant_briefing_dismiss"
+    /// Synthetic chat column prefix, followed by the name of the entry, or by the scope of a whole block.
+    public static let assistantDismissPrefix = "assistant-dismiss:"
+    /// Answers the waiting plan of the run `runID` with `planAction` (`AssistantPlanUserAction`); `digest` is the plan the user saw.
+    public static let assistantPlanAction = "assistant_plan_action"
+    /// Synthetic chat column prefix (`assistant-plan:<lowercase run ID>`).
+    public static let assistantPlanPrefix = "assistant-plan:"
+    /// Lowers the assistant to `mode`; `off` always works. A higher one needs `DirectDangerousAction.setAssistantMode`.
+    public static let setAssistantMode = DirectDangerousAction.setAssistantMode.rawValue
+    /// Synthetic chat column prefix (`assistant-mode:<lowercase project ID>`).
+    public static let setAssistantModePrefix = "assistant-mode:"
+    /// Takes the network from the backlog workers of the command's project (`enabled` true). Giving it back needs
+    /// `DirectDangerousAction.setOfflineBacklogWorker`.
+    public static let setOfflineBacklogWorker = DirectDangerousAction.setOfflineBacklogWorker.rawValue
+    /// Synthetic chat column prefix (`offline-backlog-worker:<lowercase project ID>`).
+    public static let setOfflineBacklogWorkerPrefix = "offline-backlog-worker:"
+    /// Feedback that the ledger keeps whole.
+    public static func isAssistantFeedback(_ text: String?) -> Bool {
+        guard let text, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
+        return text.count <= AssistantDecisionRecord.textLimit
+    }
     /// Always refused as commands: they need a confirmation that only the direct connection gives (`DirectConfirmationGate`).
     public static let addProject = DirectDangerousAction.addProject.rawValue
     public static let deleteProject = DirectDangerousAction.deleteProject.rawValue
@@ -4856,7 +5131,21 @@ public struct RemoteControl: Codable, Sendable, Equatable {
     public var language: String?
     /// The file name for `archive_inbox_note`.
     public var file: String?
-    public init(action: String, job: String? = nil, card: String? = nil, cardAction: String? = nil, digest: String? = nil, input: String? = nil, request: String? = nil, itemKey: String? = nil, chat: String? = nil, typing: Bool? = nil, disabled: Bool? = nil, resolved: Bool? = nil, events: [RemoteUIActionEvent]? = nil, eventID: String? = nil, answers: [Int]? = nil, proposalID: String? = nil, hidden: Bool? = nil, backupConfig: RemoteBackupConfig? = nil, confirmed: Bool? = nil, bodyLoaded: Bool? = nil, model: String? = nil, effort: String? = nil, projectOnly: Bool? = nil, enabled: Bool? = nil, interaction: String? = nil, formAnswers: [String: String]? = nil, agent: String? = nil, scope: String? = nil, language: String? = nil, file: String? = nil) {
+    /// `AssistantDecisionRecord.id` for `assistant_decision_feedback` and `assistant_redo_decision`.
+    public var decisionID: String?
+    public var overrideReason: String?
+    /// The entry that `assistant_briefing_dismiss` closes.
+    public var id: String?
+    public var episodeKey: String?
+    /// `AssistantRunRecord.id` and the answer for `assistant_plan_action`.
+    public var runID: String?
+    public var planAction: String?
+    /// `AssistantMode` for `set_assistant_mode`.
+    public var mode: String?
+    public init(action: String, job: String? = nil, card: String? = nil, cardAction: String? = nil, digest: String? = nil, input: String? = nil, request: String? = nil, itemKey: String? = nil, chat: String? = nil, typing: Bool? = nil, disabled: Bool? = nil, resolved: Bool? = nil, events: [RemoteUIActionEvent]? = nil, eventID: String? = nil, answers: [Int]? = nil, proposalID: String? = nil, hidden: Bool? = nil, backupConfig: RemoteBackupConfig? = nil, confirmed: Bool? = nil, bodyLoaded: Bool? = nil, model: String? = nil, effort: String? = nil, projectOnly: Bool? = nil, enabled: Bool? = nil, interaction: String? = nil, formAnswers: [String: String]? = nil, agent: String? = nil, scope: String? = nil, language: String? = nil, file: String? = nil,
+                decisionID: String? = nil, overrideReason: String? = nil, id: String? = nil, episodeKey: String? = nil, runID: String? = nil, planAction: String? = nil, mode: String? = nil) {
+        self.decisionID = decisionID; self.overrideReason = overrideReason; self.id = id; self.episodeKey = episodeKey
+        self.runID = runID; self.planAction = planAction; self.mode = mode
         self.file = file; self.interaction = interaction; self.agent = agent; self.scope = scope; self.language = language
         self.action = action; self.job = job; self.card = card; self.cardAction = cardAction; self.digest = digest; self.input = input; self.request = request; self.itemKey = itemKey; self.chat = chat; self.typing = typing; self.disabled = disabled; self.resolved = resolved; self.events = events; self.eventID = eventID; self.answers = answers.map(Answers.options) ?? formAnswers.map(Answers.values); self.proposalID = proposalID; self.hidden = hidden; self.backupConfig = backupConfig; self.confirmed = confirmed; self.bodyLoaded = bodyLoaded; self.model = model; self.effort = effort; self.projectOnly = projectOnly; self.enabled = enabled
     }

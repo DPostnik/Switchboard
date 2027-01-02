@@ -451,7 +451,7 @@ struct PermissionsDocSyncTests {
             "Sources/AppCore/AutonomyConflictGraph.swift", "Sources/AppUI/AutonomyPlanQueueReconciler.swift",
             "ChatDirectoryRuntime/backlog.py", "Sources/AppUI/CoordinatorAccessHandling.swift",
             "Sources/AppUI/AutonomyBacklogExecutor.swift", "Sources/AppUI/AutonomyDeploymentCoordinator.swift",
-            "Sources/AppUI/BacklogStore.swift",
+            "Sources/AppUI/BacklogStore.swift", "Sources/AppUI/WorkspaceModel+AssistantBriefing.swift",
         ]
         let greenNamed = [
             "Sources/AppCore/Models.swift", "Sources/AppCore/MobileRemote.swift",

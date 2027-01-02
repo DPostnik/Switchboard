@@ -557,6 +557,40 @@ extension RemoteCommand {
             try narrowProjectAccess(project, operation: operation, value: value)
             try await store.save(state)
             return "submitted"
+        case RemoteControl.assistantDecisionFeedback:
+            let id = try await sharedAssistantDecision(control), feedback = control.input ?? ""
+            try await assistantCommand { try await recordAssistantDecisionFeedback(decisionID: id, feedback: feedback, overrideReason: control.overrideReason) }
+            return "submitted"
+        case RemoteControl.assistantRedoDecision:
+            let id = try await sharedAssistantDecision(control), feedback = control.input ?? "", digest = control.digest ?? ""
+            // A published change is refused here: a command carries no confirmation.
+            _ = try await assistantCommand { try await redoAssistantDecision(decisionID: id, feedback: feedback, expectedDigest: digest, origin: .supabase, confirmationToken: nil) }
+            return "submitted"
+        case RemoteControl.assistantBriefingDismiss:
+            guard let scope = control.scope.flatMap(AssistantBriefingDismissScope.init(rawValue:)) else { throw RemoteFailure.invalidCommand }
+            if control.projectOnly == true { try requireRemoteProject(command) }
+            let project = control.projectOnly == true ? UUID(uuidString: command.project) : nil
+            try await assistantCommand { try await dismissAssistantBriefing(scope: scope, id: control.id, episodeKey: control.episodeKey, projectID: project) }
+            return "submitted"
+        case RemoteControl.assistantPlanAction:
+            guard let id = control.runID.flatMap(UUID.init(uuidString:)), let action = control.planAction.flatMap(AssistantPlanUserAction.init(rawValue:)), let digest = control.digest,
+                  let run = try await autonomyIntake.ledger.assistantRun(id), state.remoteProjectIDs.contains(run.projectID.uuidString) else { throw RemoteFailure.invalidCommand }
+            let result = try await assistantCommand { try await handleAssistantPlanAction(runID: id, action: action, expectedDigest: digest) }
+            guard result == .approved || result == .dismissed else { throw RemoteFailure.invalidCommand }
+            return "submitted"
+        case RemoteControl.setAssistantMode:
+            guard let mode = control.mode.flatMap(AssistantMode.init(rawValue:)) else { throw RemoteFailure.invalidCommand }
+            guard !Self.raisesAssistant(state.resolvedAssistantMode, to: mode) else { throw refuseWithoutConfirmation(control.action, target: mode.rawValue) }
+            await setAssistantMode(mode, reason: "remote")
+            try await store.save(state)
+            return "submitted"
+        case RemoteControl.setOfflineBacklogWorker:
+            try requireRemoteProject(command)
+            guard let enabled = control.enabled, let project = UUID(uuidString: command.project) else { throw RemoteFailure.invalidCommand }
+            guard enabled else { throw refuseWithoutConfirmation(control.action, target: command.project) }
+            setOfflineBacklogWorker(projectID: project, enabled: true)
+            try await store.save(state)
+            return "submitted"
         case RemoteControl.addProject, RemoteControl.deleteProject, RemoteControl.launchPlanStepFullAccess, RemoteControl.widenProjectRole,
              RemoteControl.enableProjectAddOn, RemoteControl.addProjectFolder, RemoteControl.grantProjectFolderWrite,
              RemoteControl.enableProjectAccessPreset, RemoteControl.relocateProject, RemoteControl.runOverviewCardAction,
@@ -601,6 +635,22 @@ extension RemoteCommand {
             persist()
             return false
         }
+    }
+    private static func raisesAssistant(_ current: AssistantMode, to mode: AssistantMode) -> Bool {
+        switch mode {
+        case .off: false
+        case .shadow: current == .off
+        case .live: current != .live
+        }
+    }
+    private func sharedAssistantDecision(_ control: RemoteControl) async throws -> UUID {
+        guard let id = control.decisionID.flatMap(UUID.init(uuidString:)), let decision = try await autonomyIntake.ledger.assistantDecision(id),
+              state.remoteProjectIDs.contains(decision.projectID.uuidString) else { throw RemoteFailure.invalidCommand }
+        return id
+    }
+    /// A definite refusal rejects the command. A failed write may still have changed something, so its outcome stays unknown.
+    private func assistantCommand<Result>(_ work: () async throws -> Result) async throws -> Result {
+        do { return try await work() } catch let failure as AssistantBriefingFailure where failure != .storage { throw RemoteFailure.invalidCommand }
     }
     private func remoteCoordinatorAgent(_ tag: String) throws -> AgentConnectionID {
         guard let agent = coordinator.agents.first(where: { remoteCoordinatorAgentTag($0) == tag }) else { throw RemoteFailure.invalidCommand }
@@ -1570,6 +1620,9 @@ extension RemoteCommand {
             case .applySettingsProposal: try await applySettingsProposalSummary(request.target)
             case .cancelOrphanTrain: try orphanTrain(request.target).summary
             case .runNeedsNetworkStandard: try needsNetworkRun(request.target).summary
+            case .setAssistantMode: try await raisedAssistantMode(request.target).summary
+            case .setOfflineBacklogWorker: try onlineBacklogWorker(request.target).summary
+            case .assistantRedoDecision: try await publishedRedoSummary(request.target)
             }
         } catch { return .failure(error) }
         let issued = directConfirmationGate.issue(sessionID: sessionID, action: action.rawValue, target: confirmedSubject(action, summary.target))
@@ -1602,6 +1655,9 @@ extension RemoteCommand {
             case .applySettingsProposal: try await applyDirectSettingsProposal(request.target)
             case .cancelOrphanTrain: try await cancelDirectOrphanTrain(request.target)
             case .runNeedsNetworkStandard: try await launchDirectNeedsNetworkRun(request.target)
+            case .setAssistantMode: try await raiseDirectAssistantMode(request.target)
+            case .setOfflineBacklogWorker: try restoreDirectBacklogNetwork(request.target)
+            case .assistantRedoDecision: try await redoDirectPublishedDecision(request.target)
             }
             AppLog.remote.notice("Direct action \(action.rawValue, privacy: .public) done")
             return .success(response)
@@ -1626,7 +1682,7 @@ extension RemoteCommand {
             guard let (plan, step) = try? narrowBlockedStep(target) else { return target.lowercased() }
             return [plan.id.lowercased(), step.id.lowercased(), step.targetProjectID.uuidString, step.title, step.prompt].joined(separator: "\n")
         case .widenProjectRole, .enableProjectAddOn, .addProjectFolder, .grantProjectFolderWrite, .enableProjectAccessPreset, .relocateProject, .raiseProjectAutonomyMode,
-             .cancelOrphanTrain, .runNeedsNetworkStandard:
+             .cancelOrphanTrain, .runNeedsNetworkStandard, .setOfflineBacklogWorker:
             guard var request = DirectProjectActionTarget(target) else { return target }
             let id = UUID(uuidString: request.project)
             request.project = id?.uuidString ?? request.project
@@ -1639,6 +1695,8 @@ extension RemoteCommand {
             return request.target
         case .confirmManualLive: return DirectConfirmManualLiveTarget(target)?.target ?? target
         case .applySettingsProposal: return DirectSettingsProposalTarget(target).map(Self.canonical)?.target ?? target
+        case .setAssistantMode: return Self.assistantMode(target)?.request.target ?? target
+        case .assistantRedoDecision: return Self.assistantRedo(target)?.request.target ?? target
         }
     }
 
@@ -1868,7 +1926,7 @@ extension RemoteCommand {
                     project, { self.changeProjectAccess(project, extraRoots: changed) })
         case .addProject, .deleteProject, .launchPlanStepFullAccess, .relocateProject, .runOverviewCardAction,
              .enableAutonomy, .clearAutonomyPause, .installWatchdog, .raiseProjectAutonomyMode, .confirmManualLive, .applySettingsProposal, .cancelOrphanTrain,
-             .runNeedsNetworkStandard: throw Self.unknownDirectAction
+             .runNeedsNetworkStandard, .setAssistantMode, .setOfflineBacklogWorker, .assistantRedoDecision: throw Self.unknownDirectAction
         }
     }
     private static var folderWriteEffect: String {
@@ -2109,6 +2167,118 @@ extension RemoteCommand {
             throw Self.directError(409, "not_launched", error.localizedDescription)
         }
         return DirectExecuteActionResponse(ok: true, projectId: project.id.uuidString)
+    }
+
+    // MARK: set_assistant_mode
+
+    /// The target with one text for one meaning: `earlyLive` stays only where it says something.
+    private static func assistantMode(_ target: String) -> (request: DirectAssistantModeTarget, mode: AssistantMode)? {
+        guard let request = DirectAssistantModeTarget(target), let mode = AssistantMode(rawValue: request.mode) else { return nil }
+        return (.init(mode: mode.rawValue, earlyLive: mode == .live && request.earlyLive == true ? true : nil), mode)
+    }
+    private static func title(_ mode: AssistantMode) -> String {
+        switch mode {
+        case .off: L10n.text("Выключен", "Off")
+        case .shadow: L10n.text("Наблюдение", "Shadow")
+        case .live: L10n.text("Действует сам", "Live")
+        }
+    }
+    /// Checked against the mode and the evals as they are now, both before the confirmation and before the change.
+    private func raisedAssistantMode(_ target: String) async throws(DirectActionError) -> (summary: ActionSummary, mode: AssistantMode, isEarly: Bool) {
+        guard let (request, mode) = Self.assistantMode(target) else { throw Self.invalidProjectTarget }
+        let status = await assistantStatus(), isEarly = request.earlyLive == true
+        guard Self.raisesAssistant(state.resolvedAssistantMode, to: mode) else {
+            throw Self.directError(409, "already_set", L10n.text("Ассистент уже в этом или более высоком режиме.", "The assistant already has this mode or a higher one."))
+        }
+        let evaluated = status.shadowEvaluatedCount, recommended = AssistantStatus.recommendedShadowFeedback
+        var details = [L10n.text("Режим сейчас: \(Self.title(status.mode))", "Mode now: \(Self.title(status.mode))")]
+        let effect: String
+        if mode == .live {
+            guard evaluated >= recommended || isEarly && status.canEnableEarlyLive else {
+                throw Self.directError(409, "assistant_live_not_ready",
+                                       L10n.text("Рано включать: оценено решений \(evaluated) из \(recommended). Раньше можно только после успешной проверки ассистента.",
+                                                 "Not ready yet: \(evaluated) of \(recommended) decisions are judged. An earlier start needs passed evals of the assistant."))
+            }
+            effect = L10n.text("Ассистент будет сам принимать обратимые решения и запускать исправления в разрешённых проектах.",
+                               "The assistant will make reversible decisions and start fixes by itself in the allowed projects.")
+            details.append(L10n.text("Оценено решений: \(evaluated) из \(recommended)", "Judged decisions: \(evaluated) of \(recommended)"))
+            if isEarly {
+                let limits = AssistantBudget.limits(mode: .live, rampRaised: state.isAssistantRampRaised)
+                details.append(L10n.text("Ранний запуск. Лимиты в день: решений \(limits.reversibleDecisionsPerDay), исправлений \(limits.nonUrgentFixesPerDay)",
+                                         "Early start. Limits per day: \(limits.reversibleDecisionsPerDay) decisions, \(limits.nonUrgentFixesPerDay) fixes"))
+            }
+        } else {
+            effect = L10n.text("Ассистент будет изучать события и записывать, что он бы сделал. Менять он ничего не будет.",
+                               "The assistant will study events and record what it would do. It will change nothing.")
+        }
+        return ((request.target, L10n.text("Включить ассистенту режим «\(Self.title(mode))»?", "Set the assistant to “\(Self.title(mode))”?"), effect, details), mode, isEarly)
+    }
+    private func raiseDirectAssistantMode(_ target: String) async throws(DirectActionError) -> DirectExecuteActionResponse {
+        let change = try await raisedAssistantMode(target)
+        await setAssistantMode(change.mode, reason: change.isEarly ? "direct_early_live" : "direct")
+        return DirectExecuteActionResponse(ok: true)
+    }
+
+    // MARK: set_offline_backlog_worker
+
+    private func onlineBacklogWorker(_ target: String) throws(DirectActionError) -> (summary: ActionSummary, project: Project) {
+        let (project, request) = try projectActionTarget(target)
+        guard request.value == "false", request.path == nil, request.writable == nil else { throw Self.invalidProjectTarget }
+        guard project.usesOfflineBacklogWorker else {
+            throw Self.directError(409, "already_set", L10n.text("Задачи бэклога в проекте уже идут со стандартной ролью.", "Backlog tasks of the project already run with the standard role."))
+        }
+        return ((DirectProjectActionTarget(project: project.id.uuidString, value: "false").target,
+                 L10n.text("Вернуть задачам бэклога доступ к сети?", "Give backlog tasks network access again?"),
+                 L10n.text("Задачи бэклога снова получат стандартную роль с доступом к сети.", "Backlog tasks get the standard role with network access again."),
+                 [L10n.text("Проект: \(project.name)", "Project: \(project.name)")]), project)
+    }
+    private func restoreDirectBacklogNetwork(_ target: String) throws(DirectActionError) -> DirectExecuteActionResponse {
+        let project = try onlineBacklogWorker(target).project
+        setOfflineBacklogWorker(projectID: project.id, enabled: false)
+        return DirectExecuteActionResponse(ok: true, projectId: project.id.uuidString)
+    }
+
+    // MARK: assistant_redo_decision
+
+    private static func assistantRedo(_ target: String) -> (request: DirectAssistantRedoTarget, id: UUID)? {
+        guard var request = DirectAssistantRedoTarget(target), let id = UUID(uuidString: request.decisionID) else { return nil }
+        request.decisionID = id.uuidString
+        return (request, id)
+    }
+    private static func redoError(_ error: any Error) -> DirectActionError {
+        guard let failure = error as? AssistantBriefingFailure else { return directError(409, "redo_unavailable", error.localizedDescription) }
+        let (status, code) = switch failure {
+        case .notFound: (404, "decision_not_found")
+        case .digestMismatch: (409, "stale_digest")
+        case .feedbackRequired: (400, "feedback_required")
+        case .alreadyRedone: (409, "already_redone")
+        case .settling: (409, "decision_settling")
+        case .storage: (409, "not_saved")
+        case .notRedoable, .poolUnavailable, .planUnavailable, .confirmation: (409, "redo_unavailable")
+        }
+        return directError(status, code, failure.localizedDescription)
+    }
+    private func publishedRedo(_ target: String) throws(DirectActionError) -> (request: DirectAssistantRedoTarget, id: UUID) {
+        guard let redo = Self.assistantRedo(target), redo.request.feedback.count <= AssistantDecisionRecord.textLimit else { throw Self.invalidProjectTarget }
+        return redo
+    }
+    private func publishedRedoSummary(_ target: String) async throws(DirectActionError) -> ActionSummary {
+        let (request, id) = try publishedRedo(target)
+        do {
+            let (decision, commit, project) = try await validatePublishedRedo(decisionID: id, feedback: request.feedback, expectedDigest: request.expectedDigest)
+            return (request.target, L10n.text("Отменить «\(decision.title)»?", "Take back “\(decision.title)”?"),
+                    L10n.text("Mac сделает новый коммит, который отменяет этот, и выпустит его через пул релизов. История в main останется, force-push не будет.",
+                              "The Mac makes a new commit that reverts this one and releases it through the release pool. The history of main stays, without a force-push."),
+                    [L10n.text("Проект: \(project.name)", "Project: \(project.name)"), L10n.text("Коммит: \(commit)", "Commit: \(commit)"),
+                     L10n.text("Твой комментарий: \(request.feedback)", "Your feedback: \(request.feedback)")])
+        } catch { throw Self.redoError(error) }
+    }
+    private func redoDirectPublishedDecision(_ target: String) async throws(DirectActionError) -> DirectExecuteActionResponse {
+        let (request, id) = try publishedRedo(target)
+        do {
+            let outcome = try await executeConfirmedPublishedRedo(decisionID: id, feedback: request.feedback, expectedDigest: request.expectedDigest)
+            return DirectExecuteActionResponse(ok: true, message: outcome.state.rawValue)
+        } catch { throw Self.redoError(error) }
     }
 
     // MARK: relocate_project

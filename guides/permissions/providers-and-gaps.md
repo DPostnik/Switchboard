@@ -198,6 +198,12 @@ another worktree. Nothing answers a request from this verdict yet.
   - *Less power works on both transports without one:* `set_autonomy_enabled` only with `enabled: false`,
     `set_project_autonomy_mode` only to the current mode or a lower one. The other direction is refused
     as a command, also over Direct.
+  - *Assistant (2027-01-02), the same split:* Direct with confirmation only for `set_assistant_mode` to a higher mode
+    (`DirectAssistantModeTarget`; `live` needs 15 judged shadow decisions, or `earlyLive` with passed evals),
+    `set_offline_backlog_worker` with `false` in `value` (gives the network back) and `assistant_redo_decision` of a published
+    decision (`DirectAssistantRedoTarget`, digest CAS; a revert commit through the release pool). As commands on both transports:
+    a lower mode or `off`, `set_offline_backlog_worker` with `enabled: true`, the redo of an unpublished decision,
+    `assistant_decision_feedback`, `assistant_briefing_dismiss`, and `assistant_plan_action` with the plan's digest.
   - `set_coordinator_agent` and `start_coordinator` with `agent` choose only among agents that keep the
     coordinator's strict `Reader` role.
   - `hand_off_autonomous_tasks` starts one ordinary chat with the project's own role for a set of finished
