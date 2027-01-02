@@ -1,6 +1,6 @@
 # Channel 3: App-owned MCP tools, coordinator & Overview
 
-Companion guide to [`PERMISSIONS.md`](../../PERMISSIONS.md) (§1, §4, §5). State described: 2026-12-25.
+Companion guide to [`PERMISSIONS.md`](../../PERMISSIONS.md) (§1, §4, §5). State described: 2027-01-02.
 
 ## App-owned MCP servers (`SwitchboardMCPServers.allAppServers`)
 
@@ -284,9 +284,9 @@ Transport and formatting flags (excluded from functional gate checks): `--chat`,
   (invariant 13) and checks the calling chat again like `configure_auto_archive`. The coordinator needs a turn of
   the user for every action except `status`. `run` is refused without a connected Google Drive and an exported
   recovery key; local files go only after a verified upload, and the next message restores the session.
-- **Assistant investigator (`--assistant-investigator`, `git_readonly.py`, `HostGitReadOnlyHandler.swift`, 2027-01-01):**
-  read-only and one project. The app writes the project to `scope.json` (`0600` in `0700`); the agent cannot name
-  another one, and the server resets every option outside `INVESTIGATOR_OPTIONS`. `list_chats`, `read_chat`,
+- **Assistant investigator (`--assistant-investigator`, `git_readonly.py`, `HostGitReadOnlyHandler.swift`, 2027-01-01, multi-project 2027-01-02):**
+  read-only and one project at a time, parameterized for any project in `SavedState.assistantEnabledProjects` (`ChatDirectory.assistantInvestigatorArguments`, `WorkspaceModel.assistantInvestigatorAccess`, `AssistantInvestigator`, and `HostGitReadOnlyHandler.Scope.enabledProjects` all refuse removed or un-enabled projects; `--host-app` is attached only for Switchboard's own project). The app writes the episode's single project to `scope.json` (`0600` in `0700`); the agent cannot name
+  another one even if other projects are also enabled, and the server resets every option outside `INVESTIGATOR_OPTIONS`. `list_chats`, `read_chat`,
   `search_chats`, `chat_outline`, `read_messages` and `inspect_chat` refuse a chat of another or an unknown project;
   the backlog comes without the hub. The app removes a request before acting (invariant 13), checks its project again
   and runs hardened git without a shell: single commits only (no ranges, trees, blobs, `refs/replace/` or backup refs),
@@ -683,10 +683,7 @@ Transport and formatting flags (excluded from functional gate checks): `--chat`,
   - **Delivery is the user's click (`branchOnly`):** Switchboard goes through `verify-project.py`; another project gets a local merge, and a push is a
     separate click that needs the `github` set (D3). An unverified branch needs a second confirmation, and an edited item blocks the merge.
   - **Temporary cap (2026-12-28):** `AutonomyBacklogExecutor.hostFullCycleCap` keeps Switchboard's own branches at `branchOnly`.
-  - **`fullCycle` of another project (2026-12-29):** a branch that passed `Project.autonomyVerifyCommand` is merged into its base branch on this
-    Mac; an unverified one waits for the user. The files are inspected again right before the merge. A dirty folder, another checked-out branch or an
-    unfinished merge postpones it; a base that moved sends the branch through the check again (3 times at most). With the `github` set the
-    base branch is pushed once (`autonomyAutoPublishAllowed`), with every local commit on it; a failed push is left to the user.
+  - **`fullCycle` of another project (2026-12-29) & `Project.deliveryBoundary` (2027-01-02):** `Project.deliveryBoundary` (`own` | `client`; absent defaults to `own`, unknown decodes fail-closed as `client`) separates own repositories from client/external ones. For `own` projects, a branch that passed `Project.autonomyVerifyCommand` is merged into its base branch on this Mac; an unverified one waits for the user. The files are inspected again right before the merge. A dirty folder, another checked-out branch or an unfinished merge postpones it; a base that moved sends the branch through the check again (3 times at most). With the `github` set the base branch is pushed once (`autonomyAutoPublishAllowed`), with every local commit on it; a failed push is left to the user. For `client` projects, both `AssistantActionGate` and `AutonomyBacklogExecutor` strictly refuse autonomous merges and pushes to `main`/`master` (`deliveryMode` stays `branchOnly`, feature branch / PR only, and published redo is refused); narrowing `own -> client` downgrades ready branches immediately, while widening `client -> own` needs Direct + confirmation.
   - **Repair by a worker (2026-12-29):** a conflict with the base branch or a failed build uses the attempts that are left (2 per `epoch`). For a
     conflict the app fetches the new base commit into the clone as `autonomy-base`, without a remote. The worker's files are compared
     with that commit only when the user's repository has it on the base branch.

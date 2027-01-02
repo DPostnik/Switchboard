@@ -2,6 +2,12 @@ import Foundation
 import AgentContract
 import os
 
+/// Where autonomous work on a project may end up. `client`: only on a branch of its own, never on `main` or `master`.
+public enum ProjectDeliveryBoundary: String, Codable, Hashable, Sendable, CaseIterable, UnknownTolerantEnum {
+    case own, client
+    public static var unknownFallback: Self { .client }
+}
+
 public struct Project: Identifiable, Codable, Hashable, Sendable {
     public var id: UUID
     public var name: String
@@ -58,6 +64,9 @@ public struct Project: Identifiable, Codable, Hashable, Sendable {
     /// How far the app may act on its own in this project; absent means off.
     public var autonomyMode: ProjectAutonomyMode?
     public var resolvedAutonomyMode: ProjectAutonomyMode { autonomyMode ?? .off }
+    /// Set only by the user; absent means `.own`. `autonomyMode` still decides how far work on an own project goes.
+    public var deliveryBoundary: ProjectDeliveryBoundary?
+    public var resolvedDeliveryBoundary: ProjectDeliveryBoundary { deliveryBoundary ?? .own }
     /// Agent IDs that may see this project's backlog without the user; absent means the agents the project already uses.
     public var autonomyAllowedProviders: [String]?
     /// The project's own files that only one autonomous task may touch at a time (`AutonomyHotspotPolicy`).

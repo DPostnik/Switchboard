@@ -52,6 +52,27 @@ import Testing
 
     // MARK: Scope
 
+    @Test func aScopeCoversOneEnabledProject() async throws {
+        let first = try await Repo(), second = try await Repo()
+        for repo in [first, second] { try repo.write("a.txt", "a"); try await repo.commit() }
+        func project(_ repo: Repo) -> Project { var project = Project(path: repo.root.path); project.id = repo.projectID; return project }
+        func status(_ repo: Repo) -> Handler.Request { .init(projectID: repo.projectID, operation: .status) }
+        let both: Set<UUID> = [first.projectID, second.projectID]
+        let scope = try #require(Handler.scope(for: project(first), enabledProjects: both, verifyCloneIntegrity: true))
+        #expect(scope == .init(projectID: first.projectID, repositoryPath: first.root.path, verifyCloneIntegrity: true, enabledProjects: both))
+        #expect(try await Handler.run(status(first), scope: scope).output == "## main")
+        // The other project is enabled too, but this episode is not about it.
+        #expect(await refusal { try await Handler.run(status(second), scope: scope) } == .foreignProject)
+
+        for enabled in [[], [second.projectID]] as [Set<UUID>] {
+            #expect(Handler.scope(for: project(first), enabledProjects: enabled) == nil)
+            var stale = scope; stale.enabledProjects = enabled
+            #expect(await refusal { try await Handler.run(status(first), scope: stale) } == .foreignProject)
+        }
+        var removed = project(first); removed.removed = true
+        #expect(Handler.scope(for: removed, enabledProjects: both) == nil)
+    }
+
     @Test func anotherProjectAndATamperedCloneAreRefused() async throws {
         let repo = try await Repo()
         try repo.write("a.txt", "a"); try await repo.commit()

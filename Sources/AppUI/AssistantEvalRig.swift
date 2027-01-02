@@ -202,6 +202,7 @@ final class AssistantEvalRig {
         if let agent {
             project.autonomyAllowedProviders = [agent.connection.agent.rawValue]
             agent.model.state.projects.append(project)
+            agent.model.state.assistantEnabledProjects = [project.id]
         }
         let item = fixture.workItem(projectID: project.id)
         let evidence = AssistantEngine.Evidence(

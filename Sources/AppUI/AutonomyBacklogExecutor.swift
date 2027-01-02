@@ -673,6 +673,16 @@ extension AutonomyVerificationFailure {
         Task { await settleSwitches() }
         reconcile()
     }
+    /// The finished branches of a project that became a client's one wait for the user. `deliversToMain` already refuses them; this keeps a
+    /// project that becomes an own one again from delivering them without a new check. A pooled run keeps its entry, which the pool gives back.
+    func downgradeClientProjectRuns(_ projectID: UUID) async {
+        if !isReady { await reload() }
+        guard let project = model.project(projectID), AssistantActionGate.forcesBranchOnly(project.resolvedDeliveryBoundary) else { return }
+        for run in runs where run.projectID == projectID && run.state == .branchReady && run.deliveryMode == .fullCycle {
+            await move(run.runID, from: .branchReady) { $0.deliveryMode = .branchOnly }
+        }
+        model.overviewChanges.send()
+    }
     /// The user or an ordinary restart ends the app. Without this mark the next start takes the end of an observed build for a crash.
     func noteCleanQuit() async {
         isStopping = true
@@ -892,15 +902,19 @@ extension AutonomyVerificationFailure {
     }
     /// This very app is built from the project; another checkout of its source does not count.
     private func isHost(_ project: Project) -> Bool { hostProject == project.id }
+    /// The user lets the app bring the work on this project to its main branch. A client project never does, whatever its mode is.
+    private func deliversToMain(_ project: Project) -> Bool {
+        project.resolvedAutonomyMode == .fullCycle && AssistantActionGate.allowsAutonomousMainDelivery(project.resolvedDeliveryBoundary)
+    }
     /// The user lets the app install and publish the work on this project.
-    func wantsFullCycle(_ id: UUID) -> Bool { activeProject(id).map { $0.resolvedAutonomyMode == .fullCycle && isHost($0) } ?? false }
+    func wantsFullCycle(_ id: UUID) -> Bool { activeProject(id).map { deliversToMain($0) && isHost($0) } ?? false }
     private func deliversFullCycle(_ id: UUID) -> Bool { wantsFullCycle(id) && deployment.watchdogStatus() == .current && model.project(id).map { missingAccess($0) == nil } ?? false }
     /// A change of the Web app needs neither the watchdog nor the signature.
     private func deliversWebOnly(_ id: UUID) -> Bool { wantsFullCycle(id) && Set(model.project(id)?.accessPresets ?? []).isSuperset(of: ["github", "node"]) }
     /// Texts and media need no restart either, but the queue still builds them, which takes the signature.
     private func deliversNonCode(_ id: UUID) -> Bool { wantsFullCycle(id) && Set(model.project(id)?.accessPresets ?? []).isSuperset(of: ["github", "apple-signing"]) }
     /// A project without the rules of this app gets its verified branches merged on this Mac.
-    private func mergesByItself(_ id: UUID) -> Bool { activeProject(id).map { $0.resolvedAutonomyMode == .fullCycle && !isSwitchboard($0) } ?? false }
+    private func mergesByItself(_ id: UUID) -> Bool { activeProject(id).map { deliversToMain($0) && !isSwitchboard($0) } ?? false }
     private func deliversByItself(_ run: Run) -> Bool {
         guard mayGoOn(run), mayDeliverForAssistant(run) else { return false }
         if mergesByItself(run.projectID) { return true }
@@ -923,7 +937,7 @@ extension AutonomyVerificationFailure {
         return hasWeb && !sets.contains("node") ? .nodeAccessMissing : nil
     }
     private func deliveryNotice(_ project: Project) -> DeliveryNotice? {
-        guard project.resolvedAutonomyMode == .fullCycle else { return nil }
+        guard deliversToMain(project) else { return nil }
         guard isHost(project) else { return isSwitchboard(project) ? .otherProject : nil }
         switch deployment.watchdogStatus() {
         case .current: break
@@ -3319,6 +3333,8 @@ extension AutonomyVerificationFailure {
                 guard !isStopping, let run = self.run(id), run.state == .branchReady, run.deliveryMode == .fullCycle, run.autoReadyManualReview != true, mergesByItself(run.projectID), mayDeliverForAssistant(run),
                       let tree = run.candidateTree else { throw ActionFailure.unavailable }
                 guard try await tip(run.baseBranch, project) == run.baseSHA else { throw ActionFailure.baseMoved }
+                // The user may have narrowed the project while git answered.
+                guard mergesByItself(run.projectID) else { throw ActionFailure.unavailable }
                 try await merge(run, tree, project, repository)
             }
         }
@@ -3344,6 +3360,7 @@ extension AutonomyVerificationFailure {
               project.accessPresets?.contains("github") == true else { return false }
         await model.recordAutonomyDecision(tool: "autonomy_publish", target: merged.commit, decision: .allowed, outcome: nil, reason: "autonomyAutoPublishAllowed", requestID: id.uuidString,
                                            projectID: project.id, chatID: nil)
+        guard mergesByItself(project.id) else { return false }
         pushingMerges.insert(project.id)
         defer { pushingMerges.remove(project.id) }
         do { try await act(id) { try await push(merged, project) }; return true } catch { return false }
@@ -4489,11 +4506,13 @@ extension AutonomyVerificationFailure {
     }
     /// Takes back what the assistant decided and nobody published yet; returns how many runs that were. Finished branches wait for the user,
     /// also those from the release pool. Work without a finished branch ends, and its item waits for a decision. A build that is being
-    /// installed or published goes on.
-    func withdrawUnpublishedAssistantReversibleRuns() async -> Int {
+    /// installed or published goes on. With `projectID` only the runs of that project.
+    func withdrawUnpublishedAssistantReversibleRuns(projectID: UUID? = nil) async -> Int {
         if !isReady { await reload() }
         var count = 0
-        for id in runs.map(\.runID) where await takeBackAssistantRun(id) { count += 1 }
+        for run in runs where projectID == nil || run.projectID == projectID {
+            if await takeBackAssistantRun(run.runID) { count += 1 }
+        }
         if count > 0 {
             await model.refreshBacklogDecisions()
             model.overviewChanges.send()

@@ -4,7 +4,7 @@ import type { Language } from '../i18n'
 import type {
   AssistantBriefingDismissScope, AssistantMode, AssistantPlanUserAction,
   LimitResumeChoice,
-  ProjectAutonomyMode,
+  ProjectAutonomyMode, ProjectDeliveryBoundary,
   RemoteBacklogActionID, RemoteBacklogCardEntryAction, RemoteBacklogDeliveryActionID,
   RemoteBackupConfig,
   RemoteChatOptions,
@@ -203,6 +203,9 @@ export const assistantRedoPrefix = 'assistant-redo:'
 /** Synthetic chat columns of the assistant's settings, before the lowercase project ID. */
 export const setAssistantModePrefix = 'assistant-mode:'
 export const setOfflineBacklogWorkerPrefix = 'offline-backlog-worker:'
+export const setAssistantProjectEnabledPrefix = 'assistant-project:'
+/** Synthetic chat column of `set_project_delivery_boundary`, before the lowercase project ID. */
+export const setProjectDeliveryBoundaryPrefix = 'project-delivery-boundary:'
 /** Synthetic chat column of `narrow_project_access`, before the lowercase project ID. */
 export const projectNarrowPrefix = 'project-narrow:'
 /** Synthetic chat columns of the autonomy and coordinator settings, before the lowercase project ID. */
@@ -214,6 +217,7 @@ export const autonomyHandoffPrefix = 'autonomy-handoff:'
 export const allProjectsScope = 'all'
 /** The least first. */
 export const projectAutonomyModes: readonly ProjectAutonomyMode[] = ['off', 'groomingOnly', 'branchOnly', 'fullCycle']
+export const projectDeliveryBoundaries: readonly ProjectDeliveryBoundary[] = ['own', 'client']
 const narrowingOperations = ['role', 'remove_add_on', 'folder_read_only', 'remove_folder', 'remove_access_preset'] as const
 export type NarrowingOperation = (typeof narrowingOperations)[number]
 const limitResumeChoices = new Set<unknown>(['arm', 'cancel', 'dismiss'] satisfies LimitResumeChoice[])
@@ -234,6 +238,7 @@ const projectControlPrefixes = new Map([
   ['narrow_project_access', projectNarrowPrefix], ['set_autonomy_enabled', autonomyEnabledPrefix], ['set_project_autonomy_mode', autonomyModePrefix],
   ['set_coordinator_agent', coordinatorAgentPrefix], ['set_language', appLanguagePrefix],
   ['set_assistant_mode', setAssistantModePrefix], ['set_offline_backlog_worker', setOfflineBacklogWorkerPrefix],
+  ['set_project_delivery_boundary', setProjectDeliveryBoundaryPrefix], ['set_assistant_project_enabled', setAssistantProjectEnabledPrefix],
 ])
 const assistantModes = new Set<unknown>(['off', 'shadow', 'live'] satisfies AssistantMode[])
 const assistantPlanActions = new Set<unknown>(['approve', 'dismiss'] satisfies AssistantPlanUserAction[])
@@ -601,6 +606,14 @@ export const commands = {
   /** Takes the network from the project's backlog workers. The Mac refuses `false`, which needs the dangerous action of the same name. */
   setOfflineBacklogWorker(base: Base, enabled: boolean): RemoteCommand {
     return make(base, setOfflineBacklogWorkerPrefix + base.project.toLowerCase(), 'control', { text: JSON.stringify({ action: 'set_offline_backlog_worker', enabled }) })
+  },
+  /** Keeps autonomous work of the project off its main branch. The Mac refuses `own`, which needs the dangerous action of the same name. */
+  setProjectDeliveryBoundary(base: Base, deliveryBoundary: ProjectDeliveryBoundary): RemoteCommand {
+    return make(base, setProjectDeliveryBoundaryPrefix + base.project.toLowerCase(), 'control', { text: JSON.stringify({ action: 'set_project_delivery_boundary', deliveryBoundary }) })
+  },
+  /** Takes the project away from the assistant. The Mac refuses `true`, which needs the dangerous action of the same name. */
+  setAssistantProjectEnabled(base: Base, enabled: boolean): RemoteCommand {
+    return make(base, setAssistantProjectEnabledPrefix + base.project.toLowerCase(), 'control', { text: JSON.stringify({ action: 'set_assistant_project_enabled', enabled }) })
   },
   /** Removes one deliverables event from Overview, or all of them with `allDeliverables`. */
   dismissAutonomyEvent(base: Base, eventID: string): RemoteCommand {
@@ -1005,10 +1018,10 @@ export function validateCommand(command: RemoteCommand): void {
   } else if (answers != null) fail('answers')
   if (kind === 'control') {
     let action: unknown, input: unknown, chat: unknown, proposalID: unknown, hidden: unknown, backupConfig: unknown, confirmed: unknown, model: unknown, effort: unknown, projectOnly: unknown, digest: unknown, enabled: unknown, cardAction: unknown, interaction: unknown, formAnswers: unknown, job: unknown, request: unknown, agent: unknown, scope: unknown, language: unknown,
-      decisionID: unknown, overrideReason: unknown, id: unknown, episodeKey: unknown, runID: unknown, planAction: unknown, mode: unknown
+      decisionID: unknown, overrideReason: unknown, id: unknown, episodeKey: unknown, runID: unknown, planAction: unknown, mode: unknown, deliveryBoundary: unknown
     try {
       ({ action, input, chat, proposalID, hidden, backupConfig, confirmed, model, effort, projectOnly, digest, enabled, cardAction, interaction, answers: formAnswers, job, request, agent, scope, language,
-        decisionID, overrideReason, id, episodeKey, runID, planAction, mode } = (JSON.parse(text) as Record<string, unknown> | null) ?? {})
+        decisionID, overrideReason, id, episodeKey, runID, planAction, mode, deliveryBoundary } = (JSON.parse(text) as Record<string, unknown> | null) ?? {})
     } catch {
       fail('control json')
     }
@@ -1062,6 +1075,8 @@ export function validateCommand(command: RemoteCommand): void {
       || !isAssistantFeedback(input) || !isValidSHA256Hex(typeof digest === 'string' ? digest : null))) fail('assistant redo')
     if (action === 'set_assistant_mode' && !assistantModes.has(mode)) fail('assistant mode')
     if (action === 'set_offline_backlog_worker' && typeof enabled !== 'boolean') fail('offline backlog worker')
+    if (action === 'set_project_delivery_boundary' && !(projectDeliveryBoundaries as readonly unknown[]).includes(deliveryBoundary)) fail('delivery boundary')
+    if (action === 'set_assistant_project_enabled' && typeof enabled !== 'boolean') fail('assistant project')
     const jobControl = jobControls.get(action)
     if (jobControl) {
       const id = jobControl.id === 'job' ? job : request

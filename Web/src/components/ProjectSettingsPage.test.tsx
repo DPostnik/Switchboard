@@ -63,6 +63,8 @@ const update = (patch: Partial<EngineState>) => {
 }
 const settle = (status: string) => act(async () => update({ commands: state.commands.map((command, index) => index === 0 ? { ...command, status } : command) }))
 const sentControl = () => ({ chat: state.commands[0]?.chat, ...JSON.parse(state.commands[0]?.text ?? '{}') })
+const sent = (path: string) => calls.filter((call) => call.path === path).map((call) => call.body)
+const confirm = () => press(s('confirm'))
 
 const show = (node: ReactNode, direct = true) => act(async () => root.render(direct ? <DirectActionsProvider transport={transport}>{node}</DirectActionsProvider> : node))
 const page = (patch: Partial<RemoteProject> = {}, online = true) => (
@@ -100,6 +102,8 @@ beforeEach(async () => {
       case '/api/v1/snapshot': return json({ device: deviceWith([project]), projects: roots([{ path: '/Users/me/docs', writable: false }, { path: '/Users/me/out', writable: true }]) })
       case '/api/v1/changes': return json(delta)
       case '/api/v1/fs/folders': return json({ path: '/Users/me/new', homePath: '/Users/me', canSelectCurrent: true, entries: [] })
+      case '/api/v1/confirm': return json({ token: 'token', expiresAt: '2027-01-03T00:00:00.000Z', action: body.action, target: body.target, title: 'Confirm?', effect: 'Changes the setting.', details: [] })
+      case '/api/v1/actions/execute': return json({ ok: true, projectId: projectID })
       default: throw new TypeError(`no answer for ${path}`)
     }
   }))
@@ -145,6 +149,59 @@ describe('project autonomy mode', () => {
   })
 })
 
+describe('project delivery boundary', () => {
+  const choose = async (from: string, to: string) => {
+    await press(`${s('deliveryBoundary')}: ${from}`)
+    await act(async () => [...document.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]')].find((row) => row.textContent === to)!.click())
+  }
+
+  it.each([
+    ['en', 'Own project', 'Client project', 'works only on separate branches'],
+    ['ru', 'Свой проект', 'Клиентский проект', 'только в отдельных ветках'],
+  ] as const)('narrows with a command and widens with a confirmation in %s', async (lang, own, client, hint) => {
+    setLanguage(lang)
+    await show(page({ deliveryBoundary: 'own' }))
+    await choose(own, own)
+    expect(state.commands).toEqual([])
+    await choose(own, client)
+    expect(sentControl()).toEqual({ chat: 'project-delivery-boundary:' + projectID.toLowerCase(), action: 'set_project_delivery_boundary', deliveryBoundary: 'client' })
+    expect(calls).toEqual([])
+    expect(find(`${s('deliveryBoundary')}: ${own}`)!.disabled).toBe(true)
+    await settle('rejected')
+    expect(container.querySelector('[role="alert"]')!.textContent).toBe(s('settingNotChanged'))
+
+    await show(page({ deliveryBoundary: 'client' }))
+    expect(container.textContent).toContain(hint)
+    await choose(client, own)
+    const action = 'set_project_delivery_boundary', target = JSON.stringify({ project: projectID, value: 'own' })
+    expect(sent('/api/v1/confirm')).toEqual([{ action, target }])
+    await confirm()
+    expect(sent('/api/v1/actions/execute')).toEqual([{ action, target, confirmationToken: 'token' }])
+    expect(state.commands).toHaveLength(1)
+  })
+
+  it('never widens over the cloud', async () => {
+    await show(page({ deliveryBoundary: 'client' }), false)
+    await choose('Client project', 'Own project')
+    expect(document.body.textContent).toContain(s('directOnlyAction'))
+    expect(state.commands).toEqual([])
+  })
+
+  it.each([undefined, null, 'team'])('is absent for %j', async (deliveryBoundary) => {
+    await show(page({ autonomyMode: 'off', deliveryBoundary }))
+    expect(titles()).toContain(s('autonomyTitle'))
+    expect(container.textContent).not.toContain(s('deliveryBoundary'))
+  })
+
+  it('is found by the search without the autonomy mode', async () => {
+    await show(page({ autonomyMode: 'off', deliveryBoundary: 'own' }))
+    await search('client project')
+    expect(titles()).toEqual(['Autonomy'])
+    expect([...container.querySelectorAll('.settings-row strong')].map((item) => item.textContent)).toEqual(['Delivery boundary'])
+    expect(container.textContent).not.toContain(s('projectSettingsNothing'))
+  })
+})
+
 describe('assistant settings', () => {
   const status = (patch: Partial<RemoteAssistantStatus> = {}): RemoteAssistantStatus => ({
     mode: 'shadow', enabledProjectIDs: [], shadowExtended: false, shadowDaysRemaining: 5, rampRaised: false, shadowEvaluatedCount: 3, shadowTotalCount: 9, shadowRecommendedTarget: 15,
@@ -155,7 +212,7 @@ describe('assistant settings', () => {
   const withAssistant = (assistant: Partial<RemoteAssistantStatus> | null, patch: Partial<RemoteProject> = {}) => {
     const device = deviceWith([{ ...first, assistantStatus: assistant && status(assistant) }, { ...project, ...patch }])
     device.snapshot.remoteCapabilities = ['assistant_briefing_v1']
-    return <ProjectSettingsPage engine={engine} device={device} projectID={projectID} online onOpenProject={onOpenProject} />
+    return <ProjectSettingsPage engine={engine} device={device} projectID={projectID} online onConfigureViaChat={onConfigureViaChat} />
   }
   const group = () => [...container.querySelectorAll('.settings-group')].find((item) => item.querySelector('h2')!.textContent === s('assistantTitle'))
 
@@ -163,7 +220,7 @@ describe('assistant settings', () => {
     setLanguage(lang)
     await show(withAssistant({}), false)
     expect(group()!.textContent).toContain(progress)
-    expect([...group()!.querySelectorAll('button')].map((item) => item.textContent)).toEqual([off])
+    expect([...group()!.querySelectorAll('button:not([role="switch"])')].map((item) => item.textContent)).toEqual([off])
     await press(off)
     expect(sentControl()).toEqual({ chat: 'assistant-mode:' + projectID.toLowerCase(), action: 'set_assistant_mode', mode: 'off' })
     expect(find(off)!.disabled).toBe(true)
@@ -197,13 +254,49 @@ describe('assistant settings', () => {
     expect(state.commands).toHaveLength(1)
   })
 
+  it.each([
+    ['en', 'Assistant in this project', 'It is a client project'],
+    ['ru', 'Ассистент в этом проекте', 'Проект клиентский'],
+  ] as const)('leaves the project at once and enters it after a confirmation in %s', async (lang, label, clientHint) => {
+    setLanguage(lang)
+    await show(withAssistant({ enabledProjectIDs: [projectID.toLowerCase()] }, { deliveryBoundary: 'own' }))
+    expect(find(label)!.getAttribute('aria-checked')).toBe('true')
+    expect(group()!.textContent).toContain(s('assistantProjectOptInHint'))
+    await press(label)
+    expect(sentControl()).toEqual({ chat: 'assistant-project:' + projectID.toLowerCase(), action: 'set_assistant_project_enabled', enabled: false })
+    expect(calls).toEqual([])
+    expect(find(label)!.disabled).toBe(true)
+    await settle('submitted')
+
+    await show(withAssistant({ enabledProjectIDs: [otherID] }, { deliveryBoundary: 'client' }))
+    expect(find(label)!.getAttribute('aria-checked')).toBe('false')
+    expect(group()!.textContent).toContain(clientHint)
+    await press(label)
+    const action = 'set_assistant_project_enabled', target = JSON.stringify({ project: projectID, value: 'true' })
+    expect(sent('/api/v1/confirm')).toEqual([{ action, target }])
+    await confirm()
+    expect(sent('/api/v1/actions/execute')).toEqual([{ action, target, confirmationToken: 'token' }])
+    expect(state.commands).toHaveLength(1)
+  })
+
+  it('finds the assistant of the project by the search and hides it without a status', async () => {
+    await show(withAssistant({}))
+    await search('in this project')
+    expect([...container.querySelectorAll('.settings-row strong')].map((item) => item.textContent)).toEqual([s('assistantProjectOptIn')])
+    expect(container.textContent).not.toContain(s('projectSettingsNothing'))
+    await search('')
+    await show(withAssistant(null, { allowOfflineBacklogWorker: true }))
+    expect(group()).toBeDefined()
+    expect(find(s('assistantProjectOptIn'))).toBeUndefined()
+  })
+
   it('is found by the search and absent on an older Mac', async () => {
     await show(page())
     expect(group()).toBeUndefined()
     await show(withAssistant({ mode: 'live' }, { allowOfflineBacklogWorker: true }))
     await search('assistant')
     expect(titles()).toEqual(['Assistant'])
-    expect(group()!.querySelectorAll('.settings-row')).toHaveLength(2)
+    expect(group()!.querySelectorAll('.settings-row')).toHaveLength(3)
     await search('without network')
     expect(group()!.querySelectorAll('.settings-row')).toHaveLength(1)
   })

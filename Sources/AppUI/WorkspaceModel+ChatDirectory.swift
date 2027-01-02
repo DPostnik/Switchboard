@@ -135,7 +135,7 @@ import AgentContract
                                              settingsProposalsDir: appState ? SettingsProposalInbox.ensureChatFolder(forChatID: id, directory: settingsProposalDirectory)?.path : nil,
                                              maxObservationBytes: coordinatorObservationBytes(coordinator && !scheduled, agent: agent)) + (crossReviews[id]?.arguments ?? [])
     }
-    /// The read-only server of an assistant that investigates one project. `investigatorDir` must already hold the project's
+    /// The read-only server of an assistant that investigates one of its projects; nil for every other project. `investigatorDir` must already hold the project's
     /// scope (`HostGitReadOnlyMailbox.writeScope`), or the server does not start.
     func assistantInvestigatorDirectoryArguments(for projectID: UUID, investigatorDir: URL,
                                                  script: URL? = Bundle.main.resourceURL?.appendingPathComponent("ChatDirectoryRuntime/server.py")) -> [String]? {
@@ -143,7 +143,7 @@ import AgentContract
               let script, FileManager.default.fileExists(atPath: script.path) else { return nil }
         return ChatDirectory.assistantInvestigatorArguments(
             script: script.path, investigatorDir: investigatorDir.path, snapshot: chatDirectoryFile.path, index: chatSearchIndexFile.path,
-            root: Locations.root.path, projectPath: project.path, projectName: project.name,
+            root: Locations.root.path, project: project, enabledProjects: state.resolvedAssistantEnabledProjects,
             host: ChatDirectory.hostApplication(bundle: hostBundle.bundle, executable: hostBundle.executable, project: project.path))
     }
     /// What an assistant investigation of one project may read; nil refuses it. Adapters run it only inside the external boundary.

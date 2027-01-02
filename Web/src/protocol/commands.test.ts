@@ -860,6 +860,23 @@ describe('stops, retries and notices of the Mac', () => {
     ]) invalid(bad)
   })
 
+  it('builds and checks the delivery boundary and the assistant of a project', () => {
+    const rows = [
+      commands.setProjectDeliveryBoundary(base, 'client'), commands.setProjectDeliveryBoundary(base, 'own'),
+      commands.setAssistantProjectEnabled(base, false), commands.setAssistantProjectEnabled(base, true),
+    ]
+    for (const row of rows) expect(() => validateCommand(row)).not.toThrow()
+    expect(rows.map((row) => [row.kind, row.chat, JSON.parse(row.text)])).toEqual([
+      ['control', 'project-delivery-boundary:' + lower, { action: 'set_project_delivery_boundary', deliveryBoundary: 'client' }],
+      ['control', 'project-delivery-boundary:' + lower, { action: 'set_project_delivery_boundary', deliveryBoundary: 'own' }],
+      ['control', 'assistant-project:' + lower, { action: 'set_assistant_project_enabled', enabled: false }],
+      ['control', 'assistant-project:' + lower, { action: 'set_assistant_project_enabled', enabled: true }],
+    ])
+    for (const row of rows) invalid({ ...row, chat: row.chat + 'x' })
+    for (const deliveryBoundary of [undefined, null, '', 'Client', 'team', true]) invalid({ ...rows[0]!, text: JSON.stringify({ action: 'set_project_delivery_boundary', deliveryBoundary }) })
+    for (const enabled of [undefined, null, 'false', 0]) invalid({ ...rows[2]!, text: JSON.stringify({ action: 'set_assistant_project_enabled', enabled }) })
+  })
+
   it('writes the targets of the assistant as the Mac does', () => {
     expect([assistantModeTarget('shadow'), assistantModeTarget('live', false), assistantModeTarget('live', true)]).toEqual(['{"mode":"shadow"}', '{"mode":"live"}', '{"earlyLive":true,"mode":"live"}'])
     expect(assistantRedoTarget({ feedback: 'Say "no"', expectedDigest: 'd', decisionID: 'i' })).toBe('{"decisionID":"i","expectedDigest":"d","feedback":"Say \\"no\\""}')

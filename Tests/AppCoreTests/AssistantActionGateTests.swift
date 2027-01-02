@@ -429,6 +429,53 @@ struct AssistantActionGateTests {
         #expect(changed.digest == plan.digest && changed != plan && approval(changed) == .digestMismatch)
     }
 
+    // MARK: Delivery boundary
+
+    @Test func anUnknownDeliveryBoundaryIsAClients() throws {
+        func boundary(_ json: String) throws -> ProjectDeliveryBoundary { try JSONDecoder().decode(ProjectDeliveryBoundary.self, from: Data(json.utf8)) }
+        #expect(try boundary("\"own\"") == .own && boundary("\"client\"") == .client && boundary("\"partner\"") == .client)
+        var stored = Project(path: "/tmp/p")
+        #expect(stored.deliveryBoundary == nil && stored.resolvedDeliveryBoundary == .own)
+        stored.deliveryBoundary = .client
+        let text = String(decoding: try JSONEncoder().encode(stored), as: UTF8.self)
+        #expect(try JSONDecoder().decode(Project.self, from: Data(text.utf8)).resolvedDeliveryBoundary == .client)
+        let newer = text.replacingOccurrences(of: "\"client\"", with: "\"partner\"")
+        #expect(newer != text)
+        #expect(try JSONDecoder().decode(Project.self, from: Data(newer.utf8)).resolvedDeliveryBoundary == .client)
+        #expect(Gate.allowsAutonomousMainDelivery(.own) && !Gate.allowsAutonomousMainDelivery(.client))
+        #expect(!Gate.forcesBranchOnly(.own) && Gate.forcesBranchOnly(.client))
+    }
+
+    @Test func onlyAClientsBriefNamesTheBranchRule() {
+        for action in [AssistantActionKind.makeReversibleDecisionAndEnqueue, .dispatchBoundedFix] {
+            func brief(_ boundary: ProjectDeliveryBoundary) -> String? {
+                switch Gate.evaluate(verdict(action), context: context { $0.deliveryBoundary = boundary }) {
+                case .execute(.makeReversibleDecision(_, _, let brief, _, _)), .execute(.dispatchFix(_, _, _, let brief, _, _)): brief
+                default: nil
+                }
+            }
+            #expect(brief(.own)?.contains("delivery:") == false, "\(action)")
+            #expect(brief(.client)?.contains("\ndelivery: feature_branch_only\n") == true, "\(action)")
+            #expect(brief(.client)?.replacingOccurrences(of: "delivery: feature_branch_only\n", with: "") == brief(.own), "\(action)")
+        }
+    }
+
+    @Test(arguments: ProjectDeliveryBoundary.allCases) func aPlanWaitsOnlyForItsOwnDeliveryBoundary(_ boundary: ProjectDeliveryBoundary) throws {
+        guard case .execute(.awaitPlanSignoff(let plan, _)) = Gate.evaluate(verdict(.proposeRefactorPlanForSignoff), context: context { $0.deliveryBoundary = boundary }) else { Issue.record("refused"); return }
+        func approval(_ plan: AssistantRefactorPlan, _ boundary: ProjectDeliveryBoundary) -> Gate.PlanApproval {
+            Gate.verifyWaitingUserPlanApproval(plan, approvedDigest: plan.digest, projectID: project, allowOfflineBacklogWorker: false, baseSHA: base, itemContentHash: contentHash, deliveryBoundary: boundary)
+        }
+        #expect(plan.deliveryBoundary == boundary)
+        for current in ProjectDeliveryBoundary.allCases { #expect(approval(plan, current) == (current == boundary ? .approved : .digestMismatch), "\(current)") }
+
+        // A plan that an older build stored has no boundary and was made for an own project.
+        guard case .object(var fields) = try JSONDecoder().decode(JSONValue.self, from: JSONEncoder().encode(plan)) else { Issue.record("no object"); return }
+        fields["deliveryBoundary"] = nil
+        let old = try JSONDecoder().decode(AssistantRefactorPlan.self, from: JSONEncoder().encode(JSONValue.object(fields)))
+        #expect(old.deliveryBoundary == .own && old.digest == plan.digest)
+        #expect(approval(old, .own) == (boundary == .own ? .approved : .digestMismatch))
+    }
+
     // MARK: Text
 
     @Test func briefingAndEscalationCarryCleanText() {

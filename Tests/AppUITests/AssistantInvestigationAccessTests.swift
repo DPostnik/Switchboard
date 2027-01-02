@@ -164,8 +164,15 @@ private func failure(_ body: () async throws -> Void) async -> (any Error)? {
         let script = root.appendingPathComponent("server.py"), scope = root.appendingPathComponent("scope")
         try Data().write(to: script)
         let model = WorkspaceModel(store: AppStore(file: root.appendingPathComponent("store.sqlite")))
-        let project = Project(path: root.path)
-        model.state.projects = [project]
+        let project = Project(path: root.path), other = Project(path: root.appendingPathComponent("other").path)
+        model.state.projects = [project, other]
+        func isRefused(_ id: UUID) -> Bool {
+            model.assistantInvestigatorAccess(for: id, investigatorDir: scope, script: script) == nil
+                && model.assistantInvestigatorDirectoryArguments(for: id, investigatorDir: scope, script: script) == nil
+        }
+        #expect(isRefused(project.id) && isRefused(other.id))
+        model.state.assistantEnabledProjects = [project.id]
+        #expect(isRefused(other.id))
         let access = try #require(model.assistantInvestigatorAccess(for: project.id, investigatorDir: scope, instructions: "i", outputSchemaJSON: "{}", script: script))
         #expect(access.projectID == project.id && access.projectDirectory.path == root.path && access.maxTurns == 12)
         #expect(access.instructions == "i" && access.outputSchemaJSON == "{}")
@@ -175,6 +182,16 @@ private func failure(_ body: () async throws -> Void) async -> (any Error)? {
         #expect(model.assistantInvestigatorAccess(for: project.id, investigatorDir: scope, script: root.appendingPathComponent("missing.py")) == nil)
         #expect(model.generationEnvironment(connection: .appClaude, workspace: "w", assistantInvestigation: access).assistantInvestigation == access)
         #expect(model.generationEnvironment(connection: .appClaude, workspace: "w").assistantInvestigation == nil)
+
+        // Each enabled project gets a server of its own, which knows neither the other one nor the running app.
+        model.state.assistantEnabledProjects = [project.id, other.id]
+        let second = try #require(model.assistantInvestigatorAccess(for: other.id, investigatorDir: scope, script: script))
+        #expect(second.projectID == other.id && second.projectDirectory.path == other.path)
+        #expect(second.investigatorServerArguments.contains(other.path) && !second.investigatorServerArguments.contains(project.path))
+        #expect(!access.investigatorServerArguments.contains(other.path))
+        for arguments in [access, second].map(\.investigatorServerArguments) { #expect(!ChatDirectory.Capabilities.from(serverArguments: arguments).hostLog) }
+        model.state.projects[1].removed = true
+        #expect(isRefused(other.id))
     }
 
     // MARK: Claude

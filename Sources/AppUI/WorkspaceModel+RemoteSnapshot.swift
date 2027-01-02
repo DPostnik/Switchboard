@@ -541,6 +541,7 @@ struct RemoteRoleRefusalsKey: Equatable {
             if selectedProject.isHidden { project.hidden = true }
             project.autonomyMode = selectedProject.resolvedAutonomyMode.rawValue
             project.allowOfflineBacklogWorker = selectedProject.usesOfflineBacklogWorker
+            project.deliveryBoundary = selectedProject.resolvedDeliveryBoundary.rawValue
             if selectedProject.id == coordinatorHome {
                 project.canStartCoordinator = true
                 project.coordinatorAgent = coordinator.agent.map(remoteCoordinatorAgentTag)

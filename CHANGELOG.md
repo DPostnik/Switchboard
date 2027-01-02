@@ -62,6 +62,12 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 - Mark legacy `RemoteProject.backlogItems` dual-publish and Web Overview helper `@deprecated` for one release cycle until `assistant_briefing_v1` is deployed.
 
+- Add per-project `deliveryBoundary` (`own` | `client`) to keep client projects strictly on feature branches and PRs (never autonomously merging or pushing to `main`/`master`) while preserving `fullCycle` delivery for own projects.
+
+- Parameterize `HostGitReadOnlyHandler` and `--assistant-investigator` for any project in `assistantEnabledProjects` with strict single-episode `projectID` isolation, and add Web Project Settings controls for `deliveryBoundary` and per-project Assistant opt-in (narrowing/disabling everywhere, widening/enabling Direct + confirmation).
+
+- Sync `PERMISSIONS.md` §4, permission topic guides, `FEATURE_MAP.md`, `USER_WORKFLOWS.md`, and `PermissionsDocSyncTests` (including `DirectDangerousAction` doc coverage).
+
 - Clean up orphaned verification trains and standalone `awaiting_live` batches via Swift host directives, with a conservative 24h queue backstop and Direct-only Web `cancel_orphan_train` fallback.
 
 - Rebase stale autonomous backlog runs onto `tip(run.baseBranch)` before checking `mayReplaceInstalledBuild` (capped at 2 automatic rebases, then `rebase_cap_exceeded`).

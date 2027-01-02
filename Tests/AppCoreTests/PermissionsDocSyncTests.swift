@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import SwitchboardShared
 import Testing
 import AgentContract
 @testable import AppCore
@@ -335,6 +336,13 @@ struct PermissionsDocSyncTests {
             expected: expectedFunctionalFlags,
             label: "ChatDirectory.Flag"
         ) == [])
+
+        // 6. Every DirectDangerousAction raw value is documented in providers-and-gaps.md
+        let providersGuide = try String(contentsOf: Self.repoRoot.appendingPathComponent("guides/permissions/providers-and-gaps.md"), encoding: .utf8)
+        let missingDirectActions = DirectDangerousAction.allCases
+            .map(\.rawValue)
+            .filter { !providersGuide.contains("`\($0)`") }
+        #expect(missingDirectActions == [], "DirectDangerousAction missing from providers-and-gaps.md: \(missingDirectActions)")
     }
 
     @Test func topicGuidesLinksAndCodeMapPathsExist() throws {

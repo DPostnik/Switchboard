@@ -10,12 +10,27 @@ public struct AssistantRefactorPlan: Codable, Hashable, Sendable {
     public let baseSHA: String
     public let itemKey: String?
     public let itemContentHash: String?
+    public let deliveryBoundary: ProjectDeliveryBoundary
     public let digest: String
 
-    public init(projectID: UUID, steps: [AssistantPlanStep], workerRoleID: String, baseSHA: String, itemKey: String? = nil, itemContentHash: String? = nil) {
+    public init(projectID: UUID, steps: [AssistantPlanStep], workerRoleID: String, baseSHA: String, itemKey: String? = nil, itemContentHash: String? = nil,
+                deliveryBoundary: ProjectDeliveryBoundary = .own) {
         self.projectID = projectID; self.steps = steps; self.workerRoleID = workerRoleID; self.baseSHA = baseSHA
-        self.itemKey = itemKey; self.itemContentHash = itemContentHash
-        digest = AssistantActionGate.planImmutableDigest(projectID: projectID, steps: steps, workerRoleID: workerRoleID, baseSHA: baseSHA, itemKey: itemKey, itemContentHash: itemContentHash)
+        self.itemKey = itemKey; self.itemContentHash = itemContentHash; self.deliveryBoundary = deliveryBoundary
+        digest = AssistantActionGate.planImmutableDigest(projectID: projectID, steps: steps, workerRoleID: workerRoleID, baseSHA: baseSHA, itemKey: itemKey, itemContentHash: itemContentHash,
+                                                         deliveryBoundary: deliveryBoundary)
+    }
+    /// Plans stored before `deliveryBoundary` still load.
+    public init(from decoder: any Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        projectID = try values.decode(UUID.self, forKey: .projectID)
+        steps = try values.decode([AssistantPlanStep].self, forKey: .steps)
+        workerRoleID = try values.decode(String.self, forKey: .workerRoleID)
+        baseSHA = try values.decode(String.self, forKey: .baseSHA)
+        itemKey = try values.decodeIfPresent(String.self, forKey: .itemKey)
+        itemContentHash = try values.decodeIfPresent(String.self, forKey: .itemContentHash)
+        deliveryBoundary = try values.decodeIfPresent(ProjectDeliveryBoundary.self, forKey: .deliveryBoundary) ?? .own
+        digest = try values.decode(String.self, forKey: .digest)
     }
 }
 
@@ -42,15 +57,17 @@ public enum AssistantActionGate {
         public var chat: IdleChat?
         /// `Project.usesOfflineBacklogWorker`.
         public var allowOfflineBacklogWorker: Bool
+        /// `Project.resolvedDeliveryBoundary`.
+        public var deliveryBoundary: ProjectDeliveryBoundary
         public var nonce: String
         public init(projectID: UUID, mode: AssistantMode, enabledProjects: Set<UUID>, isCircuitBreakerOpen: Bool, protectedPaths: AutonomyProtectedPaths?,
                     trigger: AssistantTriggerKind, budget: AssistantBudgetSnapshot, baseSHA: String? = nil, item: AutonomyBacklogWorkItem? = nil,
                     recovery: Recovery? = nil, chat: IdleChat? = nil, allowOfflineBacklogWorker: Bool = false, nonce: String = HandoffPlan.randomNonceHex12(),
-                    isAssistantHealthy: Bool = true) {
+                    isAssistantHealthy: Bool = true, deliveryBoundary: ProjectDeliveryBoundary = .own) {
             self.projectID = projectID; self.mode = mode; self.enabledProjects = enabledProjects; self.isCircuitBreakerOpen = isCircuitBreakerOpen
             self.protectedPaths = protectedPaths; self.trigger = trigger; self.budget = budget; self.baseSHA = baseSHA; self.item = item
             self.recovery = recovery; self.chat = chat; self.allowOfflineBacklogWorker = allowOfflineBacklogWorker; self.nonce = nonce
-            self.isAssistantHealthy = isAssistantHealthy
+            self.isAssistantHealthy = isAssistantHealthy; self.deliveryBoundary = deliveryBoundary
         }
     }
 
@@ -209,7 +226,8 @@ public enum AssistantActionGate {
         }
         let (files, zones) = try classify(verdict, texts: [brief] + steps.flatMap { [$0.title, $0.instructions] }, context)
         func workerBrief(_ subject: String) -> String {
-            AssistantPolicy.formatWorkerBrief(.init(subject: subject, baseSHA: context.baseSHA, zone: zones.highestZone, files: files, text: brief), nonce: context.nonce)
+            AssistantPolicy.formatWorkerBrief(.init(subject: subject, baseSHA: context.baseSHA, zone: zones.highestZone, files: files, text: brief, deliveryBoundary: context.deliveryBoundary),
+                                              nonce: context.nonce)
         }
 
         switch verdict.action {
@@ -248,7 +266,8 @@ public enum AssistantActionGate {
                   let baseSHA = context.baseSHA, AssistantPolicy.isCommit(baseSHA) else { throw .incomplete }
             let item = context.item == nil && verdict.itemKey == nil ? nil : try matchingItem(verdict, context)
             return .awaitPlanSignoff(AssistantRefactorPlan(projectID: context.projectID, steps: steps, workerRoleID: workerRoleID(allowOffline: context.allowOfflineBacklogWorker),
-                                                           baseSHA: baseSHA, itemKey: item?.itemKey, itemContentHash: item?.contentHash), yellowFiles: zones.yellowFiles)
+                                                           baseSHA: baseSHA, itemKey: item?.itemKey, itemContentHash: item?.contentHash,
+                                                           deliveryBoundary: context.deliveryBoundary), yellowFiles: zones.yellowFiles)
 
         case .updateBacklogMetadata:
             guard let status = verdict.status else { throw .incomplete }
@@ -262,6 +281,12 @@ public enum AssistantActionGate {
             return try reply(verdict, context)
         }
     }
+
+    // MARK: Delivery
+
+    /// Whether the app may merge into or push to the main branch of the project without the user. The mode of the project can only narrow it.
+    public static func allowsAutonomousMainDelivery(_ boundary: ProjectDeliveryBoundary) -> Bool { boundary == .own }
+    public static func forcesBranchOnly(_ boundary: ProjectDeliveryBoundary) -> Bool { boundary == .client }
 
     // MARK: Files
 
@@ -338,19 +363,22 @@ public enum AssistantActionGate {
 
     public static func workerRoleID(allowOffline: Bool) -> String { allowOffline ? AgentRoleID.autonomyBacklogWorkerOffline : AgentRoleID.autonomyBacklogWorker }
 
-    static func planImmutableDigest(projectID: UUID, steps: [AssistantPlanStep], workerRoleID: String, baseSHA: String, itemKey: String?, itemContentHash: String?) -> String {
+    static func planImmutableDigest(projectID: UUID, steps: [AssistantPlanStep], workerRoleID: String, baseSHA: String, itemKey: String?, itemContentHash: String?,
+                                    deliveryBoundary: ProjectDeliveryBoundary = .own) -> String {
         AutonomyBacklogKey.lengthPrefixedSHA256(
             ["assistant-plan-v1", projectID.uuidString.lowercased(), baseSHA, itemKey ?? "", itemContentHash ?? "", String(steps.count)]
-                + steps.flatMap { [$0.title, $0.instructions, workerRoleID, String($0.files.count)] + $0.files })
+                + steps.flatMap { [$0.title, $0.instructions, workerRoleID, String($0.files.count)] + $0.files }
+                // Only here, so the plans of own projects keep their digests.
+                + (forcesBranchOnly(deliveryBoundary) ? ["delivery:client"] : []))
     }
 
     public enum PlanApproval: Equatable, Sendable { case approved, digestMismatch }
-    /// The user's click counts only for the very plan that the user saw (`approvedDigest`), and only while the project's role, the base
-    /// and the content of the item are still the ones it was made for.
+    /// The user's click counts only for the very plan that the user saw (`approvedDigest`), and only while the project's role and
+    /// delivery boundary, the base and the content of the item are still the ones it was made for.
     public static func verifyWaitingUserPlanApproval(_ plan: AssistantRefactorPlan, approvedDigest: String, projectID: UUID, allowOfflineBacklogWorker: Bool,
-                                                     baseSHA: String, itemContentHash: String?) -> PlanApproval {
+                                                     baseSHA: String, itemContentHash: String?, deliveryBoundary: ProjectDeliveryBoundary = .own) -> PlanApproval {
         let current = planImmutableDigest(projectID: projectID, steps: plan.steps, workerRoleID: workerRoleID(allowOffline: allowOfflineBacklogWorker),
-                                          baseSHA: baseSHA, itemKey: plan.itemKey, itemContentHash: itemContentHash)
+                                          baseSHA: baseSHA, itemKey: plan.itemKey, itemContentHash: itemContentHash, deliveryBoundary: deliveryBoundary)
         return plan.digest == approvedDigest && current == approvedDigest ? .approved : .digestMismatch
     }
 }

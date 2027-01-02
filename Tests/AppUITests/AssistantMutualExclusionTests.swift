@@ -118,6 +118,121 @@ import Testing
         await fixture.remove()
     }
 
+    // MARK: Several projects
+
+    /// `switchboard`, an own project and a client's one, all with the assistant on.
+    private func threeProjects(_ fixture: AssistantLiveFixture) async -> (switchboard: UUID, own: UUID, client: UUID) {
+        func add(_ name: String, _ boundary: ProjectDeliveryBoundary) -> UUID {
+            var project = Project(path: fixture.automation.root.appendingPathComponent(name).path)
+            project.autonomyMode = .branchOnly; project.autonomyAllowedProviders = [AgentID.claudeCode.rawValue]; project.deliveryBoundary = boundary
+            fixture.model.state.projects.append(project)
+            return project.id
+        }
+        let own = add("Own", .own), client = add("Client", .client)
+        #expect(!fixture.model.assistantOwnsProject(own) && !fixture.model.assistantOwnsProject(client), "Nobody chose them yet")
+        for id in [own, client] { await fixture.model.setAssistantProjectEnabled(projectID: id, enabled: true) }
+        return (fixture.project, own, client)
+    }
+    private func episode(_ fixture: AssistantLiveFixture, _ key: String, _ project: UUID) -> AssistantEngine.Episode {
+        .init(episodeKey: key, projectID: project, trigger: .childChatCompleted, occurredAt: fixture.now, title: "Episode " + key)
+    }
+
+    @Test(.tags(.critical)) func threeProjectsShareTheAssistantAndNothingElse() async throws {
+        let fixture = try await AssistantLiveFixture(), model = fixture.model, engine = fixture.engine, executor = model.autonomyBacklogExecutor
+        let (switchboard, own, client) = await threeProjects(fixture), all = ["switchboard": switchboard, "own": own, "client": client]
+        #expect(all.values.allSatisfy(model.assistantOwnsProject) && model.state.resolvedAssistantEnabledProjects == Set(all.values))
+        await model.setAssistantProjectEnabled(projectID: UUID(), enabled: true)
+        #expect(model.state.resolvedAssistantEnabledProjects.count == 3)
+
+        // Isolation: a scope reads its own project only, and the investigator refuses a project that is not enabled.
+        for id in all.values {
+            let project = try #require(model.project(id)), scope = try #require(HostGitReadOnlyHandler.scope(for: project, enabledProjects: model.state.resolvedAssistantEnabledProjects))
+            for other in all.values where other != id {
+                await #expect(throws: HostGitReadOnlyHandler.Refusal.foreignProject) { try await HostGitReadOnlyHandler.run(.init(projectID: other, operation: .status), scope: scope) }
+            }
+        }
+        let stranger = Project(path: fixture.automation.root.appendingPathComponent("Stranger").path)
+        model.state.projects.append(stranger)
+        guard case .unavailable = await engine.investigator.investigate("{}", project: stranger) else { Issue.record("investigated"); return }
+        #expect(await !engine.enqueue(episode(fixture, "stranger", stranger.id)) && fixture.inputs == 0)
+
+        // Delivery: the mode is the same, and only the client's project stays on its branches.
+        for index in model.state.projects.indices { model.state.projects[index].autonomyMode = .fullCycle }
+        #expect(executor.wantsFullCycle(switchboard) && !executor.wantsFullCycle(client))
+        executor.hostProjectID = { client }
+        #expect(!executor.wantsFullCycle(client))
+        executor.hostProjectID = { switchboard }
+        for index in model.state.projects.indices { model.state.projects[index].autonomyMode = .branchOnly }
+
+        // Each project has a plan that waits for the user, an episode that waits for quota, and a finished branch that the assistant decided.
+        fixture.answer = {
+            AssistantLiveFixture.json("propose_refactor_plan_for_signoff", [
+                "bucket": AssistantDecisionBucket.bRefactorPlan.rawValue, "refactorTriggers": [AssistantRefactorTrigger.b1StorageOrWire.rawValue], "summary": "Split it",
+                "steps": [["title": "One", "instructions": "Split the store", "files": ["Sources/App/Foo.swift"]]]])
+        }
+        var plans: [String: AssistantRefactorPlan] = [:], branches: [String: UUID] = [:]
+        for (name, id) in all {
+            #expect(await engine.enqueue(episode(fixture, name + "-plan", id)))
+            await engine.settle()
+            let run = try #require(try await fixture.run(name + "-plan"))
+            #expect(run.state == .waitingUserPlan && run.projectID == id, "\(name)")
+            plans[name] = try JSONDecoder().decode(AssistantRefactorPlan.self, from: Data((run.intentJSON ?? "").utf8))
+        }
+        #expect(plans["client"]?.deliveryBoundary == .client && plans["own"]?.deliveryBoundary == .own && plans["switchboard"]?.deliveryBoundary == .own)
+        fixture.hasQuota = false
+        for (name, id) in all {
+            #expect(await engine.enqueue(episode(fixture, name + "-wait", id)))
+            await engine.settle()
+            #expect(try await fixture.state(name + "-wait") == .quotaWait, "\(name)")
+            try await fixture.ledger.upsertBacklogWorkItem(.init(itemKey: name, projectID: id, source: "local", section: nil, title: name, contentHash: "h", backlogStatus: .ready,
+                                                                 statusProvenance: .assistantReversible, spec: .init(summary: name, predictedFiles: ["A.swift"]), updatedAt: fixture.now))
+            var run = AutonomyBacklogRun(itemKey: name, projectID: id, contentHash: "h", state: .branchReady, baseBranch: "main", baseSHA: AssistantLiveFixture.base, createdAt: fixture.now)
+            run.isAssistantReversible = true; run.deliveryMode = .fullCycle
+            #expect(try await fixture.ledger.claimBacklogRun(run, allowAssistantReversible: true) == .claimed)
+            branches[name] = run.runID
+        }
+
+        // Only the own project leaves, and the older routers get it back.
+        await model.setAssistantProjectEnabled(projectID: own, enabled: false)
+        await engine.settle()
+        for (name, id) in all {
+            let isOff = name == "own", branchID = try #require(branches[name]), branch = try #require(try await fixture.ledger.backlogRun(branchID)), plan = try #require(try await fixture.run(name + "-plan"))
+            #expect(model.assistantOwnsProject(id) != isOff, "\(name)")
+            #expect(plan.state == (isOff ? .cancelled : .waitingUserPlan), "\(name)")
+            #expect(try await fixture.state(name + "-wait") == (isOff ? .cancelled : .quotaWait), "\(name)")
+            #expect(branch.state == .branchReady && branch.deliveryMode == (isOff ? .branchOnly : .fullCycle) && branch.autoReadyManualReview == (isOff ? true : nil), "\(name)")
+            #expect(executor.isAssistantReversibleAllowed(projectID: id) != isOff, "\(name)")
+            #expect(try await fixture.isCardOpen("assistant-plan:" + plan.id.uuidString) != isOff, "\(name)")
+            #expect(await model.claimEpisodeForLegacy(name + "-wait") == isOff, "\(name)")
+        }
+        #expect(model.state.resolvedAssistantMode == .live && engine.isAssistantHealthy)
+        #expect(await !engine.enqueue(episode(fixture, "own-new", own)))
+        #expect(await executor.withdrawUnpublishedAssistantReversibleRuns(projectID: own) == 0)
+        await fixture.remove()
+    }
+
+    @Test func aProjectThatLeavesFreesTheSlotForTheOthers() async throws {
+        let fixture = try await AssistantLiveFixture(), model = fixture.model, engine = fixture.engine
+        let (switchboard, own, _) = await threeProjects(fixture)
+        var asked: [UUID] = []
+        engine.investigator.investigateOverride = { _, project in
+            asked.append(project)
+            if project == own { try await Task.sleep(for: .seconds(60)) }
+            return AssistantLiveFixture.json("record_briefing", ["summary": "Fine"])
+        }
+        #expect(await engine.enqueue(episode(fixture, "own", own)))
+        try await fixture.automation.eventually { asked == [own] }
+        #expect(await engine.enqueue(episode(fixture, "switchboard", switchboard)))
+        await model.setAssistantProjectEnabled(projectID: own, enabled: false)
+        try await fixture.automation.eventually { asked == [own, switchboard] }
+        await engine.settle()
+        #expect(try await fixture.state("own") == .cancelled)
+        #expect(try await fixture.state("switchboard") == .completed)
+        #expect(engine.isAssistantHealthy)
+        #expect(await model.claimEpisodeForLegacy("own"))
+        await fixture.remove()
+    }
+
     @Test func aFlappingBoundaryDoesNotMoveTheProjectBackAndForth() async throws {
         let fixture = try await AssistantLiveFixture(), engine = fixture.engine
         fixture.hasBoundary = false

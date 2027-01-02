@@ -24,11 +24,20 @@ public enum HostGitReadOnlyHandler {
         /// The repository is a clone that an agent could write to: its git files are checked before git runs.
         public var verifyCloneIntegrity: Bool
         public var blockedRefPrefixes: [String]
+        /// The projects that the assistant works in. It can only refuse: a request still names the one project of the scope. Nil: no such list.
+        public var enabledProjects: Set<UUID>? = nil
         public init(projectID: UUID, repositoryPath: String, isCloneTampered: Bool = false, verifyCloneIntegrity: Bool = false,
-                    blockedRefPrefixes: [String] = ["refs/replace/", "refs/backup/", "refs/switchboard/backup/"]) {
+                    blockedRefPrefixes: [String] = ["refs/replace/", "refs/backup/", "refs/switchboard/backup/"], enabledProjects: Set<UUID>? = nil) {
             self.projectID = projectID; self.repositoryPath = repositoryPath; self.isCloneTampered = isCloneTampered
             self.verifyCloneIntegrity = verifyCloneIntegrity; self.blockedRefPrefixes = blockedRefPrefixes
+            self.enabledProjects = enabledProjects
         }
+    }
+
+    /// What one investigation of `project` may read; nil when the assistant does not work there.
+    public static func scope(for project: Project, enabledProjects: Set<UUID>, isCloneTampered: Bool = false, verifyCloneIntegrity: Bool = false) -> Scope? {
+        guard !project.isRemoved, enabledProjects.contains(project.id) else { return nil }
+        return Scope(projectID: project.id, repositoryPath: project.path, isCloneTampered: isCloneTampered, verifyCloneIntegrity: verifyCloneIntegrity, enabledProjects: enabledProjects)
     }
 
     public struct Request: Equatable, Sendable {
@@ -83,7 +92,8 @@ public enum HostGitReadOnlyHandler {
     }
 
     public static func run(_ request: Request, scope: Scope) async throws(Refusal) -> Result {
-        guard request.projectID == scope.projectID else { throw .foreignProject }
+        guard request.projectID == scope.projectID, scope.enabledProjects?.contains(scope.projectID) != false,
+              scope.enabledProjects?.contains(request.projectID) != false else { throw .foreignProject }
         guard !scope.isCloneTampered else { throw .cloneTampered("reported by the app") }
         if scope.verifyCloneIntegrity, let detail = cloneTampering(in: scope.repositoryPath) { throw .cloneTampered(detail) }
         let paths = try (request.paths ?? []).map { path throws(Refusal) in try checkedPath(path) }

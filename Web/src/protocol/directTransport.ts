@@ -89,6 +89,7 @@ export type DirectDangerousAction = 'add_project' | 'delete_project' | 'launch_p
   | 'enable_autonomy' | 'clear_autonomy_pause' | 'install_watchdog' | 'raise_project_autonomy_mode'
   | 'confirm_manual_live' | 'apply_settings_proposal' | 'cancel_orphan_train'
   | 'run_needs_network_standard' | 'set_assistant_mode' | 'set_offline_backlog_worker' | 'assistant_redo_decision'
+  | 'set_project_delivery_boundary' | 'set_assistant_project_enabled'
   | (string & {})
 
 /** The target of `enable_autonomy` and `clear_autonomy_pause`. */

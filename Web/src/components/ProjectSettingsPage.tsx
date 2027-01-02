@@ -1,10 +1,10 @@
 import { Fragment, useState } from 'react'
 import { assistantInvestigationBudget, assistantLiveBudget, assistantShadowProgress, folderMakeReadOnlyLabel, folderRemoveLabel, memorySharedScope, s, trustedCommandsCount, type StringKey } from '../i18n/strings'
-import { autonomyModePrefix, commands, projectAutonomyModes, projectNarrowPrefix, setAssistantModePrefix, setOfflineBacklogWorkerPrefix, type NarrowingOperation } from '../protocol/commands'
+import { autonomyModePrefix, commands, projectAutonomyModes, projectDeliveryBoundaries, projectNarrowPrefix, setAssistantModePrefix, setAssistantProjectEnabledPrefix, setOfflineBacklogWorkerPrefix, setProjectDeliveryBoundaryPrefix, type NarrowingOperation } from '../protocol/commands'
 import { projectActionTarget, type DirectDangerousAction, type DirectProjectMeta } from '../protocol/directTransport'
 import { assistantStatus } from '../protocol/overview'
 import { agentTitle, findProject, projectSSHTargets } from '../protocol/snapshot'
-import type { ProjectAutonomyMode, RemoteDevice, RemoteProject } from '../protocol/types'
+import type { ProjectAutonomyMode, ProjectDeliveryBoundary, RemoteDevice, RemoteProject } from '../protocol/types'
 import { addOnSummary, addOnTitle, ChoiceMenu } from './ComposerMenus'
 import { useControlCommand } from './ControlNotice'
 import { DirectConfirmDialog, useDirectActions, useDirectProjectMeta } from './DirectActionsContext'
@@ -46,6 +46,11 @@ const autonomyTexts: Record<ProjectAutonomyMode, { label: StringKey; hint: Strin
   groomingOnly: { label: 'autonomyModeGrooming', hint: 'autonomyModeGroomingHint' },
   branchOnly: { label: 'autonomyModeBranch', hint: 'autonomyModeBranchHint' },
   fullCycle: { label: 'autonomyModeFull', hint: 'autonomyModeFullHint' },
+}
+
+const boundaryTexts: Record<ProjectDeliveryBoundary, { label: StringKey; hint: StringKey }> = {
+  own: { label: 'deliveryBoundaryOwn', hint: 'deliveryBoundaryOwnHint' },
+  client: { label: 'deliveryBoundaryClient', hint: 'deliveryBoundaryClientHint' },
 }
 
 function memoryScopeText(scope: string): string {
@@ -114,12 +119,14 @@ function Settings({ engine, device, project, online, onConfigureViaChat }: Omit<
   const autonomyControl = useControlCommand(engine, device.id, autonomyModePrefix + project.id.toLowerCase())
   const assistantControl = useControlCommand(engine, device.id, setAssistantModePrefix + project.id.toLowerCase())
   const offlineControl = useControlCommand(engine, device.id, setOfflineBacklogWorkerPrefix + project.id.toLowerCase())
-  const controls = [control, autonomyControl, assistantControl, offlineControl]
+  const boundaryControl = useControlCommand(engine, device.id, setProjectDeliveryBoundaryPrefix + project.id.toLowerCase())
+  const assistantProjectControl = useControlCommand(engine, device.id, setAssistantProjectEnabledPrefix + project.id.toLowerCase())
+  const controls = [control, autonomyControl, boundaryControl, assistantControl, assistantProjectControl, offlineControl]
   const [query, setQuery] = useState('')
   const [dialog, setDialog] = useState<{ action: DirectDangerousAction; target: string; title: string } | null>(null)
   const locked = !online || control.busy
   const widen = (action: DirectDangerousAction, title: string, fields: { value?: string } = {}) => {
-    setDialog({ action, target: projectActionTarget(project.id, fields), title })
+    setDialog({ action, target: projectActionTarget({ project: project.id, ...fields }), title })
   }
 
   const narrow = (operation: NarrowingOperation, value: string) => {
@@ -146,8 +153,24 @@ function Settings({ engine, device, project, online, onConfigureViaChat }: Omit<
   const modes = mode ? projectAutonomyModes.slice(0, projectAutonomyModes.indexOf(mode) + 1) : []
   const showAutonomy = mode !== undefined && matches(s('autonomyTitle'), s('autonomyMode'), ...modes.map((id) => s(autonomyTexts[id].label)))
 
+  /** Undefined on an older Mac, and for a boundary that this page does not know. */
+  const boundary = projectDeliveryBoundaries.find((id) => id === project.deliveryBoundary)
+  const showBoundary = boundary !== undefined && matches(s('autonomyTitle'), s('deliveryBoundary'), ...projectDeliveryBoundaries.map((id) => s(boundaryTexts[id].label)))
+  const setBoundary = (next: ProjectDeliveryBoundary) => {
+    if (next === boundary) return
+    if (next === 'own') return widen('set_project_delivery_boundary', s('deliveryBoundary'), { value: next })
+    void engine.perform((owner) => commands.setProjectDeliveryBoundary({ owner, device: device.id, project: project.id }, next))
+  }
+
   const assistant = assistantStatus(device), escalations = assistant ? assistantEscalations(assistant) : []
   const showAssistant = assistant !== null && matches(s('assistantTitle'), s('assistantMode'), assistantModeText(assistant.mode), s('assistantTurnOff'), ...escalations.map(({ label }) => s(label)))
+  const projectEnabled = assistant?.enabledProjectIDs.some((id) => id.toLowerCase() === project.id.toLowerCase()) === true
+  const assistantProjectHint = s(boundary === 'client' ? 'assistantProjectOptInClientHint' : 'assistantProjectOptInHint')
+  const showAssistantProject = assistant !== null && matches(s('assistantTitle'), s('assistantProjectOptIn'), assistantProjectHint)
+  const toggleAssistantProject = () => {
+    if (!projectEnabled) return widen('set_assistant_project_enabled', s('assistantProjectOptIn'), { value: 'true' })
+    void engine.perform((owner) => commands.setAssistantProjectEnabled({ owner, device: device.id, project: project.id }, false))
+  }
   const offlineWorker = project.allowOfflineBacklogWorker
   const showOffline = offlineWorker != null && matches(s('assistantTitle'), s('offlineWorker'), s('offlineWorkerHint'))
   const toggleOffline = () => {
@@ -184,20 +207,28 @@ function Settings({ engine, device, project, online, onConfigureViaChat }: Omit<
         </Group>
       )}
 
-      {showAutonomy && (
+      {(showAutonomy || showBoundary) && (
         <Group title={s('autonomyTitle')}>
-          <Row title={s('autonomyMode')} detail={s(autonomyTexts[mode].hint)}>
-            {modes.length === 1 ? <span className="settings-value">{s(autonomyTexts[mode].label)}</span> : (
-              <ChoiceMenu label={s('autonomyTitle')} options={modes.map((id) => ({ id, label: s(autonomyTexts[id].label) }))} value={mode}
-                disabled={!online || autonomyControl.busy} direction="down" triggerClassName="select-trigger" onChange={(id) => {
-                  if (id !== mode) void engine.perform((owner) => commands.setProjectAutonomyMode({ owner, device: device.id, project: project.id }, id as ProjectAutonomyMode))
-                }} />
-            )}
-          </Row>
+          {showAutonomy && (
+            <Row title={s('autonomyMode')} detail={s(autonomyTexts[mode].hint)}>
+              {modes.length === 1 ? <span className="settings-value">{s(autonomyTexts[mode].label)}</span> : (
+                <ChoiceMenu label={s('autonomyTitle')} options={modes.map((id) => ({ id, label: s(autonomyTexts[id].label) }))} value={mode}
+                  disabled={!online || autonomyControl.busy} direction="down" triggerClassName="select-trigger" onChange={(id) => {
+                    if (id !== mode) void engine.perform((owner) => commands.setProjectAutonomyMode({ owner, device: device.id, project: project.id }, id as ProjectAutonomyMode))
+                  }} />
+              )}
+            </Row>
+          )}
+          {showBoundary && (
+            <Row title={s('deliveryBoundary')} detail={s(boundaryTexts[boundary].hint)}>
+              <ChoiceMenu label={s('deliveryBoundary')} options={projectDeliveryBoundaries.map((id) => ({ id, label: s(boundaryTexts[id].label) }))} value={boundary}
+                disabled={!online || boundaryControl.busy} direction="down" triggerClassName="select-trigger" onChange={(id) => setBoundary(id as ProjectDeliveryBoundary)} />
+            </Row>
+          )}
         </Group>
       )}
 
-      {(showAssistant || showOffline) && (
+      {(showAssistant || showAssistantProject || showOffline) && (
         <Group title={s('assistantTitle')}>
           {showAssistant && (
             <Row title={`${s('assistantMode')}: ${assistantModeText(assistant.mode)}`}
@@ -213,6 +244,11 @@ function Settings({ engine, device, project, online, onConfigureViaChat }: Omit<
                     onClick={() => void engine.perform((owner) => commands.setAssistantMode({ owner, device: device.id, project: project.id }, 'off'))}>{s('assistantTurnOff')}</button>
                 )}
               </div>
+            </Row>
+          )}
+          {showAssistantProject && (
+            <Row title={s('assistantProjectOptIn')} detail={assistantProjectHint}>
+              <Switch label={s('assistantProjectOptIn')} on={projectEnabled} disabled={!online || assistantProjectControl.busy} onClick={toggleAssistantProject} />
             </Row>
           )}
           {showOffline && (
@@ -262,7 +298,7 @@ function Settings({ engine, device, project, online, onConfigureViaChat }: Omit<
 
       {summary.length > 0 && <Group title={s('projectConfiguration')}>{summary.map((entry) => <SummaryRow key={entry.title} {...entry} />)}</Group>}
 
-      {!showRole && !showAutonomy && !showAssistant && !showOffline && addOns.length === 0 && folders.length === 0 && presets.length === 0 && summary.length === 0 && <p className="settings-hint" role="status">{s('projectSettingsNothing')}</p>}
+      {!showRole && !showAutonomy && !showBoundary && !showAssistant && !showAssistantProject && !showOffline && addOns.length === 0 && folders.length === 0 && presets.length === 0 && summary.length === 0 && <p className="settings-hint" role="status">{s('projectSettingsNothing')}</p>}
 
       {dialog && <DirectConfirmDialog action={dialog.action} target={dialog.target} title={dialog.title} onClose={() => setDialog(null)} onSuccess={() => setDialog(null)} />}
 

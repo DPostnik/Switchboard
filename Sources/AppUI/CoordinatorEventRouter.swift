@@ -165,6 +165,37 @@ import Foundation
         mobileRemote.requestPublication(immediate: true)
     }
 
+    /// Whether the assistant works in the project. Taking a project away is the kill switch for this project alone: its episodes end, and what
+    /// the assistant decided there and nobody published yet goes back to the user.
+    func setAssistantProjectEnabled(projectID: UUID, enabled: Bool) async {
+        var projects = state.resolvedAssistantEnabledProjects
+        guard projects.contains(projectID) != enabled, !enabled || project(projectID).map({ !$0.isRemoved }) == true else { return }
+        if enabled { projects.insert(projectID) } else { projects.remove(projectID) }
+        state.assistantEnabledProjects = projects
+        persist()
+        AppLog.lifecycle.notice("Assistant \(enabled ? "on" : "off", privacy: .public) in project \(projectID.uuidString, privacy: .public)")
+        if enabled { assistantEngine.reconcile() } else {
+            await assistantEngine.disableProject(projectID)
+            _ = await autonomyBacklogExecutor.withdrawUnpublishedAssistantReversibleRuns(projectID: projectID)
+            resumeLegacyProtectors()
+        }
+        autonomyBacklogExecutor.reconcile()
+        publishCoordinatorState()
+        overviewChanges.send()
+        mobileRemote.requestPublication(immediate: true)
+    }
+    /// Holds from the next step of every run. Finished branches of a project that becomes a client's one wait for the user.
+    func setProjectDeliveryBoundary(projectID: UUID, boundary: ProjectDeliveryBoundary) async {
+        guard let index = state.projects.firstIndex(where: { $0.id == projectID && !$0.isRemoved }), state.projects[index].resolvedDeliveryBoundary != boundary else { return }
+        state.projects[index].deliveryBoundary = boundary
+        persist()
+        AppLog.lifecycle.notice("Project delivery boundary \(boundary.rawValue, privacy: .public)")
+        await autonomyBacklogExecutor.downgradeClientProjectRuns(projectID)
+        autonomyBacklogExecutor.projectModeChanged(projectID)
+        overviewChanges.send()
+        mobileRemote.requestPublication(immediate: true)
+    }
+
     /// The live and healthy assistant works on the project, so the older routers leave its episodes alone.
     func assistantOwnsProject(_ projectID: UUID?) -> Bool { assistantEngine.ownsProject(projectID) }
     /// The older routers look again at what the assistant left. Each one keeps its own switches.

@@ -87,6 +87,13 @@ import Testing
     @Test func aPublishedChangeIsTakenBackThroughThePool() async throws {
         let fixture = try await BatchPoolFixture(), model = fixture.model, ledger = model.autonomyIntake.ledger
         let published = try await publish(fixture), main = try await fixture.main()
+        // The release of the revert would end on `main`, which a client's project never allows.
+        model.state.projects[0].deliveryBoundary = .client
+        await #expect(throws: AssistantBriefingFailure.notRedoable) {
+            _ = try await model.validatePublishedRedo(decisionID: published.decision.id, feedback: Self.feedback, expectedDigest: published.digest)
+        }
+        await #expect(throws: AssistantBriefingFailure.notRedoable) { _ = try await confirmed(fixture, published) }
+        model.state.projects[0].deliveryBoundary = .own
         let outcome = try await confirmed(fixture, published)
         #expect(outcome.state == .redoRunning && outcome.targetSHA == published.commit && !outcome.isRepeated)
         let entryID = try #require(outcome.poolEntryID), entry = try #require(try await ledger.batchPoolEntry(entryID))

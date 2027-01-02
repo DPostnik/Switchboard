@@ -212,6 +212,11 @@ public enum AntigravityToolGuidance {
                 ],
                 shape: #"query_ui_actions: {"mode":"summary|events|flows","surface":"mac|web"}"#
             ))
+            specs.append(ToolSpec(
+                tool: "assistant_decision_history",
+                enums: ["mode": ["shadow", "live"]],
+                shape: #"assistant_decision_history: {"project":"","mode":"shadow|live","include_dismissed":false,"limit":20,"offset":0}"#
+            ))
         }
         if capabilities.scheduleWrite {
             let scheduleEnums = [

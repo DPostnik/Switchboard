@@ -591,6 +591,20 @@ extension RemoteCommand {
             setOfflineBacklogWorker(projectID: project, enabled: true)
             try await store.save(state)
             return "submitted"
+        case RemoteControl.setProjectDeliveryBoundary:
+            try requireRemoteProject(command)
+            guard let boundary = control.deliveryBoundary.flatMap(ProjectDeliveryBoundary.init(rawValue:)), let project = UUID(uuidString: command.project) else { throw RemoteFailure.invalidCommand }
+            guard boundary == .client else { throw refuseWithoutConfirmation(control.action, target: command.project) }
+            await setProjectDeliveryBoundary(projectID: project, boundary: boundary)
+            try await store.save(state)
+            return "submitted"
+        case RemoteControl.setAssistantProjectEnabled:
+            try requireRemoteProject(command)
+            guard let enabled = control.enabled, let project = UUID(uuidString: command.project) else { throw RemoteFailure.invalidCommand }
+            guard !enabled else { throw refuseWithoutConfirmation(control.action, target: command.project) }
+            await setAssistantProjectEnabled(projectID: project, enabled: false)
+            try await store.save(state)
+            return "submitted"
         case RemoteControl.addProject, RemoteControl.deleteProject, RemoteControl.launchPlanStepFullAccess, RemoteControl.widenProjectRole,
              RemoteControl.enableProjectAddOn, RemoteControl.addProjectFolder, RemoteControl.grantProjectFolderWrite,
              RemoteControl.enableProjectAccessPreset, RemoteControl.relocateProject, RemoteControl.runOverviewCardAction,
@@ -1608,7 +1622,8 @@ extension RemoteCommand {
             case .addProject: try addProjectSummary(request.target)
             case .deleteProject: try await deleteProjectSummary(request.target)
             case .launchPlanStepFullAccess: try launchPlanStepSummary(request.target)
-            case .widenProjectRole, .enableProjectAddOn, .addProjectFolder, .grantProjectFolderWrite, .enableProjectAccessPreset:
+            case .widenProjectRole, .enableProjectAddOn, .addProjectFolder, .grantProjectFolderWrite, .enableProjectAccessPreset,
+                 .setProjectDeliveryBoundary, .setAssistantProjectEnabled:
                 try projectAccessChange(action, request.target).summary
             case .relocateProject: try relocateProjectSummary(request.target)
             case .runOverviewCardAction: try await cardActionSummary(request.target)
@@ -1643,8 +1658,9 @@ extension RemoteCommand {
             case .addProject: try addDirectProject(request.target)
             case .deleteProject: try await deleteDirectProject(request.target)
             case .launchPlanStepFullAccess: try await launchDirectPlanStep(request.target)
-            case .widenProjectRole, .enableProjectAddOn, .addProjectFolder, .grantProjectFolderWrite, .enableProjectAccessPreset:
-                try widenDirectProject(action, request.target)
+            case .widenProjectRole, .enableProjectAddOn, .addProjectFolder, .grantProjectFolderWrite, .enableProjectAccessPreset,
+                 .setProjectDeliveryBoundary, .setAssistantProjectEnabled:
+                try await widenDirectProject(action, request.target)
             case .relocateProject: try await relocateDirectProject(request.target)
             case .runOverviewCardAction: try await runDirectCardAction(request.target)
             case .enableAutonomy: try enableDirectAutonomy(request.target)
@@ -1682,7 +1698,7 @@ extension RemoteCommand {
             guard let (plan, step) = try? narrowBlockedStep(target) else { return target.lowercased() }
             return [plan.id.lowercased(), step.id.lowercased(), step.targetProjectID.uuidString, step.title, step.prompt].joined(separator: "\n")
         case .widenProjectRole, .enableProjectAddOn, .addProjectFolder, .grantProjectFolderWrite, .enableProjectAccessPreset, .relocateProject, .raiseProjectAutonomyMode,
-             .cancelOrphanTrain, .runNeedsNetworkStandard, .setOfflineBacklogWorker:
+             .cancelOrphanTrain, .runNeedsNetworkStandard, .setOfflineBacklogWorker, .setProjectDeliveryBoundary, .setAssistantProjectEnabled:
             guard var request = DirectProjectActionTarget(target) else { return target }
             let id = UUID(uuidString: request.project)
             request.project = id?.uuidString ?? request.project
@@ -1858,7 +1874,7 @@ extension RemoteCommand {
     }
 
     /// Checks the change against the project as it is now, both before the confirmation and before `apply`.
-    private func projectAccessChange(_ action: DirectDangerousAction, _ target: String) throws(DirectActionError) -> (summary: ActionSummary, project: Project, apply: () -> Void) {
+    private func projectAccessChange(_ action: DirectDangerousAction, _ target: String) throws(DirectActionError) -> (summary: ActionSummary, project: Project, apply: () async -> Void) {
         let (project, request) = try projectActionTarget(target), id = project.id.uuidString
         let projectLine = L10n.text("Проект: \(project.name)", "Project: \(project.name)")
         switch action {
@@ -1924,6 +1940,29 @@ extension RemoteCommand {
                      L10n.text("Разрешить запись в «\(URL(fileURLWithPath: path).lastPathComponent)»?", "Allow writing to “\(URL(fileURLWithPath: path).lastPathComponent)”?"),
                      Self.folderWriteEffect, [projectLine, L10n.text("Папка на Mac: \(path)", "Folder on the Mac: \(path)")]),
                     project, { self.changeProjectAccess(project, extraRoots: changed) })
+        case .setProjectDeliveryBoundary:
+            guard request.value == ProjectDeliveryBoundary.own.rawValue, request.path == nil, request.writable == nil else { throw Self.invalidProjectTarget }
+            guard project.resolvedDeliveryBoundary != .own else {
+                throw Self.directError(409, "already_set", L10n.text("Проект уже отмечен как твой.", "The project is already marked as your own."))
+            }
+            return ((DirectProjectActionTarget(project: id, value: ProjectDeliveryBoundary.own.rawValue).target,
+                     L10n.text("Отметить проект как свой?", "Mark the project as your own?"),
+                     L10n.text("В режиме полного цикла приложение сможет само вливать проверенные ветки в основную ветку и отправлять их на сервер.",
+                               "In the full cycle mode the app will be able to merge verified branches into the main branch and push them by itself."),
+                     [projectLine, L10n.text("Сейчас: клиентский проект, только отдельные ветки", "Now: a client project, separate branches only"),
+                      L10n.text("Режим автономности: \(ProjectSettingsView.title(project.resolvedAutonomyMode))", "Autonomy mode: \(ProjectSettingsView.title(project.resolvedAutonomyMode))")]),
+                    project, { await self.setProjectDeliveryBoundary(projectID: project.id, boundary: .own) })
+        case .setAssistantProjectEnabled:
+            guard request.value == "true", request.path == nil, request.writable == nil else { throw Self.invalidProjectTarget }
+            guard !state.resolvedAssistantEnabledProjects.contains(project.id) else { throw Self.alreadyOn(L10n.text("Ассистент", "Assistant")) }
+            return ((DirectProjectActionTarget(project: id, value: "true").target,
+                     L10n.text("Включить ассистента в проекте?", "Turn on the assistant in the project?"),
+                     L10n.text("Ассистент сможет читать чаты, бэклог и историю git этого проекта. Что он делает сам, решает его режим.",
+                               "The assistant will be able to read the chats, the backlog and the git history of this project. Its mode decides what it does by itself."),
+                     [projectLine, L10n.text("Режим ассистента: \(Self.title(state.resolvedAssistantMode))", "Mode of the assistant: \(Self.title(state.resolvedAssistantMode))"),
+                      project.resolvedDeliveryBoundary == .own ? L10n.text("Граница доставки: свой проект", "Delivery boundary: your own project")
+                          : L10n.text("Граница доставки: клиентский проект, только отдельные ветки", "Delivery boundary: a client project, separate branches only")]),
+                    project, { await self.setAssistantProjectEnabled(projectID: project.id, enabled: true) })
         case .addProject, .deleteProject, .launchPlanStepFullAccess, .relocateProject, .runOverviewCardAction,
              .enableAutonomy, .clearAutonomyPause, .installWatchdog, .raiseProjectAutonomyMode, .confirmManualLive, .applySettingsProposal, .cancelOrphanTrain,
              .runNeedsNetworkStandard, .setAssistantMode, .setOfflineBacklogWorker, .assistantRedoDecision: throw Self.unknownDirectAction
@@ -1938,9 +1977,9 @@ extension RemoteCommand {
         case .failure(let refusal): throw refusal.directError
         }
     }
-    private func widenDirectProject(_ action: DirectDangerousAction, _ target: String) throws(DirectActionError) -> DirectExecuteActionResponse {
+    private func widenDirectProject(_ action: DirectDangerousAction, _ target: String) async throws(DirectActionError) -> DirectExecuteActionResponse {
         let change = try projectAccessChange(action, target)
-        change.apply()
+        await change.apply()
         return DirectExecuteActionResponse(ok: true, projectId: change.project.id.uuidString)
     }
 

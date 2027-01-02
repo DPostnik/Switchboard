@@ -232,6 +232,12 @@ public enum DirectDangerousAction: String, Codable, CaseIterable, Sendable {
     case setAssistantMode = "set_assistant_mode"
     /// Gives the backlog workers of a project the standard role with network again; the target is a `DirectProjectActionTarget` with `false` in `value`.
     case setOfflineBacklogWorker = "set_offline_backlog_worker"
+    /// Lets autonomous work on a project reach its main branch again; the target is a `DirectProjectActionTarget` with `own` in `value`.
+    /// `RemoteControl.setProjectDeliveryBoundary` narrows it.
+    case setProjectDeliveryBoundary = "set_project_delivery_boundary"
+    /// Lets the assistant work in a project; the target is a `DirectProjectActionTarget` with `true` in `value`.
+    /// `RemoteControl.setAssistantProjectEnabled` takes the project away.
+    case setAssistantProjectEnabled = "set_assistant_project_enabled"
     /// Takes back a published change of the assistant with a new commit; the target is a `DirectAssistantRedoTarget`.
     case assistantRedoDecision = "assistant_redo_decision"
 
@@ -255,7 +261,7 @@ extension DirectActionTarget {
 /// What a project settings action changes.
 public struct DirectProjectActionTarget: DirectActionTarget, Equatable, Sendable {
     public var project: String
-    /// The ID of a role, an add-on, an access set, a verification train or a backlog run.
+    /// The ID of a role, an add-on, an access set, a verification train or a backlog run, or the new value of a setting.
     public var value: String?
     /// A folder on the Mac.
     public var path: String?

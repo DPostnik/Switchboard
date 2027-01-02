@@ -69,7 +69,7 @@ An autonomous feature or flow is only "working end-to-end" when:
 ### Overview landing screen
 Within the first 10 seconds of returning (morning or after a break), Overview must show:
 - **Action entry for Decisions:** one clean banner/button (`N Decisions waiting → Start Focus Review`) instead of dense mini-cards.
-- **Overnight / Return Digest:** completed tasks (with links to their chats), autonomous decisions and self-healing incidents (what broke, fix applied, alternatives), and failures/blockers with reasons and takeaways. *(Future nice-to-have: short visual/video recap when UI changed.)*
+- **Overnight / Return Digest (4-block Assistant Briefing in Web):** completed tasks with links, post-merge 3-bullet Feature Recap, and Direct-only video guides when available (`Shipped`), autonomous decisions with 1-click Redo (`Decisions Made`), background fixes and self-healing incidents (`Fixed in Background`), and priority-ordered blockers (`Truly Needs You`) with expandable full Decisions/Plan cards before approval.
 - **Active & Recent Interactive Chats:** both `Working` chats AND recently active human interactive chats (even after Daniil has read the latest reply) must remain visible in Overview so Daniil does not have to switch to Chats mode to find an ongoing conversation.
 - **Overview Coordinator chat** alongside the status workspace.
 
@@ -94,8 +94,10 @@ Never apply the same auto-archive timer to autonomous background jobs and live h
 - Reversible self-healing fixes for Switchboard hangs/defects to preserve overnight availability (must be reported in the Overview digest).
 - Auto-archiving completed autonomous chats.
 
-### Client & external projects
-- **Never push or merge autonomously into `main` or `master`** (risk of breaking production). Always work on a separate feature branch, open/update a PR, and wait for Daniil's merge.
+### Client & external projects (`Project.deliveryBoundary`)
+- **Explicit per-project boundary (`own` | `client`):** set in Web Project Settings (narrowing `own -> client` applies anywhere; widening `client -> own` requires Direct Tailscale + confirmation). Own projects keep autonomous `fullCycle` merges/pushes where configured.
+- **Client projects (`deliveryBoundary == client`) never push or merge autonomously into `main` or `master`** (enforced in both `AssistantActionGate` and `AutonomyBacklogExecutor`). Always work on a separate feature branch (`branchOnly`), open/update a PR, and wait for Daniil's merge.
+- **Multi-project Assistant opt-in (`SavedState.assistantEnabledProjects`):** toggled per project in Web Project Settings (enabling requires Direct + confirmation; disabling works anywhere in 1 click and withdraws unpublished assistant runs back to manual review). Each investigation episode is strictly isolated to its single `projectID`.
 
 ### Always wait for Daniil's confirmation
 1. **Permission expansion:** new folders outside the project, access presets, Keychain items, sandbox exits. *(Strict for now; revisit after collecting operational data.)*

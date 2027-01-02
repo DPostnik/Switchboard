@@ -62,6 +62,9 @@ final class AssistantInvestigator {
     }
 
     private func ask(_ input: String, _ project: Project) async throws -> String {
+        guard model.state.resolvedAssistantEnabledProjects.contains(project.id) else {
+            throw Unavailable(L10n.text("Ассистент не включён в этом проекте.", "The assistant is not on in this project."))
+        }
         if let investigateOverride { return try await investigateOverride(input, project.id) }
         let targets = await model.wakeups.connectedTargets(project: project.id)
         try Task.checkCancellation()
@@ -72,10 +75,10 @@ final class AssistantInvestigator {
         defer { try? FileManager.default.removeItem(at: directory) }
         try HostGitReadOnlyMailbox.writeScope(.init(projectID: project.id, projectName: project.name), to: directory)
         guard let access = model.assistantInvestigatorAccess(for: project.id, investigatorDir: directory, instructions: AssistantPolicy.instructions(),
-                                                             outputSchemaJSON: AssistantEpisodeVerdict.outputSchemaJSON) else {
+                                                             outputSchemaJSON: AssistantEpisodeVerdict.outputSchemaJSON),
+              let scope = HostGitReadOnlyHandler.scope(for: project, enabledProjects: model.state.resolvedAssistantEnabledProjects) else {
             throw Unavailable(L10n.text("Доступ только для чтения к проекту не подготовлен.", "Read-only access to the project could not be prepared."))
         }
-        let scope = HostGitReadOnlyHandler.Scope(projectID: project.id, repositoryPath: project.path)
         let mailbox = Task.detached(priority: .utility) {
             while !Task.isCancelled {
                 _ = await HostGitReadOnlyMailbox.processPendingRequests(in: directory, scope: scope)

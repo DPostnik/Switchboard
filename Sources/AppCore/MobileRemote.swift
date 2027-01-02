@@ -320,6 +320,9 @@ public struct RemoteProject: Codable, Identifiable, Sendable, Equatable {
     /// Backlog workers of the project run without network. `RemoteControl.setOfflineBacklogWorker` turns it on,
     /// `DirectDangerousAction.setOfflineBacklogWorker` off. Nil on older hosts.
     public var allowOfflineBacklogWorker: Bool?
+    /// `ProjectDeliveryBoundary` raw value. `RemoteControl.setProjectDeliveryBoundary` narrows it to `client`,
+    /// `DirectDangerousAction.setProjectDeliveryBoundary` widens it to `own`. Nil on older hosts.
+    public var deliveryBoundary: String?
     public init(id: String, name: String, canCreateChat: Bool? = nil) {
         self.id = id; self.name = name; self.canCreateChat = canCreateChat
     }
@@ -4675,6 +4678,11 @@ public struct RemoteCommand: Codable, Identifiable, Sendable {
                       chat == RemoteControl.setAssistantModePrefix + project.lowercased() else { throw RemoteFailure.invalidCommand }
             case RemoteControl.setOfflineBacklogWorker:
                 guard control.enabled != nil, chat == RemoteControl.setOfflineBacklogWorkerPrefix + project.lowercased() else { throw RemoteFailure.invalidCommand }
+            case RemoteControl.setProjectDeliveryBoundary:
+                guard control.deliveryBoundary.flatMap(ProjectDeliveryBoundary.init(rawValue:)) != nil,
+                      chat == RemoteControl.setProjectDeliveryBoundaryPrefix + project.lowercased() else { throw RemoteFailure.invalidCommand }
+            case RemoteControl.setAssistantProjectEnabled:
+                guard control.enabled != nil, chat == RemoteControl.setAssistantProjectEnabledPrefix + project.lowercased() else { throw RemoteFailure.invalidCommand }
             default: break
             }
             guard approval == nil, turn == nil, (photos ?? []).isEmpty, settings == nil else { throw RemoteFailure.invalidCommand }
@@ -5044,6 +5052,16 @@ public struct RemoteControl: Codable, Sendable, Equatable {
     public static let setOfflineBacklogWorker = DirectDangerousAction.setOfflineBacklogWorker.rawValue
     /// Synthetic chat column prefix (`offline-backlog-worker:<lowercase project ID>`).
     public static let setOfflineBacklogWorkerPrefix = "offline-backlog-worker:"
+    /// Keeps autonomous work on the command's project off its main branch (`deliveryBoundary` is `client`). `own` needs
+    /// `DirectDangerousAction.setProjectDeliveryBoundary`.
+    public static let setProjectDeliveryBoundary = DirectDangerousAction.setProjectDeliveryBoundary.rawValue
+    /// Synthetic chat column prefix (`project-delivery-boundary:<lowercase project ID>`).
+    public static let setProjectDeliveryBoundaryPrefix = "project-delivery-boundary:"
+    /// Takes the command's project away from the assistant (`enabled` false). Giving it one needs
+    /// `DirectDangerousAction.setAssistantProjectEnabled`.
+    public static let setAssistantProjectEnabled = DirectDangerousAction.setAssistantProjectEnabled.rawValue
+    /// Synthetic chat column prefix (`assistant-project:<lowercase project ID>`).
+    public static let setAssistantProjectEnabledPrefix = "assistant-project:"
     /// Feedback that the ledger keeps whole.
     public static func isAssistantFeedback(_ text: String?) -> Bool {
         guard let text, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
@@ -5127,7 +5145,7 @@ public struct RemoteControl: Codable, Sendable, Equatable {
     public var model: String?
     public var effort: String?
     public var projectOnly: Bool?
-    /// New state for `set_turn_progress_auto_summary`, `toggle_job` and `set_autonomy_enabled`.
+    /// New state for `set_turn_progress_auto_summary`, `toggle_job`, `set_autonomy_enabled`, `set_offline_backlog_worker` and `set_assistant_project_enabled`.
     public var enabled: Bool?
     /// The agent's tag for `set_coordinator_agent` and `start_coordinator`, as in `RemoteProject.coordinatorAgents`.
     public var agent: String?
@@ -5148,10 +5166,13 @@ public struct RemoteControl: Codable, Sendable, Equatable {
     public var planAction: String?
     /// `AssistantMode` for `set_assistant_mode`.
     public var mode: String?
+    /// `ProjectDeliveryBoundary` for `set_project_delivery_boundary`.
+    public var deliveryBoundary: String?
     public init(action: String, job: String? = nil, card: String? = nil, cardAction: String? = nil, digest: String? = nil, input: String? = nil, request: String? = nil, itemKey: String? = nil, chat: String? = nil, typing: Bool? = nil, disabled: Bool? = nil, resolved: Bool? = nil, events: [RemoteUIActionEvent]? = nil, eventID: String? = nil, answers: [Int]? = nil, proposalID: String? = nil, hidden: Bool? = nil, backupConfig: RemoteBackupConfig? = nil, confirmed: Bool? = nil, bodyLoaded: Bool? = nil, model: String? = nil, effort: String? = nil, projectOnly: Bool? = nil, enabled: Bool? = nil, interaction: String? = nil, formAnswers: [String: String]? = nil, agent: String? = nil, scope: String? = nil, language: String? = nil, file: String? = nil,
-                decisionID: String? = nil, overrideReason: String? = nil, id: String? = nil, episodeKey: String? = nil, runID: String? = nil, planAction: String? = nil, mode: String? = nil) {
+                decisionID: String? = nil, overrideReason: String? = nil, id: String? = nil, episodeKey: String? = nil, runID: String? = nil, planAction: String? = nil, mode: String? = nil,
+                deliveryBoundary: String? = nil) {
         self.decisionID = decisionID; self.overrideReason = overrideReason; self.id = id; self.episodeKey = episodeKey
-        self.runID = runID; self.planAction = planAction; self.mode = mode
+        self.runID = runID; self.planAction = planAction; self.mode = mode; self.deliveryBoundary = deliveryBoundary
         self.file = file; self.interaction = interaction; self.agent = agent; self.scope = scope; self.language = language
         self.action = action; self.job = job; self.card = card; self.cardAction = cardAction; self.digest = digest; self.input = input; self.request = request; self.itemKey = itemKey; self.chat = chat; self.typing = typing; self.disabled = disabled; self.resolved = resolved; self.events = events; self.eventID = eventID; self.answers = answers.map(Answers.options) ?? formAnswers.map(Answers.values); self.proposalID = proposalID; self.hidden = hidden; self.backupConfig = backupConfig; self.confirmed = confirmed; self.bodyLoaded = bodyLoaded; self.model = model; self.effort = effort; self.projectOnly = projectOnly; self.enabled = enabled
     }

@@ -539,9 +539,11 @@ import Testing
             RemoteControl.addProjectFolder, RemoteControl.grantProjectFolderWrite, RemoteControl.enableProjectAccessPreset, RemoteControl.relocateProject,
             RemoteControl.runOverviewCardAction, RemoteControl.enableAutonomy, RemoteControl.clearAutonomyPause, RemoteControl.installWatchdog, RemoteControl.raiseProjectAutonomyMode,
             RemoteControl.confirmManualLive, RemoteControl.applySettingsProposal, RemoteControl.cancelOrphanTrain, RemoteControl.runNeedsNetworkStandard,
-            RemoteControl.setAssistantMode, RemoteControl.setOfflineBacklogWorker, RemoteControl.assistantRedoDecision])
-        // These have a form that takes power away, so their commands are checked (`commandsAnswerTheAssistantAndOnlyTakePowerAway`).
-        let checked: Set<DirectDangerousAction> = [.setAssistantMode, .setOfflineBacklogWorker, .assistantRedoDecision]
+            RemoteControl.setAssistantMode, RemoteControl.setOfflineBacklogWorker, RemoteControl.setProjectDeliveryBoundary, RemoteControl.setAssistantProjectEnabled,
+            RemoteControl.assistantRedoDecision])
+        // These have a form that takes power away, so their commands are checked (`commandsAnswerTheAssistantAndOnlyTakePowerAway`,
+        // `aProjectOpensToAutonomyOnlyAfterAConfirmation`).
+        let checked: Set<DirectDangerousAction> = [.setAssistantMode, .setOfflineBacklogWorker, .setProjectDeliveryBoundary, .setAssistantProjectEnabled, .assistantRedoDecision]
         for action in DirectDangerousAction.allCases {
             var command = RemoteCommand(owner: "o", device: "d", project: project.id.uuidString, chat: "x", kind: RemoteCommand.controlKind)
             command.text = String(decoding: try JSONEncoder().encode(RemoteControl(action: action.rawValue, input: "/tmp", confirmed: true)), as: UTF8.self)
@@ -603,6 +605,69 @@ import Testing
             for protected in ["~", "/", "~/.ssh", Locations.root.path] {
                 #expect(try await refusalCode(rig, action, .init(project: id, path: protected)) == "403 protected_folder", "\(action) \(protected)")
             }
+        }
+        await rig.stop()
+    }
+
+    @Test(.tags(.critical)) func aProjectOpensToAutonomyOnlyAfterAConfirmation() async throws {
+        let folder = temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let (model, original) = try workspace(chats: 1, in: folder), rig = try await WebRig(model, folder), id = original.id.uuidString
+        let boundaryColumn = RemoteControl.setProjectDeliveryBoundaryPrefix + id.lowercased(), assistantColumn = RemoteControl.setAssistantProjectEnabledPrefix + id.lowercased()
+        func command(_ control: RemoteControl, _ column: String) throws -> RemoteCommand {
+            var command = RemoteCommand(owner: "o", device: "d", project: id, chat: column, kind: RemoteCommand.controlKind)
+            command.text = String(decoding: try JSONEncoder().encode(control), as: UTF8.self)
+            return command
+        }
+        func boundary(_ value: String?) -> RemoteControl { .init(action: RemoteControl.setProjectDeliveryBoundary, deliveryBoundary: value) }
+        func assistant(_ enabled: Bool?) -> RemoteControl { .init(action: RemoteControl.setAssistantProjectEnabled, enabled: enabled) }
+        for (control, column) in [(boundary(nil), boundaryColumn), (boundary("partner"), boundaryColumn), (boundary("client"), assistantColumn), (assistant(nil), assistantColumn), (assistant(false), boundaryColumn)] {
+            #expect(throws: RemoteFailure.self) { try command(control, column).validate() }
+        }
+        func project() -> Project { model.state.projects[0] }
+        func isEnabled() -> Bool { model.state.resolvedAssistantEnabledProjects.contains(original.id) }
+        func published() async -> String? { await model.remoteSnapshot(projects: [id]).projects.first?.deliveryBoundary }
+        #expect(await published() == "own")
+
+        for (index, run) in [model.executeRemote, model.executeDirectRemote].enumerated() {
+            func isRefused(_ control: RemoteControl, _ column: String) async throws {
+                let command = try command(control, column)
+                try command.validate()
+                do { _ = try await run(command); Issue.record("\(control.action) ran") } catch RemoteFailure.invalidCommand {}
+            }
+            let narrow = try command(boundary("client"), boundaryColumn)
+            try narrow.validate()
+            _ = try await run(narrow)
+            #expect(await published() == "client" && project().deliveryBoundary == .client)
+            try await isRefused(boundary("own"), boundaryColumn)
+            #expect(project().resolvedDeliveryBoundary == .client, "A command never widens")
+            let own = DirectProjectActionTarget(project: id, value: "own"), on = DirectProjectActionTarget(project: id, value: "true")
+            for value in ["client", "partner"] { #expect(try await refusalCode(rig, .setProjectDeliveryBoundary, .init(project: id, value: value)) == "400 invalid_target", "\(value)") }
+            let widened = try await rig.confirm(.setProjectDeliveryBoundary, DirectProjectActionTarget(project: id.lowercased(), value: "own").target)
+            #expect(widened.target == own.target && widened.details?.contains { $0.contains("App") } == true && project().resolvedDeliveryBoundary == .client)
+            #expect(try await rig.execute(.setProjectDeliveryBoundary, own.target, nil).status == 403)
+            #expect(try await rig.execute(.setProjectDeliveryBoundary, own.target, widened.token).status == 200)
+            #expect(project().resolvedDeliveryBoundary == .own)
+            #expect(try await refusalCode(rig, .setProjectDeliveryBoundary, own) == "409 already_set")
+
+            try await isRefused(assistant(true), assistantColumn)
+            #expect(!isEnabled())
+            #expect(try await refusalCode(rig, .setAssistantProjectEnabled, .init(project: id, value: "false")) == "400 invalid_target")
+            let enabling = try await rig.confirm(.setAssistantProjectEnabled, on.target)
+            #expect(!isEnabled(), "A confirmation alone changes nothing")
+            // A token fits only its own action.
+            #expect(try await rig.execute(.setProjectDeliveryBoundary, on.target, enabling.token).status == 403)
+            let again = try await rig.confirm(.setAssistantProjectEnabled, on.target)
+            #expect(try await rig.execute(.setAssistantProjectEnabled, on.target, again.token).status == 200)
+            #expect(isEnabled())
+            #expect(try await refusalCode(rig, .setAssistantProjectEnabled, on) == "409 already_set")
+            _ = try await run(try command(assistant(false), assistantColumn))
+            #expect(!isEnabled() && model.state.projects.count == 1, "\(index)")
+        }
+
+        model.state.projects[0].removed = true
+        for (control, column) in [(boundary("client"), boundaryColumn), (assistant(false), assistantColumn)] {
+            await #expect(throws: RemoteFailure.self, "A removed project") { try await model.executeRemote(command(control, column)) }
         }
         await rig.stop()
     }

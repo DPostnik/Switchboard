@@ -1191,6 +1191,65 @@ private typealias Failure = AutonomyBacklogExecutor.ActionFailure
         await fixture.finish()
     }
 
+    @Test(arguments: ProjectDeliveryBoundary.allCases, ["main", "master"]) func onlyAnOwnProjectReachesItsMainBranchByItself(boundary: ProjectDeliveryBoundary, branch: String) async throws {
+        let fixture = try await Fixture(), executor = fixture.executor
+        if branch != "main" { try await fixture.git(["branch", "-m", branch]) }
+        fixture.model.state.projects[0].autonomyMode = .fullCycle; fixture.model.state.projects[0].autonomyVerifyCommand = "make test"
+        fixture.model.state.projects[0].accessPresets = ["github"]; fixture.model.state.projects[0].deliveryBoundary = boundary
+        try await fixture.confirm()
+        try await fixture.start()
+        if boundary == .own {
+            try await fixture.eventually { !fixture.verification.pushed.isEmpty && executor.runs.isEmpty }
+            try await fixture.settle()
+            let head = try await fixture.git(["rev-parse", branch])
+            #expect(try fixture.verification.pushed == ["\(branch) " + head] && fixture.text("A.swift") == "let value = 2\n")
+            #expect(try await fixture.reasons().contains("autonomyAutoPublishAllowed"))
+        } else {
+            let run = try await fixture.reach(.branchReady)
+            try await fixture.look()
+            #expect(run.baseBranch == branch && executor.run(run.runID)?.deliveryMode == .branchOnly && executor.deliveryNotices.isEmpty)
+            #expect(try await fixture.git(["rev-parse", branch]) == fixture.base && fixture.text("A.swift") == "let value = 1\n" && fixture.verification.pushed.isEmpty)
+            #expect(try await !fixture.reasons().contains("autonomyAutoPublishAllowed"))
+            // The user's own click still merges it, and nothing pushes the merge.
+            try await executor.mergeAndClose(run.runID)
+            try await fixture.look()
+            #expect(try fixture.text("A.swift") == "let value = 2\n" && fixture.verification.pushed.isEmpty && executor.unpushedMerges.count == 1)
+        }
+        await fixture.finish()
+    }
+
+    @Test func aProjectThatBecomesAClientsKeepsItsFinishedBranch() async throws {
+        let fixture = try await Fixture(), executor = fixture.executor, model = fixture.model, project = fixture.project.id
+        model.state.projects[0].autonomyMode = .fullCycle; model.state.projects[0].autonomyVerifyCommand = "make test"; model.state.projects[0].accessPresets = ["github"]
+        executor.mergeRetry = 0.05
+        // The user's own files hold the merge until the project is narrowed.
+        try fixture.write("notes.txt", "draft\n")
+        try await fixture.confirm()
+        try await fixture.start()
+        try await fixture.eventually { executor.readyBranches.first?.mergeWait == .uncommittedChanges }
+        let id = try #require(executor.runs.first).runID
+        #expect(executor.run(id)?.deliveryMode == .fullCycle)
+        await model.setProjectDeliveryBoundary(projectID: project, boundary: .client)
+        try FileManager.default.removeItem(at: fixture.repository.appendingPathComponent("notes.txt"))
+        func expectUntouched(_ comment: Comment) async throws {
+            try await Task.sleep(for: .milliseconds(200))
+            try await fixture.look()
+            #expect(executor.run(id)?.state == .branchReady && executor.run(id)?.deliveryMode == .branchOnly, comment)
+            #expect(try await fixture.git(["rev-parse", "main"]) == fixture.base && fixture.verification.pushed.isEmpty, comment)
+        }
+        try await expectUntouched("client")
+        // The branch was given to the user, so a wider boundary does not take it back.
+        await model.setProjectDeliveryBoundary(projectID: project, boundary: .own)
+        try await expectUntouched("own again")
+
+        // The app's own project follows the same rule.
+        executor.hostProjectID = { project }
+        #expect(executor.wantsFullCycle(project))
+        await model.setProjectDeliveryBoundary(projectID: project, boundary: .client)
+        #expect(!executor.wantsFullCycle(project))
+        await fixture.finish()
+    }
+
     @Test func anUnverifiedBranchIsNeverMergedByItself() async throws {
         let fixture = try await Fixture()
         fixture.model.state.projects[0].autonomyMode = .fullCycle

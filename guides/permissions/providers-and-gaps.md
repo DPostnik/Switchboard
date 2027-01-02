@@ -1,6 +1,6 @@
 # Providers, shell matrix, known gaps & code map
 
-Companion guide to [`PERMISSIONS.md`](../../PERMISSIONS.md) (§4, §5, §8). State described: 2026-12-25.
+Companion guide to [`PERMISSIONS.md`](../../PERMISSIONS.md) (§4, §5, §8). State described: 2027-01-02.
 
 ## Provider comparison
 
@@ -191,19 +191,24 @@ another worktree. Nothing answers a request from this verdict yet.
     (target `watchdog`; only the script of the running build), `raise_project_autonomy_mode`
     (`DirectProjectActionTarget` with the mode in `value`), `confirm_manual_live`
     (`DirectConfirmManualLiveTarget` with `installed_unpublished`, for changes whose publication failed, and the
-    `confirmDigest` CAS over the entries and `bundleSHA256`; never over Supabase), and
+    `confirmDigest` CAS over the entries and `bundleSHA256`; never over Supabase), `cancel_orphan_train`
+    (`DirectProjectActionTarget` with the orphaned verification train ID in `value`), and
     `run_needs_network_standard` (`DirectProjectActionTarget` with the quarantined `needs_network` run ID
     in `value`; starts that item once under the standard `autonomy-backlog-worker` role). The host checks
     each again on execution.
   - *Less power works on both transports without one:* `set_autonomy_enabled` only with `enabled: false`,
     `set_project_autonomy_mode` only to the current mode or a lower one. The other direction is refused
     as a command, also over Direct.
-  - *Assistant (2027-01-02), the same split:* Direct with confirmation only for `set_assistant_mode` to a higher mode
+  - *Assistant & project boundaries (2027-01-02), the same split:* Direct with confirmation only for `set_assistant_mode` to a higher mode
     (`DirectAssistantModeTarget`; `live` needs 15 judged shadow decisions, or `earlyLive` with passed evals),
-    `set_offline_backlog_worker` with `false` in `value` (gives the network back) and `assistant_redo_decision` of a published
-    decision (`DirectAssistantRedoTarget`, digest CAS; a revert commit through the release pool). As commands on both transports:
-    a lower mode or `off`, `set_offline_backlog_worker` with `enabled: true`, the redo of an unpublished decision,
-    `assistant_decision_feedback`, `assistant_briefing_dismiss`, and `assistant_plan_action` with the plan's digest.
+    `set_offline_backlog_worker` with `false` in `value` (gives the network back),
+    `set_project_delivery_boundary` with `own` in `value` (widens `client -> own`, allowing `fullCycle` merges/pushes to main),
+    `set_assistant_project_enabled` with `true` in `value` (adds the project to `SavedState.assistantEnabledProjects`),
+    and `assistant_redo_decision` of a published decision (`DirectAssistantRedoTarget`, digest CAS; a revert commit through the release pool, refused for `client` projects).
+    As commands on both transports: a lower assistant mode or `off`, `set_offline_backlog_worker` with `enabled: true`,
+    `set_project_delivery_boundary` with `deliveryBoundary: "client"` (narrows `own -> client` and downgrades ready branches to `branchOnly`),
+    `set_assistant_project_enabled` with `enabled: false` (cancels that project's open assistant runs, withdraws its unpublished `.assistantReversible` runs, and returns ownership to legacy protectors),
+    the redo of an unpublished decision, `assistant_decision_feedback`, `assistant_briefing_dismiss`, and `assistant_plan_action` with the plan's digest.
   - `set_coordinator_agent` and `start_coordinator` with `agent` choose only among agents that keep the
     coordinator's strict `Reader` role.
   - `hand_off_autonomous_tasks` starts one ordinary chat with the project's own role for a set of finished
@@ -386,6 +391,7 @@ Check this list before treating a failure as a new defect.
 | Antigravity (ACP) wiring | `Sources/ACPAdapter/ACPIntegration.swift`, `Sources/ACPAdapter/AntigravityProfile.swift`, `Sources/ACPAdapter/ACPGeneration.swift` |
 | App-owned tools | `ChatDirectoryRuntime/`, `Sources/AppUI/AutonomySelfCheckRig.swift`, `Sources/AppUI/AppRestart.swift`, `Sources/AppCore/AntigravityToolGuidance.swift`, `BrowserRuntime/`, `Sources/AppCore/BrowserAssist.swift`, `Sources/AppUI/BrowserAssistCenter.swift`, `UserChromeRuntime/`, `MailRuntime/` |
 | Direct-only Web confirmation gate & folder policy | `Sources/AppCore/DirectConfirmationGate.swift`, `Sources/SwitchboardShared/DirectRemoteProtocol.swift`, `Sources/DirectRemote/DirectRemoteServer.swift`, `Sources/AppUI/DirectRemoteHost.swift`, `Sources/AppUI/WorkspaceModel+RemoteCommands.swift`, `Web/src/components/DirectActionsContext.tsx` |
+| Coordinator-Assistant & delivery boundary | `Sources/AppCore/AssistantPolicy.swift`, `Sources/AppCore/AssistantActionGate.swift`, `Sources/AppCore/HostGitReadOnlyHandler.swift`, `Sources/AppCore/AssistantBriefing.swift`, `Sources/AppCore/AssistantVideoGuideRunner.swift`, `Sources/AppUI/AssistantInvestigator.swift`, `Sources/AppUI/AssistantEngine.swift`, `Sources/AppUI/WorkspaceModel+AssistantBriefing.swift` |
 | Project card actions | `Sources/AppCore/OverviewAction.swift`, `Sources/AppCore/OverviewActionScript.swift`, `Sources/AppUI/OverviewActionCenter.swift`, `Sources/AppUI/WorkspaceModel+RemoteCommands.swift` |
 | Overview coordinator | `Sources/AppUI/OverviewCoordinator.swift`, `Sources/AppCore/AccountLimitsSnapshot.swift`, `Sources/AppUI/AccountLimitsSnapshotHandling.swift`, `ChatDirectoryRuntime/limits.py`, `Sources/AppUI/WorkspaceModel+BackgroundChats.swift`, `Sources/AppUI/ChatArchiveHandling.swift`, `Sources/AppCore/ChatArchiveRequests.swift`, `ChatDirectoryRuntime/archive.py`, `Sources/AppUI/CoordinatorChatControlHandling.swift`, `Sources/AppUI/CoordinatorPlanControlHandling.swift`, `Sources/AppUI/AutonomyPlanQueueReconciler.swift`, `Sources/AppUI/AutonomyBacklogExecutor.swift`, `Sources/AppUI/AutonomyDeploymentCoordinator.swift`, `Sources/AppUI/HandoffProposalHandling.swift`, `Sources/AppUI/HandoffPlanHandling.swift`, `Sources/AppCore/AutonomyLaunchGate.swift`, `Sources/AppCore/HandoffPlanAutoAdvance.swift`, `Sources/AppCore/CoordinatorChatControlRequests.swift`, `Sources/AppCore/CoordinatorActionLog.swift`, `Sources/AppCore/CoordinatorAccessTriage.swift`, `Sources/AppUI/CoordinatorAccessHandling.swift`, `ChatDirectoryRuntime/chat_control.py`, `Sources/AgentContract/AgentValues.swift` |
 | Settings proposals | `Sources/AppCore/SettingsProposals.swift`, `Sources/AppCore/SettingsProposalBoundary.swift`, `Sources/AppUI/SettingsProposalView.swift`, `Sources/AppUI/WorkspaceModel+SettingsProposals.swift` |

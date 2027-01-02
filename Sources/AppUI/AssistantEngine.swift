@@ -541,6 +541,30 @@ final class AssistantEngine {
         latestCoordinatorSummary = nil
         return uncertain
     }
+    /// The user took the project away from the assistant, and the state already says so. Ends its episodes and leaves those of other projects
+    /// alone. An action under way ends by itself: it may already have an effect.
+    func disableProject(_ projectID: UUID) async {
+        while let offers { await offers.task.value }
+        var ended: Set<UUID> = [], cards: Set<String> = []
+        // A write that was already on its way may move a run once more.
+        for _ in 0..<3 {
+            let open = ((try? await model.autonomyIntake.ledger.openAssistantRuns()) ?? []).filter { $0.projectID == projectID && ![.acting, .unknown].contains($0.state) }
+            guard !open.isEmpty else { break }
+            for var run in open {
+                let isUntouched = ![.waitingWorker, .waitingUserPlan].contains(run.state) && episode(run)?.decisionID == nil
+                guard await store(&run, .cancelled) else { continue }
+                if slot?.id == run.id { slot?.task.cancel() }
+                // The older routers may take what the assistant did nothing about.
+                if run.mode == .live, isUntouched { await release(run.episodeKey) }
+                ended.insert(run.id); cards.insert(Self.planKey(run.id))
+                await note(run, "project_disabled")
+            }
+        }
+        held = []
+        model.autonomyIntake.resolveOverviewEvents(episodeKeys: cards)
+        if let latest = latestCoordinatorSummary, ended.contains(latest.runID) { latestCoordinatorSummary = nil }
+        reconcile()
+    }
     func tellKillSwitch(withdrawn: Int, uncertain: Int, now: Date) async {
         var parts: [String] = []
         if withdrawn > 0 {
@@ -699,7 +723,7 @@ final class AssistantEngine {
             projectID: run.projectID, mode: mode, enabledProjects: model.state.resolvedAssistantEnabledProjects, isCircuitBreakerOpen: model.state.autonomyCircuitBreaker?.isOpen == true,
             protectedPaths: try? model.autonomyBacklogExecutor.protectedList(project), trigger: episode.trigger, budget: budget, baseSHA: report.baseSHA, item: fresh,
             recovery: episode.recovery, chat: current?.facts, allowOfflineBacklogWorker: project.usesOfflineBacklogWorker, nonce: nonce,
-            isAssistantHealthy: isAssistantHealthy))
+            isAssistantHealthy: isAssistantHealthy, deliveryBoundary: project.resolvedDeliveryBoundary))
         switch decision {
         case .shadowLogOnly:
             guard await decide(run, verdict, mode: .shadow, title: verdict.summary, outcome: "shadow_logged") else { return await escalate(&run, .refused(.incomplete), in: session, report) }
@@ -775,7 +799,7 @@ final class AssistantEngine {
         let effect = Task { () -> EffectOutcome in
             defer { answer.finish() }
             // Nothing suspends between this check and the action.
-            guard session == self.session else { return .superseded }
+            guard session == self.session, isEnabled(run.projectID) else { return .superseded }
             if let sideEffectOverride { return await sideEffectOverride(action) }
             return await self.effect(of: action, run, episode, idle, session)
         }
@@ -820,8 +844,8 @@ final class AssistantEngine {
             guard let workerID else { return .refused(L10n.text("Починку сейчас нельзя запустить: проверь режим автономии и самовосстановления проекта.",
                                                                "The repair cannot start now: check the autonomy and self-healing modes of the project.")) }
             knownWorkers.insert(workerID)
-            // The kill switch or the time limit came first, and then nobody waits for the worker.
-            guard session == self.session, !Task.isCancelled else {
+            // The kill switch, the end of the work on the project or the time limit came first, and then nobody waits for the worker.
+            guard session == self.session, isEnabled(run.projectID), !Task.isCancelled else {
                 await model.autonomyBacklogExecutor.cancelAssistantWorkerRun(workerID)
                 return .superseded
             }
@@ -917,7 +941,7 @@ final class AssistantEngine {
         let plan = run.intentJSON.flatMap { try? JSONDecoder().decode(AssistantRefactorPlan.self, from: Data($0.utf8)) }
         let isApproved = plan.map {
             AssistantActionGate.verifyWaitingUserPlanApproval($0, approvedDigest: approvedDigest, projectID: run.projectID, allowOfflineBacklogWorker: project.usesOfflineBacklogWorker,
-                                                              baseSHA: currentBaseSHA, itemContentHash: currentContentHash) == .approved
+                                                              baseSHA: currentBaseSHA, itemContentHash: currentContentHash, deliveryBoundary: project.resolvedDeliveryBoundary) == .approved
         } == true
         let state: AssistantRunState = isApproved ? .approved : .digestMismatch
         return await leavePlan(&run, state) ? state : nil

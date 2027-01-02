@@ -623,6 +623,8 @@ extension WorkspaceModel {
         let (commit, runState) = try await assistantPublication(of: decision)
         guard AssistantRedoPolicy.decisionDigest(decision: decision, shippedSHA: commit, runState: runState) == expectedDigest else { throw AssistantBriefingFailure.digestMismatch }
         guard AssistantRedoPolicy.Publication(shippedSHA: commit, runState: runState) != .settling else { throw AssistantBriefingFailure.settling }
+        // The release of the revert would end on `main` of a client.
+        guard commit == nil || AssistantActionGate.allowsAutonomousMainDelivery(project.resolvedDeliveryBoundary) else { throw AssistantBriefingFailure.notRedoable }
         guard commit == nil || project.id == autonomyBacklogExecutor.hostProject else { throw AssistantBriefingFailure.poolUnavailable }
         return (project, commit)
     }

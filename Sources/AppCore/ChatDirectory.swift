@@ -506,12 +506,20 @@ public enum ChatDirectory {
 
     /// The server of an assistant that investigates one project: it reads that project's chats, backlog, log and git history
     /// and has no tool that writes. The backlog comes without the hub, which holds other projects.
-    public static func assistantInvestigatorArguments(script: String, investigatorDir: String, snapshot: String, index: String, root: String,
-                                                      projectPath: String, projectName: String, host: HostApplication? = nil,
-                                                      maxObservationBytes: Int = coordinatorObservationBudgetBytes) -> [String] {
+    static func assistantInvestigatorArguments(script: String, investigatorDir: String, snapshot: String, index: String, root: String,
+                                               projectPath: String, projectName: String, host: HostApplication? = nil,
+                                               maxObservationBytes: Int = coordinatorObservationBudgetBytes) -> [String] {
         serverArguments(script: script, snapshot: snapshot, chat: "", index: index, root: root, diagnosticsProject: projectPath,
                         host: host, noRestart: true, backlog: .init(projectPath: projectPath, projectName: projectName),
                         assistantInvestigatorDir: investigatorDir, maxObservationBytes: maxObservationBytes)
+    }
+    /// The same for one of the projects that the assistant works in; nil for every other one.
+    public static func assistantInvestigatorArguments(script: String, investigatorDir: String, snapshot: String, index: String, root: String,
+                                                      project: Project, enabledProjects: Set<UUID>, host: HostApplication? = nil,
+                                                      maxObservationBytes: Int = coordinatorObservationBudgetBytes) -> [String]? {
+        guard !project.isRemoved, enabledProjects.contains(project.id) else { return nil }
+        return assistantInvestigatorArguments(script: script, investigatorDir: investigatorDir, snapshot: snapshot, index: index, root: root,
+                                              projectPath: project.path, projectName: project.name, host: host, maxObservationBytes: maxObservationBytes)
     }
 
     /// The running app as the diagnostics server sees it: its executable and log subsystem. Present only when the app

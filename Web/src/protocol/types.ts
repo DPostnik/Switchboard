@@ -65,6 +65,9 @@ export interface RemoteAttentionItem {
 /** What the app may do by itself in a project, the least first. */
 export type ProjectAutonomyMode = 'off' | 'groomingOnly' | 'branchOnly' | 'fullCycle'
 
+/** Where autonomous work may go: `client` keeps it on separate branches, `own` also allows the main branch. */
+export type ProjectDeliveryBoundary = 'own' | 'client'
+
 /** The switch of the coordinator's autonomy, what holds it back, and the Watchdog. */
 export interface RemoteAutonomyState {
   enabled: boolean
@@ -185,6 +188,8 @@ export interface RemoteProject {
   assistantStatus?: RemoteAssistantStatus | null
   /** Backlog workers of the project run without network. Absent on older hosts. */
   allowOfflineBacklogWorker?: boolean | null
+  /** A `ProjectDeliveryBoundary`; a newer Mac can send others. Absent on older hosts. */
+  deliveryBoundary?: string | null
 }
 
 export interface RemoteFolderSummary {

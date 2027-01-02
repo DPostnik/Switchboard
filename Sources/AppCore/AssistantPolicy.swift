@@ -174,8 +174,9 @@ public struct AssistantWorkerBrief: Equatable, Sendable {
     public var zone: AutonomyPathZone
     public var files: [String]
     public var text: String
-    public init(subject: String, baseSHA: String? = nil, zone: AutonomyPathZone, files: [String] = [], text: String) {
-        self.subject = subject; self.baseSHA = baseSHA; self.zone = zone; self.files = files; self.text = text
+    public var deliveryBoundary: ProjectDeliveryBoundary
+    public init(subject: String, baseSHA: String? = nil, zone: AutonomyPathZone, files: [String] = [], text: String, deliveryBoundary: ProjectDeliveryBoundary = .own) {
+        self.subject = subject; self.baseSHA = baseSHA; self.zone = zone; self.files = files; self.text = text; self.deliveryBoundary = deliveryBoundary
     }
 }
 
@@ -477,6 +478,7 @@ public enum AssistantPolicy {
         var lines = ["subject: " + (identifier(brief.subject) ?? "unknown")]
         if let baseSHA = identifier(brief.baseSHA) { lines.append("base: " + baseSHA) }
         lines.append("zone: " + brief.zone.rawValue)
+        if AssistantActionGate.forcesBranchOnly(brief.deliveryBoundary) { lines.append("delivery: feature_branch_only") }
         lines += brief.files.prefix(AssistantEpisodeVerdict.maximumFiles).map { "file: " + BatchPoolEntry.displayText($0, limit: HostGitReadOnlyHandler.maxPathBytes) }
         lines.append("decision: " + sanitizedProse(brief.text))
         return block(briefTag, nonce, lines.joined(separator: "\n"))
