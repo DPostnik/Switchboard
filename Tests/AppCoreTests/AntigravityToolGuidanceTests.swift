@@ -73,7 +73,7 @@ private func assertBidirectionalMatch(liveTools: [[String: Any]], specs: [Antigr
         "events", "before", "kinds", "query", "message_chars", "tool_chars", "include_diagnostics", "view", "item",
         "start", "count", "max_chars", "category", "level", "minutes", "worktree", "steps_json", "reviewer", "effort",
         "source", "status", "details", "resolution", "replaces",
-        "include_recent_runs", "prompt_max_chars", "include_hidden", "include_origins",
+        "include_recent_runs", "prompt_max_chars", "include_hidden", "include_origins", "include_app",
         "group_by", "sort_by", "include_claude_subagents", "mode", "only_non_allowed", "reason",
     ]
     var withoutAppState = ChatDirectory.Capabilities.all
@@ -86,6 +86,7 @@ private func assertBidirectionalMatch(liveTools: [[String: Any]], specs: [Antigr
     withoutAppState.chatControl = false
     withoutAppState.autonomySelfCheck = false
     withoutAppState.batchPool = false
+    withoutAppState.settingsProposals = false
     #expect(AntigravityToolGuidance.antigravityChatDirectory(.init()) == nil)
 
     let baseChats = try #require(AntigravityToolGuidance.antigravityChatDirectory(withoutAppState))
@@ -96,12 +97,12 @@ private func assertBidirectionalMatch(liveTools: [[String: Any]], specs: [Antigr
 
     let chats = try #require(AntigravityToolGuidance.antigravityChatDirectory(.all))
     // Only the coordinator gets the archive and chat-control tools (including Stage D plan controls); every other chat keeps the lower ceiling.
-    #expect(chats.count <= 5566, "switchboard_chats sheet .all length \(chats.count) > 5566")
+    #expect(chats.count <= 5820, "switchboard_chats sheet .all length \(chats.count) > 5820")
     var ordinary = ChatDirectory.Capabilities.all
     ordinary.chatArchive = false
     ordinary.chatControl = false
     let ordinaryCount = try #require(AntigravityToolGuidance.antigravityChatDirectory(ordinary)).count
-    #expect(ordinaryCount <= 4137, "switchboard_chats sheet of an ordinary chat length \(ordinaryCount) > 4137")
+    #expect(ordinaryCount <= 4390, "switchboard_chats sheet of an ordinary chat length \(ordinaryCount) > 4390")
     for param in requiredOptionals {
         #expect(chats.contains(param), "switchboard_chats sheet missing optional param \(param)")
     }
@@ -118,6 +119,17 @@ private func assertBidirectionalMatch(liveTools: [[String: Any]], specs: [Antigr
     let worker = try #require(AntigravityToolGuidance.chatDirectorySpecs(for: .all).first { $0.tool == "run_coding_worker" })
     #expect(worker.shape.contains(#""effort":"","#) && worker.enums == ["effort": ["low", "medium", "high", "xhigh", "max"]])
     #expect(chats.contains("Cheat-sheet") && mailRW.contains("Mail `switchboard_mail`"))
+}
+
+@Test func settingsProposalToolReplacesTheFileRouteOnlyWhereItIsAttached() {
+    var fileRoute = ChatDirectory.Capabilities.all
+    fileRoute.settingsProposals = false
+    for compact in [false, true] {
+        let typed = AgentAutonomy.instructions(.init(chatDirectory: .all, compactToolGuidance: compact))
+        #expect(typed.contains("call `propose_settings_change` once") && !typed.contains("write one access request (settings proposal)"))
+        let file = AgentAutonomy.instructions(.init(chatDirectory: fileRoute, compactToolGuidance: compact))
+        #expect(!file.contains("propose_settings_change") && file.contains("`$SWITCHBOARD_SETTINGS_PROPOSALS` is set, write one access request"))
+    }
 }
 
 @Test func researchSubagentNoteIsSentOnlyWithAShellUnderTheBoundary() {
@@ -195,7 +207,8 @@ private func assertBidirectionalMatch(liveTools: [[String: Any]], specs: [Antigr
                                           appState: false,
                                           scheduleControl: root.appendingPathComponent("schedule-control").path,
                                           autoArchiveControlDir: root.appendingPathComponent("auto-archive-control").path,
-                                          coldOffloadControlDir: root.appendingPathComponent("cold-offload-control").path)
+                                          coldOffloadControlDir: root.appendingPathComponent("cold-offload-control").path,
+                                          settingsProposalsDir: root.appendingPathComponent("settings-proposals").path)
                 + [ChatDirectory.Flag.planReview, planReviewDir.path],
             ChatDirectory.Capabilities(coreChats: true, search: true, inspect: true,
                                        diagnostics: true, hostTools: true,
@@ -220,7 +233,8 @@ private func assertBidirectionalMatch(liveTools: [[String: Any]], specs: [Antigr
                                           coldOffloadControlDir: root.appendingPathComponent("cold-offload-control").path,
                                           chatControl: (root.appendingPathComponent("control").path, root.appendingPathComponent("control/.token").path),
                                           autonomySelfCheckDir: root.appendingPathComponent("autonomy-self-check").path,
-                                          batchPoolDir: root.appendingPathComponent("batch-pool").path)
+                                          batchPoolDir: root.appendingPathComponent("batch-pool").path,
+                                          settingsProposalsDir: root.appendingPathComponent("settings-proposals").path)
                 + [ChatDirectory.Flag.planReview, planReviewDir.path],
             .all
         ),

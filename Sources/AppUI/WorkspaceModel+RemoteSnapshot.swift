@@ -505,6 +505,7 @@ struct RemoteRoleRefusalsKey: Equatable {
                 project.hostNotices = RemoteHostNotices(error: error, warning: warning)
                 project.scheduler = remoteSchedulerState
                 project.autonomy = remoteAutonomyState(sharedProjectIDs: projects)
+                project.appSettings = remoteAppSettings(limits)
                 if let alert = hostHealthAlert, alert.eventID != dismissedHostHealthEventID {
                     project.hostHealthAlert = RemoteHostHealthAlert(alert, formatDate: Self.remoteTimestampFormatter.string(from:))
                 }
@@ -550,8 +551,25 @@ struct RemoteRoleRefusalsKey: Equatable {
             project.git = gitStatus.status(for: selectedProject.path).map(RemoteGitStatus.init)
             if projectFolderMissing(selectedProject) { project.folderMissing = true }
             project.chatCount = activeChatsByProject[selectedProject.id]?.count ?? 0
+            project.projectSettings = RemoteProjectSettingsSummary(project: selectedProject, catalog: roleCatalog)
             return project
         }, chats: chats, remoteCapabilities: RemoteSnapshot.currentCapabilities)
+    }
+    private func remoteAppSettings(_ profile: RemoteSnapshotProfile) -> RemoteAppSettingsSummary {
+        let routing = state.resolvedVisualTaskRouting, roots = sharedRoots, hub = state.backlogHub, direct = profile == .direct
+        return RemoteAppSettingsSummary(
+            codingWorker: .init(state.resolvedCodingWorker),
+            visualTaskRouting: .init(enabled: routing.enabled, model: routing.model),
+            semanticMemory: state.isSemanticMemoryEnabled,
+            turnProgressAutoSummary: TurnProgress.isAutoSummaryEnabled,
+            autonomySelfHealing: (state.autonomySelfHealingMode ?? .off).rawValue,
+            sharedRootsCount: roots.count,
+            sharedRoots: direct && !roots.isEmpty ? roots.map { .init(path: $0.path, writable: $0.writable) } : nil,
+            backlogHubConfigured: hub != nil,
+            backlogHubPath: direct ? hub?.hubPath : nil,
+            backlogHubFile: hub?.backlogFile,
+            backlogHubInbox: hub?.inboxFolder,
+            autoArchive: .init(enabled: state.isAutoArchiveEnabled, timeoutMinutes: state.resolvedAutoArchiveTimeout.rawValue))
     }
     func remoteCoordinatorAgentTag(_ id: AgentConnectionID) -> String {
         profile(id)?.remoteAgent ?? AccountLimitsSnapshot.providerKind(id.agent)

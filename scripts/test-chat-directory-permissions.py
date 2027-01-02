@@ -15,9 +15,9 @@ from pathlib import Path
 SERVER = Path(__file__).resolve().parent.parent / "ChatDirectoryRuntime/server.py"
 CROSS_CHAT = ["list_chats", "read_chat", "search_chats", "chat_outline", "read_messages", "inspect_chat"]
 
-# Every tool with all flags on, and the compact UTF-8 JSON size of their `tools/list` (measured 2027-01-02).
-TOOL_COUNT = 50
-TOOL_LIST_BYTES = 38_800
+# Every tool with all flags on, and the compact UTF-8 JSON size of their `tools/list` (measured 2027-01-02, with `cold_offload` and `propose_settings_change`).
+TOOL_COUNT = 51
+TOOL_LIST_BYTES = 44_200
 # The coordinator alone also gets the card and plan tools.
 COORDINATOR_PLAN_TOOLS = {"launch_handoff", "launch_plan", "pause_plan", "resume_plan", "set_plan_auto_advance", "append_plan_step",
                           "update_plan_step", "advance_plan_step", "queue_plan", "dequeue_plan"}
@@ -104,6 +104,65 @@ class ScheduledToolGateTests(unittest.TestCase):
         self.assertEqual(names, ["project_diagnostics", "app_log", "run_autonomy_self_check"])
         self.assertEqual(replies[0]["content"][0]["text"], "Unknown tool")
         self.assertIn("No self-check has run yet", replies[1]["content"][0]["text"])
+
+    def test_propose_settings_change_gate_and_arguments(self):
+        root = Path(self.host[3])
+        folder, call = root / "settings-proposals", ("propose_settings_change", {"semantic_memory": True})
+        state, flag = ["--chat", "own", "--root", str(root), "--app-state"], ["--settings-proposals-dir", str(folder)]
+        for arguments in (state, state[:-1] + flag, state[2:] + flag, state[:3] + [str(root), "--app-state", "--references", str(root / "r.json")] + flag,
+                          ["--chat", "../own"] + state[2:] + flag):
+            names, replies = run_mcp(arguments, [call])
+            self.assertNotIn(call[0], names)
+            self.assertEqual(replies[0]["content"][0]["text"], "Unknown tool")
+        project = {"project": "Demo"}
+        invalid = [{}, {"reason": "why"}, {"chat": "other", "semantic_memory": True}, {"semantic_memory": 1}, {"semantic_memory": None},
+                   {"semantic_memory": True, "reason": "x" * 301}, {"changes": []}, {"changes": [project]}, {"changes": [{"sandbox": True}]},
+                   {"changes": [{**project, "add_presets": []}]}, {"changes": [{**project, "clear_coding_worker": False}]}, {"remove_backlog_hub": False},
+                   {"changes": [{**project, "sandbox": True}] * 33}, {"changes": [{**project, "addPresets": ["swift"]}]},
+                   {"changes": [{**project, "proxy_credentials": []}]}, {"changes": [{**project, "add_folders": [{"path": "/a"}]}]},
+                   {"changes": [{**project, "add_commands": ["a\nb"]}]}, {"changes": [{**project, "autonomy_mode": "all"}]},
+                   {"changes": [{**project, "chat_models": {"other": {"model": "m"}}}]}, {"autonomy_self_healing": "on"}, {"backlog_hub": {"backlog_file": "b"}},
+                   {"changes": [{**project, "add_keychain_items": [{"service": "s"}] * 9}]}, {"coding_worker": {"max_turns": 5.5}},
+                   {"changes": [{**project, "add_commands": ["x" * 1000] * 64}] * 2}, {"mail_account": "sk-secret"}, {"sk-secret": True}]
+        names, replies = run_mcp(state + flag, [(call[0], values) for values in invalid])
+        self.assertIn(call[0], names)
+        for values, reply in zip(invalid, replies):
+            self.assertTrue(reply.get("isError"), str(values)[:200])
+            self.assertNotIn("sk-secret", reply["content"][0]["text"])
+        self.assertFalse(folder.exists(), "an invalid call left a request")
+        target = root / "elsewhere"
+        target.mkdir()
+        folder.symlink_to(target)
+        _, replies = run_mcp(state + flag, [call])
+        self.assertTrue(replies[0].get("isError"))
+        self.assertEqual(list(target.iterdir()), [])
+
+    def test_propose_settings_change_writes_the_format_of_the_app(self):
+        root = Path(self.host[3])
+        folder = root / "settings-proposals"
+        values = {
+            "reason": " Needs\nthe folder ", "semantic_memory": False, "coding_worker": {"max_turns": 30}, "autonomy_self_healing": "shadow",
+            "add_shared_roots": [{"path": "~/shared", "writable": False}], "backlog_hub": {"hub_path": "/hub", "inbox_folder": ""},
+            "changes": [{"project": "Demo", "add_presets": ["swift"], "remove_presets": [], "autonomy_hotspots": [], "autonomy_verify_command": "",
+                         "add_ssh_targets": [{"host": "h", "user": "u", "key_name": "id_rsa"}], "remove_ssh_targets": [{"host": "h", "user": "u"}],
+                         "approve_mcp_servers": ["linear"], "add_add_ons": ["mail"], "chat_models": {"claude-code": {}}}]}
+        names, (reply,) = run_mcp(["--chat", "own", "--root", str(root), "--app-state", "--settings-proposals-dir", str(folder)],
+                                  [("propose_settings_change", values)])
+        answer = json.loads(reply["content"][0]["text"])
+        self.assertEqual(answer.keys(), {"status", "proposal_id", "summary", "message"})
+        self.assertEqual(answer["status"], "proposed")
+        self.assertRegex(answer["proposal_id"], r"^prop-[0-9a-f]{12}$")
+        self.assertIn("Demo: add_presets, autonomy_hotspots", answer["summary"])
+        file, = folder.iterdir()
+        self.assertEqual(file.name, answer["proposal_id"] + ".json")
+        self.assertEqual(file.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(json.loads(file.read_text(encoding="utf-8")), {
+            "reason": "Needs\nthe folder", "semanticMemory": False, "codingWorker": {"maxTurns": 30}, "autonomySelfHealing": "shadow",
+            "addSharedRoots": [{"path": "~/shared", "writable": False}], "backlogHub": {"hubPath": "/hub", "inboxFolder": ""},
+            "changes": [{"project": "Demo", "addPresets": ["swift"], "autonomyHotspots": [], "autonomyVerifyCommand": "",
+                         "addSSHTargets": [{"host": "h", "user": "u", "keyName": "id_rsa"}],
+                         "removeSSHTargets": [{"host": "h", "user": "u", "keyName": "id_ed25519"}],
+                         "approveMCPServers": ["linear"], "addAddOns": ["mail"], "chatModels": {"claude-code": {}}}]})
 
     def test_park_branch_gate_and_arguments(self):
         folder = Path(self.host[3]) / "batch-pool"
@@ -205,7 +264,8 @@ class ScheduledToolGateTests(unittest.TestCase):
         flags = {"--snapshot": "snapshot.json", "--index": "index.sqlite", "--root": "", "--handoff-inbox": "inbox", "--handoff-plans": "plans",
                  "--cross-review-inbox": "cross-review", "--plan-review": "plan-review", "--backlog-project": "", "--schedule-control": "schedule",
                  "--coding-worker": "worker", "--chat-archive": "archive", "--auto-archive-control": "auto-archive", "--cold-offload-control": "cold-offload", "--chat-control": "control",
-                 "--chat-control-token-file": "control/.token", "--autonomy-self-check": "self-check", "--batch-pool": "batch-pool"}
+                 "--chat-control-token-file": "control/.token", "--autonomy-self-check": "self-check", "--batch-pool": "batch-pool",
+                 "--settings-proposals-dir": "settings-proposals"}
         arguments = self.host + ["--app-state", "--backlog-allow-writes"] + [
             value for flag, name in flags.items() for value in (flag, str(root / name))]
         for language in ("en", "ru"):

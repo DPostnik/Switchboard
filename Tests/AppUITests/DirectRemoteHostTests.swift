@@ -382,30 +382,30 @@ import Testing
 
     // MARK: dangerous actions
 
-    /// The real server on a loopback port in front of the real content, with one paired browser.
+    /// The real server in-process in front of the real content, with one paired browser (stays offline under `--block-net`).
     @MainActor private final class WebRig {
         let content: ContentRig, server: DirectRemoteServer, auth: DirectRemoteAuth
-        private let base: String, headers: [String: String], http = URLSession(configuration: .ephemeral)
+        private let headers: [(String, String)]
+        private static let host = "studio.test.ts.net"
         init(_ model: WorkspaceModel, _ folder: URL) async throws {
             content = ContentRig(model, folder)
             let stored = Box<Data?>(nil)
             auth = DirectRemoteAuth(storage: RemoteSessionStorage(read: { _ in stored.value }, write: { value, _ in stored.value = value }))
             server = DirectRemoteServer(auth: auth, webDist: DirectWebDist(root: folder), attachments: content.uploads, lifecycle: DirectRemoteLifecycle())
-            let port = try await server.start(), web = try await auth.pairWeb(code: await auth.mintPairingCode().code, deviceName: "Safari")
-            // `URLSession` sends the loopback address as `Host`.
-            await server.setPublicOrigin("https://127.0.0.1:\(port)")
+            let web = try await auth.pairWeb(code: await auth.mintPairingCode().code, deviceName: "Safari")
+            await server.setPublicOrigin("https://\(Self.host)")
             await server.setBackend(content.content)
-            base = "http://127.0.0.1:\(port)"
-            headers = ["Cookie": "\(DirectRemoteProtocol.sessionCookieName)=\(web.sessionToken)", DirectRemoteProtocol.originTokenHeader: web.originToken]
+            headers = [("Cookie", "\(DirectRemoteProtocol.sessionCookieName)=\(web.sessionToken)"), (DirectRemoteProtocol.originTokenHeader, web.originToken)]
         }
         func request(_ method: String, _ path: String, body: Data? = nil, signedIn: Bool = true) async throws -> (status: Int, body: Data) {
-            var request = URLRequest(url: try #require(URL(string: base + path)))
-            request.httpMethod = method; request.httpBody = body; request.httpShouldHandleCookies = false
-            if signedIn { request.allHTTPHeaderFields = headers }
-            let (data, response) = try await http.data(for: request)
-            let answer = try #require(response as? HTTPURLResponse)
-            #expect(answer.value(forHTTPHeaderField: "Cache-Control") == "no-store")
-            return (answer.statusCode, data)
+            var requestHeaders = DirectHTTPHeaders()
+            try requestHeaders.add("Host", Self.host)
+            if signedIn {
+                for (name, value) in headers { try requestHeaders.add(name, value) }
+            }
+            let answer = await server.respond(to: DirectHTTPRequest(method: method, target: path, headers: requestHeaders, body: body ?? Data()))
+            #expect(answer.headers["Cache-Control"] == "no-store")
+            return (answer.status, answer.body)
         }
         func confirm(_ action: DirectDangerousAction, _ target: String) async throws -> DirectConfirmResponse {
             let answer = try await request("POST", DirectRemoteProtocol.confirmActionPath, body: JSONEncoder().encode(DirectConfirmRequest(action: action.rawValue, target: target)))
@@ -538,7 +538,7 @@ import Testing
             RemoteControl.addProject, RemoteControl.deleteProject, RemoteControl.launchPlanStepFullAccess, RemoteControl.widenProjectRole, RemoteControl.enableProjectAddOn,
             RemoteControl.addProjectFolder, RemoteControl.grantProjectFolderWrite, RemoteControl.enableProjectAccessPreset, RemoteControl.relocateProject,
             RemoteControl.runOverviewCardAction, RemoteControl.enableAutonomy, RemoteControl.clearAutonomyPause, RemoteControl.installWatchdog, RemoteControl.raiseProjectAutonomyMode,
-            RemoteControl.confirmManualLive])
+            RemoteControl.confirmManualLive, RemoteControl.applySettingsProposal])
         for action in DirectDangerousAction.allCases {
             var command = RemoteCommand(owner: "o", device: "d", project: project.id.uuidString, chat: "x", kind: RemoteCommand.controlKind)
             command.text = String(decoding: try JSONEncoder().encode(RemoteControl(action: action.rawValue, input: "/tmp", confirmed: true)), as: UTF8.self)
@@ -699,7 +699,150 @@ import Testing
         await rig.eventually { await rig.content.changes(since: next) != nil }
         #expect(await rig.content.changes(since: next)?.projects == nil, "The client already has the folders")
         let cloud = String(decoding: try JSONEncoder().encode(await model.remoteSnapshot(projects: [id])), as: UTF8.self)
-        for word in ["secret-", "extraRoots", "projectRoot"] { #expect(!cloud.contains(word), "\(word)") }
+        for word in ["secret-", "\"extraRoots\"", "projectRoot"] { #expect(!cloud.contains(word), "\(word)") }
+    }
+
+    /// A workspace whose project has the `node` set, with the request of `chat-0` in the inbox.
+    @MainActor private final class ProposalRig {
+        let model: WorkspaceModel, project: Project, file: URL
+        init(_ model: WorkspaceModel, _ folder: URL) throws {
+            model.state.projects[0].accessPresets = ["node"]
+            project = model.state.projects[0]
+            self.model = model
+            let inbox = folder.appendingPathComponent("proposals", isDirectory: true)
+            try FileManager.default.createDirectory(at: inbox, withIntermediateDirectories: true)
+            model.settingsProposalDirectory = inbox
+            file = inbox.appendingPathComponent("request.json")
+        }
+        func write(reason: String = "Build", _ edit: (inout SettingsProposal.Change) -> Void) throws {
+            var change = SettingsProposal.Change(project: project.path)
+            edit(&change)
+            try JSONEncoder().encode(SettingsProposal(chat: "chat-0", reason: reason, changes: [change])).write(to: file)
+        }
+        func payload() async throws -> RemoteSettingsProposalPayload {
+            let chats = await model.remoteSnapshot(projects: [project.id.uuidString]).chats
+            return try #require(chats.first { $0.id == "chat-0" }?.approvals.first?.settingsProposal)
+        }
+        func decide(_ kind: String, _ handle: String) async throws -> String {
+            try await model.executeRemote(RemoteCommand(owner: "o", device: "d", project: project.id.uuidString, chat: "chat-0", kind: kind,
+                                                        text: kind == "allow" ? RemoteCommand.projectSettingsDecision : "", approval: handle))
+        }
+        var presets: [String] { model.state.projects[0].accessPresets ?? [] }
+        var isPending: Bool { FileManager.default.fileExists(atPath: file.path) }
+        var continuations: Int { model.queuedMessages.count { $0.threadID == "chat-0" } }
+    }
+
+    @Test(.tags(.critical)) func aSettingsRequestThatNarrowsAccessNeedsNoConfirmation() async throws {
+        let folder = temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let rig = try ProposalRig(workspace(chats: 1, in: folder).model, folder)
+        rig.model.state.chats[0].nativeSession = AgentSessionReference(connection: .appClaude, nativeID: "s")
+        try rig.write { $0.removePresets = ["node"] }
+        let card = try await rig.payload()
+        #expect(card.risk == "safe" && !card.directRequired)
+        #expect(try await rig.decide("allow", card.handle) == "submitted")
+        #expect(rig.presets.isEmpty && !rig.isPending && rig.continuations == 1)
+        await #expect(throws: RemoteFailure.self) { try await rig.decide("allow", card.handle) }
+    }
+
+    @Test(.tags(.critical)) func aSettingsRequestThatWidensAccessIsAppliedOnlyAfterItsConfirmation() async throws {
+        let folder = temporaryFolder(), session = UUID(), action = DirectDangerousAction.applySettingsProposal.rawValue
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let rig = try ProposalRig(workspace(chats: 1, in: folder).model, folder), model = rig.model
+        model.state.chats[0].nativeSession = AgentSessionReference(connection: .appClaude, nativeID: "s")
+        func target(_ card: RemoteSettingsProposalPayload, digest: String? = nil) -> String {
+            DirectSettingsProposalTarget(chat: "chat-0", handle: card.handle.lowercased(), digest: digest ?? card.digest.uppercased()).target
+        }
+        func confirm(_ target: String) async -> Result<DirectConfirmResponse, DirectActionError> {
+            await model.confirmDirectDangerousAction(.init(action: action, target: target), sessionID: session)
+        }
+        func execute(_ target: String, _ token: String?, session other: UUID? = nil) async -> Result<DirectExecuteActionResponse, DirectActionError> {
+            await model.executeDirectDangerousAction(.init(action: action, target: target, confirmationToken: token), sessionID: other ?? session)
+        }
+        func code<T>(_ result: Result<T, DirectActionError>) -> String? {
+            if case .failure(let error) = result { "\(error.status) \(error.errorCode)" } else { nil }
+        }
+
+        try rig.write { $0.addPresets = ["swift"] }
+        let card = try await rig.payload()
+        #expect(card.risk == "boundary" && card.directRequired)
+        for run in [model.executeRemote, model.executeDirectRemote] {
+            let allow = RemoteCommand(owner: "o", device: "d", project: rig.project.id.uuidString, chat: "chat-0", kind: "allow",
+                                      text: RemoteCommand.projectSettingsDecision, approval: card.handle)
+            do { _ = try await run(allow); Issue.record("Applied without a confirmation") } catch RemoteFailure.invalidCommand {}
+        }
+        #expect(rig.presets == ["node"] && rig.isPending && rig.continuations == 0)
+        #expect(try await rig.payload() == card, "The refusal keeps the request")
+
+        #expect(code(await confirm("nonsense")) == "400 invalid_target")
+        #expect(code(await confirm(target(card, digest: "00"))) == "409 proposal_changed")
+        let stale = try await confirm(target(card)).get()
+        #expect(stale.target == DirectSettingsProposalTarget(chat: "chat-0", handle: card.handle, digest: card.digest).target)
+        #expect(stale.details?.contains { $0.contains("Build") } == true && stale.details?.contains { $0.contains(" → ") } == true)
+        #expect(code(await execute(stale.target, nil)) == "403 confirmation_missing")
+        #expect(code(await execute(stale.target, stale.token, session: UUID())) == "403 confirmation_mismatch")
+        #expect(code(await execute(target(card, digest: "00"), stale.token)) == "403 confirmation_mismatch")
+        // The agent rewrites the request after the confirmation.
+        try rig.write(reason: "Other") { $0.addPresets = ["swift", "github"] }
+        #expect(code(await execute(stale.target, stale.token)) == "404 proposal_not_found")
+        #expect(rig.presets == ["node"] && rig.isPending)
+
+        let next = try await rig.payload()
+        #expect(next.handle != card.handle && next.digest != card.digest)
+        #expect(code(await confirm(target(card))) == "404 proposal_not_found")
+        let confirmed = try await confirm(target(next)).get()
+        let applied = try await execute(target(next), confirmed.token).get()
+        #expect(applied == .init(ok: true, projectId: rig.project.id.uuidString, chatId: "chat-0"))
+        #expect(Set(rig.presets) == ["node", "swift", "github"] && !rig.isPending && rig.continuations == 1)
+        #expect(code(await execute(confirmed.target, confirmed.token)) == "403 confirmation_reused")
+
+        try rig.write { $0.addPresets = ["swift", "unknown", "docker"] }
+        #expect(code(await confirm(target(try await rig.payload()))) == "409 proposal_not_applicable")
+        try rig.write { $0.addPresets = ["docker"] }
+        #expect(try await rig.decide("deny", rig.payload().handle) == "submitted")
+        #expect(!rig.presets.contains("docker") && !rig.isPending && rig.continuations == 2)
+    }
+
+    @Test(.tags(.critical)) func theSnapshotSummarizesSettingsWithoutSecretsAndKeepsFoldersOffTheCloud() async throws {
+        let folder = temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let (model, _) = try workspace(chats: 1, in: folder)
+        model.state.sharedRoots = [.init(path: "/tmp/host-shared", writable: true)]
+        model.state.backlogHub = BacklogHubConfig(hubPath: "/tmp/host-hub", backlogFile: "wiki/backlog.md", inboxFolder: "inbox")
+        model.state.mailAccount = MailAccountConfig(enabled: true, email: "secret-mail@example.com")
+        model.state.projects[0].sshTargets = [.init(host: "h.example.com", user: "ci", keyName: "secret_key")]
+        model.state.projects[0].extraRoots = [.init(path: "/tmp/host-extra", writable: false)]
+        model.state.projects[0].mcpServers = ["zeta": "secret-fingerprint", "alpha": "secret-other"]
+        model.state.projects[0].keychainItems = [.init(service: "deploy", account: "ci")]
+        model.state.projects[0].autonomyVerifyCommand = "API_KEY=secret-value npm test"
+        model.state.projects[0].chatModels = ["codex": .init(model: "m", effort: "high"), "claudeCode": .init()]
+        model.state.projects[0].memoryScope = .shared("team")
+        var other = Project(path: "/tmp/host-other"); other.name = "Other"
+        model.state.projects.append(other)
+        let ids = Set(model.state.projects.map(\.id.uuidString))
+
+        let cloud = await model.remoteSnapshot(projects: ids), direct = await model.remoteSnapshot(projects: ids, profile: .direct)
+        let app = try #require(direct.projects[0].appSettings), cloudApp = try #require(cloud.projects[0].appSettings)
+        let hubPath = try #require(model.state.backlogHub?.hubPath)
+        #expect(app.sharedRoots?.count == 1 && app.sharedRoots?[0].writable == true && app.backlogHubPath == hubPath)
+        #expect(cloudApp.sharedRoots == nil && cloudApp.backlogHubPath == nil)
+        for value in [app, cloudApp] {
+            #expect(value.sharedRootsCount == 1 && value.backlogHubConfigured && value.backlogHubFile == "wiki/backlog.md" && value.backlogHubInbox == "inbox")
+            #expect(value.codingWorker == .init(model.state.resolvedCodingWorker) && value.autonomySelfHealing == "off" && value.autoArchive.timeoutMinutes == 20)
+        }
+        #expect(cloud.projects[1].appSettings == nil)
+        let plain = try #require(cloud.projects[1].projectSettings)
+        #expect(plain.extraRootsCount == 0 && plain.memoryScope == "isolated" && plain.chatModels == nil && plain.codingWorker == nil && plain.mcpServers == nil)
+
+        let settings = try #require(cloud.projects[0].projectSettings)
+        #expect(direct.projects[0].projectSettings == settings)
+        #expect(settings.mcpServers == ["alpha", "zeta"] && settings.keychainItems == [.init(service: "deploy", account: "ci")] && settings.extraRootsCount == 1)
+        #expect(settings.chatModels == ["codex": .init(model: "m", effort: "high")] && settings.memoryScope == "shared:team")
+        #expect(settings.autonomyVerifyCommand?.hasSuffix("npm test") == true)
+        for (snapshot, words) in [(cloud, ["secret", "host-"]), (direct, ["secret"])] {
+            let projects = String(decoding: try JSONEncoder().encode(snapshot.projects), as: UTF8.self)
+            for word in words { #expect(!projects.contains(word), "\(word)") }
+        }
     }
 
     @Test(.tags(.critical)) func aBlockedPlanStepIsLaunchedOnlyAfterItsConfirmation() async throws {

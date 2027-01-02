@@ -34,9 +34,10 @@ import AgentContract
     func refreshSettingsProposalsAsync() async {
         let snapshot = state
         let directory = settingsProposalDirectory
+        let autoSummary = turnProgressAutoSummaryEnabled()
         let (current, unusableAuthors) = await Task.detached(priority: .utility) { () -> ([SettingsProposalReview], [(author: String, outcome: SettingsProposalOutcome)]) in
             var unusable: [(author: String, outcome: SettingsProposalOutcome)] = []
-            let loaded = SettingsProposalInbox.load(state: snapshot, directory: directory) { unusable.append(($0, $1)) }
+            let loaded = SettingsProposalInbox.load(state: snapshot, directory: directory, turnProgressAutoSummary: autoSummary) { unusable.append(($0, $1)) }
             return (loaded, unusable)
         }.value
         applySettingsProposals(current, unusableAuthors: unusableAuthors)
@@ -46,7 +47,8 @@ import AgentContract
     func refreshSettingsProposals() {
         Perf.recordMainThreadIO("WorkspaceModel.refreshSettingsProposals")
         var unusableAuthors: [(author: String, outcome: SettingsProposalOutcome)] = []
-        let current = SettingsProposalInbox.load(state: state, directory: settingsProposalDirectory) { unusableAuthors.append(($0, $1)) }
+        let current = SettingsProposalInbox.load(state: state, directory: settingsProposalDirectory,
+                                                 turnProgressAutoSummary: turnProgressAutoSummaryEnabled()) { unusableAuthors.append(($0, $1)) }
         applySettingsProposals(current, unusableAuthors: unusableAuthors)
     }
     private func applySettingsProposals(_ current: [SettingsProposalReview], unusableAuthors: [(author: String, outcome: SettingsProposalOutcome)]) {
@@ -55,7 +57,7 @@ import AgentContract
         settingsProposalsLoaded = true
         guard current != settingsProposals else { return }
         let boundaryNotesByID = Dictionary(uniqueKeysWithValues: current.map { ($0.id, proposalBoundaryNotes($0)) })
-        remoteSettingsProposals.refresh(current, state: state) { boundaryNotesByID[$0.id] ?? [] }
+        remoteSettingsProposals.refresh(current, state: state, turnProgressAutoSummary: turnProgressAutoSummaryEnabled()) { boundaryNotesByID[$0.id] ?? [] }
         let known = Set(settingsProposals.map(\.id))
         settingsProposals = current
         settingsProposalBoundaryNotes = boundaryNotesByID.filter { !$0.value.isEmpty }
@@ -90,16 +92,44 @@ import AgentContract
                        projectID: review.projects.first?.projectID, chatID: chat, targetID: id)
         // Decided before the change, for the requesting chat's kind only: app-side facts, never the proposal's text.
         let outcome = SettingsProposalOutcome.afterApply(review, notes: chat == nil ? [] : proposalBoundaryNotes(review))
-        if state.apply(review) {
-            for project in review.projects where project.changesAccess {
-                resetSSHAddOns(in: project.projectID)
-                stopCodingWorkers(forProject: project.projectID, reason: .permissionRevoked)
-            }
-            persist()
-            if review.semanticMemory != nil || review.projects.contains(where: { $0.memoryScope != nil }) { semanticMemorySettingsChanged() }
+        if applyReviewedSettingsProposal(review) {
             AppLog.lifecycle.notice("Applied settings proposal \(id, privacy: .public) for \(review.projects.count, privacy: .public) projects")
         }
         finishSettingsProposal(id, chat: chat, outcome: outcome)
+    }
+    /// Applies what the user approved, on the Mac or the web, with everything the same change in the settings would start or
+    /// stop. Returns whether anything changed.
+    func applyReviewedSettingsProposal(_ review: SettingsProposalReview) -> Bool {
+        let autonomy = state.isCoordinatorAutonomyEnabled, selfHealing = state.autonomySelfHealingMode ?? .off
+        let modes = Dictionary(uniqueKeysWithValues: state.projects.map { ($0.id, $0.resolvedAutonomyMode) })
+        var changed = state.apply(review)
+        if let enabled = review.turnProgressAutoSummary, enabled != turnProgressAutoSummaryEnabled() {
+            objectWillChange.send()
+            UserDefaults.standard.set(enabled, forKey: TurnProgress.autoSummaryPreferenceKey)
+            changed = true
+        }
+        guard changed else { return false }
+        if review.codingWorker != nil || !review.addSharedRoots.isEmpty || !review.removeSharedRoots.isEmpty {
+            stopAllCodingWorkers(reason: .permissionRevoked)
+        }
+        for diff in review.projects {
+            if diff.changesAccess {
+                resetSSHAddOns(in: diff.projectID)
+                for chat in state.chats where chat.projectID == diff.projectID { revokeUserChromeIfNeeded(chat) }
+            }
+            if diff.changesAccess || diff.codingWorker != nil || diff.clearCodingWorker {
+                stopCodingWorkers(forProject: diff.projectID, reason: .permissionRevoked)
+            }
+        }
+        persist()
+        if review.semanticMemory != nil || review.projects.contains(where: { $0.memoryScope != nil }) { semanticMemorySettingsChanged() }
+        if state.isCoordinatorAutonomyEnabled != autonomy { applyCoordinatorAutonomyTransition(enabled: !autonomy) }
+        let healing = state.autonomySelfHealingMode ?? .off
+        if healing != selfHealing { applyAutonomySelfHealingTransition(healing) }
+        for project in state.projects where modes[project.id] != project.resolvedAutonomyMode {
+            applyProjectAutonomyTransition(project.id, project.resolvedAutonomyMode)
+        }
+        return true
     }
     func rejectSettingsProposal(_ id: String) {
         refreshSettingsProposals()

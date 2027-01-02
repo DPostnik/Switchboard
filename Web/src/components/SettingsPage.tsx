@@ -1,16 +1,16 @@
 import { useEffect, useId, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { t, tx, type Bilingual, type Language } from '../i18n'
-import { bridgeConnectedTo, s, type StringKey } from '../i18n/strings'
+import { autoArchiveAfter, bridgeConnectedTo, codingWorkerLimits, s, type StringKey } from '../i18n/strings'
 import { formatBytes } from '../protocol/attachments'
 import { commands, invalidBackupField, normalizeBackupConfig, type BackupConfigField } from '../protocol/commands'
 import { autonomyTarget, watchdogTarget } from '../protocol/directTransport'
 import { remoteEditors } from '../protocol/remoteEditors'
-import type { BackupProvider, RemoteAutonomyState, RemoteBackupConfig, RemoteBackupStatus, RemoteColdOffloadStatus, RemoteCommand, RemoteDevice } from '../protocol/types'
+import type { BackupProvider, RemoteAppSettingsSummary, RemoteAutonomyState, RemoteBackupConfig, RemoteBackupStatus, RemoteColdOffloadStatus, RemoteCommand, RemoteDevice } from '../protocol/types'
 import type { WebPushController } from '../protocol/webPush'
 import { isRemarqEnabled, setRemarqEnabled, subscribeRemarq } from '../remarq'
 import type { Connection } from '../sync/engine'
 import { uiActions, UIElementID } from '../telemetry/uiActions'
-import { ChoiceMenu } from './ComposerMenus'
+import { ChoiceMenu, effortLabel } from './ComposerMenus'
 import { CopyLine, sshProblem } from './DevServersStrip'
 import { backupErrorText, coldSessionErrorText } from './backupErrors'
 import { DirectConfirmDialog } from './DirectActionsContext'
@@ -49,9 +49,11 @@ interface Props {
   onChooseDevice: (id: string) => void
   onToggleLanguage: () => void
   onSignOut: () => void
+  /** Opens a chat where an agent proposes the change; absent when no chat can take it. */
+  onChangeViaChat?: () => void
 }
 
-export function SettingsPage({ engine, lang, theme, push, connection, reason = null, error, device, devices, online, onChooseDevice, onToggleLanguage, onSignOut }: Props) {
+export function SettingsPage({ engine, lang, theme, push, connection, reason = null, error, device, devices, online, onChooseDevice, onToggleLanguage, onSignOut, onChangeViaChat }: Props) {
   const tone = connection === 'connected' ? 'ok' : ['failed', 'signedOut', 'offline'].includes(connection) ? 'bad' : 'wait'
   const remarqOn = useSyncExternalStore(subscribeRemarq, isRemarqEnabled)
   const bridge = useDirectBridge()
@@ -65,7 +67,7 @@ export function SettingsPage({ engine, lang, theme, push, connection, reason = n
   )
   const backupStatus = device?.snapshot.projects.find((project) => project.backupStatus != null)?.backupStatus
   const autonomous = device?.snapshot.projects.find((project) => project.autonomy != null)
-  const autoSummary = device?.snapshot.projects.find((project) => project.turnProgressAutoSummary != null)
+  const appSettings = device?.snapshot.projects.find((project) => project.appSettings != null)?.appSettings
   return (
     <section className="page">
       <Toolbar title={s('settings')} />
@@ -135,10 +137,9 @@ export function SettingsPage({ engine, lang, theme, push, connection, reason = n
                 void setRemarqEnabled(!remarqOn)
               }} />
             </Row>
-            {device && autoSummary && (
-              <AutoSummary key={device.id} engine={engine} device={device.id} project={autoSummary.id} online={online} on={autoSummary.turnProgressAutoSummary === true} />
-            )}
           </Group>
+
+          {appSettings && <AppSettingsSummary settings={appSettings} onChangeViaChat={onChangeViaChat} />}
 
           {device && autonomous?.autonomy && (
             <Autonomy key={`autonomy:${device.id}`} engine={engine} lang={lang} device={device.id} project={autonomous.id} online={online} autonomy={autonomous.autonomy} />
@@ -247,25 +248,60 @@ export function Switch({ label, on, disabled = false, onClick }: { label: string
   return <button type="button" role="switch" className="switch" aria-checked={on} aria-label={label} disabled={disabled} onClick={onClick} />
 }
 
-/** The Mac's own summaries of running turns, for all its projects. */
-function AutoSummary({ engine, device, project, online, on }: { engine: EngineLike | undefined; device: string; project: string; online: boolean; on: boolean }) {
-  const change = useMacCommand(engine)
-  /** The state the user asked for, until the Mac publishes it. */
-  const [wanted, setWanted] = useState<boolean | null>(null)
-  useEffect(() => setWanted(null), [on])
-  const shown = change.failed ? on : wanted ?? on
-  const toggle = () => {
-    uiActions.record({ element: UIElementID.settingsAutoSummaryToggle, action: 'toggle', category: 'navigation', outcome: shown ? 'off' : 'on' })
-    setWanted(!shown)
-    void change.send((owner) => commands.setTurnProgressAutoSummary({ owner, device, project }, !shown))
-  }
+/** One read-only setting. `lines` hold the long values; the user changes it through a chat. */
+export function SummaryRow({ title, value, lines = [], missing }: SummaryEntry) {
   return (
-    <>
-      <Row title={s('autoSummaryTitle')}>
-        <Switch label={s('autoSummaryTitle')} on={shown} disabled={!engine || !online || change.busy} onClick={toggle} />
-      </Row>
-      {change.failed && <div className="settings-note" role="alert"><span>{s('settingNotChanged')}</span></div>}
-    </>
+    <div className="settings-row settings-summary-row">
+      <div className="settings-row-text">
+        <strong>{title}</strong>
+        {lines.map((line, index) => <span key={index}>{line}</span>)}
+      </div>
+      {value && <span className="settings-value">{value}</span>}
+      {missing && <span className="settings-value project-folder-missing"><span className="dot bad" aria-hidden="true" />{missing}</span>}
+    </div>
+  )
+}
+
+export interface SummaryEntry {
+  title: string
+  value?: string
+  lines?: readonly string[]
+  /** What is wrong with it on the Mac. */
+  missing?: string
+}
+
+export const onOff = (on: boolean) => s(on ? 'settingOn' : 'settingOff')
+export const modelAndEffort = (model: string | null | undefined, effort: string | null | undefined) =>
+  [model, effort && effortLabel(effort)].filter(Boolean).join(' · ')
+
+const selfHealingTexts = new Map<string, StringKey>([['off', 'settingOff'], ['shadow', 'selfHealingShadow'], ['live', 'settingOn']])
+
+/** The app-wide settings that only a chat changes. */
+function AppSettingsSummary({ settings, onChangeViaChat }: { settings: RemoteAppSettingsSummary; onChangeViaChat?: () => void }) {
+  const { codingWorker, visualTaskRouting, autoArchive, sharedRoots } = settings
+  const selfHealing = selfHealingTexts.get(settings.autonomySelfHealing)
+  const entries: SummaryEntry[] = [
+    { title: s('codingWorker'), value: onOff(codingWorker.enabled), lines: [modelAndEffort(codingWorker.model, codingWorker.effort), codingWorkerLimits(codingWorker.maxTurns, codingWorker.timeoutSeconds)] },
+    { title: s('visualTaskRouting'), value: onOff(visualTaskRouting.enabled), lines: [visualTaskRouting.model] },
+    { title: s('autoSummaryTitle'), value: onOff(settings.turnProgressAutoSummary) },
+    { title: s('semanticMemory'), value: onOff(settings.semanticMemory) },
+    { title: s('selfHealing'), value: selfHealing ? s(selfHealing) : settings.autonomySelfHealing },
+    { title: s('autoArchive'), value: autoArchive.enabled ? autoArchiveAfter(autoArchive.timeoutMinutes) : s('settingOff') },
+    { title: s('sharedRoots'), value: String(settings.sharedRootsCount), lines: sharedRoots?.map(({ path, writable }) => `${path} · ${s(writable ? 'folderReadWrite' : 'folderReadOnly')}`) },
+    {
+      title: s('backlogHub'), value: s(settings.backlogHubConfigured ? 'backlogHubConfigured' : 'backlogHubNotConfigured'),
+      lines: [settings.backlogHubPath, settings.backlogHubFile, settings.backlogHubInbox].filter((line) => line != null),
+    },
+  ]
+  return (
+    <Group title={s('settingsAgents')}>
+      {entries.map((entry) => <SummaryRow key={entry.title} {...entry} />)}
+      {onChangeViaChat && (
+        <div className="settings-block">
+          <button type="button" className="button settings-via-chat" onClick={onChangeViaChat}><Icon name="pencil" size={14} />{s('changeViaChat')}</button>
+        </div>
+      )}
+    </Group>
   )
 }
 

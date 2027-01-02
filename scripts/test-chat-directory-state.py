@@ -1151,6 +1151,72 @@ class Phase3AppStateToolsTests(unittest.TestCase):
         self.assertEqual({project["project_id"]: project["coding_worker"] for project in settings["projects"]},
                          {self.proj_a: {**base, "effort": "high"}, self.proj_b: base})
 
+    def test_project_settings_app_view_and_new_project_fields(self):
+        default, without = self.call_tool("get_project_settings", {}, {"include_app": False})
+        self.assertNotIn("app", without)
+        self.assertEqual(default["app"], {
+            "coding_worker": default["coding_worker"], "visual_task_routing": {"enabled": True, "model": "claude-opus-5-6"},
+            "turn_progress_auto_summary": None, "semantic_memory": False, "autonomy": {"enabled": False, "self_healing": "off"},
+            "shared_roots": default["shared_roots"], "backlog_hub": None, "auto_archive": {"enabled": True, "timeout_minutes": 20}})
+        hidden = next(p for p in default["projects"] if p["project_id"] == self.proj_b)
+        self.assertEqual({key: hidden[key] for key in ("memory_scope", "ssh_targets", "autonomy_mode", "autonomy_verify_command", "autonomy_prepare_command",
+                                                       "autonomy_hotspots", "autonomy_protected_paths", "mcp_servers")},
+                         {"memory_scope": "isolated", "ssh_targets": [], "autonomy_mode": "off", "autonomy_verify_command": None, "autonomy_prepare_command": None,
+                          "autonomy_hotspots": [], "autonomy_protected_paths": [], "mcp_servers": {"approved": [], "available": []}})
+
+        folder = self.root / "project"
+        folder.mkdir()
+        mcp = folder / ".mcp.json"
+        servers = {"linear": {"url": "https://MUST_NEVER_BE_RETURNED"}, "db": {"command": "run", "env": {"KEY": "MUST_NEVER_BE_RETURNED"}},
+                   "switchboard_chats": {"command": "x"}, "claude_ai_mail": {"command": "x"}, "bad name": {"command": "x"}, "empty": {}}
+        mcp.write_text(json.dumps({"mcpServers": servers}), encoding="utf-8")
+        secret = "MUST_NEVER_BE_RETURNED"
+        self.app_state.update(
+            visualTaskRouting={"enabled": False, "model": " ", "x": secret}, semanticMemoryEnabled=True, coordinatorAutonomyEnabled=True,
+            autonomySelfHealingMode="shadow", autoArchiveInactiveChats=False, autoArchiveTimeoutHours=4, sqliteBackup={"key": secret},
+            backlogHub={"hubPath": "/hub", "backlogFile": "wiki/backlog.md", "inboxFolder": "inbox", "x": secret}, turnProgressAutoSummary=True)
+        self.app_state["projects"][0].update(
+            path=str(folder), memoryScope={"kind": "shared", "slug": "work"}, autonomyMode="branchOnly", autonomyVerifyCommand="make test",
+            autonomyVerifyPrepareCommand="make deps", autonomyHotspots=["a.swift"], autonomyProtectedPaths=["b/**"],
+            sshTargets=[{"host": "h", "user": "u", "keyName": secret, "port": 2222}, {"host": "h2", "user": "u", "keyName": secret}])
+        self.rebuild_metadata()
+        settings, = self.call_tool("get_project_settings", {"project": self.proj_a})
+        self.assertNotIn(secret, json.dumps(settings))
+        app, project = settings["app"], settings["projects"][0]
+        self.assertEqual(app["visual_task_routing"], {"enabled": False, "model": "claude-opus-5-6"})
+        self.assertEqual((app["semantic_memory"], app["turn_progress_auto_summary"]), (True, True))
+        self.assertEqual(app["autonomy"], {"enabled": True, "self_healing": "shadow"})
+        self.assertEqual(app["backlog_hub"], {"hub_path": "/hub", "backlog_file": "wiki/backlog.md", "inbox_folder": "inbox"})
+        self.assertEqual(app["auto_archive"], {"enabled": False, "timeout_minutes": 240})
+        self.assertEqual(project["memory_scope"], "shared:work")
+        self.assertEqual(project["ssh_targets"], [{"host": "h", "user": "u", "port": 2222}, {"host": "h2", "user": "u"}])
+        self.assertEqual((project["autonomy_mode"], project["autonomy_verify_command"], project["autonomy_prepare_command"]), ("branchOnly", "make test", "make deps"))
+        self.assertEqual((project["autonomy_hotspots"], project["autonomy_protected_paths"]), (["a.swift"], ["b/**"]))
+        self.assertEqual(project["mcp_servers"], {"approved": ["github", "linear"], "available": ["db", "linear"]})
+
+        module = load_module("_test_projects_mcp", RUNTIME_DIR / "projects.py")
+        text = mcp.read_text(encoding="utf-8")
+        for broken in (text + " " * module.MCP_FILE_LIMIT, "{", "[]", '{"mcpServers": []}'):
+            mcp.write_text(broken, encoding="utf-8")
+            self.assertEqual(module._available_mcp_servers(str(folder)), [])
+        (folder / "real.json").write_text(text, encoding="utf-8")
+        mcp.unlink()
+        mcp.symlink_to(folder / "real.json")
+        self.assertEqual(module._available_mcp_servers(str(folder)), [])
+        self.app_state["autoArchiveTimeoutMinutes"] = 60
+        self.assertEqual(module._auto_archive_view(self.app_state)["timeout_minutes"], 60)
+
+    def test_project_settings_app_is_null_without_the_store(self):
+        empty = self.root / "empty"
+        empty.mkdir()
+        calls = [{"jsonrpc": "2.0", "id": index, "method": "tools/call", "params": {"name": "get_project_settings", "arguments": arguments}}
+                 for index, arguments in enumerate(({}, {"include_app": False}, {"include_app": 1}))]
+        replies, _ = run_mcp(RUNTIME_DIR / "server.py", ["--root", str(empty), "--chat", "own", "--app-state"], calls)
+        first, second = (json.loads(replies[index]["result"]["content"][0]["text"]) for index in range(2))
+        self.assertEqual((first["status"], first["app"]), ("missing", None))
+        self.assertNotIn("app", second)
+        self.assertTrue(replies[2]["result"]["isError"])
+
     def test_usage_summary_counts_worker_outcomes_and_refused_calls(self):
         def worker(name, **extra):
             end = self.apple_now - 50
@@ -1836,6 +1902,14 @@ class SavedStateFixtureTests(unittest.TestCase):
             "proxy_credentials": [{"name": "sample-proxy", "upstream": "https://proxy.example.com", "env_var": "SAMPLE_PROXY"}],
             "ssh_targets": [],
             "grant_origins": {"preset:swift": {"source": "proposal", "chat_id": custom_role, "reason": "Sample build"}},
+            "memory_scope": "isolated",
+            "ssh_targets": [],
+            "autonomy_mode": "off",
+            "autonomy_verify_command": None,
+            "autonomy_prepare_command": None,
+            "autonomy_hotspots": [],
+            "autonomy_protected_paths": [],
+            "mcp_servers": {"approved": ["sample-server"], "available": []},
         })
         self.assertTrue(legacy_settings["hidden"])
         self.assertEqual((legacy_settings["chat_role"], legacy_settings["job_role"]), ("operator", "operator"))

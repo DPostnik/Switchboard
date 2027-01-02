@@ -70,6 +70,7 @@ import AgentContract
                                              autonomySelfCheckDir: mayControl && host != nil && ChatDirectory.autonomySelfCheckAllowed(roleID: resolvedRole?.id, coordinator: isCoordinator)
                                                  ? autonomySelfCheck.directory.path : nil,
                                              batchPoolDir: batchPoolDir,
+                                             settingsProposalsDir: appState ? SettingsProposalInbox.ensureChatFolder(forChatID: id, directory: settingsProposalDirectory)?.path : nil,
                                              maxObservationBytes: coordinatorObservationBytes(isCoordinator, agent: chat.nativeSession?.connection)) + review
     }
     /// Reserve the final tool scope before Codex creates an in-memory-only empty thread.
@@ -131,6 +132,7 @@ import AgentContract
                                              autonomySelfCheckDir: mayControl && host != nil && ChatDirectory.autonomySelfCheckAllowed(roleID: roleID, coordinator: coordinator)
                                                  ? autonomySelfCheck.directory.path : nil,
                                              batchPoolDir: batchPoolDir,
+                                             settingsProposalsDir: appState ? SettingsProposalInbox.ensureChatFolder(forChatID: id, directory: settingsProposalDirectory)?.path : nil,
                                              maxObservationBytes: coordinatorObservationBytes(coordinator && !scheduled, agent: agent)) + (crossReviews[id]?.arguments ?? [])
     }
     /// Antigravity adds its own lower ceiling to every chat (`SwitchboardMCPServers.chatDirectoryArguments`).

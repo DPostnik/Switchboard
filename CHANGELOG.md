@@ -4,6 +4,12 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Agents can now read all non-secret app and project settings via `get_project_settings` and propose structured changes via `propose_settings_change`; every proposal requires explicit user confirmation in chat, with Direct Tailscale confirmation (`DirectConfirmationGate`) for boundary-widening changes.
+
+- Web chat renders settings proposals as a structured Before → After diff card with risk badges, 1-click Apply for safe changes, Direct confirmation for boundary changes, and a Switch-to-Direct hint over Supabase.
+
+- Simplified Web Settings and Project Settings to keep only local browser preferences and fast/emergency narrowing controls interactive, showing all other settings as compact read-only summaries with a "Change via chat" / "Configure via chat" action.
+
 - Backlog decisions you make in Switchboard now reach the hub backlog on their own: when you mark a hub item `ready`, its inbox note is applied, checked and moved to `inbox/done/` without another confirmation.
 
 - A note that asks for `ready` without your decision in the app, or with different text, still waits for you.

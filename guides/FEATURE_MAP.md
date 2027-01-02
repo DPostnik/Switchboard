@@ -81,7 +81,7 @@ Concise index of Switchboard's user-facing screens, panels, and flows mapped to 
 | --- | --- |
 | Permission model & invariants (модель прав, правила доступа) | `PERMISSIONS.md`, `Sources/AppCore/AgentRoles.swift`, `Sources/AppCore/AgentCommandPolicy.swift` |
 | Project permissions & access presets UI (доступы проекта, пресеты) | `Sources/AppUI/ProjectPermissionsView.swift`, `Sources/AppCore/AccessPresets.swift`, `Sources/AppUI/WorkspaceModelPermissions.swift` |
-| Settings proposals / access request cards (запросы доступа, карточки) | `Sources/AppUI/SettingsProposalView.swift`, `Sources/AppUI/WorkspaceModel+SettingsProposals.swift`, `Sources/AppCore/SettingsProposals.swift` |
+| Settings proposals / access request cards (запросы доступа, карточки) | `Sources/AppUI/SettingsProposalView.swift`, `Sources/AppUI/WorkspaceModel+SettingsProposals.swift`, `Sources/AppCore/SettingsProposals.swift`, `ChatDirectoryRuntime/settings_proposals.py`, `Web/src/components/SettingsProposalCard.tsx` |
 | External sandbox / nono, Keychain & SSH grants (внешний песочник, nono, Keychain, SSH) | `Sources/AppCore/ExternalSandbox.swift`, `Sources/AppCore/KeychainItems.swift`, `Sources/AppCore/SSHTargets.swift`, `Sources/AppCore/SettingsProposalBoundary.swift` |
 | Capability ledger & access review skill (журнал доступов, разбор запросов) | `Sources/AppCore/CapabilityLedger.swift`, `ChatDirectoryRuntime/ledger.py`, `.agents/skills/access-review/SKILL.md` |
 

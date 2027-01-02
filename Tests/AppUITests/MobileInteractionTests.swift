@@ -616,8 +616,10 @@ private func interaction(_ kind: AgentInteraction.Kind) -> AgentInteraction {
         try FileManager.default.createDirectory(at: inbox, withIntermediateDirectories: true)
         model.settingsProposalDirectory = inbox
         var change = SettingsProposal.Change(project: project.path)
-        change.addPresets = ["apple-signing"]
-        let proposal = SettingsProposal(chat: "t", reason: "Sign iPhone", changes: [change])
+        // A command may apply only a request that narrows access.
+        model.state.projects[0].accessPresets = ["apple-signing"]
+        change.removePresets = ["apple-signing"]
+        let proposal = SettingsProposal(chat: "t", reason: "No signing", changes: [change])
         let file = inbox.appendingPathComponent("request.json")
         try JSONEncoder().encode(proposal).write(to: file)
         let card = try #require(await model.remoteSnapshot(projects: [project.id.uuidString]).chats.first?.approvals.first)
@@ -630,13 +632,13 @@ private func interaction(_ kind: AgentInteraction.Kind) -> AgentInteraction {
         var wrongProject = command; wrongProject.project = UUID().uuidString
         await #expect(throws: RemoteFailure.self) { try await model.executeRemote(wrongProject) }
         #expect(try await model.executeRemote(command) == "submitted")
-        #expect(model.state.projects[0].accessPresets?.contains("apple-signing") == true)
-        #expect(try await store.load().projects[0].accessPresets?.contains("apple-signing") == true)
+        #expect(model.state.projects[0].accessPresets?.contains("apple-signing") == false)
+        #expect(try await store.load().projects[0].accessPresets?.contains("apple-signing") == false)
         #expect(!FileManager.default.fileExists(atPath: file.path))
         #expect(model.draft == "Desktop draft")
         await #expect(throws: RemoteFailure.self) { try await model.executeRemote(command) }
 
-        change.addPresets = ["node"]
+        change.removePresets = nil; change.addPresets = ["node"]
         try JSONEncoder().encode(SettingsProposal(chat: "t", changes: [change])).write(to: file)
         let declined = try #require(await model.remoteSnapshot(projects: [project.id.uuidString]).chats.first?.approvals.first)
         let deny = RemoteCommand(owner: command.owner, device: command.device, project: command.project,

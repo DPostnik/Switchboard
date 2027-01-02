@@ -217,6 +217,8 @@ public enum DirectDangerousAction: String, Codable, CaseIterable, Sendable {
     case raiseProjectAutonomyMode = "raise_project_autonomy_mode"
     /// Publishes changes that were installed but not published; the target is a `DirectConfirmManualLiveTarget`.
     case confirmManualLive = "confirm_manual_live"
+    /// Applies an agent's settings request, also one that widens access; the target is a `DirectSettingsProposalTarget`.
+    case applySettingsProposal = "apply_settings_proposal"
 
     public static let autonomyTarget = "autonomy", watchdogTarget = "watchdog"
 }
@@ -280,6 +282,18 @@ public struct DirectConfirmManualLiveTarget: DirectActionTarget, Equatable, Send
     public var confirmDigest: String
 
     public init(kind: Kind, confirmDigest: String) { self.kind = kind; self.confirmDigest = confirmDigest }
+}
+
+/// One settings request of an agent, as the user saw it.
+public struct DirectSettingsProposalTarget: DirectActionTarget, Equatable, Sendable {
+    /// The chat that asked.
+    public var chat: String
+    /// The ID of its `RemoteApproval`.
+    public var handle: String
+    /// SHA-256 of the reviewed content, in hex.
+    public var digest: String
+
+    public init(chat: String, handle: String, digest: String) { self.chat = chat; self.handle = handle; self.digest = digest }
 }
 
 public struct DirectConfirmRequest: Codable, Equatable, Sendable {

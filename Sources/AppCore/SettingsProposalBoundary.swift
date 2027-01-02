@@ -133,14 +133,13 @@ public enum SettingsProposalBoundary {
 }
 
 extension SettingsProposalOutcome {
-    /// The outcome after Apply, from app-side facts only: `.appliedWithoutEffect` when the proposal grants nothing new except
+    /// The outcome after Apply, from app-side facts only: `.appliedWithoutEffect` when the proposal changes nothing except
     /// trusted commands the requesting chat's boundary keeps inside (each has a `noExtraAccess` note for that chat's kind),
     /// else `.applied`.
     public static func afterApply(_ review: SettingsProposalReview, notes: [SettingsProposalBoundaryNote]) -> Self {
         if !review.missingFolders.isEmpty { return .appliedPendingFolders }
         let commands = review.projects.flatMap { diff in diff.addCommands.map { (diff.projectID, $0) } }
-        guard !commands.isEmpty, review.semanticMemory == nil,
-              review.projects.allSatisfy({ $0.addPresets.isEmpty && $0.addFolders.isEmpty && $0.addKeychainItems.isEmpty && $0.addSSHTargets.isEmpty && $0.sandbox == nil && $0.memoryScope == nil }),
+        guard !commands.isEmpty, !review.changesApp, review.projects.allSatisfy(\.onlyAddsCommands),
               commands.allSatisfy({ project, command in notes.contains {
                   guard $0.projectID == project, $0.command == command, case .noExtraAccess = $0.effect else { return false }
                   return true

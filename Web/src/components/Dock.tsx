@@ -23,6 +23,7 @@ import { ChatWorkBar } from './ChatWorkBar'
 import { ControlNotice, useControlCommand } from './ControlNotice'
 import { Icon } from './Icon'
 import { shouldSubmitOnEnter } from './keys'
+import { SettingsProposalCard } from './SettingsProposalCard'
 import { approvalCommand, chatOutgoing, deliveryText, handoffCommand, latestOwnCommand, unlistedQueueCommands } from './selectors'
 import { readDraft, writeDraft } from './storage'
 
@@ -119,8 +120,10 @@ export function Dock({ engine, state, device, chat, restart, onOpen, onNewChat, 
   const answered = (reply: RemoteCommand | undefined) => (reply?.status ?? 'rejected') !== 'rejected'
   const cards: WaitingCard[] = [
     ...chat.approvals.map((approval): WaitingCard => ({
-      id: 'approval:' + approval.id, label: s('approvalRequired'), answered: answered(approvalCommand(state, device.id, chat.id, approval.id)),
-      render: () => <ApprovalCard engine={engine} state={state} device={device} chat={chat} approval={approval} />,
+      id: 'approval:' + approval.id, label: s(approval.settingsProposal ? 'settingsProposalTitle' : 'approvalRequired'), answered: answered(approvalCommand(state, device.id, chat.id, approval.id)),
+      render: () => approval.settingsProposal
+        ? <SettingsProposalCard engine={engine} state={state} device={device} chat={chat} approval={approval} proposal={approval.settingsProposal} />
+        : <ApprovalCard engine={engine} state={state} device={device} chat={chat} approval={approval} />,
     })),
     ...(chat.interactions ?? []).map((interaction): WaitingCard => ({
       id: 'interaction:' + interaction.id, label: s(interaction.kind === 'questions' ? 'question' : 'toolRequest'),
@@ -289,7 +292,7 @@ export function DeliveryNotice({ engine, state, keyValue, onMessage = false }: {
   )
 }
 
-function CollapseButton({ onClick }: { onClick: () => void }) {
+export function CollapseButton({ onClick }: { onClick: () => void }) {
   return (
     <button type="button" className="button collapse-button" aria-expanded onClick={onClick}>
       {s('collapse')}
@@ -299,7 +302,7 @@ function CollapseButton({ onClick }: { onClick: () => void }) {
 }
 
 /** A collapsed request: one row, so the transcript above can be read before answering. */
-function CollapsedCard({ title, detail, onExpand }: { title: string; detail: string; onExpand: () => void }) {
+export function CollapsedCard({ title, detail, onExpand }: { title: string; detail: string; onExpand: () => void }) {
   return (
     <div className="dock-pill attention" role="group" aria-label={title}>
       <span className="dock-pill-icon"><Icon name="diamond" size={16} /></span>

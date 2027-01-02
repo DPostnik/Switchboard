@@ -87,7 +87,7 @@ export type DirectDangerousAction = 'add_project' | 'delete_project' | 'launch_p
   | 'widen_project_role' | 'enable_project_add_on' | 'add_project_folder' | 'grant_project_folder_write' | 'enable_project_access_preset' | 'relocate_project'
   | 'run_overview_card_action'
   | 'enable_autonomy' | 'clear_autonomy_pause' | 'install_watchdog' | 'raise_project_autonomy_mode'
-  | 'confirm_manual_live'
+  | 'confirm_manual_live' | 'apply_settings_proposal'
   | (string & {})
 
 /** The target of `enable_autonomy` and `clear_autonomy_pause`. */
@@ -123,6 +123,20 @@ export interface OverviewCardActionTarget {
 /** The target as the Mac writes it: sorted keys, absent values left out. */
 export function overviewCardActionTarget({ projectID, cardID, actionID, digest, inputText, choiceID, bodyVisible }: OverviewCardActionTarget): string {
   return JSON.stringify({ actionID, bodyVisible, cardID, choiceID, digest, inputText, projectID })
+}
+
+/** One settings request of an agent, as the user saw it (`DirectSettingsProposalTarget`). */
+export interface SettingsProposalActionTarget {
+  /** The chat that asked. */
+  chat: string
+  /** `RemoteSettingsProposalPayload.handle` and `digest`. */
+  handle: string
+  digest: string
+}
+
+/** The target as the Mac writes it: sorted keys. */
+export function settingsProposalActionTarget({ chat, handle, digest }: SettingsProposalActionTarget): string {
+  return JSON.stringify({ chat, digest, handle })
 }
 
 /** What a folder is picked for. Only `project` leaves out the folders of existing projects. */

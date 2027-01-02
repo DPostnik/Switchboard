@@ -4,11 +4,11 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { storeDirectCredentials } from '../direct'
 import { setLanguage } from '../i18n'
-import { folderRemoveLabel, folderWriteLabel, s } from '../i18n/strings'
+import { folderMakeReadOnlyLabel, folderRemoveLabel, s } from '../i18n/strings'
 import { commands, InvalidCommandError, validateCommand } from '../protocol/commands'
 import { DirectTailscaleTransport, projectActionTarget } from '../protocol/directTransport'
 import { Receipts } from '../protocol/receipts'
-import type { RemoteCommand, RemoteDevice, RemoteProject } from '../protocol/types'
+import type { RemoteCommand, RemoteDevice, RemoteProject, RemoteProjectSettingsSummary } from '../protocol/types'
 import { idleVoice, type EngineState } from '../sync/engine'
 import { DirectActionsProvider } from './DirectActionsContext'
 import type { EngineLike } from './engineLike'
@@ -41,9 +41,9 @@ const roots = (extraRoots: { path: string; writable: boolean }[], id = projectID
 let state: EngineState
 let listeners: Set<() => void>
 let calls: Array<{ path: string; body: any }>
-let result: object, delta: object | null
+let delta: object | null
 let root: Root, container: HTMLElement, transport: DirectTailscaleTransport
-const onOpenProject = vi.fn()
+const onConfigureViaChat = vi.fn()
 
 const engine = {
   owner,
@@ -63,11 +63,10 @@ const update = (patch: Partial<EngineState>) => {
 }
 const settle = (status: string) => act(async () => update({ commands: state.commands.map((command, index) => index === 0 ? { ...command, status } : command) }))
 const sentControl = () => ({ chat: state.commands[0]?.chat, ...JSON.parse(state.commands[0]?.text ?? '{}') })
-const sent = (path: string) => calls.filter((call) => call.path === path).map((call) => call.body)
 
 const show = (node: ReactNode, direct = true) => act(async () => root.render(direct ? <DirectActionsProvider transport={transport}>{node}</DirectActionsProvider> : node))
 const page = (patch: Partial<RemoteProject> = {}, online = true) => (
-  <ProjectSettingsPage engine={engine} device={deviceWith([first, { ...project, ...patch }])} projectID={projectID.toLowerCase()} online={online} onOpenProject={onOpenProject} />
+  <ProjectSettingsPage engine={engine} device={deviceWith([first, { ...project, ...patch }])} projectID={projectID.toLowerCase()} online={online} onConfigureViaChat={onConfigureViaChat} />
 )
 const find = (label: string) => [...document.querySelectorAll('button')].find((item) => item.textContent === label || item.getAttribute('aria-label') === label || item.querySelector('.ellipsis')?.textContent === label)
 const press = (label: string) => act(async () => {
@@ -75,7 +74,6 @@ const press = (label: string) => act(async () => {
   if (!target) throw new Error(`No button: ${label}`)
   target.click()
 })
-const confirm = () => act(async () => document.querySelector<HTMLButtonElement>('.direct-confirm-button')!.click())
 const titles = () => [...container.querySelectorAll('h2')].map((item) => item.textContent)
 const search = (value: string) => act(async () => {
   const input = container.querySelector<HTMLInputElement>('input[type="search"]')!
@@ -89,7 +87,6 @@ beforeEach(async () => {
   storeDirectCredentials('S-1', 'origin-1')
   calls = []
   listeners = new Set()
-  result = { ok: true, projectId: projectID }
   delta = null
   state = {
     connection: 'connected', error: null, checkingConnection: false, checkResult: null, synced: true, devices: [], commands: [], own: new Set(), macs: new Map([[deviceID, null]]), macOfflineReason: new Map(), hostLoad: new Map(), linkFailure: null,
@@ -102,8 +99,6 @@ beforeEach(async () => {
     switch (url.pathname) {
       case '/api/v1/snapshot': return json({ device: deviceWith([project]), projects: roots([{ path: '/Users/me/docs', writable: false }, { path: '/Users/me/out', writable: true }]) })
       case '/api/v1/changes': return json(delta)
-      case '/api/v1/confirm': return json({ token: 'token', expiresAt: '2026-12-30T10:01:00Z', action: body.action, target: body.target, title: 'Host title', effect: 'Host effect' })
-      case '/api/v1/actions/execute': return json(result)
       case '/api/v1/fs/folders': return json({ path: '/Users/me/new', homePath: '/Users/me', canSelectCurrent: true, entries: [] })
       default: throw new TypeError(`no answer for ${path}`)
     }
@@ -122,44 +117,31 @@ afterEach(async () => {
 })
 
 describe('project autonomy mode', () => {
-  const choose = async (from: string, to: string) => {
-    await press(`${s('autonomyTitle')}: ${from}`)
-    const rows = [...document.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]')]
-    expect(rows.map((row) => row.textContent)).toEqual(['Off', 'Backlog grooming only', 'Work on branches', 'Full cycle'])
-    await act(async () => rows.find((row) => row.textContent === to)!.click())
-  }
-
-  it('lowers the mode with a command and raises it with a confirmation', async () => {
-    await show(page({ autonomyMode: 'branchOnly' }))
-    await choose('Work on branches', 'Work on branches')
+  it.each([true, false])('offers only lower modes and sends them as a command (direct: %s)', async (direct) => {
+    await show(page({ autonomyMode: 'branchOnly' }), direct)
+    const open = async () => {
+      await press(`${s('autonomyTitle')}: Work on branches`)
+      return [...document.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]')]
+    }
+    expect((await open()).map((row) => row.textContent)).toEqual(['Off', 'Backlog grooming only', 'Work on branches'])
+    await press('Work on branches')
     expect(state.commands).toEqual([])
-    await choose('Work on branches', 'Off')
+    const [off] = await open()
+    await act(async () => off!.click())
     expect(sentControl()).toEqual({ chat: 'autonomy-mode:' + projectID.toLowerCase(), action: 'set_project_autonomy_mode', input: 'off' })
     expect(find(`${s('autonomyTitle')}: Work on branches`)!.disabled).toBe(true)
     await settle('rejected')
     expect(container.textContent).toContain(s('settingNotChanged'))
-
-    await choose('Work on branches', 'Full cycle')
-    const action = 'raise_project_autonomy_mode', target = JSON.stringify({ project: projectID, value: 'fullCycle' })
-    expect(sent('/api/v1/confirm')).toEqual([{ action, target }])
-    await confirm()
-    expect(sent('/api/v1/actions/execute')).toEqual([{ action, target, confirmationToken: 'token' }])
-    expect(state.commands).toHaveLength(1)
+    expect(calls).toEqual([])
   })
 
-  it('never raises it over the cloud', async () => {
-    await show(page({ autonomyMode: 'off' }), false)
-    await choose('Off', 'Full cycle')
-    expect(document.body.textContent).toContain(s('directOnlyAction'))
-    expect(state.commands).toEqual([])
-  })
-
-  it('is absent on an older Mac and is found by the search', async () => {
+  it('is absent on an older Mac, and has no menu when nothing is lower', async () => {
     await show(page())
     expect(titles()).not.toContain('Autonomy')
     await show(page({ autonomyMode: 'off' }))
-    await search('full cycle')
+    await search(s('autonomyTitle'))
     expect(titles()).toEqual(['Autonomy'])
+    expect(container.querySelector('.settings-card button')).toBeNull()
   })
 })
 
@@ -215,20 +197,25 @@ describe('project settings contract', () => {
 })
 
 describe('ProjectSettingsPage', () => {
-  it('takes a narrower role at once and confirms any other one', async () => {
+  const config: RemoteProjectSettingsSummary = {
+    chatModels: { claude: { model: 'claude-opus', effort: 'high' }, codex: { effort: 'low' } }, codingWorker: { enabled: false, effort: 'max' }, jobRole: 'reader', commandSandbox: true,
+    sandboxCommands: ['npm test', 'swift test'], developmentEnvFiles: true, memoryScope: 'shared:acedia', allowedDomains: ['a.com', 'b.com'], cookieSites: ['c.com'],
+    keychainItems: [{ service: 'token' }, { service: 'sign', account: 'me' }], mcpServers: ['linear'], autonomyVerifyCommand: 'make check', autonomyPrepareCommand: 'make deps',
+    autonomyHotspots: ['a.ts'], autonomyProtectedPaths: ['b.ts'], extraRootsCount: 2,
+  }
+  const group = (title: string) => [...container.querySelectorAll('.settings-group')].find((item) => item.querySelector('h2')?.textContent === title)!
+  const rows = () => [...group(s('projectConfiguration')).querySelectorAll('.settings-row')].map((row) => [...row.querySelectorAll('strong, .settings-row-text span, .settings-value')].map((item) => item.textContent))
+
+  it('offers only narrower roles', async () => {
     await show(page())
     await press('Role for new chats: Developer')
+    expect([...document.querySelectorAll('[role="menuitemradio"]')].map((row) => row.textContent)).toEqual(['Developer', 'Reader'])
     await press('Reader')
     expect(sentControl()).toEqual({ chat: 'project-narrow:' + projectID.toLowerCase(), action: 'narrow_project_access', cardAction: 'role', input: 'reader' })
     expect(calls).toEqual([])
-    await settle('submitted')
-
-    await press('Role for new chats: Developer')
-    await press('Operator')
-    expect(state.commands).toHaveLength(1)
-    await confirm()
-    expect(sent('/api/v1/actions/execute')).toEqual([{ action: 'widen_project_role', target: `{"project":"${projectID}","value":"operator"}`, confirmationToken: 'token' }])
-    expect(document.querySelector('.modal-sheet')).toBeNull()
+    await show(page({ narrowerProjectRoles: [] }))
+    expect(group(s('projectRole')).querySelector('button')).toBeNull()
+    expect(group(s('projectRole')).textContent).toContain('Developer')
   })
 
   it('shows a waiting and a refused change', async () => {
@@ -236,28 +223,17 @@ describe('ProjectSettingsPage', () => {
     await press(s('handoffAddOnMail'))
     expect(sentControl()).toMatchObject({ cardAction: 'remove_add_on', input: 'mail' })
     expect(container.textContent).toContain(s('projectSettingsSaving'))
-    expect(find('Docker')!.disabled).toBe(true)
+    expect(find('Xcode')!.disabled).toBe(true)
     await settle('rejected')
     expect(container.querySelector('[role="alert"]')!.textContent).toBe(s('settingNotChanged'))
-    expect(find('Docker')!.disabled).toBe(false)
+    expect(find('Xcode')!.disabled).toBe(false)
     await settle('uncertain')
     expect(container.querySelector('[role="alert"]')!.textContent).toBe(s('statusUncertain'))
   })
 
   it.each([
-    ['userChrome', () => s('handoffAddOnUserChrome'), 'enable_project_add_on', { value: 'userChrome' }],
-    ['docker', () => 'Docker', 'enable_project_access_preset', { value: 'docker' }],
-    ['folder', () => folderWriteLabel('/Users/me/docs'), 'grant_project_folder_write', { path: '/Users/me/docs', writable: true }],
-  ])('confirms more access: %s', async (_, label, action, change) => {
-    await show(page())
-    await press(label())
-    expect(sent('/api/v1/confirm')).toEqual([{ action, target: projectActionTarget({ project: projectID, ...change }) }])
-    expect(state.commands).toEqual([])
-  })
-
-  it.each([
     [() => 'Xcode', 'remove_access_preset', 'xcode'],
-    [() => folderWriteLabel('/Users/me/out'), 'folder_read_only', '/Users/me/out'],
+    [() => folderMakeReadOnlyLabel('/Users/me/out'), 'folder_read_only', '/Users/me/out'],
     [() => folderRemoveLabel('/Users/me/docs'), 'remove_folder', '/Users/me/docs'],
   ])('takes access away at once: %#', async (label, cardAction, input) => {
     await show(page())
@@ -266,89 +242,59 @@ describe('ProjectSettingsPage', () => {
     expect(calls).toEqual([])
   })
 
-  it('adds a folder read-only unless writing is chosen', async () => {
+  it('offers nothing that widens access', async () => {
     await show(page())
-    for (const writable of [false, true]) {
-      await press(s('folderGrant'))
-      if (writable) await press(s('folderReadWrite'))
-      await press(s('folderSelect'))
-      await confirm()
-      expect(sent('/api/v1/actions/execute').at(-1)).toMatchObject({ action: 'add_project_folder', target: projectActionTarget({ project: projectID, path: '/Users/me/new', writable }) })
-    }
-    expect(calls[0]!.path).toBe('/api/v1/fs/folders?mode=folder')
+    for (const label of [s('handoffAddOnUserChrome'), 'Docker', folderMakeReadOnlyLabel('/Users/me/docs')]) expect(find(label)).toBeUndefined()
+    for (const item of container.querySelectorAll('[role="switch"]')) expect(item.getAttribute('aria-checked')).toBe('true')
   })
 
-  it('moves the project folder, follows a merge and keeps the warning', async () => {
-    result = { ok: true, projectId: otherID, message: 'Two chats stayed.' }
-    await show(page({ folderMissing: true }))
-    expect(container.textContent).toContain('/Users/me/app')
-    expect(container.textContent).toContain(s('projectFolderMissing'))
-    await press(s('folderRelocate'))
-    await press(s('folderSelect'))
-    // The merged project can leave the snapshot before the answer arrives.
-    const merged = deviceWith([{ ...first, narrowerProjectRoles: [] }])
-    await show(<ProjectSettingsPage engine={engine} device={merged} projectID={projectID} online onOpenProject={onOpenProject} />)
-    expect(container.textContent).toContain(s('projectSettingsMissing'))
-    await confirm()
-    expect(sent('/api/v1/actions/execute')).toMatchObject([{ action: 'relocate_project', target: projectActionTarget({ project: projectID, path: '/Users/me/new' }) }])
-    expect(onOpenProject).toHaveBeenCalledWith(otherID)
-    await show(<ProjectSettingsPage engine={engine} device={merged} projectID={otherID} online onOpenProject={onOpenProject} />)
-    expect(container.querySelector('[role="alert"]')!.textContent).toBe('Two chats stayed.')
+  it('configures the rest through a chat', async () => {
+    await show(page())
+    await press(s('configureViaChat'))
+    expect(onConfigureViaChat).toHaveBeenCalledWith(projectID)
+    await show(<ProjectSettingsPage engine={engine} device={deviceWith([project])} projectID={projectID} online />)
+    expect(find(s('configureViaChat'))).toBeUndefined()
   })
 
-  it('stays on a moved project that was not merged', async () => {
-    result = { ok: true, projectId: projectID.toLowerCase() }
-    await show(page())
-    await press(s('folderRelocate'))
-    await press(s('folderSelect'))
-    await confirm()
-    expect(onOpenProject).not.toHaveBeenCalled()
-    expect(container.querySelector('[role="alert"]')).toBeNull()
+  it('shows the configuration read-only', async () => {
+    await show(page({ projectSettings: config, models: [{ id: 'claude-opus', name: 'Opus' }], sshTargets: ['ci@build.example.com', ' deploy@web.example.com:2222 ', ' '] }))
+    expect(rows()).toEqual([
+      ['Project folder', '/Users/me/app'], ['Chat models', 'Claude: Opus · High', 'Codex: Low'], ['Claude coding worker', 'Maximum', 'Off'], ['Role for routines', 'Reader'],
+      ['Command sandbox', 'npm test', 'swift test', 'On · trusted commands: 2'], ['Reading development .env files', 'On'], ['Memory group', 'Shared: acedia'],
+      ['Allowed domains', 'a.com, b.com'], ['Cookie import', 'c.com'], ['Keychain items', 'token, sign (me)'], ['Approved MCP servers', 'linear'],
+      ['SSH targets', 'ci@build.example.com, deploy@web.example.com:2222'], ['Check command of autonomous branches', 'make check'], ['Preparation command of the check', 'make deps'],
+      ['Shared files of autonomy', 'a.ts'], ['Protected files of autonomy', 'b.ts'],
+    ])
+    expect(group(s('projectConfiguration')).querySelector('button, input, select')).toBeNull()
+  })
+
+  it('shows the defaults of a project without settings of its own', async () => {
+    await show(page({ projectSettings: { jobRole: 'audit', commandSandbox: false, developmentEnvFiles: false, memoryScope: 'isolated', extraRootsCount: 0 } }))
+    expect(rows().slice(1)).toEqual([
+      ['Chat models', 'Default'], ['Claude coding worker', 'Follows app settings'], ['Role for routines', 'audit'], ['Command sandbox', 'Off'], ['Reading development .env files', 'Off'],
+      ['Memory group', 'This project only'],
+    ])
   })
 
   it('searches sections and their items', async () => {
-    await show(page())
-    expect(titles()).toEqual([s('projectRole'), s('projectAddOns'), s('projectFolders'), s('projectAccessSets')])
-    await search('dock')
+    await show(page({ projectSettings: config, sshTargets: ['ci@build.example.com'] }))
+    expect(titles()).toEqual([s('projectRole'), s('projectAddOns'), s('projectExtraFolders'), s('projectAccessSets'), s('projectConfiguration')])
+    await search('xco')
     expect(titles()).toEqual([s('projectAccessSets')])
-    expect(find('Xcode')).toBeUndefined()
     await search('me/docs')
-    expect(titles()).toEqual([s('projectFolders')])
-    await search('access sets')
-    expect(find('Xcode')).toBeDefined()
+    expect(titles()).toEqual([s('projectExtraFolders')])
+    await search('build.example')
+    expect(rows()).toEqual([['SSH targets', 'ci@build.example.com']])
     await search('zzz')
     expect(container.textContent).toContain(s('projectSettingsNothing'))
   })
 
-  it.each(['en', 'ru'] as const)('lists SSH targets read-only with a Mac-only note (%s)', async (lang) => {
-    setLanguage(lang)
-    await show(page({ sshTargets: ['ci@build.example.com', ' deploy@web.example.com:2222 ', ' '] }))
-    const group = [...container.querySelectorAll('.settings-group')].find((item) => item.querySelector('h2')?.textContent === s('projectSSHTargets'))!
-    expect([...group.querySelectorAll('.settings-row strong')].map((item) => item.textContent)).toEqual(['ci@build.example.com', 'deploy@web.example.com:2222'])
-    expect(group.querySelector('.settings-hint')!.textContent).toBe(s('projectSSHTargetsMacOnly'))
-    expect(group.querySelector('button, input, select, [role="switch"]')).toBeNull()
-
-    await search('2222')
-    expect(titles()).toEqual([s('projectSSHTargets')])
-    expect(container.textContent).not.toContain('ci@build.example.com')
-    expect(container.textContent).not.toContain(s('projectSettingsNothing'))
-    await search(s('projectSSHTargets'))
-    expect(container.textContent).toContain('ci@build.example.com')
-  })
-
-  it.each([undefined, null, [], [' ']])('hides the SSH section without targets (%j)', async (sshTargets) => {
-    await show(page({ sshTargets }))
-    expect(titles()).not.toContain(s('projectSSHTargets'))
-  })
-
   it.each(['en', 'ru'] as const)('narrows but shows no folders on the cloud site (%s)', async (lang) => {
     setLanguage(lang)
-    await show(page(), false)
-    expect(container.textContent).toContain(s('projectFoldersDirectOnly'))
+    await show(page({ projectSettings: config, folderMissing: true }), false)
+    expect(rows()[0]).toEqual([s('projectFolder'), s('projectFoldersDirectOnly'), s('projectFolderMissing')])
+    expect(rows().at(-1)).toEqual([s('projectExtraFolders'), s('projectFoldersDirectOnly'), '2'])
     expect(container.textContent).not.toContain('/Users/me')
-    expect(find(s('folderGrant'))).toBeUndefined()
-    await press('Docker')
-    expect(document.querySelector('.modal-sheet')!.textContent).toContain(s('directOnlyAction'))
     await press(s('handoffAddOnMail'))
     expect(sentControl()).toMatchObject({ cardAction: 'remove_add_on' })
     expect(calls).toEqual([])

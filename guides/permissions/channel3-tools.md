@@ -44,6 +44,7 @@ All channel 3 servers run outside the external boundary behind the MCP relay (`S
 | `--chat-archive` | Current interactive Overview coordinator only (`id == coordinator.chat?.id`) | `archive_chat`, `unarchive_chat` (`chat-archive-requests/` outside sandbox) |
 | `--auto-archive-control` | Same as `--app-state`: interactive built-in `Developer` and `Operator`, and the Overview coordinator (`appStateAllowed(roleID:coordinator:)`); never without `--app-state`, never with `--references` | `configure_auto_archive` (`auto-archive-control-requests/` outside sandbox) |
 | `--cold-offload-control` | Same as `--auto-archive-control`: never without `--app-state`, never with `--references` | `cold_offload` (`cold-offload-control-requests/` outside sandbox) |
+| `--settings-proposals-dir` | Same as `--app-state`, with a valid `--chat`; never without `--app-state`, never with `--references` | `propose_settings_change` (writes one proposal file into the chat's own folder of `settings-proposals/`, outside sandbox) |
 | `--chat-control` | Current interactive Overview coordinator only (`id == coordinator.chat?.id`), with `--chat-control-token-file` | `send_chat_message`, `stop_chat`, `continue_chat`, `set_chat_model`, `list_pending_access_requests`, `decide_access_request`, `launch_handoff`, `launch_plan`, `pause_plan`, `resume_plan`, `set_plan_auto_advance`, `append_plan_step`, `update_plan_step`, `advance_plan_step` (`coordinator-chat-control-requests/` outside sandbox) |
 | `--chat-control-token-file` | Paired with `--chat-control` | `0600` file with the token of this launch and coordinator chat; read by the server at each call |
 | `--coordinator` | Overview coordinator chat | Short defaults in `list_backlog` and `inspect_chat` (`12 000` B ceiling) |
@@ -73,6 +74,32 @@ Transport and formatting flags (excluded from functional gate checks): `--chat`,
   autonomous workers, the coordinator, `Reader`, `Editor`, `Routine operator`, custom roles and other
   projects never get it. Scenarios: `green_pipeline`, `yellow_branch_ready`, `red_non_blocking`,
   `self_healing_priority` (a P1 incident and a confirmed backlog item at once: the repair starts, restarts and merges first) and `all`.
+- **Settings proposals (channel 4, extended 2027-01-01):** a proposal may change every non-secret app
+  setting (`semanticMemory`, `turnProgressAutoSummary`, `codingWorker`, `visualTaskRouting`,
+  `autonomyEnabled`, `autonomySelfHealing`, shared roots, backlog hub) and project setting (roles,
+  default add-ons, sandbox, `.env` reading, sets, folders, commands, Keychain items, SSH targets,
+  domains, cookie sites, MCP servers, models, coding worker, autonomy, memory group). Agents never
+  apply anything: the user's Apply on the Mac or Web is the only way in. Invalid values are refused
+  with a line in `skipped`, never adjusted; the app computes each MCP fingerprint from `.mcp.json`.
+  - **Typed request (`propose_settings_change`, `settings_proposals.py`, 2027-01-01):** the preferred way where
+    `--app-state` is on; other chats keep writing JSON to `$SWITCHBOARD_SETTINGS_PROPOSALS`, and both use the same
+    format and review. The tool takes strict snake_case fields (1-32 projects, `reason` up to 300 characters, 64 KiB),
+    refuses unknown fields without repeating their names, and writes `prop-<12hex>.json` (`0600`, atomic, no symlinked
+    folder). It applies nothing and has no `chat` field: the folder comes from the app
+    (`SettingsProposalInbox.ensureChatFolder`), which maps it to the chat, so an agent cannot name another author.
+  - **Risk** (`SettingsProposalReview.risk`, from the effective diff only, never agent text):
+    `boundary` if any item adds or widens a grant, raises autonomy or self-healing, changes the
+    backlog hub, or touches the autonomy commands and path lists; roles are `safe` only when
+    `ProjectAccessChangePolicy.isStrictlyNarrowerRole`. Removing the last allowed domain is `boundary`,
+    because an empty list opens the network. Removals, downgrades to read-only, models, coding worker,
+    memory and summaries are `safe`. The risk is a label and never skips Apply.
+  - **Host-only, always refused:** mail account, SQLite backup, proxy credentials, watchdog digest,
+    circuit breaker, rclone/OAuth, Direct Tailscale keys, Keychain secret values, grant origins
+    (`SettingsProposalSecrets`). Only the field name is reported. SSH key names stay on the Mac.
+  - **Web routing** (`RemoteSettingsProposals`): a chat publishes requests that touch its own project or
+    only app settings; only the Overview coordinator may ask for other projects alone. The chat's
+    project and every target must be shared. A handle expires when a target project, an app setting,
+    the file or the chat changes.
 - **Cross-project / task handoff staging (2026-12-17):** `list_projects` and `prepare_handoff`
   (`--handoff-inbox`, outside every sandbox) create no chat, execute nothing, and grant no
   cross-project access (invariants 1 and 5); the user clicks Launch or Dismiss on
@@ -206,6 +233,12 @@ Transport and formatting flags (excluded from functional gate checks): `--chat`,
   Antigravity gets `--max-observation-bytes 9000`). `--schedule-control` strictly for interactive
   built-in `Operator` (`ScheduleControl` atomic claim/receipt mailbox; `roleID`, `precondition`,
   `route`, one-time runs, deletion stay owner-only in UI; no auto-retry, invariant 13).
+- **Settings reading (`get_project_settings`, extended 2027-01-01):** every field is allowlisted in `projects.py`. `app`
+  (`include_app`, default true) has the coding worker, visual task routing, semantic memory, autonomy switches, shared roots,
+  backlog hub and auto-archive; `turn_progress_auto_summary` is `null` because the app keeps it in its preferences, which the
+  tool does not read. Projects add the memory group, autonomy mode, commands and path lists, `ssh_targets` (host, user and
+  port; never the key name) and `mcp_servers` (`approved`, and `available` names from a regular, non-symlink `.mcp.json` of
+  at most 64 KiB; never commands, URLs or environment values). Mail, backup, proxy and OAuth secrets never appear.
 - **Account limits (`get_account_limits`, `--app-state`, 2026-12-27):** `limits.py` reads only `account-limits.json`, a `0600`
   file of its own in the data folder, never `chat-directory.json`, so chats without `--app-state` cannot reach it. The app
   writes provider, state, windows and low windows; no email, account label, account ID or token. `refresh: true` puts a

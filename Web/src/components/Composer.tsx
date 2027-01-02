@@ -43,7 +43,14 @@ export function returnToDraft(key: string, sent: string): void {
   for (const listener of draftListeners) listener(key)
 }
 
-/** The persistent draft of a chat key, shared with `returnToDraft`. */
+/** Puts a suggested text into the chat's message field, unless the user already has a draft there. */
+export function prefillChatDraft(key: string, text: string): void {
+  if (readDraft(key).trim() !== '') return
+  writeDraft(key, text)
+  for (const listener of draftListeners) listener(key)
+}
+
+/** The persistent draft of a chat key, shared with `returnToDraft` and `prefillChatDraft`. */
 export function useDraft(key: string): [string, (next: string | ((previous: string) => string)) => void] {
   const [state, setState] = useState(() => ({ key, text: readDraft(key) }))
   const draft = state.key === key ? state.text : readDraft(key)

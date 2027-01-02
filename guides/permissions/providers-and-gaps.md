@@ -212,6 +212,11 @@ another worktree. Nothing answers a request from this verdict yet.
   - *Narrowing works on both transports without a confirmation:* `RemoteControl.narrowProjectAccess`
     (`role`, `remove_add_on`, `folder_read_only`, `remove_folder`, `remove_access_preset`) removes
     only a right the project has now; everything else is refused, also over Direct.
+  - *Settings proposals follow the same split (2027-01-01):* a `safe` proposal is approved with one ordinary
+    `allow` command on both transports. A `boundary` one is refused as a command, also over Direct, and stays
+    pending; only `apply_settings_proposal` (`DirectSettingsProposalTarget`: chat, handle, SHA-256 `digest` of the
+    reviewed content) applies it after the Direct confirmation. Declining works everywhere. The snapshot's
+    `appSettings` and `projectSettings` carry no secrets; shared folder and backlog hub paths go only over Direct.
   - *Dimension-strict role rule (`ProjectAccessChangePolicy.isStrictlyNarrowerRole`):* a role change
     is narrowing only between built-in roles, to a lower rank, when no profile dimension gains a
     right. Editor -> Reader (network, connectors), Developer -> Reader (connectors, no prompts) and

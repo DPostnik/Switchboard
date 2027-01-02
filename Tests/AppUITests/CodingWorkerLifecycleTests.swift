@@ -314,7 +314,8 @@ private enum RevocationSite: CaseIterable {
     defer { fixture.remove() }
     fixture.isolateInbox()
     model.state.projects[0].chatRoleID = AgentRoleID.developer
-    model.state.projects[0].accessPresets = []
+    // A command may apply only a request that narrows access.
+    model.state.projects[0].accessPresets = site == .phoneProposal ? ["node"] : []
     let project = model.state.projects[0]
     model.projectID = project.id
     model.chatID = id
@@ -323,7 +324,7 @@ private enum RevocationSite: CaseIterable {
     model.settingsProposalDirectory = proposals
     if site == .proposal || site == .phoneProposal {
         var change = SettingsProposal.Change(project: project.path)
-        change.addPresets = ["node"]
+        if site == .phoneProposal { change.removePresets = ["node"] } else { change.addPresets = ["node"] }
         try JSONEncoder().encode(SettingsProposal(chat: id, reason: "Build", changes: [change])).write(to: proposals.appendingPathComponent("p.json"))
         model.refreshSettingsProposals()
     }

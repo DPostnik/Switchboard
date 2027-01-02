@@ -551,7 +551,7 @@ extension RemoteCommand {
              RemoteControl.enableProjectAddOn, RemoteControl.addProjectFolder, RemoteControl.grantProjectFolderWrite,
              RemoteControl.enableProjectAccessPreset, RemoteControl.relocateProject, RemoteControl.runOverviewCardAction,
              RemoteControl.enableAutonomy, RemoteControl.clearAutonomyPause, RemoteControl.installWatchdog, RemoteControl.raiseProjectAutonomyMode,
-             RemoteControl.confirmManualLive:
+             RemoteControl.confirmManualLive, RemoteControl.applySettingsProposal:
             throw refuseWithoutConfirmation(control.action, target: control.input ?? command.project)
         default: throw RemoteFailure.invalidCommand
         }
@@ -562,6 +562,35 @@ extension RemoteCommand {
             AppLog.remote.notice("Remote command \(action, privacy: .public) refused: \(refusal.rawValue, privacy: .public)")
         }
         return .invalidCommand
+    }
+    private enum SettingsProposalDecision { case done, notApplied, uncertain }
+    /// Applies or declines a request that `RemoteSettingsProposals.take` handed out, then continues the chat that asked.
+    private func decideSettingsProposal(_ review: SettingsProposalReview, allow: Bool, chat: String) async -> SettingsProposalDecision {
+        let outcome: SettingsProposalOutcome = allow ? .afterApply(review, notes: proposalBoundaryNotes(review)) : .rejected
+        if allow, !applyReviewedSettingsProposal(review) { return .notApplied }
+        guard SettingsProposalInbox.remove(review.id, directory: settingsProposalDirectory) else {
+            persist()
+            return .uncertain
+        }
+        await refreshSettingsProposalsAsync()
+        // A failed durable save is uncertain, never a false success or an invitation to resend.
+        if allow {
+            guard await saveSettingsDecision() else { return .uncertain }
+            persist()
+        }
+        // Use the same fixed continuation as a desktop decision, without proposal-supplied text.
+        if queueContinuation(chat, text: outcome.message()) {
+            guard await saveSettingsDecision() else { return .uncertain }
+        }
+        AppLog.lifecycle.notice("Web resolved settings proposal \(review.id, privacy: .public): \(allow ? "allow" : "deny", privacy: .public)")
+        return .done
+    }
+    private func saveSettingsDecision() async -> Bool {
+        do { try await store.save(state); return true } catch {
+            self.error = error.localizedDescription
+            persist()
+            return false
+        }
     }
     private func remoteCoordinatorAgent(_ tag: String) throws -> AgentConnectionID {
         guard let agent = coordinator.agents.first(where: { remoteCoordinatorAgentTag($0) == tag }) else { throw RemoteFailure.invalidCommand }
@@ -679,43 +708,21 @@ extension RemoteCommand {
         // agent must not prevent the phone from resolving a project access request.
         if ["allow", "deny"].contains(command.kind) {
             await refreshSettingsProposalsAsync()
+            let allow = command.kind == "allow"
             if let handle = command.approval,
                state.chats.contains(where: { $0.id == command.chat && !$0.isArchived && $0.projectID.uuidString == command.project }),
-               command.kind == "deny" || command.text == RemoteCommand.projectSettingsDecision,
-               let review = remoteSettingsProposals.take(handle: handle, chat: command.chat, allow: command.kind == "allow",
-                                                         sharedProjects: state.remoteProjectIDs) {
-                guard let chat = state.chats.first(where: { $0.id == command.chat && !$0.isArchived }),
-                      chat.projectID.uuidString == command.project else { throw RemoteFailure.invalidCommand }
-                let outcome: SettingsProposalOutcome = command.kind == "allow"
-                    ? .afterApply(review, notes: proposalBoundaryNotes(review)) : .rejected
-                if command.kind == "allow" {
-                    guard state.apply(review) else { throw RemoteFailure.invalidCommand }
-                    for project in review.projects { stopCodingWorkers(forProject: project.projectID, reason: .permissionRevoked) }
+               !allow || command.text == RemoteCommand.projectSettingsDecision {
+                // A command carries no confirmation, so a request that may widen access stays undecided.
+                if allow, remoteSettingsProposals.entry(handle: handle, chat: command.chat, sharedProjects: state.remoteProjectIDs)?.review.risk == .boundary {
+                    throw refuseWithoutConfirmation(RemoteControl.applySettingsProposal, target: handle)
                 }
-                guard SettingsProposalInbox.remove(review.id, directory: settingsProposalDirectory) else {
-                    persist()
-                    return "uncertain"
-                }
-                await refreshSettingsProposalsAsync()
-                if command.kind == "allow" {
-                    // A failed durable save is uncertain, never a false success or an invitation to resend.
-                    do { try await store.save(state) } catch {
-                        self.error = error.localizedDescription
-                        persist()
-                        return "uncertain"
-                    }
-                    persist()
-                }
-                // Use the same fixed continuation as a desktop decision, without proposal-supplied text.
-                if queueContinuation(chat.id, text: outcome.message()) {
-                    do { try await store.save(state) } catch {
-                        self.error = error.localizedDescription
-                        persist()
-                        return "uncertain"
+                if let review = remoteSettingsProposals.take(handle: handle, chat: command.chat, allow: allow, sharedProjects: state.remoteProjectIDs) {
+                    switch await decideSettingsProposal(review, allow: allow, chat: command.chat) {
+                    case .notApplied: throw RemoteFailure.invalidCommand
+                    case .uncertain: return "uncertain"
+                    case .done: return "submitted"
                     }
                 }
-                AppLog.lifecycle.notice("Phone resolved settings proposal \(review.id, privacy: .public): \(command.kind, privacy: .public)")
-                return "submitted"
             }
         }
         // Pinning and auto-archive protection belong to chat metadata, not a live agent connection.
@@ -1550,6 +1557,7 @@ extension RemoteCommand {
             case .installWatchdog: try installWatchdogSummary(request.target)
             case .raiseProjectAutonomyMode: try raisedAutonomyMode(request.target).summary
             case .confirmManualLive: try manualLiveSummary(request.target)
+            case .applySettingsProposal: try await applySettingsProposalSummary(request.target)
             }
         } catch { return .failure(error) }
         let issued = directConfirmationGate.issue(sessionID: sessionID, action: action.rawValue, target: confirmedSubject(action, summary.target))
@@ -1579,6 +1587,7 @@ extension RemoteCommand {
             case .installWatchdog: try installDirectWatchdog(request.target)
             case .raiseProjectAutonomyMode: try raiseDirectAutonomyMode(request.target)
             case .confirmManualLive: try await confirmDirectManualLive(request.target)
+            case .applySettingsProposal: try await applyDirectSettingsProposal(request.target)
             }
             AppLog.remote.notice("Direct action \(action.rawValue, privacy: .public) done")
             return .success(response)
@@ -1614,6 +1623,7 @@ extension RemoteCommand {
             request.projectID = UUID(uuidString: request.projectID)?.uuidString ?? request.projectID
             return request.target
         case .confirmManualLive: return DirectConfirmManualLiveTarget(target)?.target ?? target
+        case .applySettingsProposal: return DirectSettingsProposalTarget(target).map(Self.canonical)?.target ?? target
         }
     }
 
@@ -1842,7 +1852,7 @@ extension RemoteCommand {
                      Self.folderWriteEffect, [projectLine, L10n.text("Папка на Mac: \(path)", "Folder on the Mac: \(path)")]),
                     project, { self.changeProjectAccess(project, extraRoots: changed) })
         case .addProject, .deleteProject, .launchPlanStepFullAccess, .relocateProject, .runOverviewCardAction,
-             .enableAutonomy, .clearAutonomyPause, .installWatchdog, .raiseProjectAutonomyMode, .confirmManualLive: throw Self.unknownDirectAction
+             .enableAutonomy, .clearAutonomyPause, .installWatchdog, .raiseProjectAutonomyMode, .confirmManualLive, .applySettingsProposal: throw Self.unknownDirectAction
         }
     }
     private static var folderWriteEffect: String {
@@ -1989,6 +1999,52 @@ extension RemoteCommand {
             case .unavailable: throw Self.unpublishedUnavailable
             case .failed: throw Self.directError(409, "not_published", ReleasePoolText.outcome(result))
             }
+        }
+    }
+
+    // MARK: apply_settings_proposal
+
+    private static func canonical(_ target: DirectSettingsProposalTarget) -> DirectSettingsProposalTarget {
+        .init(chat: target.chat, handle: UUID(uuidString: target.handle)?.uuidString ?? target.handle, digest: target.digest.lowercased())
+    }
+    private static var proposalNotApplicable: DirectActionError {
+        directError(409, "proposal_not_applicable", L10n.text("Этот запрос нельзя применить удалённо. Проверь его на Mac.",
+                                                              "This request cannot be applied remotely. Review it on the Mac."))
+    }
+    /// The request as it reads now, both before the confirmation and before it is applied.
+    private func settingsProposal(_ target: String) async throws(DirectActionError)
+        -> (target: DirectSettingsProposalTarget, chat: Chat, review: SettingsProposalReview, notes: [SettingsProposalBoundaryNote]) {
+        guard let target = DirectSettingsProposalTarget(target).map(Self.canonical) else { throw Self.invalidProjectTarget }
+        await refreshSettingsProposalsAsync()
+        guard let chat = state.chats.first(where: { $0.id == target.chat && !$0.isArchived }), state.remoteProjectIDs.contains(chat.projectID.uuidString),
+              let entry = remoteSettingsProposals.entry(handle: target.handle, chat: chat.id, sharedProjects: state.remoteProjectIDs) else {
+            throw Self.directError(404, "proposal_not_found", L10n.text("Такого запроса настроек уже нет: он решён или изменился.",
+                                                                        "This settings request no longer exists: it was decided or has changed."))
+        }
+        guard entry.digest == target.digest else {
+            throw Self.directError(409, "proposal_changed", L10n.text("Запрос настроек изменился. Проверь его ещё раз.",
+                                                                      "The settings request changed. Review it again."))
+        }
+        guard entry.canAllow else { throw Self.proposalNotApplicable }
+        return (target, chat, entry.review, entry.notes)
+    }
+    private func applySettingsProposalSummary(_ target: String) async throws(DirectActionError) -> ActionSummary {
+        let (target, _, review, notes) = try await settingsProposal(target)
+        let title = review.projects.isEmpty ? L10n.text("Изменить настройки приложения?", "Change the app settings?")
+            : review.changesApp ? L10n.text("Изменить настройки приложения и проекта?", "Change the app and project settings?")
+            : L10n.text("Изменить настройки проекта?", "Change the project settings?")
+        return (target.target, title, review.remoteEffect(), review.confirmationDetails(boundaryNotes: notes))
+    }
+    private func applyDirectSettingsProposal(_ target: String) async throws(DirectActionError) -> DirectExecuteActionResponse {
+        let (target, chat, _, _) = try await settingsProposal(target)
+        guard let review = remoteSettingsProposals.take(handle: target.handle, chat: chat.id, allow: true, sharedProjects: state.remoteProjectIDs,
+                                                        allowBoundary: true, expectedDigest: target.digest) else { throw Self.proposalNotApplicable }
+        switch await decideSettingsProposal(review, allow: true, chat: chat.id) {
+        case .done: return DirectExecuteActionResponse(ok: true, projectId: chat.projectID.uuidString, chatId: chat.id)
+        case .notApplied: throw Self.proposalNotApplicable
+        case .uncertain:
+            throw Self.directError(409, "proposal_uncertain", L10n.text("Настройки могли измениться, но Mac не завершил запрос. Проверь их на Mac, прежде чем повторять.",
+                                                                        "The settings may have changed, but the Mac did not finish the request. Check them on the Mac before you try again."))
         }
     }
 

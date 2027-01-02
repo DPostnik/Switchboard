@@ -184,7 +184,7 @@ public enum AntigravityToolGuidance {
             ))
             specs.append(ToolSpec(
                 tool: "get_project_settings",
-                shape: #"get_project_settings: {"project":"","include_hidden":true,"include_origins":false,"limit":20,"offset":0}"#
+                shape: #"get_project_settings: {"project":"","include_hidden":true,"include_origins":false,"include_app":true,"limit":20,"offset":0}"#
             ))
             specs.append(ToolSpec(
                 tool: "usage_summary",
@@ -263,6 +263,14 @@ public enum AntigravityToolGuidance {
                 tool: "cold_offload",
                 enums: ["action": ["status", "run", "cancel", "reset_skipped"]],
                 shape: #"cold_offload: {"action":"status|run|cancel|reset_skipped","include_pending_retries":false}"#
+            ))
+        }
+        if capabilities.settingsProposals {
+            specs.append(ToolSpec(
+                tool: "propose_settings_change",
+                enums: ["autonomy_self_healing": AutonomySelfHealingMode.allCases.map(\.rawValue)],
+                // The one exception to "skip schemas": the full field list would cost every prompt more than one schema read.
+                shape: #"propose_settings_change: {"reason":"","changes":[{"project*":"","add_presets":[""],"add_folders":[{"path*":"","writable*":false}],"add_commands":[""]}],"semantic_memory":true} (other fields: read its schema)"#
             ))
         }
         if capabilities.batchPool {

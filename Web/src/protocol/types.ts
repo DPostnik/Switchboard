@@ -176,6 +176,93 @@ export interface RemoteProject {
   coordinatorAgent?: string | null
   coordinatorAgents?: string[] | null
   canChangeCoordinatorAgent?: boolean | null
+  /** The app-wide settings, read-only, on the first shared project; absent on older hosts. */
+  appSettings?: RemoteAppSettingsSummary | null
+  /** The project's other settings, read-only; absent on older hosts. */
+  projectSettings?: RemoteProjectSettingsSummary | null
+}
+
+export interface RemoteFolderSummary {
+  path: string
+  writable: boolean
+}
+
+export interface RemoteCodingWorkerSettingsSummary {
+  enabled: boolean
+  model: string
+  effort: string
+  maxTurns: number
+  timeoutSeconds: number
+}
+
+export interface RemoteVisualTaskRoutingSummary {
+  enabled: boolean
+  model: string
+}
+
+export interface RemoteAutoArchiveSummary {
+  enabled: boolean
+  timeoutMinutes: number
+}
+
+/** The app-wide settings without host-only secrets. */
+export interface RemoteAppSettingsSummary {
+  codingWorker: RemoteCodingWorkerSettingsSummary
+  visualTaskRouting: RemoteVisualTaskRoutingSummary
+  semanticMemory: boolean
+  turnProgressAutoSummary: boolean
+  /** `off`, `shadow` or `live`; newer hosts can send others. */
+  autonomySelfHealing: string
+  sharedRootsCount: number
+  /** Only on the direct connection, like `backlogHubPath`. */
+  sharedRoots?: RemoteFolderSummary[] | null
+  backlogHubConfigured: boolean
+  backlogHubPath?: string | null
+  /** Relative to the hub, like `backlogHubInbox`. */
+  backlogHubFile?: string | null
+  backlogHubInbox?: string | null
+  autoArchive: RemoteAutoArchiveSummary
+}
+
+export interface RemoteModelChoiceSummary {
+  model?: string | null
+  effort?: string | null
+}
+
+export interface RemoteCodingWorkerOverrideSummary {
+  enabled?: boolean | null
+  model?: string | null
+  effort?: string | null
+}
+
+/** The name of a Keychain item, never its secret. */
+export interface RemoteKeychainItemSummary {
+  service: string
+  account?: string | null
+}
+
+/** A project's settings without host-only secrets. Empty lists and texts are absent. */
+export interface RemoteProjectSettingsSummary {
+  /** By agent ID. */
+  chatModels?: Record<string, RemoteModelChoiceSummary> | null
+  /** Absent when the project follows the app. */
+  codingWorker?: RemoteCodingWorkerOverrideSummary | null
+  jobRole: string
+  commandSandbox: boolean
+  sandboxCommands?: string[] | null
+  developmentEnvFiles: boolean
+  /** `isolated`, `personal`, `off` or `shared:<slug>`. */
+  memoryScope: string
+  allowedDomains?: string[] | null
+  cookieSites?: string[] | null
+  keychainItems?: RemoteKeychainItemSummary[] | null
+  /** Names of the approved servers. */
+  mcpServers?: string[] | null
+  autonomyVerifyCommand?: string | null
+  autonomyPrepareCommand?: string | null
+  autonomyHotspots?: string[] | null
+  autonomyProtectedPaths?: string[] | null
+  extraRootsCount: number
 }
 
 /** Routine commands other than stopping an active run need `ready`. */
@@ -839,6 +926,37 @@ export interface RemoteApproval {
   detailsLength?: number | null
   /** For cut details: the Mac accepts `fullApprovalDecision`. `canAllowTurn` and `canAllowChat` then name the wider scopes. */
   canAllowAfterLoad?: boolean | null
+  /** The parts of a settings request (`projectSettings`); absent for tool approvals and on older hosts. */
+  settingsProposal?: RemoteSettingsProposalPayload | null
+}
+
+/** Whether a change may widen what agents reach or do on their own; the Mac computes it. */
+export type SettingsProposalRisk = 'safe' | 'boundary'
+
+/** One changed setting, in the language of the Mac. Values are data. */
+export interface RemoteSettingsProposalItem {
+  scope: 'app' | 'project'
+  projectID?: string | null
+  projectName?: string | null
+  /** Stable identifier of the setting, independent of the language. */
+  field: string
+  label: string
+  before: string
+  after: string
+  risk: SettingsProposalRisk
+}
+
+export interface RemoteSettingsProposalPayload {
+  /** With `digest`, names the request in `settingsProposalActionTarget`. */
+  handle: string
+  digest: string
+  risk: SettingsProposalRisk
+  /** Approving needs `apply_settings_proposal` on the direct connection; declining works over every connection. */
+  directRequired: boolean
+  reason?: string | null
+  /** Cut for a request too long to approve remotely. */
+  items: RemoteSettingsProposalItem[]
+  skipped?: string[] | null
 }
 
 /** One page of the whole text of an approval that the snapshot cut (`approval_detail`). Offsets count the Mac's characters, not UTF-16 units. */

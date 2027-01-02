@@ -27,6 +27,11 @@ import Foundation
     func setAutonomySelfHealingMode(_ mode: AutonomySelfHealingMode) {
         guard mode != (state.autonomySelfHealingMode ?? .off) else { return }
         state.autonomySelfHealingMode = mode
+        applyAutonomySelfHealingTransition(mode)
+    }
+
+    /// Saves the new mode and starts or stops what depends on it; the state already holds `mode`.
+    func applyAutonomySelfHealingTransition(_ mode: AutonomySelfHealingMode) {
         persist()
         AppLog.lifecycle.notice("Self-healing mode \(mode.rawValue, privacy: .public)")
         if mode == .off {

@@ -1627,6 +1627,27 @@ private actor HandoffTestAgent: AgentIntegration {
         #expect(!editorArgs.contains(ChatDirectory.Flag.appState) && devArgs.contains(ChatDirectory.Flag.appState))
     }
 
+    // `propose_settings_change` comes with the app-state tools, writes to the chat's own folder and survives an ID that is no folder name.
+    model.settingsProposalDirectory = root.appendingPathComponent("settings-proposals")
+    let developer = AgentRoleCatalog.preset(AgentRoleID.developer)
+    for (id, roleID, coordinator) in [("web:" + UUID().uuidString, AgentRoleID.developer, false), (UUID().uuidString, AgentRoleID.reader, true), ("plain", AgentRoleID.reader, false)] {
+        let args = try #require(model.initialChatDirectoryArguments(id: id, agent: .appClaude, projectPath: projectDir.path, projectName: project.name,
+                                                                    permissions: developer.profile(for: project), roleID: roleID, coordinator: coordinator, script: directoryServer))
+        guard id != "plain" else { #expect(!args.contains(ChatDirectory.Flag.settingsProposalsDir)); continue }
+        #expect(ChatDirectory.Capabilities.from(serverArguments: args).settingsProposals)
+        let folder = args[try #require(args.firstIndex(of: ChatDirectory.Flag.settingsProposalsDir)) + 1]
+        #expect(SettingsProposalInbox.ensureChatFolder(forChatID: id, directory: model.settingsProposalDirectory)?.path == folder)
+        let reply = try serve([["jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": ["name": "propose_settings_change", "arguments": [
+            "reason": "Build", "changes": [["project": project.path, "add_commands": ["make \(id)"], "remove_ssh_targets": [["host": "h.example", "user": "u"]]]]]]]],
+            arguments: ["--root", root.path, "--chat", id, "--app-state", ChatDirectory.Flag.settingsProposalsDir, folder])
+        #expect(text(reply[1])["status"] as? String == "proposed")
+        let review = try #require(SettingsProposalInbox.load(state: model.state, directory: model.settingsProposalDirectory).first { $0.chat == id })
+        #expect(review.projects.first?.addCommands == ["make \(id)"] && review.reason == "Build")
+    }
+    let similar = ["a:b", "a.b"].compactMap { SettingsProposalInbox.ensureChatFolder(forChatID: $0, directory: model.settingsProposalDirectory)?.lastPathComponent }
+    #expect(Set(similar).count == 2 && similar.allSatisfy(SettingsProposalInbox.isFolderName))
+    #expect(SettingsProposalInbox.ensureChatFolder(forChatID: String(repeating: "é", count: 101), directory: model.settingsProposalDirectory) == nil)
+
     // 3. --references and diagnostics-only (root == nil) never carry --app-state.
     let refArgs = ChatDirectory.serverArguments(script: directoryServer.path, snapshot: nil, chat: "c1", root: root.path, references: "/tmp/refs.json", appState: true)
     #expect(!refArgs.contains(ChatDirectory.Flag.appState))

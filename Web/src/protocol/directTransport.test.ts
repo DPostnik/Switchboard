@@ -8,7 +8,7 @@ import { Engine } from '../sync/engine'
 import { describeError } from '../sync/errors'
 import { RemoteError } from './api'
 import { commands } from './commands'
-import { confirmManualLiveTarget, DirectTailscaleTransport, directRestartLimitMs } from './directTransport'
+import { confirmManualLiveTarget, DirectTailscaleTransport, directRestartLimitMs, settingsProposalActionTarget } from './directTransport'
 import { SupabaseTransport } from './supabaseTransport'
 import type { RealtimeHandlers } from './transport'
 import type { RemoteChat, RemoteDevice } from './types'
@@ -66,6 +66,10 @@ afterEach(() => {
 
 it('writes the target of installed changes as the Mac does', () => {
   expect(confirmManualLiveTarget('d2')).toBe('{"confirmDigest":"d2","kind":"installed_unpublished"}')
+})
+
+it('names a settings request like the Mac does, with sorted keys', () => {
+  expect(settingsProposalActionTarget({ handle: 'H', digest: 'd1', chat: 'c' })).toBe('{"chat":"c","digest":"d1","handle":"H"}')
 })
 
 describe('Direct requests', () => {

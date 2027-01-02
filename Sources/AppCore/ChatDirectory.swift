@@ -224,6 +224,7 @@ public enum ChatDirectory {
         public static let coordinator = "--coordinator"
         public static let autonomySelfCheck = "--autonomy-self-check"
         public static let batchPool = "--batch-pool"
+        public static let settingsProposalsDir = "--settings-proposals-dir"
     }
 
     /// Cross-agent coding worker (`--coding-worker`) is limited to interactive Antigravity chats in writable
@@ -325,6 +326,8 @@ public enum ChatDirectory {
         public var autonomySelfCheck: Bool
         /// `park_branch`.
         public var batchPool: Bool
+        /// `propose_settings_change`.
+        public var settingsProposals: Bool
 
         public init(coreChats: Bool = false, search: Bool = false, inspect: Bool = false,
                     diagnostics: Bool = false, hostTools: Bool = false, hostLog: Bool? = nil,
@@ -334,7 +337,7 @@ public enum ChatDirectory {
                     appState: Bool = false, scheduleWrite: Bool = false,
                     codingWorker: Bool = false, chatArchive: Bool = false, chatControl: Bool = false,
                     coordinator: Bool = false, autonomySelfCheck: Bool = false, autoArchiveControl: Bool = false, coldOffloadControl: Bool = false,
-                    batchPool: Bool = false) {
+                    batchPool: Bool = false, settingsProposals: Bool = false) {
             self.coreChats = coreChats
             self.search = search
             self.inspect = inspect
@@ -357,6 +360,7 @@ public enum ChatDirectory {
             self.coordinator = coordinator
             self.autonomySelfCheck = autonomySelfCheck
             self.batchPool = batchPool
+            self.settingsProposals = settingsProposals
         }
 
         public static let all = Capabilities(coreChats: true, search: true, inspect: true,
@@ -366,10 +370,10 @@ public enum ChatDirectory {
                                              backlogRead: true, backlogWrite: true,
                                              appState: true, scheduleWrite: true,
                                              codingWorker: true, chatArchive: true, chatControl: true, autonomySelfCheck: true, autoArchiveControl: true, coldOffloadControl: true,
-                                             batchPool: true)
+                                             batchPool: true, settingsProposals: true)
 
         public var isEmpty: Bool {
-            !(coreChats || search || inspect || diagnostics || hostLog || hostRestart || handoff || handoffPlan || crossReviewStart || planReview || backlogRead || backlogWrite || appState || scheduleWrite || codingWorker || chatArchive || autoArchiveControl || coldOffloadControl || chatControl || autonomySelfCheck || batchPool)
+            !(coreChats || search || inspect || diagnostics || hostLog || hostRestart || handoff || handoffPlan || crossReviewStart || planReview || backlogRead || backlogWrite || appState || scheduleWrite || codingWorker || chatArchive || autoArchiveControl || coldOffloadControl || chatControl || autonomySelfCheck || batchPool || settingsProposals)
         }
 
         /// Derives enabled capabilities from `ChatDirectoryRuntime/server.py` argv (including `--plan-review`).
@@ -398,6 +402,7 @@ public enum ChatDirectory {
             let hasChatArchive = value(after: Flag.chatArchive) != nil && hasChat
             let hasAutoArchiveControl = hasAppState && value(after: Flag.autoArchiveControl) != nil && hasChat
             let hasColdOffloadControl = hasAppState && value(after: Flag.coldOffloadControl) != nil && hasChat
+            let hasSettingsProposals = hasAppState && value(after: Flag.settingsProposalsDir) != nil && hasChat
             let hasChatControl = value(after: Flag.chatControl) != nil && value(after: Flag.chatControlToken) != nil && hasChat
             let hasAutonomySelfCheck = hasHost && !args.contains(Flag.noRestart) && !hasReferences && !args.contains(Flag.coordinator)
                 && value(after: Flag.autonomySelfCheck) != nil
@@ -420,7 +425,8 @@ public enum ChatDirectory {
                                 autonomySelfCheck: hasAutonomySelfCheck,
                                 autoArchiveControl: hasAutoArchiveControl,
                                 coldOffloadControl: hasColdOffloadControl,
-                                batchPool: hasBatchPool)
+                                batchPool: hasBatchPool,
+                                settingsProposals: hasSettingsProposals)
         }
     }
 
@@ -430,6 +436,7 @@ public enum ChatDirectory {
     /// `handoffInbox` adds `list_projects` and `prepare_handoff` (confirmation card only, never auto-launches);
     /// `autoArchiveControlDir` adds `configure_auto_archive` next to the `appState` tools, never without them;
     /// `coldOffloadControlDir` adds `cold_offload` under the same condition;
+    /// `settingsProposalsDir`, the chat's own proposal folder, adds `propose_settings_change` under the same condition;
     /// `chatArchiveDir` adds `archive_chat` and `unarchive_chat` and is given only to the Overview coordinator;
     /// `chatControl` adds the coordinator's tools that act on other chats: their request folder and the file with its token;
     /// `noRestart` keeps the host's `app_log` without `request_app_restart` (scheduled runs);
@@ -451,6 +458,7 @@ public enum ChatDirectory {
                                        coordinator: Bool = false,
                                        autonomySelfCheckDir: String? = nil,
                                        batchPoolDir: String? = nil,
+                                       settingsProposalsDir: String? = nil,
                                        maxObservationBytes: Int? = nil) -> [String] {
         var diagnostics: [String] = []
         if let diagnosticsProject {
@@ -472,6 +480,7 @@ public enum ChatDirectory {
             + (chatArchiveDir.map { [Flag.chatArchive, $0] } ?? [])
             + (includeAppState ? autoArchiveControlDir.map { [Flag.autoArchiveControl, $0] } ?? [] : [])
             + (includeAppState ? coldOffloadControlDir.map { [Flag.coldOffloadControl, $0] } ?? [] : [])
+            + (includeAppState ? settingsProposalsDir.map { [Flag.settingsProposalsDir, $0] } ?? [] : [])
             + (chatControl.map { [Flag.chatControl, $0.directory, Flag.chatControlToken, $0.tokenFile] } ?? [])
             + (coordinator ? [Flag.coordinator] : [])
             + (includeSelfCheck ? autonomySelfCheckDir.map { [Flag.autonomySelfCheck, $0] } ?? [] : [])

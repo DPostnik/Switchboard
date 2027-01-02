@@ -1,17 +1,19 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { t, tx, type Language } from '../i18n'
-import { s } from '../i18n/strings'
+import { projectSettingsChatPrompt, s } from '../i18n/strings'
 import type { DirectTailscaleTransport } from '../protocol/directTransport'
 import type { RemoteTransport } from '../protocol/transport'
 import { useWebPush, type WebPushController } from '../protocol/webPush'
 import { outgoingStorageKey } from '../protocol/outgoing'
 import { attentionBadgeCount, syncAppBadge, usePwaUpdate } from '../pwa'
 import { Engine, type EngineState } from '../sync/engine'
+import { chatKey, creationKey } from '../protocol/receipts'
 import { newChatProjects } from '../protocol/snapshot'
 import { purgeTranscriptCache } from '../sync/transcriptCache'
 import { ArchivePage } from './ArchivePage'
 import { ChatView } from './ChatView'
+import { prefillChatDraft } from './Composer'
 import { DirectActionsProvider } from './DirectActionsContext'
 import { DirectBridgeProvider } from './DirectBridgeContext'
 import type { EngineLike } from './engineLike'
@@ -321,10 +323,23 @@ export function WorkspaceShell({ engine, lang, theme, onToggleLanguage, onSignOu
     setDraftStart((value) => value + 1)
     setView({ kind: 'new' })
   }, [chooseProject, setView])
-  const openProjectSettings = useCallback((id: string) => {
-    chooseProject(id)
-    setView({ kind: 'project-settings', id })
-  }, [chooseProject, setView])
+  // Settings change through an agent's proposal, so the pages open a chat with the request begun.
+  const coordinatorChat = device?.snapshot.chats.find((chat) => chat.coordinator)
+  const openSettingsChat = (project: string, prompt: string) => {
+    if (!device) return
+    prefillChatDraft(creationKey(device.id, project), prompt)
+    openNewChat(project)
+  }
+  const openAppSettingsChat = () => {
+    if (device && coordinatorChat) {
+      prefillChatDraft(chatKey(device.id, coordinatorChat.id), s('settingsChatPromptApp'))
+      openChat(coordinatorChat.id)
+    } else if (creatable[0]) openSettingsChat(creatable[0].id, s('settingsChatPromptApp'))
+  }
+  const openProjectSettingsChat = (id: string) => {
+    const project = creatable.find((item) => item.id === id)
+    if (project) openSettingsChat(id, projectSettingsChatPrompt(project.name))
+  }
   // The language chosen here also becomes the language of the connected Mac.
   // One after another: the engine drops a command while an equal one is on its way.
   const languageSync = useRef<Promise<unknown>>(Promise.resolve())
@@ -347,13 +362,15 @@ export function WorkspaceShell({ engine, lang, theme, onToggleLanguage, onSignOu
   let main
   // Before the sync check: signing out must work without a connection or a Mac.
   if (view.kind === 'settings') main = <SettingsPage engine={engine} lang={lang} theme={theme} push={push} connection={state.connection} reason={reason} error={state.error} device={device} devices={state.devices}
-    online={device !== undefined && state.macs.has(device.id.toLowerCase())} onChooseDevice={chooseDevice} onToggleLanguage={toggleLanguage} onSignOut={onSignOut} />
+    online={device !== undefined && state.macs.has(device.id.toLowerCase())} onChooseDevice={chooseDevice} onToggleLanguage={toggleLanguage} onSignOut={onSignOut}
+    onChangeViaChat={coordinatorChat || creatable.length > 0 ? openAppSettingsChat : undefined} />
   else if (!state.synced) main = <Page title={s('appName')}><EmptyState icon="desktop" title={state.error ? tx(state.error) : s('waitingForData')} busy={!state.error} /></Page>
   else if (!device) main = <Page title={s('appName')}><EmptyState icon="desktop" title={s('noMacs')} /></Page>
   else if (view.kind === 'new') main = <WithEngineState key="new" engine={engine} isEqual={sameFormState}>{(full) => <NewChatForm key={device.id + '|' + draftStart} engine={engine} state={full} device={device} projects={creatable} project={draftProject} onSelectProject={chooseProject} onOpen={openChat} onCancel={() => setView({ kind: 'none' })} />}</WithEngineState>
   else if (view.kind === 'search') main = <WithEngineState key="search" engine={engine} isEqual={sameFormState}>{(full) => <SearchForm engine={engine} state={full} device={device} initialProject={selectedProject} onOpen={openChat} onCancel={() => setView({ kind: 'none' })} />}</WithEngineState>
   else if (view.kind === 'limits') main = <LimitsPage engine={engine} device={device} online={state.macs.has(device.id.toLowerCase())} />
-  else if (view.kind === 'project-settings') main = <ProjectSettingsPage key={device.id} engine={engine} device={device} projectID={view.id} online={state.macs.has(device.id.toLowerCase())} onOpenProject={openProjectSettings} />
+  else if (view.kind === 'project-settings') main = <ProjectSettingsPage key={device.id} engine={engine} device={device} projectID={view.id} online={state.macs.has(device.id.toLowerCase())}
+    onConfigureViaChat={creatable.some((project) => project.id.toLowerCase() === view.id.toLowerCase()) ? openProjectSettingsChat : undefined} />
   else if (view.kind === 'archive') main = <WithEngineState key="archive" engine={engine} isEqual={samePageState}>{(full) => <ArchivePage key={device.id} engine={engine} state={full} device={device} chatID={view.id} onOpen={openChat} onShow={(id) => setView({ kind: 'archive', id })} />}</WithEngineState>
   else if (view.kind === 'routines') main = <WithEngineState key="routines" engine={engine} isEqual={samePageState}>{(full) => <RoutinesPage key={device.id} engine={engine} state={full} device={device} routineID={view.id} onOpen={openChat} onShow={openRoutines} />}</WithEngineState>
   else if (view.kind === 'chat') main = <ChatView key={device.id + '|' + view.id} engine={engine} device={device} chatID={view.id} restart={restart} covered={narrow && drawerOpen} onOpen={openChat} onNewChat={openNewChat} />

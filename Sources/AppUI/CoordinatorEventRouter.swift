@@ -65,8 +65,13 @@ import Foundation
 
     func setCoordinatorAutonomyEnabled(_ enabled: Bool) {
         guard enabled != state.isCoordinatorAutonomyEnabled else { return }
-        let runtime = coordinatorAutomation
         state.coordinatorAutonomyEnabled = enabled
+        applyCoordinatorAutonomyTransition(enabled: enabled)
+    }
+
+    /// Saves the new state of the switch and starts or stops what depends on it; the state already holds `enabled`.
+    func applyCoordinatorAutonomyTransition(enabled: Bool) {
+        let runtime = coordinatorAutomation
         runtime.session = UUID()
         cancelCoordinatorAccessTriage()
         persist()

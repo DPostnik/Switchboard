@@ -275,6 +275,19 @@ describe('Dock requests', () => {
     expect(container.querySelector('.approval-warning')?.textContent).toBe('Вне песочницы')
   })
 
+  it('shows a settings request as its changes, and as plain text from an older Mac', async () => {
+    const plain = approval({ details: 'Role: reader', projectSettings: true })
+    await render({ approvals: [plain] })
+    expect(container.querySelector('.action-details')?.textContent).toBe('Role: reader')
+    await click('applySettings')
+    expect(sent).toMatchObject([{ kind: 'allow', text: 'project-settings' }])
+    await render({ approvals: [{ ...plain, settingsProposal: {
+      handle: approvalID, digest, risk: 'safe', directRequired: false, items: [{ scope: 'app', field: 'role', label: 'Role', before: 'Developer', after: 'Reader', risk: 'safe' }],
+    } }] })
+    expect(container.querySelector('.action-details')).toBeNull()
+    expect(container.querySelector('.settings-proposal ins')?.textContent).toBe('Reader')
+  })
+
   describe('a cut approval', () => {
     const cutApproval = approval({ details: 'start', canAllow: false, detailsTruncated: true, detailsLength: 40_000, canAllowAfterLoad: true, canAllowTurn: true, canAllowChat: true })
     const allows: StringKey[] = ['allowOnce', 'allowTurn', 'allowChat']

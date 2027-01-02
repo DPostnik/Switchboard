@@ -150,7 +150,7 @@ public actor DirectRemoteServer {
 
     // MARK: routes
 
-    private func respond(to request: DirectHTTPRequest) async -> DirectHTTPResponse {
+    func respond(to request: DirectHTTPRequest) async -> DirectHTTPResponse {
         do {
             if request.path == Self.environmentPath {
                 guard request.method == "GET" else { return Self.methodNotAllowed("GET") }

@@ -5,7 +5,7 @@ and approvals. Read this file and the relevant topic guide from section 5 before
 these areas, including a one-line fix. If a change makes a statement false, update the doc in the
 same commit.
 
-State described: 2026-12-31. Sections 1–4 are the model; section 5 routes to topic guides
+State described: 2027-01-01. Sections 1–4 are the model; section 5 routes to topic guides
 (`guides/permissions/*.md`). Historical rollout logs live in
 [`guides/archive/permissions-history.md`](guides/archive/permissions-history.md); local design
 notes live in `docs/improvements.md`. Where any older document disagrees with this file, this file
@@ -20,8 +20,8 @@ failed.**
 - Boundary of a chat = role + project settings (folders, access sets, trusted commands, named
   Keychain items, command sandbox switch) + app-level shared roots + chat add-ons.
 - Only the user changes settings. An agent may write a settings proposal
-  (`$SWITCHBOARD_SETTINGS_PROPOSALS`, `SettingsProposals.swift`); the app applies it only on user
-  click.
+  (`$SWITCHBOARD_SETTINGS_PROPOSALS`, `SettingsProposals.swift`) for any non-secret app or project
+  setting; the app computes its risk and applies it only on user click.
 - Target: zero prompts for ordinary work; prompts stay only where the role requires (section 4).
 
 ### The four channels
@@ -34,7 +34,7 @@ fifth.
 | 1 | Inside the boundary | Ordinary work: granted roots, shell, builds, tests, project `.mcp.json` | OS sandbox compiled from role + project settings | `zsh scripts/test.sh`, `swift build`, edits |
 | 2 | Mediated command | Commands needing Keychain, credentials, or own network policy | `nono` broker per command (access set + argument allow-list) | `codesign`, `security find-identity`, `gh`, `git push` |
 | 3 | App-owned tool | App/host state: browser, chats, user Chrome, mail, diagnostics, log, restart | Switchboard outside boundary behind MCP relay; per-chat scope | `browser_*`, `inspect_chat`, `project_diagnostics` |
-| 4 | Settings proposal | Grants the user has not approved yet | The user | `addFolders`, `addPresets`, `addCommands`, `addKeychainItems`, `memoryScope`, `semanticMemory` |
+| 4 | Settings proposal | Grants the user has not approved yet; any other non-secret app or project setting | The user | `addFolders`, `addPresets`, `addKeychainItems`, `chatRole`, `autonomyMode`, `codingWorker`, `semanticMemory` |
 
 - Channel 1 is default; agent-editable code/scripts always run in channel 1. Channel 2 is never a
   shell/interpreter; Keychain-capable commands (`security`) enforce an argument allow-list
@@ -199,6 +199,7 @@ Do not reopen these without the user. Full specifications live in the topic guid
   `fullCycle` in Switchboard (current watchdog) builds, restarts when idle, soaks 3 min (8-min cooldown; >1 deploy in 30 min pauses) and publishes; Web/text/media publish without restart. Interactive Developer/Operator chats park verified worktree branches via `park_branch` (`--batch-pool`, `--pool-no-restart`); mixed batches run V1 tests (`nono --block-net`) before V2 signed build, conflicts use narrowed `autonomy-batch-integrator` and Web `flushVerificationPool` uses restart confirmation + `poolDigest` CAS. Since 2027-01-01 (user decision) the pool publishes every batch after the soak, protected files too, and never waits for the user's check (`channel3-tools.md`).
   `fullCycle` in another project (2026-12-29): a branch that passed `autonomyVerifyCommand` is merged on this Mac and, with the `github` set, pushed.
   `run_autonomy_self_check` (2026-12-29; interactive Developer/Operator in Switchboard only): the app runs fixed scenarios in a temporary data folder; no path or command arguments (`channel3-tools.md`).
+- **Extended settings proposals (2027-01-01):** channel 4 covers all non-secret app and project settings. The app alone classifies each effective change as `safe` or `boundary` (one `boundary` item decides); both still need the user's Apply, and host-only secrets are refused (`channel3-tools.md`). On the web a `boundary` proposal is applied only over Direct with a confirmation bound to its digest (`providers-and-gaps.md`).
 - **Mediated SSH (2026-12-31):** project `SSHTargetRule` targets (`user`, `host`, `keyName`, optional `port`) activate only via chat-only `RoleAddOn.ssh` toggled in a chat on Mac or Web (same composer add-on toggle as `mail`/`userChrome` when prerequisites hold; never project defaults, handoffs, plans, scheduled or autonomous runs; auto-cleared when prerequisites vanish; audited in `access-review`). `addSSHTargets` proposals can also be approved on Web (without `keyName`, with remote-exec warning). Per-target `nono` intercept routes mediate `/usr/bin/ssh` with `argv_prepend` + `--`, per-target worker `known_hosts`, and single-key `fs_read_file`. Accepted risk: an SSH target is a remote execution and data-egress channel outside `commandInspection` and `allowedDomains` (`nono-mediation.md`).
 - **Other standing decisions:** sub-agents inherit parent rights; newer stored rights fail closed on
   downgrade; a plan reviewer reads the project only inside `nono` (no shell or writes, `list_backlog` as the only MCP

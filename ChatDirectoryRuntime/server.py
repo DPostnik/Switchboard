@@ -180,8 +180,8 @@ def load(path):
         return None
 
 
-ALLOWED_MODULES = ("_common", "chats", "jobs", "projects", "usage", "ledger", "host_tools", "handoff", "backlog", "archive", "chat_control", "limits", "ui_actions", "host_resources", "host_locks", "self_check", "auto_archive", "cold_offload", "batch_pool")
-STANDALONE_MODULES = ("_common", "host_tools", "handoff", "backlog", "archive", "chat_control", "host_resources", "host_locks", "self_check", "auto_archive", "cold_offload", "batch_pool")
+ALLOWED_MODULES = ("_common", "chats", "jobs", "projects", "usage", "ledger", "host_tools", "handoff", "backlog", "archive", "chat_control", "limits", "ui_actions", "host_resources", "host_locks", "self_check", "auto_archive", "cold_offload", "batch_pool", "settings_proposals")
+STANDALONE_MODULES = ("_common", "host_tools", "handoff", "backlog", "archive", "chat_control", "host_resources", "host_locks", "self_check", "auto_archive", "cold_offload", "batch_pool", "settings_proposals")
 _SIBLING_CACHE = {}
 
 
@@ -289,13 +289,14 @@ GET_SCHEDULED_JOB_TOOL = {
 
 GET_PROJECT_SETTINGS_TOOL = {
     "name": "get_project_settings",
-    "description": "Read-only Switchboard project settings (roles, add-ons, extra roots, access presets, command sandbox, allowed domains, "
-                   "cookie sites, approved MCP server names, chat models, coding worker, non-secret keychain/proxy names, shared_roots). "
+    "description": "Read-only Switchboard settings: app-wide (`app`: coding worker, visual tasks, memory, autonomy, backlog hub, auto-archive, shared roots) "
+                   "and per project (roles, folders, access sets, sandbox, sites, MCP servers, models, SSH destinations, autonomy, memory group). "
                    "Never returns secrets or mailAccount.",
     "inputSchema": {"type": "object", "properties": {
         "project": {"type": "string", "description": "Project UUID or name"},
         "include_hidden": {"type": "boolean"},
         "include_origins": {"type": "boolean"},
+        "include_app": {"type": "boolean", "description": "Default true"},
         "limit": {"type": "integer", "minimum": 1, "maximum": 50},
         "offset": {"type": "integer", "minimum": 0}},
         "additionalProperties": False},
@@ -1052,6 +1053,12 @@ def cold_offload_control_available(options):
                 and options.chat and CHAT_ID.fullmatch(options.chat))
 
 
+def settings_proposals_available(options):
+    """Beside the app-state tools only. The folder belongs to this chat: the app reads the author from it."""
+    return bool(app_state_available(options) and getattr(options, "settings_proposals_dir", None)
+                and options.chat and CHAT_ID.fullmatch(options.chat))
+
+
 def batch_pool_available(options):
     return bool(getattr(options, "batch_pool", None) and not getattr(options, "references", None) and not getattr(options, "coordinator", False)
                 and options.chat and CHAT_ID.fullmatch(options.chat))
@@ -1430,6 +1437,7 @@ def handle(request, options):
                 + (ARCHIVE_TOOLS if chat_archive_available(options) else [])
                 + ([load_sibling("auto_archive").TOOL] if auto_archive_control_available(options) else [])
                 + ([load_sibling("cold_offload").TOOL] if cold_offload_control_available(options) else [])
+                + ([load_sibling("settings_proposals").TOOL] if settings_proposals_available(options) else [])
                 + ([load_sibling("batch_pool").TOOL] if batch_pool_available(options) else [])
                 + (CHAT_CONTROL_TOOLS if chat_control_available(options) else [])}
     if method == "tools/call":
@@ -1460,6 +1468,10 @@ def handle(request, options):
                 if not cold_offload_control_available(options):
                     raise ValueError("Unknown tool")
                 result = load_sibling("cold_offload").call(options, arguments, load_sibling("archive").exchange)
+            elif name == "propose_settings_change":
+                if not settings_proposals_available(options):
+                    raise ValueError("Unknown tool")
+                result = load_sibling("settings_proposals").propose_settings_change(options.settings_proposals_dir, arguments)
             elif name == "park_branch":
                 if not batch_pool_available(options):
                     raise ValueError("Unknown tool")
@@ -1643,6 +1655,8 @@ def main():
                         help="owner-only folder for configure_auto_archive (requires --app-state)")
     parser.add_argument("--cold-offload-control",
                         help="owner-only folder for cold_offload (requires --app-state)")
+    parser.add_argument("--settings-proposals-dir",
+                        help="this chat's own settings proposal folder enabling propose_settings_change (requires --app-state)")
     parser.add_argument("--chat-control", help="owner-only folder for the chat-control tools (current Overview coordinator only)")
     parser.add_argument("--chat-control-token-file", help="file with the token that authenticates chat-control requests")
     parser.add_argument("--autonomy-self-check", help="owner-only folder for run_autonomy_self_check (interactive Developer/Operator, own project)")

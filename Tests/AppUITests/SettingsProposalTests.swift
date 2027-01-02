@@ -937,3 +937,42 @@ private func sshReview(_ project: Project, add: [SSHTarget] = [], remove: [SSHTa
     let secondApprovals = model.remoteSettingsProposals.approvals(chat: chat.id, sharedProjects: [project.id.uuidString])
     #expect(secondApprovals.map(\.id) == firstApprovals.map(\.id))
 }
+
+@Test @MainActor func reviewedProposalAppliesAppAndProjectSettingsWithTheirSideEffects() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent("settings-effects-\(UUID().uuidString)")
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    let key = TurnProgress.autoSummaryPreferenceKey, stored = UserDefaults.standard.object(forKey: key)
+    defer {
+        UserDefaults.standard.set(stored, forKey: key)
+        try? FileManager.default.removeItem(at: root)
+    }
+    UserDefaults.standard.set(false, forKey: key)
+    let model = WorkspaceModel(agents: [], store: AppStore(file: root.appendingPathComponent("metadata.sqlite")),
+                               capabilityLedger: CapabilityLedger(file: root.appendingPathComponent("ledger.sqlite")), summaryResources: nil,
+                               summaryHome: root.appendingPathComponent("claude"), jobStore: JobStore(file: root.appendingPathComponent("jobs.json")))
+    model.settingsProposalDirectory = root.appendingPathComponent("inbox", isDirectory: true)
+    var project = Project(path: root.path); project.chatRoleID = AgentRoleID.developer
+    project.sshTargets = [.init(host: "h.example.com", user: "ci", keyName: "key")]
+    var chat = Chat(id: "c", projectID: project.id, title: "S", model: "m")
+    chat.inheritsProjectAccess = true; chat.roleAddOns = [RoleAddOn.ssh.rawValue]
+    model.state.projects = [project]; model.state.chats = [chat]
+    let session = model.coordinatorAutomation.session
+
+    var change = SettingsProposal.Change(project: project.path)
+    change.chatRole = AgentRoleID.editor; change.autonomyMode = "groomingOnly"
+    var proposal = SettingsProposal(chat: chat.id, changes: [change])
+    proposal.turnProgressAutoSummary = true; proposal.autonomyEnabled = true; proposal.autonomySelfHealing = "shadow"
+    proposal.codingWorker = .init(effort: "high")
+    let review = SettingsProposalReview(id: "all.json", proposal: proposal, state: model.state, turnProgressAutoSummary: false)
+    #expect(review.skipped.isEmpty)
+    let applied = model.applyReviewedSettingsProposal(review)
+    #expect(applied && TurnProgress.isAutoSummaryEnabled)
+    #expect(model.state.isCoordinatorAutonomyEnabled && model.coordinatorAutomation.session != session)
+    #expect(model.state.autonomySelfHealingMode == .shadow && model.state.resolvedCodingWorker.effort == "high")
+    #expect(model.state.projects[0].chatRoleID == AgentRoleID.editor && model.state.projects[0].resolvedAutonomyMode == .groomingOnly)
+    // The narrower role has no shell, so the chat loses its SSH add-on at once.
+    #expect(model.state.chats[0].roleAddOns?.contains(RoleAddOn.ssh.rawValue) != true)
+    let again = model.applyReviewedSettingsProposal(review)
+    #expect(!again)
+    model.setCoordinatorAutonomyEnabled(false)
+}

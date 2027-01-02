@@ -309,8 +309,137 @@ public struct RemoteProject: Codable, Identifiable, Sendable, Equatable {
     public var coordinatorAgent: String?
     public var coordinatorAgents: [String]?
     public var canChangeCoordinatorAgent: Bool?
+    /// The app-wide settings, read-only, on the first shared project. Nil on older hosts.
+    public var appSettings: RemoteAppSettingsSummary?
+    /// The project's settings that have no field of their own above, read-only. Nil on older hosts.
+    public var projectSettings: RemoteProjectSettingsSummary?
     public init(id: String, name: String, canCreateChat: Bool? = nil) {
         self.id = id; self.name = name; self.canCreateChat = canCreateChat
+    }
+}
+public struct RemoteCodingWorkerSettingsSummary: Codable, Sendable, Equatable {
+    public var enabled: Bool
+    public var model: String
+    public var effort: String
+    public var maxTurns: Int
+    public var timeoutSeconds: Int
+    public init(_ settings: CodingWorkerSettings) {
+        enabled = settings.enabled; model = settings.model; effort = settings.effort
+        maxTurns = settings.maxTurns; timeoutSeconds = settings.timeoutSeconds
+    }
+}
+public struct RemoteVisualTaskRoutingSummary: Codable, Sendable, Equatable {
+    public var enabled: Bool
+    public var model: String
+    public init(enabled: Bool, model: String) { self.enabled = enabled; self.model = model }
+}
+public struct RemoteAutoArchiveSummary: Codable, Sendable, Equatable {
+    public var enabled: Bool
+    public var timeoutMinutes: Int
+    public init(enabled: Bool, timeoutMinutes: Int) { self.enabled = enabled; self.timeoutMinutes = timeoutMinutes }
+}
+public struct RemoteFolderSummary: Codable, Sendable, Equatable {
+    public var path: String
+    public var writable: Bool
+    public init(path: String, writable: Bool) { self.path = path; self.writable = writable }
+}
+/// The app-wide settings without host-only secrets.
+public struct RemoteAppSettingsSummary: Codable, Sendable, Equatable {
+    public var codingWorker: RemoteCodingWorkerSettingsSummary
+    public var visualTaskRouting: RemoteVisualTaskRoutingSummary
+    public var semanticMemory: Bool
+    public var turnProgressAutoSummary: Bool
+    /// `AutonomySelfHealingMode` raw value.
+    public var autonomySelfHealing: String
+    public var sharedRootsCount: Int
+    /// Only on the direct connection: host paths never go to the cloud.
+    public var sharedRoots: [RemoteFolderSummary]?
+    public var backlogHubConfigured: Bool
+    /// Only on the direct connection, like `sharedRoots`.
+    public var backlogHubPath: String?
+    /// Relative to the hub, like `backlogHubInbox`.
+    public var backlogHubFile: String?
+    public var backlogHubInbox: String?
+    public var autoArchive: RemoteAutoArchiveSummary
+    public init(codingWorker: RemoteCodingWorkerSettingsSummary, visualTaskRouting: RemoteVisualTaskRoutingSummary, semanticMemory: Bool,
+                turnProgressAutoSummary: Bool, autonomySelfHealing: String, sharedRootsCount: Int, sharedRoots: [RemoteFolderSummary]? = nil,
+                backlogHubConfigured: Bool, backlogHubPath: String? = nil, backlogHubFile: String? = nil, backlogHubInbox: String? = nil,
+                autoArchive: RemoteAutoArchiveSummary) {
+        self.codingWorker = codingWorker; self.visualTaskRouting = visualTaskRouting; self.semanticMemory = semanticMemory
+        self.turnProgressAutoSummary = turnProgressAutoSummary; self.autonomySelfHealing = autonomySelfHealing
+        self.sharedRootsCount = sharedRootsCount; self.sharedRoots = sharedRoots
+        self.backlogHubConfigured = backlogHubConfigured; self.backlogHubPath = backlogHubPath
+        self.backlogHubFile = backlogHubFile; self.backlogHubInbox = backlogHubInbox; self.autoArchive = autoArchive
+    }
+}
+public struct RemoteModelChoiceSummary: Codable, Sendable, Equatable {
+    public var model: String?
+    public var effort: String?
+    public init(model: String? = nil, effort: String? = nil) { self.model = model; self.effort = effort }
+}
+public struct RemoteCodingWorkerOverrideSummary: Codable, Sendable, Equatable {
+    public var enabled: Bool?
+    public var model: String?
+    public var effort: String?
+    public init(enabled: Bool? = nil, model: String? = nil, effort: String? = nil) { self.enabled = enabled; self.model = model; self.effort = effort }
+}
+/// The name of a Keychain item, never its secret.
+public struct RemoteKeychainItemSummary: Codable, Sendable, Equatable {
+    public var service: String
+    public var account: String?
+    public init(service: String, account: String? = nil) { self.service = service; self.account = account }
+}
+/// A project's settings without host-only secrets. Lists and texts are nil when empty.
+public struct RemoteProjectSettingsSummary: Codable, Sendable, Equatable {
+    public static let commandLimit = 1_000
+    /// By agent ID.
+    public var chatModels: [String: RemoteModelChoiceSummary]?
+    /// Nil when the project follows the app.
+    public var codingWorker: RemoteCodingWorkerOverrideSummary?
+    public var jobRole: String
+    public var commandSandbox: Bool
+    public var sandboxCommands: [String]?
+    public var developmentEnvFiles: Bool
+    /// `isolated`, `personal`, `off` or `shared:<slug>`.
+    public var memoryScope: String
+    public var allowedDomains: [String]?
+    public var cookieSites: [String]?
+    public var keychainItems: [RemoteKeychainItemSummary]?
+    /// Names of the approved servers, never their definitions.
+    public var mcpServers: [String]?
+    public var autonomyVerifyCommand: String?
+    public var autonomyPrepareCommand: String?
+    public var autonomyHotspots: [String]?
+    public var autonomyProtectedPaths: [String]?
+    public var extraRootsCount: Int
+    public init(project: Project, catalog: AgentRoleCatalog) {
+        func list<T>(_ values: [T]) -> [T]? { values.isEmpty ? nil : values }
+        func command(_ text: String?) -> String? {
+            guard let text, !text.isEmpty else { return nil }
+            return String(CodingWorkerRedaction.redact(text).prefix(Self.commandLimit))
+        }
+        let models = (project.chatModels ?? [:]).filter { !$0.value.isEmpty }.mapValues { RemoteModelChoiceSummary(model: $0.model, effort: $0.effort) }
+        chatModels = models.isEmpty ? nil : models
+        codingWorker = project.codingWorker.flatMap { $0.isEmpty ? nil : .init(enabled: $0.enabled, model: $0.model, effort: $0.effort) }
+        jobRole = project.jobRole(catalog).id
+        commandSandbox = project.usesCommandSandbox
+        sandboxCommands = list((project.sandboxCommands ?? []).compactMap(command))
+        developmentEnvFiles = project.developmentEnvFiles != false
+        memoryScope = switch project.resolvedMemoryScope {
+        case .isolated: "isolated"
+        case .personal: "personal"
+        case .off: "off"
+        case .shared(let slug): "shared:" + slug
+        }
+        allowedDomains = list(AllowedDomainRule.usable(project.allowedDomains ?? []))
+        cookieSites = list(project.cookieSites ?? [])
+        keychainItems = list(KeychainItemRule.usable(project.keychainItems ?? []).map { RemoteKeychainItemSummary(service: $0.service, account: $0.account) })
+        mcpServers = list((project.mcpServers ?? [:]).keys.sorted())
+        autonomyVerifyCommand = command(project.autonomyVerifyCommand)
+        autonomyPrepareCommand = command(project.autonomyVerifyPrepareCommand)
+        autonomyHotspots = list(project.autonomyHotspots ?? [])
+        autonomyProtectedPaths = list(project.autonomyProtectedPaths ?? [])
+        extraRootsCount = (project.extraRoots ?? []).count
     }
 }
 public struct RemoteAccessPresetOption: Codable, Identifiable, Sendable, Equatable {
@@ -1968,6 +2097,8 @@ public struct RemoteApproval: Codable, Identifiable, Sendable, Equatable {
     /// For cut details: the Mac accepts `RemoteCommand.allowFull` with the digest of the whole text. `canAllowTurn` and `canAllowChat` then
     /// name the wider scopes that need the same digest.
     public var canAllowAfterLoad: Bool?
+    /// The parts of a settings request (`projectSettings`). Nil for tool approvals and on older hosts.
+    public var settingsProposal: RemoteSettingsProposalPayload?
     public init(id: String, details: String, canAllow: Bool, projectSettings: Bool? = nil) {
         self.id = id; self.details = details; self.canAllow = canAllow; self.projectSettings = projectSettings
     }
@@ -1978,6 +2109,41 @@ public struct RemoteApproval: Codable, Identifiable, Sendable, Equatable {
         if canAllow && canAllowTurn { self.canAllowTurn = true }
         if canAllow && canAllowChat { self.canAllowChat = true }
         if !whole { detailsTruncated = true; detailsLength = fullDetails.count; canAllowAfterLoad = canAllow }
+    }
+}
+/// One changed setting of a request, in the language of the Mac. Values are data.
+public struct RemoteSettingsProposalItem: Codable, Sendable, Equatable {
+    /// `app` or `project`.
+    public var scope: String
+    public var projectID: String?
+    public var projectName: String?
+    /// Stable identifier of the setting, independent of the language.
+    public var field: String
+    public var label: String
+    public var before: String
+    public var after: String
+    /// `SettingsProposalRisk` raw value.
+    public var risk: String
+    public init(_ item: SettingsProposalDiffItem) {
+        scope = item.scope.rawValue; projectID = item.projectID?.uuidString; projectName = item.projectName
+        field = item.field; label = item.label; before = item.before; after = item.after; risk = item.risk.rawValue
+    }
+}
+public struct RemoteSettingsProposalPayload: Codable, Sendable, Equatable {
+    /// With `digest`, names the request in a `DirectSettingsProposalTarget`.
+    public var handle: String
+    public var digest: String
+    /// `SettingsProposalRisk` raw value, computed by the Mac.
+    public var risk: String
+    /// Approving needs `DirectDangerousAction.applySettingsProposal`; declining works over every connection.
+    public var directRequired: Bool
+    public var reason: String?
+    /// Like `RemoteApproval.details`, cut for a request too long to approve remotely.
+    public var items: [RemoteSettingsProposalItem]
+    public var skipped: [String]?
+    public init(handle: String, digest: String, risk: String, directRequired: Bool, reason: String? = nil, items: [RemoteSettingsProposalItem], skipped: [String]? = nil) {
+        self.handle = handle; self.digest = digest; self.risk = risk; self.directRequired = directRequired
+        self.reason = reason; self.items = items; self.skipped = skipped
     }
 }
 /// Cuts a long text into live packets. Offsets count characters.
@@ -4564,6 +4730,7 @@ public struct RemoteControl: Codable, Sendable, Equatable {
     public static let installWatchdog = DirectDangerousAction.installWatchdog.rawValue
     public static let raiseProjectAutonomyMode = DirectDangerousAction.raiseProjectAutonomyMode.rawValue
     public static let confirmManualLive = DirectDangerousAction.confirmManualLive.rawValue
+    public static let applySettingsProposal = DirectDangerousAction.applySettingsProposal.rawValue
     public var action: String
     public var job: String?
     public var card: String?

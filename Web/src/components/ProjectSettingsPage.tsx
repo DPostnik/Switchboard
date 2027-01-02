@@ -1,74 +1,41 @@
 import { Fragment, useState } from 'react'
-import { folderRemoveLabel, folderWriteLabel, s, type StringKey } from '../i18n/strings'
+import { folderMakeReadOnlyLabel, folderRemoveLabel, memorySharedScope, s, trustedCommandsCount, type StringKey } from '../i18n/strings'
 import { autonomyModePrefix, commands, projectAutonomyModes, projectNarrowPrefix, type NarrowingOperation } from '../protocol/commands'
-import { projectActionTarget, type DirectDangerousAction, type DirectExecuteActionResponse } from '../protocol/directTransport'
-import { findProject, projectSSHTargets } from '../protocol/snapshot'
+import type { DirectProjectMeta } from '../protocol/directTransport'
+import { agentTitle, findProject, projectSSHTargets } from '../protocol/snapshot'
 import type { ProjectAutonomyMode, RemoteDevice, RemoteProject } from '../protocol/types'
 import { addOnSummary, addOnTitle, ChoiceMenu } from './ComposerMenus'
 import { useControlCommand } from './ControlNotice'
-import { DirectConfirmDialog, FolderPickerDialog, useDirectActions, useDirectProjectMeta } from './DirectActionsContext'
+import { useDirectActions, useDirectProjectMeta } from './DirectActionsContext'
 import { DeliveryNotice } from './Dock'
 import { EmptyState } from './EmptyState'
 import type { EngineLike } from './engineLike'
 import { commandStatusText } from './format'
 import { Icon } from './Icon'
-import { Group, Row, Switch } from './SettingsPage'
+import { Group, modelAndEffort, onOff, Row, SummaryRow, Switch, type SummaryEntry } from './SettingsPage'
 import { Toolbar } from './Toolbar'
-
-/** Each one names its project: the page may show another one, or none, before the dialog ends. */
-type Dialog =
-  | { kind: 'confirm'; action: DirectDangerousAction; target: string; title: string }
-  | { kind: 'folder' | 'relocate'; project: string }
 
 interface Props {
   engine: EngineLike
   device: RemoteDevice
   projectID: string
   online: boolean
-  onOpenProject: (id: string) => void
+  /** Opens a chat where an agent proposes the change; absent when the project takes no new chat. */
+  onConfigureViaChat?: (projectID: string) => void
 }
 
-/** What the agents of a project may do. Less access applies at once; more access needs a confirmation of the Mac. */
-export function ProjectSettingsPage({ engine, device, projectID, online, onOpenProject }: Props) {
+/** What the agents of a project may do. The page only takes access away, which applies at once; every other change goes through a chat. */
+export function ProjectSettingsPage({ engine, device, projectID, online, onConfigureViaChat }: Props) {
   const project = findProject(device, projectID)
-  const [dialog, setDialog] = useState<Dialog | null>(null)
-  /** What the Mac could not move along with the project folder. */
-  const [warning, setWarning] = useState<{ project: string; text: string } | null>(null)
-  const close = () => setDialog(null)
-  const relocated = (from: string, { projectId = from, message }: DirectExecuteActionResponse) => {
-    setWarning(message ? { project: projectId.toLowerCase(), text: message } : null)
-    // The folder belonged to another project, which took the chats.
-    if (projectId.toLowerCase() !== from.toLowerCase()) onOpenProject(projectId)
-  }
   return (
     <section className="page">
       <Toolbar title={s('projectSettings')} subtitle={project?.name} />
       <div className="page-body">
         {!project ? <EmptyState icon="folder" title={s('projectSettingsMissing')} />
           : project.narrowerProjectRoles == null ? <EmptyState icon="desktop" title={s('projectSettingsUpdateMac')} />
-            : <Settings key={project.id} engine={engine} device={device} project={project} online={online} onDialog={setDialog}
-                warning={warning?.project === project.id.toLowerCase() ? warning.text : null} onDismissWarning={() => setWarning(null)} />}
+            : <Settings key={project.id} engine={engine} device={device} project={project} online={online} onConfigureViaChat={onConfigureViaChat} />}
       </div>
-      {dialog?.kind === 'confirm' && <DirectConfirmDialog action={dialog.action} target={dialog.target} title={dialog.title} onClose={close} />}
-      {dialog?.kind === 'folder' && <AddFolderDialog project={dialog.project} onClose={close} />}
-      {dialog?.kind === 'relocate' && (
-        <FolderPickerDialog mode="relocate" action="relocate_project" targetOf={(path) => projectActionTarget({ project: dialog.project, path })}
-          title={s('projectFolder')} selectLabel={s('folderSelect')} onClose={close} onSuccess={(result) => relocated(dialog.project, result)} />
-      )}
     </section>
-  )
-}
-
-function AddFolderDialog({ project, onClose }: { project: string; onClose: () => void }) {
-  const [writable, setWritable] = useState(false)
-  return (
-    <FolderPickerDialog mode="folder" action="add_project_folder" targetOf={(path) => projectActionTarget({ project, path, writable })}
-      title={s('folderGrant')} selectLabel={s('folderSelect')} onClose={onClose} options={
-        <div className="segmented" role="group" aria-label={s('folderAccess')}>
-          <button type="button" aria-pressed={!writable} onClick={() => setWritable(false)}>{s('folderReadOnly')}</button>
-          <button type="button" aria-pressed={writable} onClick={() => setWritable(true)}>{s('folderReadWrite')}</button>
-        </div>
-      } />
   )
 }
 
@@ -79,15 +46,66 @@ const autonomyTexts: Record<ProjectAutonomyMode, { label: StringKey; hint: Strin
   fullCycle: { label: 'autonomyModeFull', hint: 'autonomyModeFullHint' },
 }
 
-function Settings({ engine, device, project, online, warning, onDialog, onDismissWarning }: {
-  engine: EngineLike
-  device: RemoteDevice
-  project: RemoteProject
-  online: boolean
-  warning: string | null
-  onDialog: (dialog: Dialog) => void
-  onDismissWarning: () => void
-}) {
+function memoryScopeText(scope: string): string {
+  if (scope.startsWith('shared:')) return memorySharedScope(scope.slice('shared:'.length))
+  const texts = new Map<string, StringKey>([['isolated', 'memoryIsolated'], ['personal', 'memoryPersonal'], ['off', 'settingOff']])
+  const key = texts.get(scope)
+  return key ? s(key) : scope
+}
+
+/** What only a chat changes. Older Macs do not send `projectSettings`. */
+function summaryEntries(project: RemoteProject, direct: boolean, meta: DirectProjectMeta | null): SummaryEntry[] {
+  const { projectSettings: config, settings } = project
+  const entries: SummaryEntry[] = []
+  const modelName = (id: string | null | undefined) => id && ([...(project.newChatModels ?? []), ...(project.models ?? [])].find((model) => model.id === id)?.name ?? id)
+  const list = (title: StringKey, items: readonly string[] | null | undefined) => {
+    if (items && items.length > 0) entries.push({ title: s(title), lines: [items.join(', ')] })
+  }
+  if (meta?.projectRoot || project.folderMissing === true) {
+    entries.push({
+      title: s('projectFolder'), lines: [meta?.projectRoot ?? s('projectFoldersDirectOnly')], missing: project.folderMissing === true ? s('projectFolderMissing') : undefined,
+    })
+  }
+  if (config) {
+    const models = Object.entries(config.chatModels ?? {})
+    const worker = config.codingWorker
+    const commands = config.sandboxCommands ?? []
+    entries.push(
+      {
+        title: s('projectChatModels'), value: models.length === 0 ? s('settingDefault') : undefined,
+        lines: models.map(([agent, choice]) => `${agentTitle({ agent })}: ${modelAndEffort(modelName(choice.model), choice.effort)}`),
+      },
+      {
+        title: s('codingWorker'), value: worker?.enabled == null ? s('settingFollowsApp') : onOff(worker.enabled),
+        lines: worker?.model || worker?.effort ? [modelAndEffort(modelName(worker.model), worker.effort)] : [],
+      },
+      { title: s('projectJobRole'), value: settings?.roles?.find((item) => item.id === config.jobRole)?.name ?? config.jobRole },
+      {
+        title: s('projectCommandSandbox'), lines: commands,
+        value: [onOff(config.commandSandbox), commands.length > 0 && trustedCommandsCount(commands.length)].filter(Boolean).join(' · '),
+      },
+      { title: s('projectEnvFiles'), value: onOff(config.developmentEnvFiles) },
+      { title: s('projectMemoryScope'), value: memoryScopeText(config.memoryScope) },
+    )
+    list('projectAllowedDomains', config.allowedDomains)
+    list('projectCookieSites', config.cookieSites)
+    list('projectKeychainItems', config.keychainItems?.map(({ service, account }) => account ? `${service} (${account})` : service))
+    list('projectMCPServers', config.mcpServers)
+  }
+  list('projectSSHTargets', projectSSHTargets(project))
+  if (config) {
+    list('projectVerifyCommand', config.autonomyVerifyCommand ? [config.autonomyVerifyCommand] : null)
+    list('projectPrepareCommand', config.autonomyPrepareCommand ? [config.autonomyPrepareCommand] : null)
+    list('projectHotspots', config.autonomyHotspots)
+    list('projectProtectedPaths', config.autonomyProtectedPaths)
+    if (!direct) {
+      entries.push({ title: s('projectExtraFolders'), value: String(config.extraRootsCount), lines: config.extraRootsCount > 0 ? [s('projectFoldersDirectOnly')] : [] })
+    }
+  }
+  return entries
+}
+
+function Settings({ engine, device, project, online, onConfigureViaChat }: Omit<Props, 'projectID'> & { project: RemoteProject }) {
   const direct = useDirectActions() !== null
   const meta = useDirectProjectMeta(project.id)
   const control = useControlCommand(engine, device.id, projectNarrowPrefix + project.id.toLowerCase())
@@ -98,36 +116,34 @@ function Settings({ engine, device, project, online, warning, onDialog, onDismis
   const narrow = (operation: NarrowingOperation, value: string) => {
     void engine.perform((owner) => commands.narrowProjectAccess({ owner, device: device.id, project: project.id }, operation, value))
   }
-  const widen = (action: DirectDangerousAction, title: string, change: { value?: string; path?: string; writable?: boolean }) =>
-    onDialog({ kind: 'confirm', action, title, target: projectActionTarget({ project: project.id, ...change }) })
 
   const wanted = query.trim().toLowerCase()
   const matches = (...texts: Array<string | null | undefined>) => texts.some((text) => text?.toLowerCase().includes(wanted))
 
   const { settings, narrowerProjectRoles, accessPresets } = project
-  const roles = settings?.roles ?? []
   const role = settings?.projectRole ?? ''
-  const showRole = roles.length > 0 && matches(s('projectRole'), ...roles.map((item) => item.name))
-  const addOns = (settings?.addOns ?? []).filter((item) => item.id !== 'ssh' && matches(s('projectAddOns'), addOnTitle(item), addOnSummary(item)))
-  const showRoot = matches(s('projectFolders'), s('projectFolder'), s('folderRelocate'), meta?.projectRoot)
-  const folders = (meta?.extraRoots ?? []).filter((folder) => matches(s('projectFolders'), folder.path))
-  const showAddFolder = direct && matches(s('projectFolders'), s('folderGrant'))
+  const roleName = settings?.roles?.find((item) => item.id === role)?.name ?? role
+  const narrowerRoles = (settings?.roles ?? []).filter((item) => item.id !== role && narrowerProjectRoles?.includes(item.id))
+  const showRole = roleName !== '' && matches(s('projectRole'), roleName, ...narrowerRoles.map((item) => item.name))
+  const addOns = (settings?.addOns ?? []).filter((item) => item.id !== 'ssh' && settings?.projectAddOns?.includes(item.id)
+    && matches(s('projectAddOns'), addOnTitle(item), addOnSummary(item)))
+  const folders = (meta?.extraRoots ?? []).filter((folder) => matches(s('projectExtraFolders'), folder.path))
   const catalog = device.snapshot.projects.find((item) => item.accessPresetCatalog != null)?.accessPresetCatalog ?? []
-  const presets = catalog.filter((item) => matches(s('projectAccessSets'), item.name))
-  const sshTargets = projectSSHTargets(project).filter((target) => matches(s('projectSSHTargets'), target))
-  const showFolders = showRoot || folders.length > 0 || showAddFolder
+  const presets = catalog.filter((item) => accessPresets?.includes(item.id) && matches(s('projectAccessSets'), item.name))
+  const summary = summaryEntries(project, direct, meta).filter(({ title, value, lines = [], missing }) => matches(s('projectConfiguration'), title, value, missing, ...lines))
 
   /** Undefined on an older Mac, and for a mode that this page does not know. */
   const mode = projectAutonomyModes.find((id) => id === project.autonomyMode)
-  const showAutonomy = mode !== undefined && matches(s('autonomyTitle'), s('autonomyMode'), ...projectAutonomyModes.map((id) => s(autonomyTexts[id].label)))
-  const setMode = (next: ProjectAutonomyMode) => {
-    if (!mode || next === mode) return
-    if (projectAutonomyModes.indexOf(next) > projectAutonomyModes.indexOf(mode)) return widen('raise_project_autonomy_mode', s('autonomyTitle'), { value: next })
-    void engine.perform((owner) => commands.setProjectAutonomyMode({ owner, device: device.id, project: project.id }, next))
-  }
+  const modes = mode ? projectAutonomyModes.slice(0, projectAutonomyModes.indexOf(mode) + 1) : []
+  const showAutonomy = mode !== undefined && matches(s('autonomyTitle'), s('autonomyMode'), ...modes.map((id) => s(autonomyTexts[id].label)))
 
   return (
     <div className="settings-page project-settings">
+      {onConfigureViaChat && (
+        <button type="button" className="button primary settings-via-chat" onClick={() => onConfigureViaChat(project.id)}>
+          <Icon name="pencil" size={14} />{s('configureViaChat')}
+        </button>
+      )}
       <div className="sidebar-search archive-search">
         <Icon name="search" size={14} />
         <input type="search" value={query} placeholder={s('projectSettingsSearch')} aria-label={s('projectSettingsSearch')} autoComplete="off" spellCheck={false}
@@ -142,12 +158,10 @@ function Settings({ engine, device, project, online, warning, onDialog, onDismis
       {showRole && (
         <Group title={s('projectRole')}>
           <Row title={s('role')}>
-            <ChoiceMenu label={s('projectRole')} options={roles.map((item) => ({ id: item.id, label: item.name }))} value={role} disabled={locked}
-              direction="down" triggerClassName="select-trigger" onChange={(id) => {
-                if (id === role) return
-                if (narrowerProjectRoles?.includes(id)) narrow('role', id)
-                else widen('widen_project_role', s('projectRole'), { value: id })
-              }} />
+            {narrowerRoles.length === 0 ? <span className="settings-value">{roleName}</span> : (
+              <ChoiceMenu label={s('projectRole')} options={[{ id: role, label: roleName }, ...narrowerRoles.map((item) => ({ id: item.id, label: item.name }))]} value={role}
+                disabled={locked} direction="down" triggerClassName="select-trigger" onChange={(id) => { if (id !== role) narrow('role', id) }} />
+            )}
           </Row>
         </Group>
       )}
@@ -155,86 +169,58 @@ function Settings({ engine, device, project, online, warning, onDialog, onDismis
       {showAutonomy && (
         <Group title={s('autonomyTitle')}>
           <Row title={s('autonomyMode')} detail={s(autonomyTexts[mode].hint)}>
-            <ChoiceMenu label={s('autonomyTitle')} options={projectAutonomyModes.map((id) => ({ id, label: s(autonomyTexts[id].label) }))} value={mode}
-              disabled={!online || autonomyControl.busy} direction="down" triggerClassName="select-trigger" onChange={(id) => setMode(id as ProjectAutonomyMode)} />
+            {modes.length === 1 ? <span className="settings-value">{s(autonomyTexts[mode].label)}</span> : (
+              <ChoiceMenu label={s('autonomyTitle')} options={modes.map((id) => ({ id, label: s(autonomyTexts[id].label) }))} value={mode}
+                disabled={!online || autonomyControl.busy} direction="down" triggerClassName="select-trigger" onChange={(id) => {
+                  if (id !== mode) void engine.perform((owner) => commands.setProjectAutonomyMode({ owner, device: device.id, project: project.id }, id as ProjectAutonomyMode))
+                }} />
+            )}
           </Row>
         </Group>
       )}
 
       {addOns.length > 0 && (
         <Group title={s('projectAddOns')}>
-          {addOns.map((item) => {
-            const on = settings?.projectAddOns?.includes(item.id) === true, title = addOnTitle(item)
-            return (
-              <Row key={item.id} title={title} detail={addOnSummary(item) ?? undefined}>
-                <Switch label={title} on={on} disabled={locked}
-                  onClick={() => on ? narrow('remove_add_on', item.id) : widen('enable_project_add_on', title, { value: item.id })} />
-              </Row>
-            )
-          })}
+          {addOns.map((item) => (
+            <Row key={item.id} title={addOnTitle(item)} detail={addOnSummary(item) ?? undefined}>
+              <Switch label={addOnTitle(item)} on disabled={locked} onClick={() => narrow('remove_add_on', item.id)} />
+            </Row>
+          ))}
         </Group>
       )}
 
-      {showFolders && (
-        <Group title={s('projectFolders')}>
-          {showRoot && (
-            <Row title={s('projectFolder')} detail={direct ? meta?.projectRoot : s('projectFoldersDirectOnly')}>
-              {project.folderMissing === true && (
-                <span className="settings-value project-folder-missing"><span className="dot bad" aria-hidden="true" />{s('projectFolderMissing')}</span>
-              )}
-              {direct && <button type="button" className="button" disabled={!online} onClick={() => onDialog({ kind: 'relocate', project: project.id })}>{s('folderRelocate')}</button>}
-            </Row>
-          )}
+      {folders.length > 0 && (
+        <Group title={s('projectExtraFolders')}>
           {folders.map(({ path, writable }) => (
             <Row key={path} title={path} detail={s(writable ? 'folderReadWrite' : 'folderReadOnly')}>
               <span className="settings-value">
-                <Switch label={folderWriteLabel(path)} on={writable} disabled={locked}
-                  onClick={() => writable ? narrow('folder_read_only', path) : widen('grant_project_folder_write', s('folderAccess'), { path, writable: true })} />
+                {writable && (
+                  <button type="button" className="button" disabled={locked} onClick={() => narrow('folder_read_only', path)} aria-label={folderMakeReadOnlyLabel(path)}>{s('folderMakeReadOnly')}</button>
+                )}
                 <button type="button" className="icon-button" disabled={locked} onClick={() => narrow('remove_folder', path)} aria-label={folderRemoveLabel(path)} title={folderRemoveLabel(path)}>
                   <Icon name="trash" size={16} />
                 </button>
               </span>
             </Row>
           ))}
-          {showAddFolder && (
-            <div className="settings-block">
-              <button type="button" className="button" disabled={!online} onClick={() => onDialog({ kind: 'folder', project: project.id })}>{s('folderGrant')}</button>
-            </div>
-          )}
         </Group>
       )}
 
       {presets.length > 0 && (
         <Group title={s('projectAccessSets')}>
-          {presets.map((item) => {
-            const on = accessPresets?.includes(item.id) === true
-            return (
-              <Row key={item.id} title={item.name}>
-                <Switch label={item.name} on={on} disabled={locked}
-                  onClick={() => on ? narrow('remove_access_preset', item.id) : widen('enable_project_access_preset', item.name, { value: item.id })} />
-              </Row>
-            )
-          })}
+          {presets.map((item) => (
+            <Row key={item.id} title={item.name}>
+              <Switch label={item.name} on disabled={locked} onClick={() => narrow('remove_access_preset', item.id)} />
+            </Row>
+          ))}
         </Group>
       )}
 
-      {sshTargets.length > 0 && (
-        <Group title={s('projectSSHTargets')}>
-          {sshTargets.map((target) => <Row key={target} title={target}>{null}</Row>)}
-          <div className="settings-block"><p className="settings-hint">{s('projectSSHTargetsMacOnly')}</p></div>
-        </Group>
-      )}
+      {summary.length > 0 && <Group title={s('projectConfiguration')}>{summary.map((entry) => <SummaryRow key={entry.title} {...entry} />)}</Group>}
 
-      {!showRole && !showAutonomy && addOns.length === 0 && !showFolders && presets.length === 0 && sshTargets.length === 0 && <p className="settings-hint" role="status">{s('projectSettingsNothing')}</p>}
+      {!showRole && !showAutonomy && addOns.length === 0 && folders.length === 0 && presets.length === 0 && summary.length === 0 && <p className="settings-hint" role="status">{s('projectSettingsNothing')}</p>}
 
       <div className="project-settings-status">
-        {warning && (
-          <div className="settings-note" role="alert">
-            <Icon name="warning" size={14} />
-            <span>{warning}</span>
-            <button type="button" className="icon-button small" onClick={onDismissWarning} aria-label={s('close')} title={s('close')}><Icon name="close" size={14} /></button>
-          </div>
-        )}
         {(control.busy || autonomyControl.busy) && <p className="status-line wait" role="status">{s('projectSettingsSaving')}</p>}
         {[control, autonomyControl].map(({ state, key, sent }) => (
           <Fragment key={key}>

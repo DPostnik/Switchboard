@@ -8,7 +8,10 @@ import sys
 sys.dont_write_bytecode = True
 
 import importlib.util
+import json
 import os
+import re
+import stat
 
 
 _COMMON_MODULE = None
@@ -16,6 +19,17 @@ _COMMON_MODULE = None
 CODING_WORKER_DEFAULTS = {"enabled": True, "model": "claude-opus-5-6", "effort": "medium", "max_turns": 45, "timeout_seconds": 1200}
 CODING_WORKER_TURN_LIMITS = (5, 60)
 CODING_WORKER_TIMEOUT_LIMITS = (60, 1800)
+AUTONOMY_MODES = ("off", "groomingOnly", "branchOnly", "fullCycle")
+SELF_HEALING_MODES = ("off", "shadow", "live")
+# `AutoArchiveTimeout` in the app: minutes, and the whole hours of older builds.
+AUTO_ARCHIVE_MINUTES = (20, 60, 240, 1440, 4320)
+AUTO_ARCHIVE_LEGACY_HOURS = (1, 4, 24, 72)
+# `ProjectMCPServers` in the app: the same file, size limit and names.
+MCP_FILE = ".mcp.json"
+MCP_FILE_LIMIT = 64 * 1024
+MCP_NAME = re.compile(r"[A-Za-z0-9_-]{1,64}")
+MCP_RESERVED_NAMES = {"switchboard_user_chrome", "switchboard_browser", "switchboard_chats", "switchboard_mail", "switchboard_memory"}
+MCP_RESERVED_PREFIX = "claude_ai"
 
 
 def _common():
@@ -185,6 +199,78 @@ def _project_coding_worker(raw, app_settings):
     }
 
 
+def _text(raw):
+    return raw if isinstance(raw, str) and raw else None
+
+
+def _choice(raw, allowed):
+    """A stored enum value; an unknown one counts as the first, as in the app."""
+    return raw if isinstance(raw, str) and raw in allowed else allowed[0]
+
+
+def _memory_scope(raw):
+    if isinstance(raw, dict):
+        raw = f"shared:{raw.get('slug')}" if raw.get("kind") == "shared" else raw.get("kind")
+    if raw in ("personal", "off"):
+        return raw
+    return raw if isinstance(raw, str) and re.fullmatch(r"shared:(?!project-|shared-|(?:isolated|personal|off)$)[a-z0-9][a-z0-9_-]{0,47}", raw) else "isolated"
+
+
+def _available_mcp_servers(project_path):
+    """Names of the usable servers in the project's `.mcp.json`; never a command, URL or environment value."""
+    if not _text(project_path) or not os.path.isabs(project_path):
+        return []
+    try:
+        # O_NONBLOCK: a FIFO in place of the file must not hang the server.
+        descriptor = os.open(os.path.join(project_path, MCP_FILE), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(descriptor, "rb") as stream:
+            if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+                return []
+            data = stream.read(MCP_FILE_LIMIT + 1)
+        servers = json.loads(data).get("mcpServers") if len(data) <= MCP_FILE_LIMIT else None
+    except (OSError, ValueError, AttributeError, RecursionError):
+        return []
+    return sorted(
+        name for name, definition in (servers.items() if isinstance(servers, dict) else ())
+        if MCP_NAME.fullmatch(name) and name not in MCP_RESERVED_NAMES and not name.startswith(MCP_RESERVED_PREFIX)
+        and isinstance(definition, dict) and (_text(definition.get("command")) or _text(definition.get("url")))
+    )
+
+
+def _auto_archive_view(app):
+    """`SavedState.resolvedAutoArchiveTimeout`."""
+    minutes, hours = app.get("autoArchiveTimeoutMinutes"), app.get("autoArchiveTimeoutHours")
+    if type(minutes) is not int or minutes not in AUTO_ARCHIVE_MINUTES:
+        minutes = hours * 60 if type(hours) is int and hours in AUTO_ARCHIVE_LEGACY_HOURS else AUTO_ARCHIVE_MINUTES[0]
+    return {"enabled": app.get("autoArchiveInactiveChats") is not False, "timeout_minutes": minutes}
+
+
+def _app_view(app, coding_worker, shared_roots):
+    """App-wide settings, field by field: a new field of `SavedState` is never returned by itself."""
+    routing, hub, auto_summary = app.get("visualTaskRouting"), app.get("backlogHub"), app.get("turnProgressAutoSummary")
+    return {
+        "coding_worker": coding_worker,
+        "visual_task_routing": {
+            "enabled": _coding_worker_field(routing, "enabled", bool, True),
+            "model": _coding_worker_field(routing, "model", str, CODING_WORKER_DEFAULTS["model"]),
+        },
+        # The app keeps this switch in its preferences, so it is normally unknown here.
+        "turn_progress_auto_summary": auto_summary if isinstance(auto_summary, bool) else None,
+        "semantic_memory": app.get("semanticMemoryEnabled") is True,
+        "autonomy": {
+            "enabled": app.get("coordinatorAutonomyEnabled") is True,
+            "self_healing": _choice(app.get("autonomySelfHealingMode"), SELF_HEALING_MODES),
+        },
+        "shared_roots": shared_roots,
+        "backlog_hub": {
+            "hub_path": hub["hubPath"],
+            "backlog_file": _text(hub.get("backlogFile")),
+            "inbox_folder": _text(hub.get("inboxFolder")),
+        } if isinstance(hub, dict) and _text(hub.get("hubPath")) else None,
+        "auto_archive": _auto_archive_view(app),
+    }
+
+
 def _project_view(entry, catalog, coding_worker, include_origins=False):
     common = _common()
     add_ons_raw = entry.get("chatRoleAddOns")
@@ -214,7 +300,14 @@ def _project_view(entry, catalog, coding_worker, include_origins=False):
         "coding_worker": _project_coding_worker(entry.get("codingWorker"), coding_worker),
         "keychain_items": _keychain_items_view(entry.get("keychainItems")),
         "proxy_credentials": _proxy_credentials_view(entry.get("proxyCredentials")),
+        "memory_scope": _memory_scope(entry.get("memoryScope")),
         "ssh_targets": _ssh_targets_view(entry.get("sshTargets")),
+        "autonomy_mode": _choice(entry.get("autonomyMode"), AUTONOMY_MODES),
+        "autonomy_verify_command": _text(entry.get("autonomyVerifyCommand")),
+        "autonomy_prepare_command": _text(entry.get("autonomyVerifyPrepareCommand")),
+        "autonomy_hotspots": _string_list(entry.get("autonomyHotspots")),
+        "autonomy_protected_paths": _string_list(entry.get("autonomyProtectedPaths")),
+        "mcp_servers": {"approved": approved_mcp, "available": _available_mcp_servers(entry.get("path"))},
     }
     if include_origins:
         out["grant_origins"] = _grant_origins_view(entry.get("grantOrigins"))
@@ -223,7 +316,7 @@ def _project_view(entry, catalog, coding_worker, include_origins=False):
 
 def get_project_settings(ctx, arguments):
     common = _common()
-    allowed_keys = {"project", "include_hidden", "include_origins", "limit", "offset"}
+    allowed_keys = {"project", "include_hidden", "include_origins", "include_app", "limit", "offset"}
     if set(arguments) - allowed_keys:
         raise ValueError("Unexpected arguments")
 
@@ -236,6 +329,9 @@ def get_project_settings(ctx, arguments):
     include_origins = arguments.get("include_origins", False)
     if not isinstance(include_origins, bool):
         raise ValueError("include_origins must be a boolean")
+    include_app = arguments.get("include_app", True)
+    if not isinstance(include_app, bool):
+        raise ValueError("include_app must be a boolean")
     limit = arguments.get("limit", 20)
     if type(limit) is not int or not (1 <= limit <= 50):
         raise ValueError("limit must be an integer between 1 and 50")
@@ -250,6 +346,7 @@ def get_project_settings(ctx, arguments):
             return {
                 "status": "missing",
                 "as_of": common.as_of_now(),
+                **({"app": None} if include_app else {}),
                 "shared_roots": [],
                 "coding_worker": None,
                 "total_projects": 0,
@@ -280,6 +377,7 @@ def get_project_settings(ctx, arguments):
     result = {
         "status": "ok",
         "as_of": common.as_of_now(),
+        **({"app": _app_view(app, coding_worker, shared_roots)} if include_app else {}),
         "shared_roots": shared_roots,
         "coding_worker": coding_worker,
         "total_projects": total_projects,

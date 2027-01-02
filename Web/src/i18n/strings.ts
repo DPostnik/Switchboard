@@ -200,11 +200,27 @@ export const strings = {
   projectFoldersDirectOnly: ['Папки видны только через прямой Tailscale.', 'Folders are shown only over Direct Tailscale.'],
   projectAccessSets: ['Наборы доступа', 'Access sets'],
   projectSSHTargets: ['SSH-цели', 'SSH targets'],
-  projectSSHTargetsMacOnly: ['Редактирование SSH-целей в настройках доступно на Mac; запросы агента можно подтверждать и в Web.', 'Editing SSH targets in settings is available on Mac; agent proposals can also be approved in Web.'],
-  folderRelocate: ['Выбрать новую папку', 'Choose new folder'],
-  folderSelect: ['Выбрать эту папку', 'Choose this folder'],
-  folderGrant: ['Добавить папку', 'Add folder'],
-  folderAccess: ['Доступ к папке', 'Folder access'],
+  folderMakeReadOnly: ['Только чтение', 'Make read-only'],
+  projectConfiguration: ['Конфигурация проекта', 'Project configuration'],
+  configureViaChat: ['Настроить через чат', 'Configure via chat'],
+  projectChatModels: ['Модели чатов', 'Chat models'],
+  settingDefault: ['По умолчанию', 'Default'],
+  settingFollowsApp: ['Как в приложении', 'Follows app settings'],
+  projectJobRole: ['Роль рутин', 'Role for routines'],
+  projectCommandSandbox: ['Песочница команд', 'Command sandbox'],
+  projectEnvFiles: ['Чтение dev-файлов .env', 'Reading development .env files'],
+  projectMemoryScope: ['Группа памяти', 'Memory group'],
+  memoryIsolated: ['Только этот проект', 'This project only'],
+  memoryPersonal: ['Личная', 'Personal'],
+  projectAllowedDomains: ['Разрешённые домены', 'Allowed domains'],
+  projectCookieSites: ['Импорт cookie', 'Cookie import'],
+  projectKeychainItems: ['Записи Keychain', 'Keychain items'],
+  projectMCPServers: ['Разрешённые MCP-серверы', 'Approved MCP servers'],
+  projectVerifyCommand: ['Команда проверки автономных веток', 'Check command of autonomous branches'],
+  projectPrepareCommand: ['Команда подготовки к проверке', 'Preparation command of the check'],
+  projectHotspots: ['Общие файлы автономии', 'Shared files of autonomy'],
+  projectProtectedPaths: ['Защищённые файлы автономии', 'Protected files of autonomy'],
+  projectExtraFolders: ['Дополнительные папки', 'Extra folders'],
   folderReadOnly: ['Только чтение', 'Read only'],
   folderReadWrite: ['Чтение и запись', 'Read and write'],
   folderAdd: ['Добавить эту папку', 'Add this folder'],
@@ -336,6 +352,13 @@ export const strings = {
   expand: ['Развернуть', 'Expand'],
   applySettings: ['Применить настройки', 'Apply settings'],
   decline: ['Отклонить', 'Decline'],
+  settingsProposalTitle: ['Изменение настроек', 'Settings change'],
+  settingsProposalBoundary: ['Расширяет доступ', 'Widens access'],
+  settingsProposalSafe: ['Без расширения доступа', 'No wider access'],
+  settingsProposalApp: ['Приложение, все проекты', 'App, all projects'],
+  settingsProposalTruncated: ['Запрос слишком длинный и показан не полностью. Проверь его на Mac или отклони здесь.', 'The request is too long to show in full. Review it on the Mac or decline it here.'],
+  settingsProposalDirectHint: ['Переключитесь на прямое подключение, чтобы применить расширение доступа', 'Switch to Direct connection to apply boundary changes'],
+  settingsProposalApplied: ['Настройки применены на Mac.', 'The Mac applied the settings.'],
   cannotAllowHere: ['Подтвердить этот запрос из браузера нельзя. Проверь детали на Mac или отклони запрос.', 'This request cannot be approved from the browser. Review the details on the Mac or decline it.'],
   waitingCards: ['Ждут ответа', 'Waiting for an answer'],
   previousCard: ['Предыдущий запрос', 'Previous request'],
@@ -1135,6 +1158,21 @@ export const strings = {
   settingsNotifications: ['Уведомления', 'Notifications'],
   settingsTools: ['Инструменты', 'Tools'],
   autoSummaryTitle: ['Автосводка долгих ходов', 'Automatic summary of long turns'],
+  settingsAgents: ['Настройки агентов и Mac', 'Agent and Mac settings'],
+  changeViaChat: ['Изменить через чат', 'Change via chat'],
+  settingsChatPromptApp: [`Измени настройки ${APP_NAME}: `, `Change the ${APP_NAME} settings: `],
+  settingOn: ['Включено', 'On'],
+  settingOff: ['Выключено', 'Off'],
+  codingWorker: ['Кодер Claude', 'Claude coding worker'],
+  visualTaskRouting: ['Визуальные задачи через Claude', 'Visual tasks through Claude'],
+  semanticMemory: ['Семантическая память', 'Semantic memory'],
+  selfHealing: ['Самовосстановление приложения', 'App self-healing'],
+  selfHealingShadow: ['Только наблюдение', 'Shadow mode'],
+  autoArchive: ['Автоархивация чатов', 'Chat auto-archiving'],
+  sharedRoots: ['Папки для всех проектов', 'Folders for every project'],
+  backlogHub: ['Общий бэклог', 'Central backlog'],
+  backlogHubConfigured: ['Настроен', 'Configured'],
+  backlogHubNotConfigured: ['Не настроен', 'Not configured'],
   autonomyTitle: ['Автономность', 'Autonomy'],
   autonomySwitch: ['Автономия координатора', 'Coordinator autonomy'],
   autonomyPause: ['Пауза', 'Paused'],
@@ -1529,8 +1567,8 @@ export function devServerFallback({ remotePort, localPort, conflictOwner, confli
     : t(`Порт ${remotePort} на MacBook освобождён или занят. Страница открывается на порту ${localPort}.`, `Port ${remotePort} on the MacBook is released or in use. The page opens on port ${localPort}.`)
 }
 
-export function folderWriteLabel(path: string): string {
-  return t(`Разрешить запись в ${path}`, `Allow writing to ${path}`)
+export function folderMakeReadOnlyLabel(path: string): string {
+  return t(`Оставить только чтение: ${path}`, `Make read-only: ${path}`)
 }
 
 export function folderRemoveLabel(path: string): string {
@@ -1565,4 +1603,33 @@ export function openLineInEditor(editor: string): string {
 /** `file` as the action list shows it; without it the folder of the chat opens. */
 export function openInEditor(editor: string, file?: string): string {
   return file ? t(`Открыть ${file} в ${editor}`, `Open ${file} in ${editor}`) : t(`Открыть папку чата в ${editor}`, `Open the chat folder in ${editor}`)
+}
+
+/** The start of a request to an agent; the user completes it. */
+export function projectSettingsChatPrompt(name: string): string {
+  return t(`Измени настройки проекта «${name}»: `, `Change the settings of the project “${name}”: `)
+}
+
+/** The limits of one task of the coding worker. */
+export function codingWorkerLimits(maxTurns: number, timeoutSeconds: number): string {
+  const time = timeoutSeconds % 60 === 0 ? t(`${timeoutSeconds / 60} мин`, `${timeoutSeconds / 60} min`) : t(`${timeoutSeconds} с`, `${timeoutSeconds} s`)
+  return t(`Лимит ходов: ${maxTurns} · время: ${time}`, `Turn limit: ${maxTurns} · time: ${time}`)
+}
+
+export function autoArchiveAfter(minutes: number): string {
+  const time = minutes % 1440 === 0 ? t(`${minutes / 1440} дн.`, `${minutes / 1440} d`) : minutes % 60 === 0 ? t(`${minutes / 60} ч`, `${minutes / 60} h`) : t(`${minutes} мин`, `${minutes} min`)
+  return t(`Через ${time} простоя`, `After ${time} idle`)
+}
+
+export function trustedCommandsCount(count: number): string {
+  return t(`доверенных команд: ${count}`, `trusted commands: ${count}`)
+}
+
+export function memorySharedScope(slug: string): string {
+  return t(`Общая: ${slug}`, `Shared: ${slug}`)
+}
+
+/** The parts of a settings request that the Mac left out. */
+export function settingsProposalSkipped(items: readonly string[]): string {
+  return t(`Пропущено: ${items.join('; ')}`, `Skipped: ${items.join('; ')}`)
 }

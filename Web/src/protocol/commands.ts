@@ -99,6 +99,7 @@ export function createsChat(command: Pick<RemoteCommand, 'id' | 'chat' | 'kind'>
   return ['send', 'create', 'search'].includes(command.kind) && (command.chat === 'mobile:' + id || command.chat === 'web:' + id)
 }
 
+/** Allows a settings request that widens no access; the Mac refuses it for one with `directRequired`. */
 export const projectSettingsDecision = 'project-settings'
 export const allowTurnDecision = 'allow-turn'
 export const allowChatDecision = 'allow-chat'

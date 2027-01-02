@@ -1,9 +1,10 @@
 // @vitest-environment happy-dom
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { setLanguage } from '../i18n'
-import type { RemoteAutonomyState, RemoteBackupStatus, RemoteCommand, RemoteDevice } from '../protocol/types'
+import { s } from '../i18n/strings'
+import type { RemoteAppSettingsSummary, RemoteAutonomyState, RemoteBackupStatus, RemoteCommand, RemoteDevice } from '../protocol/types'
 import { DirectActionsProvider, type DirectActionsClient } from './DirectActionsContext'
 import type { EngineLike } from './engineLike'
 import { SettingsPage } from './SettingsPage'
@@ -347,30 +348,51 @@ describe('SettingsPage backups', () => {
   })
 })
 
-describe('SettingsPage automatic summary', () => {
-  it('follows the Mac, shows the wanted state while it is sent and returns after a refusal', async () => {
+describe('SettingsPage agent settings', () => {
+  let container: HTMLElement, root: Root
+  const appSettings: RemoteAppSettingsSummary = {
+    codingWorker: { enabled: true, model: 'claude-opus', effort: 'high', maxTurns: 45, timeoutSeconds: 1800 }, visualTaskRouting: { enabled: false, model: 'claude-sonnet' },
+    semanticMemory: true, turnProgressAutoSummary: false, autonomySelfHealing: 'shadow', sharedRootsCount: 2, backlogHubConfigured: true, autoArchive: { enabled: true, timeoutMinutes: 2880 },
+  }
+  const onChangeViaChat = vi.fn()
+  beforeEach(() => {
     ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
-    setLanguage('en')
-    const engine = new FakeEngine()
-    const container = document.body.appendChild(document.createElement('div'))
-    const root = createRoot(container)
-    const show = (value?: boolean) => {
-      const device = makeDevice()
-      if (value !== undefined) device.snapshot.projects[0]!.turnProgressAutoSummary = value
-      return act(async () => root.render(<SettingsPage engine={engine as unknown as EngineLike} lang="en" theme={theme} connection="connected" error={null}
-        device={device} devices={[]} online onChooseDevice={noop} onToggleLanguage={noop} onSignOut={noop} />))
-    }
-    const toggle = () => container.querySelector<HTMLButtonElement>('[aria-label="Automatic summary of long turns"]')
-    await show()
-    expect(toggle()).toBeNull()
-    await show(true)
-    await act(async () => toggle()!.click())
-    expect(JSON.parse(engine.state.commands[0]!.text)).toEqual({ action: 'set_turn_progress_auto_summary', enabled: false })
-    expect([toggle()!.getAttribute('aria-checked'), toggle()!.disabled]).toEqual(['false', true])
-    await act(async () => engine.settle('rejected'))
-    expect([toggle()!.getAttribute('aria-checked'), toggle()!.disabled]).toEqual(['true', false])
-    expect(container.textContent).toContain('The Mac did not change the setting.')
-    act(() => root.unmount())
-    container.remove()
+    container = document.body.appendChild(document.createElement('div'))
+    root = createRoot(container)
+  })
+  afterEach(() => { act(() => root.unmount()); container.remove(); setLanguage('en') })
+
+  const show = (settings?: RemoteAppSettingsSummary, lang: 'en' | 'ru' = 'en') => act(async () => {
+    setLanguage(lang)
+    const device = makeDevice()
+    Object.assign(device.snapshot.projects[0]!, { appSettings: settings, turnProgressAutoSummary: true })
+    root.render(<SettingsPage lang={lang} theme={theme} connection="connected" error={null} device={device} devices={[]} online
+      onChooseDevice={noop} onToggleLanguage={noop} onSignOut={noop} onChangeViaChat={onChangeViaChat} />)
+  })
+  const group = () => [...container.querySelectorAll('.settings-group')].find((item) => item.querySelector('h2')!.textContent === s('settingsAgents'))
+  const rows = () => [...group()!.querySelectorAll('.settings-row')].map((row) => [...row.querySelectorAll('strong, span')].map((item) => item.textContent))
+
+  it('shows them read-only and changes them through a chat', async () => {
+    await show(appSettings)
+    expect(rows()).toEqual([
+      ['Claude coding worker', 'claude-opus · High', 'Turn limit: 45 · time: 30 min', 'On'], ['Visual tasks through Claude', 'claude-sonnet', 'Off'],
+      ['Automatic summary of long turns', 'Off'], ['Semantic memory', 'On'], ['App self-healing', 'Shadow mode'], ['Chat auto-archiving', 'After 2 d idle'],
+      ['Folders for every project', '2'], ['Central backlog', 'Configured'],
+    ])
+    expect(group()!.querySelector('[role="switch"], input, select')).toBeNull()
+    await act(async () => group()!.querySelector('button')!.click())
+    expect(onChangeViaChat).toHaveBeenCalledOnce()
+  })
+
+  it('lists the folders that only the direct connection sends, in Russian too', async () => {
+    await show({ ...appSettings, sharedRoots: [{ path: '/Users/me/docs', writable: false }, { path: '/Users/me/out', writable: true }], backlogHubPath: '/Users/me/wiki', backlogHubFile: 'backlog.md' }, 'ru')
+    expect(rows().at(-2)).toEqual(['Папки для всех проектов', '/Users/me/docs · Только чтение', '/Users/me/out · Чтение и запись', '2'])
+    expect(rows().at(-1)).toEqual(['Общий бэклог', '/Users/me/wiki', 'backlog.md', 'Настроен'])
+  })
+
+  it('is absent on an older Mac', async () => {
+    await show(undefined)
+    expect(group()).toBeUndefined()
+    expect(container.textContent).not.toContain(s('autoSummaryTitle'))
   })
 })

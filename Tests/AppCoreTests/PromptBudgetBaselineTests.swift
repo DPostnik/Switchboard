@@ -23,7 +23,7 @@ private enum PromptBudgetMeasurement {
         coreChats: true, search: true, inspect: true,
         diagnostics: true, hostTools: true,
         handoff: true, handoffPlan: true, planReview: false,
-        backlogRead: true, backlogWrite: true, appState: true
+        backlogRead: true, backlogWrite: true, appState: true, settingsProposals: true
     )
 
     static let readerChatCaps = ChatDirectory.Capabilities(

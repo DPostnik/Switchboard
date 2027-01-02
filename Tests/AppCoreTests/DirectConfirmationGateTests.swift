@@ -121,6 +121,27 @@ import Testing
         #expect(use(.direct(sessionID: session), target) == .reusedToken)
     }
 
+    @Test(.tags(.critical)) func aSettingsRequestIsConfirmedOnceAndOnlyDirectly() {
+        let target = DirectSettingsProposalTarget(chat: "c", handle: "H", digest: "d")
+        #expect(target.target == #"{"chat":"c","digest":"d","handle":"H"}"#)
+        #expect(DirectSettingsProposalTarget(#"{ "handle": "H", "digest": "d", "chat": "c" }"#) == target)
+        #expect(DirectSettingsProposalTarget("H") == nil && DirectSettingsProposalTarget(#"{"chat":"c","handle":"H"}"#) == nil)
+
+        let gate = DirectConfirmationGate(), session = UUID(), action = DirectDangerousAction.applySettingsProposal.rawValue
+        #expect(action == "apply_settings_proposal")
+        let token = gate.issue(sessionID: session, action: action, target: target.target).token
+        func use(_ origin: DangerousActionOrigin, _ target: DirectSettingsProposalTarget) -> DirectConfirmationRefusal? {
+            refusal(gate.consume(token: token, origin: origin, action: action, target: target.target))
+        }
+        #expect(use(.supabase, target) == .supabaseOrigin)
+        #expect(use(.direct(sessionID: UUID()), target) == .mismatched)
+        #expect(use(.direct(sessionID: session), .init(chat: "c", handle: "H", digest: "other")) == .mismatched)
+        #expect(use(.direct(sessionID: session), .init(chat: "c", handle: "other", digest: "d")) == .mismatched)
+        #expect(use(.direct(sessionID: session), .init(chat: "other", handle: "H", digest: "d")) == .mismatched)
+        #expect(use(.direct(sessionID: session), target) == nil)
+        #expect(use(.direct(sessionID: session), target) == .reusedToken)
+    }
+
     // MARK: folders
 
     /// In `/tmp`, because the usual temporary folder is inside `/var`, which is protected.
