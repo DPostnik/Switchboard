@@ -2566,6 +2566,9 @@ struct ChatRunState: Equatable {
             markChatWorktreeMissing(threadID, attempted: text, origin: origin)
             return .rejected
         }
+        let initialKey = threadID ?? scheduledRun.map { "job:" + $0.uuidString } ?? currentRunKey
+        // Read before the first wait below (slot, cold session): a turn that the engine starts during it is a new one.
+        let priorTurn = runs[initialKey]?.turnID
         // What the caller learns if anything below throws; nothing reaches the engine before `client.send`.
         var outcome = DeliveryOutcome.rejected
         var cleanupFence: String?
@@ -2630,9 +2633,7 @@ struct ChatRunState: Equatable {
         let sent = TranscriptItem(id: localID, kind: "user", text: text, phase: L10n.text("Отправляется…", "Sending…"), origin: storedOrigin, createdAt: Date())
         if visible { items.append(sent) }
         if let threadID { coordinator.transcript(of: threadID)?.merge(sent) }
-        let initialKey = threadID ?? scheduledRun.map { "job:" + $0.uuidString } ?? currentRunKey
         var runKey = initialKey
-        let priorTurn = runs[runKey]?.turnID
         runs[runKey, default: ChatRunState()].running = true
         runs[runKey, default: ChatRunState()].sending = true
         defer {

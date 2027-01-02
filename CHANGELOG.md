@@ -14,6 +14,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 - Decisions: if you write "Close as duplicate" or "Defer" as your own answer in Switchboard Web, the backlog item is now closed or deferred instead of started, even when another option is selected.
 
+- Fix a message to a chat that is not loaded yet: when the agent starts a turn of its own while the chat's session is checked or restored, a refused message now waits in the queue and the chat stays shown as running.
+
 - Add an offline role for autonomous backlog workers: no network, secrets, outside folders or browser. It is off by default for every project.
 
 - Backlog checkouts get `Web/node_modules` as an APFS clone when the lockfiles match, so Web checks run without an installation.
