@@ -777,7 +777,8 @@ Transport and formatting flags (excluded from functional gate checks): `--chat`,
     `autonomyBacklogExecBranchReady`, `autonomyBacklogExecPublished`, `autonomyBacklogAutoReadyCancelled`, and `denied` `autonomyBacklogExecQuarantined`,
     `autonomyBacklogExecNeedsNetwork` (an offline run that needs the network) and
     `autonomyCircuitBreakerTripped`. Tool `autonomy_publish`: `autonomyAutoPublishAllowed` before each push of `fullCycle`.
-  - Reserved ledger reasons (`source: autonomy`, 2027-01-01; nothing writes them until Steps 5-7), for the assistant:
+  - Ledger reasons of the assistant (`source: autonomy`, 2027-01-01). `AssistantEngine` writes them; nothing writes `autonomyAssistantRedoRequested` yet, and
+    `autonomyAssistantRecoveryDispatched` waits until repairs are connected:
     `autonomyAssistantInvestigated`, `autonomyAssistantShadowLogged`,
     `autonomyAssistantDecided`, `autonomyAssistantGateRefused`, `autonomyAssistantRecoveryDispatched` and `autonomyAssistantRedoRequested`.
 - **Watchdog, snapshot and protected paths (E2.1, 2026-12-26, `AutonomyWatchdog`, `AutonomyWatchdogHandling`,

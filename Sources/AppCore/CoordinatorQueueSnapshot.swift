@@ -4,7 +4,7 @@ import Foundation
 /// new coordinator conversation. A file of its own, because only the coordinator may read it. It never exceeds
 /// `maximumBytes`; what does not fit is counted in `more`.
 public struct CoordinatorQueueSnapshot: Codable, Equatable, Sendable {
-    public static let currentVersion = 1
+    public static let currentVersion = 2
     public static let fileName = "coordinator-state.json"
     public static let maximumBytes = 4096
     static let maximumItems = 8
@@ -66,13 +66,16 @@ public struct CoordinatorQueueSnapshot: Codable, Equatable, Sendable {
         public var isBreakerOpen: Bool
         public var slotsInUse: Int
         public var maximumSlots: Int
+        /// `AssistantMode`; nil in a file of an older build.
+        public var assistantMode: String?
         enum CodingKeys: String, CodingKey {
             case isEnabled = "enabled", mayLaunch = "may_launch", selfHealing = "self_healing", isBreakerOpen = "breaker_open"
-            case slotsInUse = "slots_in_use", maximumSlots = "maximum_slots"
+            case slotsInUse = "slots_in_use", maximumSlots = "maximum_slots", assistantMode = "assistant_mode"
         }
-        public init(isEnabled: Bool, mayLaunch: Bool, selfHealing: String, isBreakerOpen: Bool, slotsInUse: Int, maximumSlots: Int) {
+        public init(isEnabled: Bool, mayLaunch: Bool, selfHealing: String, isBreakerOpen: Bool, slotsInUse: Int, maximumSlots: Int,
+                    assistantMode: String? = nil) {
             self.isEnabled = isEnabled; self.mayLaunch = mayLaunch; self.selfHealing = selfHealing; self.isBreakerOpen = isBreakerOpen
-            self.slotsInUse = slotsInUse; self.maximumSlots = maximumSlots
+            self.slotsInUse = slotsInUse; self.maximumSlots = maximumSlots; self.assistantMode = assistantMode
         }
     }
 
@@ -89,17 +92,20 @@ public struct CoordinatorQueueSnapshot: Codable, Equatable, Sendable {
     public var queuedPlans: Section
     public var runningTasks: Section
     public var recentEvents: Section
+    /// A bounded block of untrusted data (`AssistantPolicy.formatCoordinatorSummary`).
+    public var assistantSummary: String?
     enum CodingKeys: String, CodingKey {
         case version, generatedAt = "generated_at", contentChangedAt = "content_changed_at", untrustedData = "untrusted_data", autonomy, decisions, activePlans = "active_plans"
-        case queuedPlans = "queued_plans", runningTasks = "running_tasks", recentEvents = "recent_events"
+        case queuedPlans = "queued_plans", runningTasks = "running_tasks", recentEvents = "recent_events", assistantSummary = "assistant_summary"
     }
 
     /// The caller gives each list in the order of its importance; the end of a list goes first.
     public init(generatedAt: Date, contentChangedAt: Date? = nil, autonomy: Autonomy, decisions: [Item] = [], activePlans: [Item] = [], queuedPlans: [Item] = [], runningTasks: [Item] = [],
-                recentEvents: [Item] = []) {
+                recentEvents: [Item] = [], assistantSummary: AssistantCoordinatorSummary? = nil) {
         self.generatedAt = generatedAt; self.contentChangedAt = contentChangedAt ?? generatedAt; self.autonomy = autonomy
         self.decisions = .init(decisions); self.activePlans = .init(activePlans); self.queuedPlans = .init(queuedPlans)
         self.runningTasks = .init(runningTasks); self.recentEvents = .init(recentEvents)
+        self.assistantSummary = assistantSummary.map { AssistantPolicy.formatCoordinatorSummary($0) }
         // Every list keeps two items while another one is longer; what waits for the user goes last.
         let order: [WritableKeyPath<Self, Section>] = [\.recentEvents, \.runningTasks, \.queuedPlans, \.activePlans, \.decisions]
         for kept in [2, 0] {
@@ -107,6 +113,7 @@ public struct CoordinatorQueueSnapshot: Codable, Equatable, Sendable {
                 while self[keyPath: list].items.count > kept, encoded().count > Self.maximumBytes { self[keyPath: list].dropLast() }
             }
         }
+        if encoded().count > Self.maximumBytes { self.assistantSummary = nil }
     }
 
     /// The bytes of the file.
@@ -125,6 +132,7 @@ public struct CoordinatorQueueSnapshot: Codable, Equatable, Sendable {
             && queuedPlans == other.queuedPlans
             && runningTasks == other.runningTasks
             && recentEvents == other.recentEvents
+            && AssistantPolicy.withoutNonce(assistantSummary) == AssistantPolicy.withoutNonce(other.assistantSummary)
     }
 
     private static let queue = DispatchQueue(label: AppIdentity.bundleID + ".coordinator-state", qos: .utility)

@@ -77,14 +77,16 @@ import Foundation
         return CoordinatorQueueSnapshot(
             generatedAt: now, contentChangedAt: now,
             autonomy: .init(isEnabled: state.isCoordinatorAutonomyEnabled, mayLaunch: state.coordinatorMayLaunch, selfHealing: (state.autonomySelfHealingMode ?? .off).rawValue,
-                            isBreakerOpen: state.autonomyCircuitBreaker?.isOpen == true, slotsInUse: autonomousSlotsInUse(), maximumSlots: state.resolvedMaxConcurrentAutonomousWorkers),
+                            isBreakerOpen: state.autonomyCircuitBreaker?.isOpen == true, slotsInUse: autonomousSlotsInUse(), maximumSlots: state.resolvedMaxConcurrentAutonomousWorkers,
+                            assistantMode: state.resolvedAssistantMode.rawValue),
             decisions: decisions,
             activePlans: active.sorted { ($0.date, $0.item.id ?? "") > ($1.date, $1.item.id ?? "") }.map(\.item),
             queuedPlans: queued.sorted { ($0.rank, $0.date, $0.item.id ?? "") < ($1.rank, $1.date, $1.item.id ?? "") }.map(\.item),
             runningTasks: running.map { Item(title: $0.title, project: project($0.projectID)?.name, chatID: $0.id) },
             recentEvents: autonomyIntake.overviewEvents.filter { !$0.isOpen }.map {
                 Item(title: $0.title, project: $0.projectID.flatMap { project($0)?.name }, status: $0.kind.rawValue, chatID: $0.chatID)
-            })
+            },
+            assistantSummary: assistantEngine.latestCoordinatorSummary)
     }
 }
 

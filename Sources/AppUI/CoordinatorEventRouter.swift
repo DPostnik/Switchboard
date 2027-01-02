@@ -138,6 +138,38 @@ import Foundation
         wakeups.reconcileIdleTakeovers()
     }
 
+    /// The switch of `AssistantEngine`. `off` is the kill switch: every episode ends, and what the assistant decided and nobody published yet
+    /// goes back to the user. It may be repeated. `reason` is a stable code for the log.
+    func setAssistantMode(_ mode: AssistantMode, reason: String? = nil, now: Date = Date()) async {
+        let old = state.resolvedAssistantMode
+        guard mode != old || mode == .off else { return }
+        state.assistantMode = mode
+        if mode != .off {
+            if mode == .shadow { state.assistantShadowStartedAt = now; state.assistantShadowExtended = false } else { state.assistantLiveEnabledAt = now }
+            if state.resolvedAssistantEnabledProjects.isEmpty, let host = autonomyBacklogExecutor.hostProject { state.assistantEnabledProjects = [host] }
+        }
+        persist()
+        AppLog.lifecycle.notice("Assistant \(mode.rawValue, privacy: .public), reason: \(reason ?? "user", privacy: .public)")
+        if mode == .off {
+            let uncertain = await assistantEngine.endEverything()
+            let withdrawn = await autonomyBacklogExecutor.withdrawUnpublishedAssistantReversibleRuns()
+            if withdrawn + uncertain > 0 { await assistantEngine.tellKillSwitch(withdrawn: withdrawn, uncertain: uncertain, now: now) }
+        } else if old == .off { await assistantEngine.noteReenabled(now: now) } else { assistantEngine.reconcile() }
+        autonomyBacklogExecutor.reconcile()
+        publishCoordinatorState()
+        mobileRemote.requestPublication(immediate: true)
+    }
+
+    /// Three more days of the shadow period, once; false when that is not possible.
+    @discardableResult func extendAssistantShadowWindow(now: Date = Date()) -> Bool {
+        guard state.resolvedAssistantMode == .shadow, !state.isAssistantShadowExtended, let startedAt = state.assistantShadowStartedAt,
+              !AssistantPolicy.isShadowExpired(startedAt: startedAt, extended: false, now: now) else { return false }
+        state.assistantShadowExtended = true
+        persist()
+        mobileRemote.requestPublication(immediate: true)
+        return true
+    }
+
     func setChatIdleTakeoverOptOut(_ chatID: String, disabled: Bool) {
         guard let index = chatIndex(chatID), !state.chats[index].isCoordinator, !state.chats[index].isWakeupAudit, !state.chats[index].isScheduledRecord else { return }
         guard state.chats[index].disableIdleTakeover != disabled else { return }
@@ -174,6 +206,7 @@ import Foundation
         coordinatorAutomation.session = UUID()
         cancelCoordinatorDigestWork()
         wakeups.cancel()
+        await assistantEngine.stop()
         await runner?.stop()
         await stopCoordinatorAccessTriage()
         await autonomyEngine.stop()

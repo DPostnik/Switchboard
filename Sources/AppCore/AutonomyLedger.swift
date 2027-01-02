@@ -459,8 +459,8 @@ public actor AutonomyLedger {
                         // The file keeps `[raw]` after grooming, so that tag says nothing new. Any other one ends the grooming, also a running one.
                         try Self.run(db, "UPDATE backlog_work_items SET backlog_status = ?, phase = ?, updated_at = ? WHERE item_key = ?",
                                      [.text(tag.rawValue), .text(AutonomyBacklogPhase.pending.rawValue), .real(now), .text(key)])
-                    } else if row.statusProvenance == .groomerReadyLight, tag != .raw {
-                        // A non-raw tag edited into the file (`[deferred]`, `[waiting_external]`, `[needs_decision]`) supersedes auto-ready.
+                    } else if row.statusProvenance == .groomerReadyLight || row.statusProvenance == .assistantReversible, tag != .raw {
+                        // A non-raw tag edited into the file (`[deferred]`, `[waiting_external]`, `[needs_decision]`) supersedes what the app decided.
                         try Self.run(db, "UPDATE backlog_work_items SET backlog_status = ?, status_provenance = ?, updated_at = ? WHERE item_key = ?",
                                      [.text(tag.rawValue), .text(AutonomyBacklogProvenance.fileTag.rawValue), .real(now), .text(key)])
                     }
@@ -540,6 +540,14 @@ public actor AutonomyLedger {
     /// and is never re-groomed into `.groomerReadyLight` until the user decides or edits it.
     @discardableResult
     public func demoteAutoReadyBacklogItem(itemKey: String, expectedContentHash: String? = nil, now: Date = Date()) throws -> Bool {
+        try demoteBacklogItem(itemKey, from: .groomerReadyLight, expectedContentHash: expectedContentHash, now: now)
+    }
+    /// The same for an `.assistantReversible` item: the assistant cannot promote it again until the user decides or edits it.
+    @discardableResult
+    public func demoteAssistantReversibleBacklogItem(itemKey: String, expectedContentHash: String? = nil, now: Date = Date()) throws -> Bool {
+        try demoteBacklogItem(itemKey, from: .assistantReversible, expectedContentHash: expectedContentHash, now: now)
+    }
+    private func demoteBacklogItem(_ itemKey: String, from provenance: AutonomyBacklogProvenance, expectedContentHash: String?, now: Date) throws -> Bool {
         let decision = AutonomyBacklogUserDecision(status: .needsDecision, note: nil, decidedAt: now, provenance: .userUI)
         let decisionJSON = String(decoding: try JSONEncoder().encode(decision), as: UTF8.self)
         return try transaction { db in
@@ -550,7 +558,7 @@ public actor AutonomyLedger {
             var values: [Value] = [
                 .text(AutonomyBacklogStatus.needsDecision.rawValue), .text(AutonomyBacklogProvenance.userUI.rawValue),
                 .text(AutonomyBacklogPhase.groomed.rawValue), .text(decisionJSON), .real(now),
-                .text(itemKey), .text(AutonomyBacklogProvenance.groomerReadyLight.rawValue)
+                .text(itemKey), .text(provenance.rawValue)
             ]
             if let expectedContentHash { sql += " AND content_hash = ?"; values.append(.text(expectedContentHash)) }
             try Self.run(db, sql, values)
@@ -560,14 +568,53 @@ public actor AutonomyLedger {
     /// Moves a `.groomerReadyLight` item out of auto-ready into manual `.groomerReady` (used when a finished branch is cancelled into manual review).
     @discardableResult
     public func markAutoReadyItemManualReview(itemKey: String, now: Date = Date()) throws -> Bool {
+        try markManualReview(itemKey, from: .groomerReadyLight, now: now)
+    }
+    /// The same for an `.assistantReversible` item.
+    @discardableResult
+    public func markAssistantReversibleManualReview(itemKey: String, now: Date = Date()) throws -> Bool {
+        try markManualReview(itemKey, from: .assistantReversible, now: now)
+    }
+    private func markManualReview(_ itemKey: String, from provenance: AutonomyBacklogProvenance, now: Date) throws -> Bool {
         try transaction { db in
             try Self.run(db, """
                 UPDATE backlog_work_items SET status_provenance = ?, updated_at = ?
                 WHERE item_key = ? AND status_provenance = ? AND orphaned_at IS NULL
-                """, [.text(AutonomyBacklogProvenance.groomerReady.rawValue), .real(now),
-                      .text(itemKey), .text(AutonomyBacklogProvenance.groomerReadyLight.rawValue)])
+                """, [.text(AutonomyBacklogProvenance.groomerReady.rawValue), .real(now), .text(itemKey), .text(provenance.rawValue)])
             return sqlite3_changes(db) > 0
         }
+    }
+    /// Makes an item `ready` on a decision that `AssistantActionGate` allowed. False and unchanged when its content changed, the user
+    /// decided about it, it is deferred, waits for someone else, is being groomed or with the coordinator, a run has it, this content
+    /// is done, or the spec touches protected files.
+    public func promoteBacklogItemByAssistant(itemKey: String, expectedContentHash: String, spec: AutonomyTaskSpec, now: Date = Date()) throws -> Bool {
+        try transaction { db in
+            guard !spec.touchesProtectedPaths, var item = try Self.itemForAssistant(db, itemKey, expectedContentHash),
+                  !item.statusProvenance.authorizesExecution else { return false }
+            item.backlogStatus = .ready; item.statusProvenance = .assistantReversible; item.phase = .groomed
+            item.spec = spec; item.groomedAt = item.groomedAt ?? now; item.updatedAt = now
+            try Self.upsert(db, item)
+            return true
+        }
+    }
+    /// Gives an item another status than `ready` on a decision that `AssistantActionGate` allowed. False and unchanged in the cases of
+    /// `promoteBacklogItemByAssistant`. A tag in the file still goes first.
+    public func setBacklogStatusByAssistant(itemKey: String, expectedContentHash: String, status: AutonomyBacklogStatus, now: Date = Date()) throws -> Bool {
+        try transaction { db in
+            guard status != .ready, var item = try Self.itemForAssistant(db, itemKey, expectedContentHash), !item.statusProvenance.isUserConfirmed else { return false }
+            item.backlogStatus = status; item.statusProvenance = .fileTag; item.phase = status == .raw ? .pending : .groomed; item.updatedAt = now
+            try Self.upsert(db, item)
+            return true
+        }
+    }
+    /// The item, if nothing but its provenance keeps the assistant from changing it.
+    private static func itemForAssistant(_ db: OpaquePointer, _ itemKey: String, _ contentHash: String) throws -> AutonomyBacklogWorkItem? {
+        guard let item = try backlogItems(db, where: "item_key = ? AND orphaned_at IS NULL", [.text(itemKey)]).first,
+              item.contentHash == contentHash, item.phase != .grooming,
+              item.backlogStatus != .deferred, item.backlogStatus != .waitingExternal, item.routedToCoordinatorAt == nil,
+              try backlogRuns(db, where: "item_key = ? AND state NOT IN (\(releasedStates))", [.text(itemKey)]).isEmpty,
+              try completedOutcome(db, itemKey: itemKey, contentHash: contentHash) == nil else { return nil }
+        return item
     }
     /// Stores a spec that was judged again without a model. One that now touches protected files loses the `ready` that only the app gave it.
     /// False and unchanged when the item changed meanwhile.
@@ -576,7 +623,7 @@ public actor AutonomyLedger {
             guard var item = try Self.backlogItems(db, where: "item_key = ? AND orphaned_at IS NULL", [.text(itemKey)]).first,
                   item.contentHash == expectedContentHash, item.spec == old else { return false }
             item.spec = spec; item.updatedAt = now
-            if spec.touchesProtectedPaths, item.statusProvenance == .groomerReady || item.statusProvenance == .groomerReadyLight {
+            if spec.touchesProtectedPaths, [.groomerReady, .groomerReadyLight, .assistantReversible].contains(item.statusProvenance) {
                 item.backlogStatus = .needsDecision; item.statusProvenance = .fileTag
             }
             try Self.upsert(db, item)
@@ -668,21 +715,27 @@ public actor AutonomyLedger {
     }
 
     /// Stores a new run if the item or the open incident may have one. The caller compared an item with its file right before.
-    public func claimBacklogRun(_ run: AutonomyBacklogRun, allowAutoReadyLight: Bool = true, autoReadyLightEnabledAt: Date? = nil) throws -> BacklogClaim {
-        try transaction { try Self.claim($0, run, allowAutoReadyLight: allowAutoReadyLight, autoReadyLightEnabledAt: autoReadyLightEnabledAt) }
+    /// `allowAssistantReversible`: the assistant is live on the project of the run.
+    public func claimBacklogRun(_ run: AutonomyBacklogRun, allowAutoReadyLight: Bool = true, autoReadyLightEnabledAt: Date? = nil,
+                                allowAssistantReversible: Bool = false) throws -> BacklogClaim {
+        try transaction {
+            try Self.claim($0, run, allowAutoReadyLight: allowAutoReadyLight, autoReadyLightEnabledAt: autoReadyLightEnabledAt, allowAssistantReversible: allowAssistantReversible)
+        }
     }
     /// The user's Retry: replaces a run that waits for the user with a new one in the next epoch, which has its own attempts. Nothing
     /// changes unless the new run is claimed.
-    public func replaceBacklogRun(_ oldID: UUID, with run: AutonomyBacklogRun, allowAutoReadyLight: Bool = true, autoReadyLightEnabledAt: Date? = nil) throws -> BacklogClaim {
+    public func replaceBacklogRun(_ oldID: UUID, with run: AutonomyBacklogRun, allowAutoReadyLight: Bool = true, autoReadyLightEnabledAt: Date? = nil,
+                                  allowAssistantReversible: Bool = false) throws -> BacklogClaim {
         try transaction { db in
             guard var old = try Self.backlogRuns(db, where: "run_id = ?", [.text(oldID.uuidString)]).first, old.itemKey == run.itemKey, old.projectID == run.projectID,
                   old.state.isRetryable else { return .notReplaceable }
             var run = run
             run.epoch = old.epoch + 1
-            if let refusal = try Self.refusal(db, run, replacing: oldID, allowAutoReadyLight: allowAutoReadyLight, autoReadyLightEnabledAt: autoReadyLightEnabledAt) { return refusal }
+            if let refusal = try Self.refusal(db, run, replacing: oldID, allowAutoReadyLight: allowAutoReadyLight, autoReadyLightEnabledAt: autoReadyLightEnabledAt,
+                                              allowAssistantReversible: allowAssistantReversible) { return refusal }
             old.state = .superseded; old.updatedAt = run.createdAt
             try Self.store(db, old)
-            return try Self.claim(db, run, allowAutoReadyLight: allowAutoReadyLight, autoReadyLightEnabledAt: autoReadyLightEnabledAt)
+            return try Self.claim(db, run, allowAutoReadyLight: allowAutoReadyLight, autoReadyLightEnabledAt: autoReadyLightEnabledAt, allowAssistantReversible: allowAssistantReversible)
         }
     }
     /// Stores a run with its new state, together with the mark that its content is done. False and unchanged when the run is over or
@@ -746,14 +799,17 @@ public actor AutonomyLedger {
         try countLaunchAttempt(Self.antiSpinKey(itemKey: run.itemKey, contentHash: run.contentHash, epoch: run.epoch), at: now)
     }
 
-    private static func claim(_ db: OpaquePointer, _ run: AutonomyBacklogRun, allowAutoReadyLight: Bool, autoReadyLightEnabledAt: Date?) throws -> BacklogClaim {
-        if let refusal = try refusal(db, run, replacing: nil, allowAutoReadyLight: allowAutoReadyLight, autoReadyLightEnabledAt: autoReadyLightEnabledAt) { return refusal }
+    private static func claim(_ db: OpaquePointer, _ run: AutonomyBacklogRun, allowAutoReadyLight: Bool, autoReadyLightEnabledAt: Date?,
+                              allowAssistantReversible: Bool) throws -> BacklogClaim {
+        if let refusal = try refusal(db, run, replacing: nil, allowAutoReadyLight: allowAutoReadyLight, autoReadyLightEnabledAt: autoReadyLightEnabledAt,
+                                     allowAssistantReversible: allowAssistantReversible) { return refusal }
         try Self.run(db, "INSERT INTO backlog_executions (run_id, item_key, project_id, content_hash, epoch, state, updated_at, run_json) VALUES (?,?,?,?,?,?,?,?)",
                      [.text(run.runID.uuidString), .text(run.itemKey), .text(run.projectID.uuidString), .text(run.contentHash), .int(run.epoch),
                       .text(run.state.rawValue), .real(run.updatedAt), .text(try json(run))])
         return .claimed
     }
-    private static func refusal(_ db: OpaquePointer, _ run: AutonomyBacklogRun, replacing oldID: UUID?, allowAutoReadyLight: Bool, autoReadyLightEnabledAt: Date?) throws -> BacklogClaim? {
+    private static func refusal(_ db: OpaquePointer, _ run: AutonomyBacklogRun, replacing oldID: UUID?, allowAutoReadyLight: Bool, autoReadyLightEnabledAt: Date?,
+                                allowAssistantReversible: Bool) throws -> BacklogClaim? {
         let active = try backlogRuns(db, where: "item_key = ? AND state NOT IN (\(releasedStates))", [.text(run.itemKey)])
         guard active.allSatisfy({ $0.runID == oldID }) else { return .alreadyActive }
         if let incidentID = run.source.incidentID {
@@ -764,7 +820,7 @@ public actor AutonomyLedger {
         guard try completedOutcome(db, itemKey: run.itemKey, contentHash: run.contentHash) == nil else { return .alreadyCompleted }
         let item = try backlogItems(db, where: "item_key = ? AND project_id = ? AND orphaned_at IS NULL", [.text(run.itemKey), .text(run.projectID.uuidString)]).first
         guard let item, item.covers(run.contentHash), item.backlogStatus == .ready, item.routedToCoordinatorAt == nil else { return .notConfirmed }
-        if item.statusProvenance.isUserConfirmed { return nil }
+        if item.statusProvenance.isUserConfirmed || item.statusProvenance == .assistantReversible && allowAssistantReversible { return nil }
         if item.statusProvenance == .groomerReadyLight, allowAutoReadyLight,
            let groomedAt = item.groomedAt, autoReadyLightEnabledAt.map({ groomedAt >= $0 }) ?? true {
             return nil
@@ -1003,6 +1059,48 @@ public actor AutonomyLedger {
     /// Oldest first, also those in a state of a newer build.
     public func openAssistantRuns() throws -> [AssistantRunRecord] {
         try withDatabase { try Self.assistantRuns($0, where: "state NOT IN (\(Self.closedAssistantStates)) ORDER BY created_at", []) }
+    }
+    /// Oldest first.
+    public func assistantRuns(states: Set<AssistantRunState>) throws -> [AssistantRunRecord] {
+        try withDatabase {
+            try Self.assistantRuns($0, where: "state IN (\(Self.marks(states.count))) ORDER BY created_at", states.map { .text($0.rawValue) })
+        }
+    }
+    /// Runs created since `date`, whatever became of them.
+    public func assistantRunCount(since date: Date, mode: AssistantMode) throws -> Int {
+        try withDatabase { try Self.count($0, "assistant_runs WHERE created_at >= ? AND mode = ?", [.real(date), .text(mode.rawValue)]) }
+    }
+    /// Decisions for one of `actions` since `date`, also the dismissed ones.
+    public func assistantDecisionCount(since date: Date, mode: AssistantMode, actions: Set<AssistantActionKind>) throws -> Int {
+        try withDatabase {
+            try Self.count($0, "assistant_decisions WHERE created_at >= ? AND mode = ? AND action IN (\(Self.marks(actions.count)))",
+                           [.real(date), .text(mode.rawValue)] + actions.map { .text($0.rawValue) })
+        }
+    }
+    /// Investigations that a model started since `date`. A run that changed later counts again, so the number is never too low.
+    public func assistantInvestigationCount(since date: Date, mode: AssistantMode) throws -> Int {
+        let waiting: [AssistantRunState] = [.queued, .budgetWait, .quotaWait, .clearedByKillSwitch]
+        return try withDatabase {
+            try Self.count($0, "assistant_runs WHERE updated_at >= ? AND mode = ? AND state NOT IN (\(Self.marks(waiting.count)))",
+                           [.real(date), .text(mode.rawValue)] + waiting.map { .text($0.rawValue) })
+        }
+    }
+    /// Repairs since `date`, either the urgent ones or all others. One whose run is gone counts as not urgent.
+    public func assistantFixCount(since date: Date, mode: AssistantMode, urgent: Bool) throws -> Int {
+        let triggers = AssistantTriggerKind.allCases.filter(\.isUrgentP0P1)
+        return try withDatabase {
+            try Self.count($0, """
+                assistant_decisions AS d LEFT JOIN assistant_runs AS r ON r.id = d.run_id
+                WHERE d.created_at >= ? AND d.mode = ? AND d.action = ? AND COALESCE(r.trigger_kind, '') \(urgent ? "IN" : "NOT IN") (\(Self.marks(triggers.count)))
+                """, [.real(date), .text(mode.rawValue), .text(AssistantActionKind.dispatchBoundedFix.rawValue)] + triggers.map { .text($0.rawValue) })
+        }
+    }
+    private static func marks(_ count: Int) -> String { Array(repeating: "?", count: count).joined(separator: ",") }
+    private static func count(_ db: OpaquePointer, _ source: String, _ values: [Value]) throws -> Int {
+        let statement = try prepare(db, "SELECT COUNT(*) FROM \(source)", values)
+        defer { sqlite3_finalize(statement) }
+        guard sqlite3_step(statement) == SQLITE_ROW else { throw failure }
+        return Int(sqlite3_column_int64(statement, 0))
     }
     private static func assistantRuns(_ db: OpaquePointer, where condition: String, _ values: [Value]) throws -> [AssistantRunRecord] {
         let statement = try prepare(db, """

@@ -744,7 +744,7 @@ extension AutonomyVerificationFailure {
     private func quarantineTrain(_ run: Run, _ reason: Reason) async {
         for member in train(of: run) { await quarantine(member.runID, reason) }
     }
-    private func reload() async {
+    func reload() async {
         await intake.settle()
         guard let stored = try? await intake.ledger.activeBacklogRuns() else { return }
         let new = stored + runs.filter { run in provisional.contains(run.runID) && !stored.contains { $0.runID == run.runID } }
@@ -901,7 +901,7 @@ extension AutonomyVerificationFailure {
     /// A project without the rules of this app gets its verified branches merged on this Mac.
     private func mergesByItself(_ id: UUID) -> Bool { activeProject(id).map { $0.resolvedAutonomyMode == .fullCycle && !isSwitchboard($0) } ?? false }
     private func deliversByItself(_ run: Run) -> Bool {
-        guard mayGoOn(run) else { return false }
+        guard mayGoOn(run), mayDeliverForAssistant(run) else { return false }
         if mergesByItself(run.projectID) { return true }
         return looksWebOnly(run) ? deliversWebOnly(run.projectID) : looksNonCode(run) ? deliversNonCode(run.projectID) : deliversFullCycle(run.projectID)
     }
@@ -1030,14 +1030,14 @@ extension AutonomyVerificationFailure {
     }
     /// Why `eligible` returns nil for an item; nil when the item is eligible.
     private static func ineligibilityReason(_ row: AutonomyBacklogWorkItem?, item: BacklogHostItem?, in snapshot: BacklogHostSnapshot,
-                                            allowAutoReadyLight: Bool = true, enabledAt: Date? = nil) -> String? {
+                                            allowAutoReadyLight: Bool = true, enabledAt: Date? = nil, allowAssistantReversible: Bool = false) -> String? {
         guard let row else { return "no_ledger_row" }
         guard row.backlogStatus == .ready else { return "ledger_status:\(row.backlogStatus.rawValue)" }
         guard row.routedToCoordinatorAt == nil else { return "routed_to_coordinator" }
         let authorized = row.statusProvenance.isUserConfirmed || (
             allowAutoReadyLight && row.statusProvenance == .groomerReadyLight
                 && row.groomedAt.map { groomedAt in enabledAt.map { groomedAt >= $0 } ?? true } == true
-        )
+        ) || (allowAssistantReversible && row.statusProvenance == .assistantReversible)
         guard authorized else { return "not_confirmed:\(row.statusProvenance.rawValue)" }
         let items = snapshot.items.filter { $0.itemKey == row.itemKey }
         guard items.count == 1, let matched = items.first ?? item else { return items.isEmpty ? "missing_in_snapshot" : "duplicate_key" }
@@ -1049,10 +1049,12 @@ extension AutonomyVerificationFailure {
         return nil
     }
 
-    /// The item in its file, when the user confirmed it or rollout-safe auto-ready `light` promoted it after `enabledAt`; nil in every other case.
+    /// The item in its file, when the user confirmed it, rollout-safe auto-ready `light` promoted it after `enabledAt`, or the live assistant
+    /// decided it; nil in every other case.
     private static func eligible(_ row: AutonomyBacklogWorkItem?, in snapshot: BacklogHostSnapshot,
-                                 allowAutoReadyLight: Bool = true, enabledAt: Date? = nil) -> BacklogHostItem? {
-        guard ineligibilityReason(row, item: nil, in: snapshot, allowAutoReadyLight: allowAutoReadyLight, enabledAt: enabledAt) == nil, let row else { return nil }
+                                 allowAutoReadyLight: Bool = true, enabledAt: Date? = nil, allowAssistantReversible: Bool = false) -> BacklogHostItem? {
+        guard ineligibilityReason(row, item: nil, in: snapshot, allowAutoReadyLight: allowAutoReadyLight, enabledAt: enabledAt,
+                                  allowAssistantReversible: allowAssistantReversible) == nil, let row else { return nil }
         return snapshot.items.first { $0.itemKey == row.itemKey }
     }
     /// Whether the user changed, deferred or closed the item since the run started. False while its backlog cannot be read.
@@ -1069,7 +1071,8 @@ extension AutonomyVerificationFailure {
         let snapshot: BacklogHostSnapshot
         do { snapshot = try await list(project) } catch { throw Halt.wait(.backlogUnreadable, .queued, until: Date().addingTimeInterval(retryInterval)) }
         let allowAutoReady = model.state.isBacklogAutoReadyLightEnabled, enabledAt = model.state.autoReadyLightEnabledAt
-        guard let row = await workItem(run), let item = Self.eligible(row, in: snapshot, allowAutoReadyLight: allowAutoReady, enabledAt: enabledAt),
+        guard let row = await workItem(run), let item = Self.eligible(row, in: snapshot, allowAutoReadyLight: allowAutoReady, enabledAt: enabledAt,
+                                                                      allowAssistantReversible: isAssistantReversibleAllowed(projectID: run.projectID)),
               item.contentHash == (self.run(run.runID) ?? run).contentHash else { throw Halt.dropped }
         return EligibleItem(row: row, item: item)
     }
@@ -1343,9 +1346,10 @@ extension AutonomyVerificationFailure {
             let isActive = project.resolvedAutonomyMode >= .branchOnly, hasRuns = runs.contains { $0.projectID == project.id } || !incidents.isEmpty && project.id == hostProject
             guard isActive || hasRuns, let rows = try? await intake.ledger.backlogWorkItems(projectID: project.id) else { continue }
             let allowAutoReady = model.state.isBacklogAutoReadyLightEnabled, enabledAt = model.state.autoReadyLightEnabledAt
+            let allowAssistant = isAssistantReversibleAllowed(projectID: project.id)
             let confirmed = rows.filter { row in
                 guard row.backlogStatus == .ready else { return false }
-                if row.statusProvenance.isUserConfirmed { return true }
+                if row.statusProvenance.isUserConfirmed || row.statusProvenance == .assistantReversible && allowAssistant { return true }
                 return allowAutoReady && row.statusProvenance == .groomerReadyLight
                     && row.groomedAt.map { groomedAt in enabledAt.map { groomedAt >= $0 } ?? true } == true
             }
@@ -1378,11 +1382,11 @@ extension AutonomyVerificationFailure {
             let zones = (try? protectedList(project)).flatMap { $0.isThreeZone ? $0 : nil }
             let pendingYellow = runs.count { $0.projectID == project.id && AutonomyPathZonePolicy.isPendingYellowBranch($0) }
             for row in confirmed {
-                if let why = Self.ineligibilityReason(row, item: nil, in: snapshot, allowAutoReadyLight: allowAutoReady, enabledAt: enabledAt) {
+                if let why = Self.ineligibilityReason(row, item: nil, in: snapshot, allowAutoReadyLight: allowAutoReady, enabledAt: enabledAt, allowAssistantReversible: allowAssistant) {
                     gates[row.itemKey] = "ineligible:" + why
                     continue
                 }
-                guard let item = Self.eligible(row, in: snapshot, allowAutoReadyLight: allowAutoReady, enabledAt: enabledAt) else { continue }
+                guard let item = Self.eligible(row, in: snapshot, allowAutoReadyLight: allowAutoReady, enabledAt: enabledAt, allowAssistantReversible: allowAssistant) else { continue }
                 let own = runs.first { $0.itemKey == row.itemKey }
                 if let own, !([.queued, .queuedConflict, .queuedQuotaWait, .queuedCapacityWait].contains(own.state) && tasks[own.runID] == nil) {
                     gates[row.itemKey] = "run:" + own.state.rawValue
@@ -1411,7 +1415,8 @@ extension AutonomyVerificationFailure {
             }
             for item in snapshot.items {
                 if item.fileTag == .ready, gates[item.itemKey] == nil, candidates[item.itemKey] == nil {
-                    gates[item.itemKey] = "ineligible:" + (Self.ineligibilityReason(byKey[item.itemKey], item: item, in: snapshot, allowAutoReadyLight: allowAutoReady, enabledAt: enabledAt) ?? "unknown")
+                    gates[item.itemKey] = "ineligible:" + (Self.ineligibilityReason(byKey[item.itemKey], item: item, in: snapshot, allowAutoReadyLight: allowAutoReady, enabledAt: enabledAt,
+                                                                                                allowAssistantReversible: allowAssistant) ?? "unknown")
                 }
                 guard let reason = Self.confirmationReason(item, byKey[item.itemKey], in: snapshot), !runs.contains(where: { $0.itemKey == item.itemKey }),
                       AutonomyBacklogGroomer.protectedPathAssessment(item: (item.title, item.details), spec: byKey[item.itemKey]?.spec,
@@ -1558,6 +1563,7 @@ extension AutonomyVerificationFailure {
     private func launch(_ row: AutonomyBacklogWorkItem, contentHash: String, _ known: Run?) {
         var run = known ?? Run(itemKey: row.itemKey, projectID: row.projectID, contentHash: contentHash, baseBranch: "", baseSHA: "", createdAt: Date())
         if known == nil && row.statusProvenance == .groomerReadyLight { run.isAutoReadyLight = true }
+        if known == nil && row.statusProvenance == .assistantReversible { run.isAssistantReversible = true }
         lastProject = row.projectID
         launch(run)
     }
@@ -1731,7 +1737,8 @@ extension AutonomyVerificationFailure {
         if provisional.contains(id) {
             let new = run
             let allowAutoReady = model.state.isBacklogAutoReadyLightEnabled, enabledAt = model.state.autoReadyLightEnabledAt
-            switch await intake.commit({ try await $0.claimBacklogRun(new, allowAutoReadyLight: allowAutoReady, autoReadyLightEnabledAt: enabledAt) }) {
+            let allowAssistant = isAssistantReversibleAllowed(projectID: new.projectID)
+            switch await intake.commit({ try await $0.claimBacklogRun(new, allowAutoReadyLight: allowAutoReady, autoReadyLightEnabledAt: enabledAt, allowAssistantReversible: allowAssistant) }) {
             case .claimed?: break
             case nil: throw Halt.wait(.retry, .queued, until: Date().addingTimeInterval(retryInterval))
             default: throw Halt.dropped
@@ -2180,10 +2187,13 @@ extension AutonomyVerificationFailure {
         case .userTookOver: await quarantine(id, .userTookOver)
         case .autonomyOff where run.state == .preparing || run.state == .queued: await wait(run, .refused(.mandateOff), .queued, until: nil)
         case .autoReadyCancelled:
-            let itemKey = run.itemKey, contentHash = run.contentHash
+            let itemKey = run.itemKey, contentHash = run.contentHash, isByAssistant = run.isAssistantReversible == true
             await removeClone(id)
             await move(id, to: .superseded)
-            _ = await intake.commit { try await $0.demoteAutoReadyBacklogItem(itemKey: itemKey, expectedContentHash: contentHash, now: Date()) }
+            _ = await intake.commit {
+                if isByAssistant { try await $0.demoteAssistantReversibleBacklogItem(itemKey: itemKey, expectedContentHash: contentHash, now: Date()) }
+                else { try await $0.demoteAutoReadyBacklogItem(itemKey: itemKey, expectedContentHash: contentHash, now: Date()) }
+            }
             await model.refreshBacklogDecisions()
             model.overviewChanges.send()
             model.mobileRemote.requestPublication(immediate: true)
@@ -2244,7 +2254,10 @@ extension AutonomyVerificationFailure {
             run.state = .quarantined; run.quarantineReason = reason; run.lastFailureDetail = detail ?? run.lastFailureDetail
             let stored = run
             let allowAutoReady = model.state.isBacklogAutoReadyLightEnabled, enabledAt = model.state.autoReadyLightEnabledAt
-            guard await intake.commit({ try await $0.claimBacklogRun(stored, allowAutoReadyLight: allowAutoReady, autoReadyLightEnabledAt: enabledAt) }) == .claimed else { return }
+            let allowAssistant = isAssistantReversibleAllowed(projectID: stored.projectID)
+            guard await intake.commit({
+                try await $0.claimBacklogRun(stored, allowAutoReadyLight: allowAutoReady, autoReadyLightEnabledAt: enabledAt, allowAssistantReversible: allowAssistant)
+            }) == .claimed else { return }
             provisional.remove(id); launching.remove(id)
             if let index = runs.firstIndex(where: { $0.runID == id }) { runs[index] = stored }
             await followRun(stored, was: nil)
@@ -2990,7 +3003,11 @@ extension AutonomyVerificationFailure {
     // MARK: - Release pool
 
     /// Hands a run that passed every gate to the release pool, where it shares the build and the restart with branches of chats.
-    private func park(_ id: UUID) async {
+    func park(_ id: UUID) async {
+        if let run = run(id), !isAssistantReversibleAllowed(projectID: run.projectID), await isAssistantReversibleRun(run) {
+            await holdAssistantBranch(id)
+            return
+        }
         do {
             guard let run = run(id), let tree = run.candidateTree, let project = activeProject(run.projectID) else { throw AutonomyVerificationFailure.revoked }
             if let clone = run.clonePath, AutonomyBacklogClone.tampering(in: clone) != nil { throw Halt.quarantine(.cloneTampered) }
@@ -3002,6 +3019,8 @@ extension AutonomyVerificationFailure {
             let isTouched = (try? await intake.ledger.batchPoolEntries(projectID: project.id))?.contains { $0.ownerID == SlotOwnerID.backlog(id) && $0.integratorTouched } == true
             let entry = BatchPoolEntry(projectID: project.id, ownerID: SlotOwnerID.backlog(id), sourceKind: .backlogAuto, pinnedHeadSHA: head, baseSHA: run.baseSHA, title: title, needsManualLive: false,
                                        integratorTouched: isTouched)
+            // The assistant may have been turned off meanwhile, and the run was held then.
+            guard self.run(id).map(mayDeliverForAssistant) == true else { return }
             // Stored on the run first: after a crash in between, an entry that does not exist gives the run back.
             guard await move(id, from: .branchReady, { $0.poolEntryID = entry.entryID }) else { return }
             guard case .parked? = await intake.commit({ try await $0.parkBatchPoolEntry(entry) }) else { return await unpool(id) }
@@ -3017,7 +3036,7 @@ extension AutonomyVerificationFailure {
     }
     /// The run of an entry still is what its gates allowed.
     func mayReleasePooled(_ entry: BatchPoolEntry) -> Bool {
-        guard let id = SlotOwnerID.backlogRunID(of: entry.ownerID), let run = run(id), run.poolEntryID == entry.entryID else { return false }
+        guard let id = SlotOwnerID.backlogRunID(of: entry.ownerID), let run = run(id), run.poolEntryID == entry.entryID, mayDeliverForAssistant(run) else { return false }
         return !run.isSupersededContent && !run.awaitsYellowApproval && run.autoReadyManualReview != true && stops[id] == nil && wantsFullCycle(run.projectID)
     }
     /// The state of a run in the pool follows its entry (`BatchPoolStatus.runState`).
@@ -3278,7 +3297,7 @@ extension AutonomyVerificationFailure {
     private func startMerges() {
         while let run = runs.first(where: { run in
             run.state == .branchReady && run.deliveryMode == .fullCycle && run.autoReadyManualReview != true && !run.isSupersededContent && !acting.contains(run.runID)
-                && checkTasks[run.projectID] == nil && notBefore[run.runID.uuidString].map { $0 <= Date() } != false && mergesByItself(run.projectID)
+                && checkTasks[run.projectID] == nil && notBefore[run.runID.uuidString].map { $0 <= Date() } != false && mergesByItself(run.projectID) && mayDeliverForAssistant(run)
         }) {
             beginCheck(of: run.projectID, weight: 0) { await $0.mergeByItself(run) }
         }
@@ -3292,7 +3311,7 @@ extension AutonomyVerificationFailure {
                 let (_, project, repository) = try await requireDeliverable(id, confirmed: false)
                 try await requireMergeable(id, repository)
                 // The switches and the user's own decision may have changed during the waits.
-                guard !isStopping, let run = self.run(id), run.state == .branchReady, run.deliveryMode == .fullCycle, run.autoReadyManualReview != true, mergesByItself(run.projectID),
+                guard !isStopping, let run = self.run(id), run.state == .branchReady, run.deliveryMode == .fullCycle, run.autoReadyManualReview != true, mergesByItself(run.projectID), mayDeliverForAssistant(run),
                       let tree = run.candidateTree else { throw ActionFailure.unavailable }
                 guard try await tip(run.baseBranch, project) == run.baseSHA else { throw ActionFailure.baseMoved }
                 try await merge(run, tree, project, repository)
@@ -3485,7 +3504,7 @@ extension AutonomyVerificationFailure {
         guard backlogMembers.isEmpty || snapshot != nil else { return again() }
         for member in backlogMembers {
             guard let snapshot, Self.eligible(await workItem(member), in: snapshot, allowAutoReadyLight: model.state.isBacklogAutoReadyLightEnabled,
-                                enabledAt: model.state.autoReadyLightEnabledAt)?.contentHash == (self.run(member.runID) ?? member).contentHash else { return await end(member.runID, .itemChanged) }
+                                enabledAt: model.state.autoReadyLightEnabledAt, allowAssistantReversible: isAssistantReversibleAllowed(projectID: member.projectID))?.contentHash == (self.run(member.runID) ?? member).contentHash else { return await end(member.runID, .itemChanged) }
         }
         // One restart for each build of several runs, whatever happened to it.
         if run.trainID != nil, await !deployment.mayRestart(trainBatch: batch, rollsBack: false) {
@@ -4205,7 +4224,12 @@ extension AutonomyVerificationFailure {
             guard deliversFullCycle(project.id) else { throw ActionFailure.unavailable }
             // The checks give it `fullCycle` again, and it goes on by itself.
             if try await recheckStaleYellow(run, project, repository) { return }
-            guard await move(run.runID, from: .branchReady, { if $0.isYellowBranch { $0.userApprovedYellowDelivery = true }; $0.deliveryMode = .fullCycle; $0.autoReadyManualReview = nil; $0.windowFailureAttempts = nil; $0.windowWaitSince = nil }) else { throw ActionFailure.unavailable }
+            guard await move(run.runID, from: .branchReady, {
+                if $0.isYellowBranch { $0.userApprovedYellowDelivery = true }
+                $0.deliveryMode = .fullCycle; $0.autoReadyManualReview = nil; $0.windowFailureAttempts = nil; $0.windowWaitSince = nil
+                // From here on it is the user's decision, so the switch of the assistant no longer holds it back.
+                $0.isAssistantReversible = nil
+            }) else { throw ActionFailure.unavailable }
         }
     }
 
@@ -4266,19 +4290,24 @@ extension AutonomyVerificationFailure {
         guard let snapshot = try? await list(project) else { throw ActionFailure.backlogUnreadable }
         // Edited content counts only after the user confirmed it again.
         let allowAutoReady = model.state.isBacklogAutoReadyLightEnabled, enabledAt = model.state.autoReadyLightEnabledAt
-        guard let row = await workItem(old), let item = Self.eligible(row, in: snapshot, allowAutoReadyLight: allowAutoReady, enabledAt: enabledAt) else { throw ActionFailure.notConfirmed }
+        guard let row = await workItem(old), let item = Self.eligible(row, in: snapshot, allowAutoReadyLight: allowAutoReady, enabledAt: enabledAt,
+                                                                      allowAssistantReversible: isAssistantReversibleAllowed(projectID: old.projectID)) else { throw ActionFailure.notConfirmed }
         if old.state == .quarantined, old.contentHash == item.contentHash,
            old.quarantineReason == .protectedPathsPredicted {
             throw ActionFailure.protectedFiles
         }
         var next = Run(itemKey: old.itemKey, projectID: old.projectID, contentHash: item.contentHash, baseBranch: old.baseBranch, baseSHA: old.workerBaseSHA, createdAt: Date())
         next.isAutoReadyLight = row.statusProvenance == .groomerReadyLight ? true : nil
+        next.isAssistantReversible = row.statusProvenance == .assistantReversible ? true : nil
         if withStandardRole { next.useStandardRoleOverride = true }
         try await replace(old, with: next)
     }
     private func replace(_ old: Run, with new: Run) async throws {
         let id = old.runID, allowAutoReady = model.state.isBacklogAutoReadyLightEnabled, enabledAt = model.state.autoReadyLightEnabledAt
-        switch await intake.commit({ try await $0.replaceBacklogRun(id, with: new, allowAutoReadyLight: allowAutoReady, autoReadyLightEnabledAt: enabledAt) }) {
+        let allowAssistant = isAssistantReversibleAllowed(projectID: new.projectID)
+        switch await intake.commit({
+            try await $0.replaceBacklogRun(id, with: new, allowAutoReadyLight: allowAutoReady, autoReadyLightEnabledAt: enabledAt, allowAssistantReversible: allowAssistant)
+        }) {
         case .claimed?: break
         case .notConfirmed?: throw ActionFailure.notConfirmed
         default: throw ActionFailure.unavailable
@@ -4425,6 +4454,59 @@ extension AutonomyVerificationFailure {
         model.overviewChanges.send()
         model.mobileRemote.requestPublication(immediate: true)
         reconcile()
+    }
+
+    // MARK: - Decisions of the assistant
+
+    /// The assistant is live on the project, so what it decided may start and be delivered.
+    func isAssistantReversibleAllowed(projectID: UUID) -> Bool {
+        model.state.resolvedAssistantMode == .live && model.state.resolvedAssistantEnabledProjects.contains(projectID)
+    }
+    func isAssistantReversibleRun(_ run: Run) async -> Bool {
+        if run.isAssistantReversible == true { return true }
+        return await workItem(run)?.statusProvenance == .assistantReversible
+    }
+    private func mayDeliverForAssistant(_ run: Run) -> Bool { run.isAssistantReversible != true || isAssistantReversibleAllowed(projectID: run.projectID) }
+    /// Nothing builds, merges or publishes the finished branch by itself any more; the user decides.
+    @discardableResult private func holdAssistantBranch(_ id: UUID) async -> Bool {
+        guard let run = run(id) else { return false }
+        let itemKey = run.itemKey
+        guard await move(id, to: run.state == .branchReadyUnverified ? .branchReadyUnverified : .branchReady, {
+            $0.deliveryMode = .branchOnly; $0.autoReadyManualReview = true; $0.poolEntryID = nil
+        }) else { return false }
+        _ = await intake.commit { try await $0.markAssistantReversibleManualReview(itemKey: itemKey, now: Date()) }
+        return true
+    }
+    /// Takes back what the assistant decided and nobody published yet; returns how many runs that were. Finished branches wait for the user,
+    /// also those from the release pool. Work without a finished branch ends, and its item waits for a decision. A build that is being
+    /// installed or published goes on.
+    func withdrawUnpublishedAssistantReversibleRuns() async -> Int {
+        if !isReady { await reload() }
+        var count = 0
+        for id in runs.map(\.runID) {
+            guard let run = run(id), !run.state.isPastPointOfNoReturn, await isAssistantReversibleRun(run) else { continue }
+            if let entryID = run.poolEntryID {
+                guard await model.batchReleases.withdrawUnpublished(entryID), await holdAssistantBranch(id) else { continue }
+            } else {
+                switch run.state {
+                case .branchReady, .branchReadyUnverified:
+                    guard run.autoReadyManualReview != true, await holdAssistantBranch(id) else { continue }
+                case .awaitingWindow:
+                    guard await returnFromWindow(run, "assistant_off", to: .branchReady, alone: true), await holdAssistantBranch(id) else { continue }
+                case .queued, .queuedConflict, .queuedQuotaWait, .queuedCapacityWait, .preparing, .running, .queuedForVerify, .verifying, .queuedForEvaluation, .evaluating:
+                    await end(id, .autoReadyCancelled)
+                case .installing, .restartIssued, .postRestartSoak, .publishing, .published, .publishedClosePending, .mergedByUser, .installedUnpublished,
+                     .quarantined, .cancelled, .dismissed, .superseded: continue
+                }
+            }
+            count += 1
+        }
+        if count > 0 {
+            await model.refreshBacklogDecisions()
+            model.overviewChanges.send()
+            reconcile()
+        }
+        return count
     }
 
     enum TakeoverMode: Equatable, Sendable { case fixAndMerge, manualFullAccess }

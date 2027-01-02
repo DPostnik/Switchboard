@@ -560,6 +560,7 @@ struct ChatRunState: Equatable {
     lazy var autonomyBacklogExecutor = AutonomyBacklogExecutor(model: self)
     lazy var autonomyDeployment = AutonomyDeploymentCoordinator(model: self)
     lazy var batchReleases = BatchReleaseCoordinator(model: self)
+    lazy var assistantEngine = AssistantEngine(model: self)
     /// Database backups (`WorkspaceModel+Backups.swift`), beside the job store like the ledgers.
     lazy var sqliteBackupManager = makeSQLiteBackupManager()
     /// The last known state of the backups; nil until it is read. Its changes publish a new remote snapshot.
@@ -1225,6 +1226,7 @@ struct ChatRunState: Equatable {
             backlogStore.start(model: self)
             autonomyBacklogExecutor.start()
             batchReleases.start()
+            assistantEngine.start()
             autonomySelfCheck.start()
             startSQLiteBackups()
             startColdSessionReconcile()

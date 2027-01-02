@@ -256,6 +256,27 @@ extension BatchPoolEntry {
         }
         return moved
     }
+    /// Takes an entry back before its installation begins; false when it is too late or the entry is over. Its run does not follow, because
+    /// the caller decides what becomes of it. A build that has the entry is discarded before its restart (`openWindow`).
+    func withdrawUnpublished(_ id: UUID) async -> Bool {
+        guard let stored = (try? await intake.ledger.batchPoolEntry(id)) ?? nil else { return false }
+        switch stored.status {
+        case .ready, .waitingForQueue, .building, .stagedAwaitingRestart, .conflict, .failed: break
+        case .soak, .awaitingManualLive, .installedUnpublished, .shipped, .reverted, .withdrawn, .needsAttention: return false
+        }
+        let batch = release == nil ? (try? await intake.ledger.batchRelease(projectID: stored.projectID)) ?? nil : release
+        if let batch, batch.entryIDs.contains(id) {
+            switch batch.phase {
+            case .waitingForQueue, .verifying, .building, .stagedAwaitingRestart: break
+            case .restartIssued, .soak, .awaitingManualLive, .publishing, .rollingBack, .unknown: return false
+            }
+        }
+        guard await intake.commit({ try await $0.updateBatchPoolStatus(id, from: stored.status, to: .withdrawn, detail: "assistant_off") }) == true else { return false }
+        await refresh(id)
+        resolveEntryEvents(for: stored)
+        reconcile()
+        return true
+    }
     func refresh(_ id: UUID) async {
         guard let index = entries.firstIndex(where: { $0.entryID == id }), let stored = try? await intake.ledger.batchPoolEntry(id) else { return }
         entries[index] = stored
@@ -898,7 +919,8 @@ extension BatchPoolEntry {
         case .unusable: return await returnToPool("slot_displaced")
         }
         // Stored first: the restart may follow at once.
-        guard isWindowOpen(release), !isStopping, !Task.isCancelled, await advance(to: .restartIssued, from: .stagedAwaitingRestart) else {
+        guard isWindowOpen(release), !isStopping, !Task.isCancelled, !members.contains(where: { $0.sourceKind == .backlogAuto && !executor.mayReleasePooled($0) }),
+              await advance(to: .restartIssued, from: .stagedAwaitingRestart) else {
             _ = await deployment.slot(.release("window_closed"), batch, release.baseSHA, project)
             return
         }

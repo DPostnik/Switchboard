@@ -126,7 +126,7 @@ import Foundation
         return chat
     }
     /// `updated` changes with every turn, as in `Chat.currentTurnCheck`, so it names this failure.
-    private static func fingerprint(_ chat: Chat) -> String { "turn-\(Int(chat.updated.timeIntervalSince1970 * 1000))" }
+    static func fingerprint(_ chat: Chat) -> String { "turn-\(Int(chat.updated.timeIntervalSince1970 * 1000))" }
     private func version(_ chat: Chat) -> CoordinatorDeliveryGuard.Expectation {
         .init(lastTurnID: model.runs[chat.id]?.turnID, userActivityAt: chat.updated)
     }
@@ -246,7 +246,7 @@ import Foundation
     }
 
     /// The connected models with quota that may see this project, best first; never one of an agent that the project does not allow.
-    private func connectedTargets(project projectID: UUID) async -> [WorkspaceModel.TurnTriageTarget] {
+    func connectedTargets(project projectID: UUID) async -> [WorkspaceModel.TurnTriageTarget] {
         guard let project = model.project(projectID) else { return [] }
         let used = Set(model.state.chats.filter { $0.projectID == projectID && !$0.isCoordinator && !$0.isWakeupAudit }.compactMap { $0.nativeSession?.connection.agent })
         let allowed = AutonomyBacklogGroomer.allowedProviders(for: project, chatAgents: used)
@@ -295,7 +295,7 @@ import Foundation
         } else { await resumePlan(claim, chat, advances: verdict.action == .advancePlanStep, evidence: evidence) }
     }
 
-    private func gate(_ chat: Chat) async -> AutonomyLaunchGate.Decision? {
+    func gate(_ chat: Chat) async -> AutonomyLaunchGate.Decision? {
         guard let connection = chat.nativeSession?.connection else { return nil }
         let unknownLaunches = try? await model.autonomyIntake.ledger.unknownQuotaLaunches()
         await model.loadQuotaMemory()
@@ -520,12 +520,12 @@ import Foundation
         return takeoverDeliveryDecision(chat, expected: expected, scope: scope, now: now) == .allow
     }
 
-    private func takeoverExpectation(_ chat: Chat, at date: Date) -> CoordinatorDeliveryGuard.Expectation {
+    func takeoverExpectation(_ chat: Chat, at date: Date) -> CoordinatorDeliveryGuard.Expectation {
         .init(lastTurnID: Self.fingerprint(chat), userActivityAt: model.userActivityClock.deliveryGuardActivityAt(at: date))
     }
 
-    private func takeoverDeliveryDecision(_ chat: Chat, expected: CoordinatorDeliveryGuard.Expectation,
-                                          scope: CoordinatorDeliveryGuard.Scope, now: Date) -> CoordinatorDeliveryGuard.Decision {
+    func takeoverDeliveryDecision(_ chat: Chat, expected: CoordinatorDeliveryGuard.Expectation,
+                                  scope: CoordinatorDeliveryGuard.Scope, now: Date) -> CoordinatorDeliveryGuard.Decision {
         var facts = CoordinatorDeliveryGuard.ChatFacts(current: takeoverExpectation(chat, at: now))
         facts.hasBlockingCard = model.chatHasBlockingCard(chat.id)
         facts.isOptedOut = chat.disableIdleTakeover
@@ -754,7 +754,7 @@ import Foundation
         model.mobileRemote.requestPublication(immediate: true)
     }
 
-    private func collectTakeoverEvidence(_ chat: Chat) async -> (CoordinatorTakeoverTriage.Evidence, [CoordinatorTakeoverTriage.OfferedOption]) {
+    func collectTakeoverEvidence(_ chat: Chat) async -> (CoordinatorTakeoverTriage.Evidence, [CoordinatorTakeoverTriage.OfferedOption]) {
         let items = ((try? await model.store.loadTranscript(conversationID: chat.id)) ?? nil).map(LocalHistory.items) ?? []
         let nonUser = items.suffix(12).filter { $0.kind != "user" }
         let output = nonUser.map(\.text).joined(separator: "\n")

@@ -426,6 +426,8 @@ struct PermissionsDocSyncTests {
             "PERMISSIONS.md", "AGENTS.md", "app-identity.json", AutonomyProtectedPaths.repositoryPath,
             "Sources/AppUI/AppEntry.swift", "Sources/AppCore/AppStore.swift", "Sources/AppCore/CapabilityLedger.swift",
             "Sources/AppCore/CoordinatorApprovalClassifier.swift", "Sources/AppCore/HostResourceConfig.swift", "Sources/AppCore/HostGitReadOnlyHandler.swift",
+            "Sources/AppCore/AssistantPolicy.swift", "Sources/AppCore/AssistantActionGate.swift",
+            "Sources/AppUI/AssistantInvestigator.swift", "Sources/AppUI/AssistantEngine.swift",
             "Sources/AppCore/AutonomyLedger.swift", "Sources/AppCore/AutonomyModels.swift",
             "Sources/AppCore/AutonomyProtectedPaths.swift", "Sources/AppCore/AutonomyPathZonePolicy.swift", "Sources/AppCore/AutonomyWatchdog.swift",
             "Sources/AppCore/AutonomyLaunchGate.swift", "Sources/AppCore/AutonomyBacklogGroomer.swift", "Sources/AppCore/AutonomyFixEvaluator.swift",
@@ -453,6 +455,7 @@ struct PermissionsDocSyncTests {
             "Sources/AppCore/Models.swift", "Sources/AppCore/MobileRemote.swift",
             "Sources/AgentContract/AgentRuntimeEvents.swift", "Sources/AppUI/RootSettingsView.swift",
             "Tests/AppCoreTests/HostGitReadOnlyHandlerTests.swift",
+            "Tests/AppCoreTests/AssistantActionGateTests.swift", "Tests/AppUITests/AssistantEngineTests.swift",
         ]
         for (expected, group) in [(AutonomyPathZone.red, redNamed), (.yellow, yellowNamed), (.green, greenNamed)] {
             for path in group {

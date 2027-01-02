@@ -29,7 +29,8 @@ COORDINATOR_TURNS = 5
 COORDINATOR_APP_EVENTS = 10
 # `CoordinatorQueueSnapshot` in the app writes at most 4096 bytes.
 COORDINATOR_STATE_NAME = "coordinator-state.json"
-COORDINATOR_STATE_VERSION = 1
+# Version 2 adds `assistant_summary` and `autonomy.assistant_mode`.
+COORDINATOR_STATE_VERSIONS = (1, 2)
 COORDINATOR_STATE_MAX_BYTES = 16_384
 
 # Prefixes of the notes Switchboard appends to user messages; they mirror Sources/AgentContract/AgentValues.swift.
@@ -178,7 +179,7 @@ def _coordinator_state(root):
         state = json.loads(raw) if len(raw) <= COORDINATOR_STATE_MAX_BYTES else None
     except ValueError:
         state = None
-    if not isinstance(state, dict) or state.get("version") != COORDINATOR_STATE_VERSION:
+    if not isinstance(state, dict) or state.get("version") not in COORDINATOR_STATE_VERSIONS:
         raise common.StoreError("corrupt", f"Unsupported content of {COORDINATOR_STATE_NAME}")
     return {**common.sanitize_output(state), "available": True, "untrusted_data": True,
             "age_seconds": common.age({"generatedAt": state.get("generated_at")}),

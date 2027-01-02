@@ -2518,10 +2518,17 @@ class CoordinatorStateTests(unittest.TestCase):
         self.assertTrue(595 <= state["content_age_seconds"] <= 660, state)
         self.assertTrue(55 <= state["age_seconds"] <= 120, state)
 
+    def test_version_2_brings_the_assistant(self):
+        summary = '<assistant-summary-0123456789ab untrusted-data="true">\nstate=completed\n</assistant-summary-0123456789ab>'
+        self.write(version=2, autonomy={"assistant_mode": "shadow"}, assistant_summary=summary)
+        state = json.loads(self.ask(self.coordinator)[2])["coordinator_state"]
+        self.assertEqual((state["version"], state["autonomy"]["assistant_mode"], state["assistant_summary"]), (2, "shadow", summary))
+
     def test_a_missing_file_is_no_error_and_an_unknown_or_linked_one_is(self):
         self.assertEqual(json.loads(self.ask(self.coordinator)[2])["coordinator_state"], {"available": False, "untrusted_data": True})
-        self.write(version=2)
-        self.assertTrue(self.ask(self.coordinator)[1])
+        for version in (0, 3, None):
+            self.write(version=version)
+            self.assertTrue(self.ask(self.coordinator)[1], version)
         self.state.write_text("{", encoding="utf-8")
         self.assertTrue(self.ask(self.coordinator)[1])
         self.write()

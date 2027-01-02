@@ -567,10 +567,13 @@ public enum AutonomyBacklogStatus: String, Codable, Hashable, Sendable, CaseIter
 /// Who gave an item its status. Only the app sets it, from what it saw itself; it is never an argument of a tool.
 public enum AutonomyBacklogProvenance: String, Codable, Hashable, Sendable, CaseIterable, UnknownTolerantEnum {
     case userUI, userCoordinatorTurn, groomerReady, groomerReadyLight, fileTag
+    /// `AssistantActionGate` let the assistant decide a reversible item. Counts only while the assistant is live on the project.
+    case assistantReversible
     public static var unknownFallback: Self { .fileTag }
     public var isUserConfirmed: Bool { self == .userUI || self == .userCoordinatorTurn }
-    /// May start autonomous execution: either confirmed by the user, or a rollout-safe light item auto-promoted by the app.
-    public var authorizesExecution: Bool { isUserConfirmed || self == .groomerReadyLight }
+    /// May start autonomous execution: confirmed by the user, a rollout-safe light item auto-promoted by the app, or a reversible
+    /// decision of the assistant. The caller checks the switches of the last two again.
+    public var authorizesExecution: Bool { isUserConfirmed || self == .groomerReadyLight || self == .assistantReversible }
 }
 
 public enum AutonomyBacklogPhase: String, Codable, Hashable, Sendable, CaseIterable, UnknownTolerantEnum {
@@ -886,6 +889,8 @@ public struct AutonomyBacklogRun: Codable, Hashable, Sendable {
     public var isAutoReadyLight: Bool?
     /// True when the user cancelled a finished auto-ready branch into manual review (blocks `fullCycle` auto-deploy).
     public var autoReadyManualReview: Bool?
+    /// True when the run started from an `.assistantReversible` item.
+    public var isAssistantReversible: Bool?
     /// `.git/config` and hooks of the user's repository before the build.
     public var gitIntegrity: String?
     /// Since when the staged build waits for its restart, and new autonomous work with it.
