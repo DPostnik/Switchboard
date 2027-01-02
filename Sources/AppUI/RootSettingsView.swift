@@ -404,8 +404,8 @@ struct CoordinatorAutonomySettings: View {
     }
     static var autoReadyLightTitle: String { L10n.text("Авто-ready для простых задач (light)", "Auto-ready for light tasks") }
     static var autoReadyLightSummary: String {
-        L10n.text("Понятные light-задачи (1–\(AutonomyBacklogGroomer.autoReadyLightMaxFiles) файлов, без вопросов, секретов и защищённых путей), разобранные после включения, сами получают статус ready (до \(AutonomyBacklogGroomer.autoReadyLightDailyCapPerProject) в проект в сутки). Перед слиянием и публикацией приложение снова проверяет реальный git diff. После выключения новые задачи не продвигаются и не стартуют; уже запущенные доходят до границы шага и ждут решения.",
-                  "Clear light items (1–\(AutonomyBacklogGroomer.autoReadyLightMaxFiles) files, no questions, secrets or protected paths) groomed after enabling auto-promote to ready (up to \(AutonomyBacklogGroomer.autoReadyLightDailyCapPerProject) per project per day). The app re-checks the real git diff before merge and deploy. After turning off, no new items auto-promote or launch; in-flight runs finish to their step boundary and wait for you.")
+        L10n.text("Понятные light-задачи (без вопросов, секретов и защищённых путей), разобранные после включения, сами получают статус ready (до \(AutonomyBacklogGroomer.autoReadyLightDailyCapPerProject) в проект в сутки). Перед слиянием и публикацией приложение снова проверяет реальный git diff. После выключения новые задачи не продвигаются и не стартуют; уже запущенные доходят до границы шага и ждут решения.",
+                  "Clear light items (no questions, secrets or protected paths) groomed after enabling auto-promote to ready (up to \(AutonomyBacklogGroomer.autoReadyLightDailyCapPerProject) per project per day). The app re-checks the real git diff before merge and deploy. After turning off, no new items auto-promote or launch; in-flight runs finish to their step boundary and wait for you.")
     }
     static var idleTakeoverTitle: String { L10n.text("Авто-ответ после 5 мин простоя", "Auto-reply after 5 min idle") }
     static var idleTakeoverSummary: String {

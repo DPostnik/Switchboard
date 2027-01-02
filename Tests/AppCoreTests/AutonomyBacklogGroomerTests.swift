@@ -241,11 +241,11 @@ private typealias Groomer = AutonomyBacklogGroomer
                 let outcome = AgentBacklogGroomingOutcome(action: .groomed, summary: "S", predictedFiles: files, decisionQuestions: questions, requiresDevEnvFiles: env, effort: effort)
                 return Groomer.evaluate(outcome: outcome, project: project, title: title, details: nil, files: [], protectedPaths: paths)
             }
-            // 1...5 verified light files pass deterministic auto-ready eligibility.
+            // Verified green light files pass deterministic auto-ready eligibility regardless of file count (> 5 allowed).
             #expect(evaluate(files: ["Sources/F1.swift"]).isAutoReadyLightEligible)
             #expect(evaluate(files: (1...5).map { "Sources/F\($0).swift" }).isAutoReadyLightEligible)
-            // 6 files, 0 files, medium/heavy/nil effort, symlink, protected path, question, keychain, devEnv all fail.
-            #expect(!evaluate(files: (1...6).map { "Sources/F\($0).swift" }).isAutoReadyLightEligible)
+            #expect(evaluate(files: (1...6).map { "Sources/F\($0).swift" }).isAutoReadyLightEligible)
+            // 0 files, medium/heavy/nil effort, symlink, protected path, question, keychain, devEnv all fail.
             #expect(!evaluate(files: []).isAutoReadyLightEligible)
             #expect(!evaluate(effort: "medium").isAutoReadyLightEligible)
             #expect(!evaluate(effort: "heavy").isAutoReadyLightEligible)

@@ -1690,9 +1690,30 @@ private typealias Failure = AutonomyBacklogExecutor.ActionFailure
         }
     }
 
-    @Test func autoReadyLightRealGitDiffExceedingFiveFilesQuarantinesToDecisions() async throws {
-        let fixture = try await Fixture(["Small tweak"], tag: "raw")
+    @Test func autoReadyLightAllowsMoreThanFiveGreenFilesAndQuarantinesUnsafeDiffToDecisions() async throws {
+        let greenFixture = try await Fixture(["Multi-file green tweak"], tag: "raw")
         let enabledAt = Date().addingTimeInterval(-120), groomedAt = Date().addingTimeInterval(-60)
+        greenFixture.model.state.backlogAutoReadyLightEnabled = true
+        greenFixture.model.state.autoReadyLightEnabledAt = enabledAt
+        let greenSnap = try await greenFixture.list()
+        let greenEntry = try #require(greenSnap.items.first)
+        try await greenFixture.ledger.upsertBacklogWorkItem(.init(
+            itemKey: greenEntry.itemKey, projectID: greenFixture.project.id, source: greenEntry.source, section: greenEntry.section,
+            title: greenEntry.title, contentHash: greenEntry.contentHash, backlogStatus: .ready, statusProvenance: .groomerReadyLight,
+            phase: .groomed, spec: .init(summary: "Small", predictedFiles: ["A.swift"], effort: "light"),
+            groomedAt: groomedAt, updatedAt: groomedAt
+        ))
+        // Worker edits 6 ordinary green files -> must NOT quarantine on file count.
+        greenFixture.work = { run in
+            for i in 1...6 { try greenFixture.edit(run, "Extra\(i).swift", "let x = \(i)\n") }
+            return .finished
+        }
+        try await greenFixture.start()
+        let greenRun = try await greenFixture.reach(.branchReadyUnverified)
+        #expect(greenRun.isAutoReadyLight == true && greenRun.quarantineReason == nil)
+        await greenFixture.finish()
+
+        let fixture = try await Fixture(["Unsafe tweak"], tag: "raw")
         fixture.model.state.backlogAutoReadyLightEnabled = true
         fixture.model.state.autoReadyLightEnabledAt = enabledAt
 
@@ -1705,14 +1726,14 @@ private typealias Failure = AutonomyBacklogExecutor.ActionFailure
             groomedAt: groomedAt, updatedAt: groomedAt
         ))
 
-        // Worker edits 6 files (> 5 cap) -> must quarantine with `.autoReadyScopeExceeded` and ask the user.
+        // Worker edits a secret file -> must quarantine with `.unsafeFiles` and ask the user.
         fixture.work = { run in
-            for i in 1...6 { try fixture.edit(run, "Extra\(i).swift", "let x = \(i)\n") }
+            try fixture.edit(run, ".env", "SECRET=1\n")
             return .finished
         }
         try await fixture.start()
         let run = try await fixture.reach(.quarantined)
-        #expect(run.isAutoReadyLight == true && run.quarantineReason == .autoReadyScopeExceeded)
+        #expect(run.isAutoReadyLight == true && run.quarantineReason == .unsafeFiles)
         let key = "auto-ready-violation:\(run.runID.uuidString)", model = fixture.model
         try await fixture.eventually { model.overviewAutonomyDecisions.contains { $0.episodeKey == key } }
         let event = try #require(model.overviewAutonomyDecisions.first), categories = model.overviewCategories(projectID: nil)

@@ -4,6 +4,10 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Removed the hardcoded 5-file cap on auto-ready `light` backlog tasks so eligibility and quarantine rely on semantic risk checks (protected paths, secrets, questions, and diff review) instead of file count.
+
+- Recorded the standing agent-first settings policy in `guides/USER_WORKFLOWS.md` and updated `AssistantPolicy` instructions so the investigator checks `AGENTS.md`, `guides/USER_WORKFLOWS.md`, and project ADRs before flagging UX or policy concerns.
+
 - Fix a `KeyError` in `backlog_inbox_reconciler.py` when a user-confirmed `ready` approval omits `applied_hash` (as Swift's `JSONEncoder` does for `nil`), which blocked all hub inbox notes from being applied.
 
 - Fixed the assistant's Shadow mode: it now looks at backlog items, incidents, stopped tasks, failed releases and idle questions of its projects.

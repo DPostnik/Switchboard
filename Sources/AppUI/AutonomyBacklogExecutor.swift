@@ -2011,9 +2011,6 @@ extension AutonomyVerificationFailure {
             try await refuse(violations, run)
             let files = try await AutonomyGit.changedFiles(from: base, to: tree, in: repository)
             guard !files.contains(where: { ProjectSecretFiles.isSecret(($0 as NSString).lastPathComponent) }) else { throw Halt.quarantine(.unsafeFiles) }
-            if run.isAutoReadyLight == true, files.count > AutonomyBacklogGroomer.autoReadyLightMaxFiles {
-                throw Halt.quarantine(.autoReadyScopeExceeded)
-            }
             let stray = isSwitchboard(project) ? files.filter { file in
                 let key = file.lowercased()
                 return (key == "changelog.md" || key.hasPrefix("changelog.d/")) && file != run.changelogFragmentPath
@@ -2724,10 +2721,6 @@ extension AutonomyVerificationFailure {
         }
         guard run.isAutoReadyLight == true else { return }
         try await refuse(violations(project, from: base, to: tree, in: repository), run)
-        let files = try await AutonomyGit.changedFiles(from: base, to: tree, in: repository)
-        if files.count > AutonomyBacklogGroomer.autoReadyLightMaxFiles {
-            throw Halt.quarantine(.autoReadyScopeExceeded)
-        }
     }
 
     // MARK: - Independent review

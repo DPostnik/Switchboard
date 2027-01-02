@@ -13,6 +13,11 @@ Do not burn frontier model tokens on navigation or lookups that belong in 1–2 
 2. **Small / local model (target direction, especially on Mac Studio):** routine summaries, initial `raw` grooming, and lightweight triage without spending frontier quotas.
 3. **Frontier Coordinator (assistant):** multi-project planning, orchestration, spawning/steering project chats, and incident recovery.
 
+### Agent-first settings (standing decision)
+- Daniil does not manage app or project configuration manually in Settings UI. Configuration changes happen through agent requests (`propose_settings_change` with 1-click user Apply in chat).
+- Web Settings and Project Settings stay intentionally minimal: local browser preferences, fast/emergency controls (such as kill switches), and compact read-only summaries.
+- Removing unused manual toggles, backup switches, MacBook/SSH setup blocks, or read-only summary clutter from Web Settings is an explicit standing policy — not an accidental loss of capability.
+
 ---
 
 ## 2. Task Intake, Backlog & Grooming

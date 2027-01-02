@@ -9,7 +9,7 @@ public enum AutonomyBacklogGroomer {
 
     public static let maximumOutputBytes = 16_384
     public static let maximumPredictedFiles = 12, maximumModules = 8, maximumQuestions = 5, maximumOptions = 6
-    public static let autoReadyLightMaxFiles = 5, autoReadyLightDailyCapPerProject = 5
+    public static let autoReadyLightDailyCapPerProject = 5
     /// User-facing decision summaries, questions, options, recommendations, and inline Decisions modal discussions are always generated in Russian.
     public static let decisionLanguage: AppLanguage = .russian
     static let maximumDetailsLength = 8_000
@@ -278,7 +278,7 @@ public enum AutonomyBacklogGroomer {
         public let spec: AutonomyTaskSpec
         public let status: AutonomyBacklogStatus
         public let provenance: AutonomyBacklogProvenance
-        /// Deterministic Swift predicate for rollout-safe auto-ready `light`: groomed, `effort == "light"`, 1...5 verified non-symlink non-secret
+        /// Deterministic Swift predicate for rollout-safe auto-ready `light`: groomed, `effort == "light"`, non-empty verified non-symlink non-secret
         /// predicted files inside project, no rejected paths, no red or yellow paths, 0 decision questions, 0 keychain/proxy hints, and no dev `.env*` files.
         public let isAutoReadyLightEligible: Bool
         public init(spec: AutonomyTaskSpec, status: AutonomyBacklogStatus, provenance: AutonomyBacklogProvenance, isAutoReadyLightEligible: Bool = false) {
@@ -299,7 +299,7 @@ public enum AutonomyBacklogGroomer {
                                     specVersion: specVersion(protectedPaths), needsDecisionReason: lacksFiles ? AutonomyTaskSpec.missingContextFilesReason : nil)
         let isReady = outcome.action == .groomed && !check.valid.isEmpty && check.rejected.isEmpty && !isProtected && hints.isEmpty
             && !outcome.requiresDevEnvFiles && outcome.decisionQuestions.isEmpty
-        let isAutoReadyLightEligible = isReady && outcome.effort == "light" && (1...Self.autoReadyLightMaxFiles).contains(check.valid.count)
+        let isAutoReadyLightEligible = isReady && outcome.effort == "light"
             && AutonomyPathZonePolicy.classify(outcome.predictedFiles, protectedPaths: protectedPaths).highestZone == .green
         return Evaluation(spec: spec, status: isReady ? .ready : .needsDecision, provenance: isReady ? .groomerReady : .fileTag,
                           isAutoReadyLightEligible: isAutoReadyLightEligible)

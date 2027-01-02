@@ -548,6 +548,7 @@ struct AssistantActionGateTests {
             "record_briefing", "make_reversible_decision_and_enqueue", "dispatch_bounded_fix", "propose_refactor_plan_for_signoff", "update_backlog_metadata", "reply_idle_question", "defer_or_escalate"])
         let prompt = AssistantPolicy.instructions()
         for name in AssistantActionKind.allCases.map(\.rawValue) + AssistantDecisionBucket.allCases.map(\.rawValue) + AssistantRefactorTrigger.allCases.map(\.rawValue) { #expect(prompt.contains("\"\(name)\"")) }
+        #expect(prompt.contains("guides/USER_WORKFLOWS.md") && prompt.contains("AGENTS.md") && prompt.contains("ADRs"))
         #expect(prompt.utf8.count == prompt.unicodeScalars.count)
     }
 
