@@ -1156,12 +1156,13 @@ class Phase3AppStateToolsTests(unittest.TestCase):
         self.assertNotIn("app", without)
         self.assertEqual(default["app"], {
             "coding_worker": default["coding_worker"], "visual_task_routing": {"enabled": True, "model": "claude-opus-5-6"},
-            "turn_progress_auto_summary": None, "semantic_memory": False, "autonomy": {"enabled": False, "self_healing": "off"},
+            "turn_progress_auto_summary": None, "semantic_memory": False, "autonomy": {"enabled": False, "self_healing": "off", "assistant_mode": "off"},
             "shared_roots": default["shared_roots"], "backlog_hub": None, "auto_archive": {"enabled": True, "timeout_minutes": 20}})
         hidden = next(p for p in default["projects"] if p["project_id"] == self.proj_b)
-        self.assertEqual({key: hidden[key] for key in ("memory_scope", "ssh_targets", "autonomy_mode", "autonomy_verify_command", "autonomy_prepare_command",
-                                                       "autonomy_hotspots", "autonomy_protected_paths", "mcp_servers")},
-                         {"memory_scope": "isolated", "ssh_targets": [], "autonomy_mode": "off", "autonomy_verify_command": None, "autonomy_prepare_command": None,
+        self.assertEqual({key: hidden[key] for key in ("memory_scope", "ssh_targets", "autonomy_mode", "delivery_boundary", "assistant_enabled", "allow_offline_backlog_worker",
+                                                       "autonomy_verify_command", "autonomy_prepare_command", "autonomy_hotspots", "autonomy_protected_paths", "mcp_servers")},
+                         {"memory_scope": "isolated", "ssh_targets": [], "autonomy_mode": "off", "delivery_boundary": "own", "assistant_enabled": False,
+                          "allow_offline_backlog_worker": False, "autonomy_verify_command": None, "autonomy_prepare_command": None,
                           "autonomy_hotspots": [], "autonomy_protected_paths": [], "mcp_servers": {"approved": [], "available": []}})
 
         folder = self.root / "project"
@@ -1173,10 +1174,12 @@ class Phase3AppStateToolsTests(unittest.TestCase):
         secret = "MUST_NEVER_BE_RETURNED"
         self.app_state.update(
             visualTaskRouting={"enabled": False, "model": " ", "x": secret}, semanticMemoryEnabled=True, coordinatorAutonomyEnabled=True,
-            autonomySelfHealingMode="shadow", autoArchiveInactiveChats=False, autoArchiveTimeoutHours=4, sqliteBackup={"key": secret},
+            autonomySelfHealingMode="shadow", assistantMode="shadow", assistantEnabledProjects=[self.proj_a.lower()],
+            autoArchiveInactiveChats=False, autoArchiveTimeoutHours=4, sqliteBackup={"key": secret},
             backlogHub={"hubPath": "/hub", "backlogFile": "wiki/backlog.md", "inboxFolder": "inbox", "x": secret}, turnProgressAutoSummary=True)
         self.app_state["projects"][0].update(
-            path=str(folder), memoryScope={"kind": "shared", "slug": "work"}, autonomyMode="branchOnly", autonomyVerifyCommand="make test",
+            path=str(folder), memoryScope={"kind": "shared", "slug": "work"}, autonomyMode="branchOnly", deliveryBoundary="client",
+            allowOfflineBacklogWorker=True, autonomyVerifyCommand="make test",
             autonomyVerifyPrepareCommand="make deps", autonomyHotspots=["a.swift"], autonomyProtectedPaths=["b/**"],
             sshTargets=[{"host": "h", "user": "u", "keyName": secret, "port": 2222}, {"host": "h2", "user": "u", "keyName": secret}])
         self.rebuild_metadata()
@@ -1185,12 +1188,14 @@ class Phase3AppStateToolsTests(unittest.TestCase):
         app, project = settings["app"], settings["projects"][0]
         self.assertEqual(app["visual_task_routing"], {"enabled": False, "model": "claude-opus-5-6"})
         self.assertEqual((app["semantic_memory"], app["turn_progress_auto_summary"]), (True, True))
-        self.assertEqual(app["autonomy"], {"enabled": True, "self_healing": "shadow"})
+        self.assertEqual(app["autonomy"], {"enabled": True, "self_healing": "shadow", "assistant_mode": "shadow"})
         self.assertEqual(app["backlog_hub"], {"hub_path": "/hub", "backlog_file": "wiki/backlog.md", "inbox_folder": "inbox"})
         self.assertEqual(app["auto_archive"], {"enabled": False, "timeout_minutes": 240})
         self.assertEqual(project["memory_scope"], "shared:work")
         self.assertEqual(project["ssh_targets"], [{"host": "h", "user": "u", "port": 2222}, {"host": "h2", "user": "u"}])
-        self.assertEqual((project["autonomy_mode"], project["autonomy_verify_command"], project["autonomy_prepare_command"]), ("branchOnly", "make test", "make deps"))
+        self.assertEqual((project["autonomy_mode"], project["delivery_boundary"], project["assistant_enabled"], project["allow_offline_backlog_worker"]),
+                         ("branchOnly", "client", True, True))
+        self.assertEqual((project["autonomy_verify_command"], project["autonomy_prepare_command"]), ("make test", "make deps"))
         self.assertEqual((project["autonomy_hotspots"], project["autonomy_protected_paths"]), (["a.swift"], ["b/**"]))
         self.assertEqual(project["mcp_servers"], {"approved": ["github", "linear"], "available": ["db", "linear"]})
 
@@ -1905,6 +1910,9 @@ class SavedStateFixtureTests(unittest.TestCase):
             "memory_scope": "isolated",
             "ssh_targets": [],
             "autonomy_mode": "off",
+            "delivery_boundary": "own",
+            "assistant_enabled": False,
+            "allow_offline_backlog_worker": False,
             "autonomy_verify_command": None,
             "autonomy_prepare_command": None,
             "autonomy_hotspots": [],

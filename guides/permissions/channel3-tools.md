@@ -237,12 +237,14 @@ Transport and formatting flags (excluded from functional gate checks): `--chat`,
   Antigravity gets `--max-observation-bytes 9000`). `--schedule-control` strictly for interactive
   built-in `Operator` (`ScheduleControl` atomic claim/receipt mailbox; `roleID`, `precondition`,
   `route`, one-time runs, deletion stay owner-only in UI; no auto-retry, invariant 13).
-- **Settings reading (`get_project_settings`, extended 2027-01-01):** every field is allowlisted in `projects.py`. `app`
-  (`include_app`, default true) has the coding worker, visual task routing, semantic memory, autonomy switches, shared roots,
-  backlog hub and auto-archive; `turn_progress_auto_summary` is `null` because the app keeps it in its preferences, which the
-  tool does not read. Projects add the memory group, autonomy mode, commands and path lists, `ssh_targets` (host, user and
-  port; never the key name) and `mcp_servers` (`approved`, and `available` names from a regular, non-symlink `.mcp.json` of
-  at most 64 KiB; never commands, URLs or environment values). Mail, backup, proxy and OAuth secrets never appear.
+- **Settings reading (`get_project_settings`, extended 2027-01-02):** every field is allowlisted in `projects.py`. `app`
+  (`include_app`, default true) has the coding worker, visual task routing, semantic memory, autonomy switches (including
+  `assistant_mode`), shared roots, backlog hub and auto-archive; `turn_progress_auto_summary` is `null` because the app keeps
+  it in its preferences, which the tool does not read. Projects add the memory group, autonomy mode, `delivery_boundary`
+  (`own` default, unknown fails closed to `client`), `assistant_enabled`, `allow_offline_backlog_worker`, commands and path
+  lists, `ssh_targets` (host, user and port; never the key name) and `mcp_servers` (`approved`, and `available` names from a
+  regular, non-symlink `.mcp.json` of at most 64 KiB; never commands, URLs or environment values). Mail, backup, proxy and
+  OAuth secrets never appear.
 - **Account limits (`get_account_limits`, `--app-state`, 2026-12-27):** `limits.py` reads only `account-limits.json`, a `0600`
   file of its own in the data folder, never `chat-directory.json`, so chats without `--app-state` cannot reach it. The app
   writes provider, state, windows and low windows; no email, account label, account ID or token. `refresh: true` puts a

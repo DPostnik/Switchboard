@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Expose `assistant_mode` (under `app.autonomy`) and per-project `assistant_enabled`, `delivery_boundary`, and `allow_offline_backlog_worker` in `get_project_settings`.
+
 - Agents now end a reply that needs you with one self-contained question block: the question, the proposed items and up to 4 ready answers.
 
 - Such a question appears in Overview at once, without a model check; its card keeps the list of proposed items.

@@ -21,6 +21,8 @@ CODING_WORKER_TURN_LIMITS = (5, 60)
 CODING_WORKER_TIMEOUT_LIMITS = (60, 1800)
 AUTONOMY_MODES = ("off", "groomingOnly", "branchOnly", "fullCycle")
 SELF_HEALING_MODES = ("off", "shadow", "live")
+ASSISTANT_MODES = ("off", "shadow", "live")
+DELIVERY_BOUNDARIES = ("own", "client")
 # `AutoArchiveTimeout` in the app: minutes, and the whole hours of older builds.
 AUTO_ARCHIVE_MINUTES = (20, 60, 240, 1440, 4320)
 AUTO_ARCHIVE_LEGACY_HOURS = (1, 4, 24, 72)
@@ -245,6 +247,13 @@ def _auto_archive_view(app):
     return {"enabled": app.get("autoArchiveInactiveChats") is not False, "timeout_minutes": minutes}
 
 
+def _delivery_boundary(raw):
+    """`Project.resolvedDeliveryBoundary`: absent defaults to `own`; any unknown value fails closed to `client`."""
+    if raw is None:
+        return "own"
+    return raw if isinstance(raw, str) and raw in DELIVERY_BOUNDARIES else "client"
+
+
 def _app_view(app, coding_worker, shared_roots):
     """App-wide settings, field by field: a new field of `SavedState` is never returned by itself."""
     routing, hub, auto_summary = app.get("visualTaskRouting"), app.get("backlogHub"), app.get("turnProgressAutoSummary")
@@ -260,6 +269,7 @@ def _app_view(app, coding_worker, shared_roots):
         "autonomy": {
             "enabled": app.get("coordinatorAutonomyEnabled") is True,
             "self_healing": _choice(app.get("autonomySelfHealingMode"), SELF_HEALING_MODES),
+            "assistant_mode": _choice(app.get("assistantMode"), ASSISTANT_MODES),
         },
         "shared_roots": shared_roots,
         "backlog_hub": {
@@ -271,7 +281,7 @@ def _app_view(app, coding_worker, shared_roots):
     }
 
 
-def _project_view(entry, catalog, coding_worker, include_origins=False):
+def _project_view(entry, catalog, coding_worker, assistant_enabled_ids=(), include_origins=False):
     common = _common()
     add_ons_raw = entry.get("chatRoleAddOns")
     add_ons = (
@@ -303,6 +313,9 @@ def _project_view(entry, catalog, coding_worker, include_origins=False):
         "memory_scope": _memory_scope(entry.get("memoryScope")),
         "ssh_targets": _ssh_targets_view(entry.get("sshTargets")),
         "autonomy_mode": _choice(entry.get("autonomyMode"), AUTONOMY_MODES),
+        "delivery_boundary": _delivery_boundary(entry.get("deliveryBoundary")),
+        "assistant_enabled": str(entry.get("id") or "").lower() in assistant_enabled_ids,
+        "allow_offline_backlog_worker": entry.get("allowOfflineBacklogWorker") is True,
         "autonomy_verify_command": _text(entry.get("autonomyVerifyCommand")),
         "autonomy_prepare_command": _text(entry.get("autonomyVerifyPrepareCommand")),
         "autonomy_hotspots": _string_list(entry.get("autonomyHotspots")),
@@ -370,9 +383,11 @@ def get_project_settings(ctx, arguments):
             and (include_hidden or not p.get("hidden"))
         ]
 
+    raw_enabled = app.get("assistantEnabledProjects")
+    assistant_enabled_ids = {item.lower() for item in raw_enabled if isinstance(item, str)} if isinstance(raw_enabled, list) else set()
     total_projects = len(selected)
     page = selected[offset:offset + limit]
-    items = [_project_view(entry, catalog, coding_worker, include_origins=include_origins) for entry in page]
+    items = [_project_view(entry, catalog, coding_worker, assistant_enabled_ids=assistant_enabled_ids, include_origins=include_origins) for entry in page]
 
     result = {
         "status": "ok",
