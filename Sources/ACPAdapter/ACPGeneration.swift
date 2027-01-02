@@ -130,6 +130,10 @@ actor ACPGenerationRunner {
     /// A plan review or an assistant investigation inside a planned external boundary, with the project folder read-only and
     /// `switchboard_chats` behind the relay.
     struct ReadOnlyReview: Sendable {
+        /// Antigravity batches multiple parallel `read_file` calls in one model turn; ACP reports individual calls rather than turns.
+        static let toolCallsPerTurn = 4
+        static func toolCallBudget(maxTurns: Int) -> Int { max(1, maxTurns) * toolCallsPerTurn }
+
         let directory: URL
         let launch: ExternalSandboxLaunch
         let servers: [String: ExternalSandboxServer]
@@ -146,7 +150,7 @@ actor ACPGenerationRunner {
                 let backlog = SwitchboardMCPServers.chatDirectoryArguments(access.backlogServerArguments)
                 return Self(directory: access.projectDirectory, launch: launch,
                             servers: backlog.map { [SwitchboardMCPServers.chats: .init(command: SwitchboardMCPServers.pythonExecutable, arguments: $0)] } ?? [:],
-                            maxToolCalls: access.maxTurns)
+                            maxToolCalls: toolCallBudget(maxTurns: access.maxTurns))
             }
         }
 
@@ -158,7 +162,7 @@ actor ACPGenerationRunner {
             return ACPIntegration.boundaryDecision(input, helper: helper).map { launch in
                 Self(directory: access.projectDirectory, launch: launch,
                      servers: [SwitchboardMCPServers.chats: .init(command: SwitchboardMCPServers.pythonExecutable, arguments: server)],
-                     maxToolCalls: access.maxTurns, allowedMCPTools: Set(AgentAssistantInvestigationAccess.allowedMCPTools),
+                     maxToolCalls: toolCallBudget(maxTurns: access.maxTurns), allowedMCPTools: Set(AgentAssistantInvestigationAccess.allowedMCPTools),
                      timeout: .seconds(access.timeoutSeconds), maxOutputBytes: access.maxOutputBytes)
             }
         }
@@ -820,19 +824,34 @@ actor ACPGenerationRunner {
             case "tool_call", "tool_call_update":
                 if let review = current.review, let call = ACPToolCall(json: update) {
                     let state = current.observe(call)
-                    if review.allows(state), current.tools.count <= review.maxToolCalls {
-                        // Text before and after a call is separate; the findings are the whole answer.
-                        if !current.text.isEmpty, !current.text.hasSuffix("\n") { current.text += "\n\n" }
-                        active = current
+                    if !review.allows(state) {
+                        let toolName = state.rawInput?["ToolName"].string ?? "-"
+                        ExternalSandboxLog.logger.notice("\(self.profile.productName, privacy: .public) \(self.purpose.en.inline, privacy: .public): stopped on prohibited tool kind=\(state.kind ?? "nil", privacy: .public) tool=\(toolName, privacy: .public)")
+                        settleActive(.failure(ACPGenerationFailure(delivery: .confirmed,
+                            message: L10n.text("\(purpose.ru.name) вызвала запрещённый инструмент; запрос остановлен.",
+                                               "\(purpose.en.name) called a prohibited tool; stopped."))))
+                        await abortWorker(sessionID: sessionID)
                         return
                     }
+                    if current.tools.count > review.maxToolCalls {
+                        ExternalSandboxLog.logger.notice("\(self.profile.productName, privacy: .public) \(self.purpose.en.inline, privacy: .public): stopped after \(current.tools.count) tool calls (limit \(review.maxToolCalls))")
+                        settleActive(.failure(ACPGenerationFailure(delivery: .confirmed,
+                            message: L10n.text("\(purpose.ru.name) превысила лимит вызовов инструментов (\(review.maxToolCalls)); запрос остановлен.",
+                                               "\(purpose.en.name) exceeded the tool call limit (\(review.maxToolCalls)); stopped."))))
+                        await abortWorker(sessionID: sessionID)
+                        return
+                    }
+                    // Text before and after a call is separate; the findings are the whole answer.
+                    if !current.text.isEmpty, !current.text.hasSuffix("\n") { current.text += "\n\n" }
+                    active = current
+                    return
                 }
                 settleActive(.failure(ACPGenerationFailure(delivery: .confirmed,
                     message: current.review == nil
                         ? L10n.text("\(purpose.ru.name) попыталась вызвать инструмент; запрос остановлен.",
                                     "\(purpose.en.name) attempted a tool call; stopped.")
-                        : L10n.text("\(purpose.ru.name) вызвала запрещённый инструмент или превысила лимит вызовов; запрос остановлен.",
-                                    "\(purpose.en.name) called a prohibited tool or exceeded the tool call limit; stopped."))))
+                        : L10n.text("\(purpose.ru.name) отправила некорректный вызов инструмента; запрос остановлен.",
+                                    "\(purpose.en.name) sent a malformed tool call; stopped."))))
                 await abortWorker(sessionID: sessionID)
             default:
                 break

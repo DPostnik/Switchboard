@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Fixed Antigravity cross-review and read-only investigations stopping early on parallel `read_file` batches by scaling the ACP tool-call budget from `maxTurns` (`4x`) and splitting prohibited-tool vs. tool-limit stop errors with diagnostic logging.
+
 - Proactively refresh expiring Claude OAuth tokens on the host before launching interactive Claude chats under the external boundary (`nono`), preventing unnecessary fallback to the CLI sandbox and spurious approval prompts.
 
 - Web Settings no longer shows the "Match system" theme switch or the rows for long-turn summaries, self-healing, semantic memory and chat auto-archiving.

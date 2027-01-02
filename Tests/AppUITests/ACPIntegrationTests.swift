@@ -2673,7 +2673,9 @@ private func waitFor(_ condition: @escaping () async -> Bool) async throws {
                 received.last { $0["id"].string == "rp1" } ?? .null, fixture.project, workspace)
     }
 
-    let reads = (0..<14).map { call("r\($0)", $0.isMultiple(of: 2) ? "read" : "search") }
+    let maxToolCalls = ACPGenerationRunner.ReadOnlyReview.toolCallBudget(maxTurns: PlanReview.maxReadOnlyTurns)
+    #expect(maxToolCalls > PlanReview.maxReadOnlyTurns)
+    let reads = (0..<(maxToolCalls - 1)).map { call("r\($0)", $0.isMultiple(of: 2) ? "read" : "search") }
     let allowed = try await run(reads + [done("r0"), backlog("list_backlog"), done("mcp")])
     guard case .success(.planReview(let findings)) = allowed.result else { Issue.record("\(allowed.result)"); return }
     #expect(findings == "Findings")
@@ -2696,7 +2698,7 @@ private func waitFor(_ condition: @escaping () async -> Bool) async throws {
     }
 
     let refused: [(String, [[String: Any]], [String: Any]?)] = [
-        ("cap", reads + [call("r14", "read"), call("r15", "read")], nil),
+        ("cap", reads + [call("r\(maxToolCalls - 1)", "read"), call("r\(maxToolCalls)", "read")], nil),
         ("write", [call("w", "edit")], nil),
         ("shell", [call("x", "execute", input: ["CommandLine": "ls"])], nil),
         ("unknown", [call("u", nil)], nil),
@@ -2710,7 +2712,7 @@ private func waitFor(_ condition: @escaping () async -> Bool) async throws {
         ("other server permission", [], ask("p", input: input.merging(["ServerName": "other"]) { $1 })),
         ("changed input", [backlog("list_backlog")], ask("mcp", input: ["CommandLine": "ls"])),
         ("title only", [], ask("list_backlog")),
-        ("permission over the cap", reads + [call("r14", "read")], ask("p", input: input)),
+        ("permission over the cap", reads + [call("r\(maxToolCalls - 1)", "read")], ask("p", input: input)),
         ("no allow-once option", [], ask("p", input: input).merging(["noOnce": true]) { $1 }),
         ("elicitation", [], ask("p", input: input).merging(["method": "elicitation/create"]) { $1 })
     ]
@@ -2719,6 +2721,9 @@ private func waitFor(_ condition: @escaping () async -> Bool) async throws {
         guard case .failed(let failure) = stopped.result else { Issue.record("\(name) was allowed"); continue }
         #expect(failure.delivery == .confirmed, "\(name)")
         #expect(stopped.answer["result"] == .null, "\(name)")
+        if name == "cap" {
+            #expect(failure.diagnostic?.contains("\(maxToolCalls)") == true, "\(name): \(failure.diagnostic ?? "nil")")
+        }
     }
 
     let closed = try await run([call("r0", "read")], projectAccess: false)
