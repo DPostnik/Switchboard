@@ -151,8 +151,10 @@ final class AssistantEngine {
     private var initialPickupsLeft = 0
     private(set) var health = AssistantHealthTracker()
     var isAssistantHealthy: Bool { health.isHealthy }
-    /// Episodes that were offered here or belong to the assistant in the ledger. Only saves the question to the ledger.
+    /// Episodes that the live assistant was offered or that belong to it in the ledger. Only saves the question to the ledger.
     private var held: Set<String> = []
+    /// Keys that `offer` took, also in the shadow mode. Holds nobody back.
+    private var offered: Set<String> = []
     private var offers: (id: UUID, task: Task<Void, Never>)?
     /// Workers that were started here or whose end was already handled.
     private var knownWorkers: Set<UUID> = []
@@ -265,11 +267,12 @@ final class AssistantEngine {
     /// `enqueue` for callers that look again and again. Each key is taken once until the assistant gives the episode back.
     func offer(_ episode: Episode) {
         let key = episode.episodeKey, id = UUID(), previous = offers?.task
-        guard held.insert(key).inserted else { return }
+        guard !isHeld(key), offered.insert(key).inserted else { return }
+        if model.state.resolvedAssistantMode == .live { held.insert(key) }
         offers = (id, Task { [weak self] in
             await previous?.value
             guard let self else { return }
-            if episode.trigger == .backlogItem, await hasEnoughBacklogEpisodes() { held.remove(key) } else { await enqueue(episode) }
+            if episode.trigger == .backlogItem, await hasEnoughBacklogEpisodes() { drop(key) } else { await enqueue(episode) }
             if offers?.id == id { offers = nil }
         })
     }
@@ -277,10 +280,14 @@ final class AssistantEngine {
         let open = (try? await model.autonomyIntake.ledger.openAssistantRuns()) ?? []
         return open.count { $0.trigger == AssistantTriggerKind.backlogItem.rawValue } >= Self.maximumOpenBacklogEpisodes
     }
-    func isHeld(_ key: String) -> Bool { held.contains(key) }
+    /// The live assistant has the episode. Never true in the shadow mode.
+    func isHeld(_ key: String) -> Bool { model.state.resolvedAssistantMode == .live && isTaken(key) }
+    /// Also after the live mode: the ledger gave the episode to the assistant (`noteHeld`), so an older router would ask for it in vain again and again.
+    func isTaken(_ key: String) -> Bool { held.contains(key) }
     func noteHeld(_ key: String) { held.insert(key) }
     /// The user wants the matter to be looked at again.
-    func forget(_ key: String) async { await release(key); held.remove(key) }
+    func forget(_ key: String) async { await release(key); drop(key) }
+    private func drop(_ key: String) { held.remove(key); offered.remove(key) }
     /// Only for an episode that nothing was done about.
     private func release(_ key: String) async { _ = await model.autonomyIntake.commit { try await $0.releaseSharedEpisode(key, owner: .assistant) } }
     /// After a restart the first episodes were already taken, so then no old one is.
@@ -292,6 +299,11 @@ final class AssistantEngine {
     func ownsProject(_ projectID: UUID?) -> Bool {
         guard let projectID else { return false }
         return model.state.resolvedAssistantMode == .live && isAssistantHealthy && isEnabled(projectID)
+    }
+    /// The assistant gets the episodes of the project. In the shadow mode the older routers work on them as well.
+    func observesProject(_ projectID: UUID?) -> Bool {
+        guard let projectID else { return false }
+        return ownsProject(projectID) || model.state.resolvedAssistantMode == .shadow && isEnabled(projectID)
     }
     private func isNonoAvailable() -> Bool {
         if let nonoAvailableOverride { return nonoAvailableOverride() }
@@ -311,16 +323,16 @@ final class AssistantEngine {
         guard session == self.session, model.state.resolvedAssistantMode == .live else { return }
         await apply(health.observe(isNonoAvailable: isNonoAvailable(), isQuotaAvailable: hasQuota, now: now ?? clock()), now: now)
     }
-    /// The assistant is not live any more.
+    /// The mode changed. What was offered in the shadow mode may be offered again in the live one.
     func resetHealth() {
-        health = .init(); held = []; isRampLiftOffered = nil
+        health = .init(); held = []; offered = []; isRampLiftOffered = nil
     }
     private func apply(_ transition: AssistantHealthTracker.Transition?, now: Date? = nil) async {
         switch transition {
         case nil: return
         case .degraded(let reason):
             AppLog.lifecycle.error("The assistant is not healthy: \(reason.rawValue, privacy: .public)")
-            held = []
+            held = []; offered = []
             await handOver()
             guard !isAssistantHealthy, model.state.resolvedAssistantMode == .live else { return }
             let cause = switch reason {
@@ -360,7 +372,7 @@ final class AssistantEngine {
         guard await conclude(&run, .cancelled, in: session, title: waitsTitle(run), cause: nil, report) else { return }
         await note(run, "given_back")
         await release(run.episodeKey)
-        held.remove(run.episodeKey)
+        drop(run.episodeKey)
         if let trigger = episode.wakeTrigger, let chatID = episode.chatID { Task { [model] in await model.wakeups.wake(trigger, chatID: chatID) } }
     }
     /// The investigation gave no answer, so nothing was done.
@@ -419,7 +431,7 @@ final class AssistantEngine {
     func noteWorkerRunChanged(_ workerRun: AutonomyBacklogRun) async { await settleWorker(workerRun) }
     /// A stopped run that the user and the older routers leave to the assistant.
     func handleQuarantinedBacklogRun(_ workerRun: AutonomyBacklogRun) async {
-        guard workerRun.state == .quarantined, ownsProject(workerRun.projectID), await !settleWorker(workerRun), !knownWorkers.contains(workerRun.runID) else { return }
+        guard workerRun.state == .quarantined, observesProject(workerRun.projectID), await !settleWorker(workerRun), !knownWorkers.contains(workerRun.runID) else { return }
         let reason = workerRun.quarantineReason ?? .unknown, kind = AssistantRecoveryPolicy.classify(quarantineReason: reason, detail: workerRun.lastFailureDetail)
         guard kind != .c0HardStop else { return }
         let files = workerRun.actualChangedFiles ?? [], subject = workerRun.itemKey
@@ -560,7 +572,7 @@ final class AssistantEngine {
                 await note(run, "project_disabled")
             }
         }
-        held = []
+        held = []; offered = []
         model.autonomyIntake.resolveOverviewEvents(episodeKeys: cards)
         if let latest = latestCoordinatorSummary, ended.contains(latest.runID) { latestCoordinatorSummary = nil }
         reconcile()
@@ -1012,6 +1024,8 @@ final class AssistantEngine {
         var refusal: AssistantActionGate.Refusal?
         if case .refused(let code)? = cause { refusal = code }
         summarize(run, report, refusal: refusal)
+        // While it was open, its episode could not begin in the live mode.
+        if run.mode == .shadow, model.state.resolvedAssistantMode == .live { drop(run.episodeKey) }
         // Shadow runs leave the digest to the coordinator, and one that is given back goes there too.
         if run.mode == .live, state == .completed || state == .escalated, run.episodeKey.hasPrefix(Self.digestPrefix) { model.finishAssistantDigest(String(run.episodeKey.dropFirst(Self.digestPrefix.count))) }
         return true

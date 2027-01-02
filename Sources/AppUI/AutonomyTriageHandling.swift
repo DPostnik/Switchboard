@@ -81,7 +81,7 @@ import Foundation
         let budget = state.autonomyTriageBudget ?? .init()
         let undiagnosed = autonomyIntake.incidents.filter { $0.state == .detected && $0.diagnosis == nil && !isRoutineFailure($0) && incidentEvidence($0) != nil }
         for incident in undiagnosed { offerToAssistant(incident) }
-        let waiting = undiagnosed.filter { !assistantOwnsIncident($0) && !assistantEngine.isHeld(AssistantEpisodeKey.incident(incidentID: $0.id)) }
+        let waiting = undiagnosed.filter { !assistantOwnsIncident($0) && !assistantEngine.isTaken(AssistantEpisodeKey.incident(incidentID: $0.id)) }
             .map { (incident: $0, at: budget.nextAllowed($0.fingerprint, now: now)) }
         guard let next = waiting.min(by: { left, right in
             guard left.at == right.at else { return left.at < right.at }
@@ -102,7 +102,7 @@ import Foundation
     /// An incident of the app itself belongs to the project that the app is built from.
     func assistantOwnsIncident(_ incident: AutonomyIncident) -> Bool { assistantOwnsProject(incident.projectID ?? autonomyBacklogExecutor.hostProject) }
     private func offerToAssistant(_ incident: AutonomyIncident) {
-        guard assistantOwnsIncident(incident), let projectID = incident.projectID ?? autonomyBacklogExecutor.hostProject else { return }
+        guard let projectID = incident.projectID ?? autonomyBacklogExecutor.hostProject, assistantObservesProject(projectID) else { return }
         let subject = AutonomyBacklogRun.incidentItemKey(incident.id), isRecursive = autonomyEngine.isRecursive(incident)
         assistantEngine.offer(.init(
             episodeKey: AssistantEpisodeKey.incident(incidentID: incident.id), projectID: projectID, trigger: AutonomyDeploymentCoordinator.isSerious(incident) ? .urgentIncident : .healthSweep,
@@ -173,7 +173,7 @@ import Foundation
         guard !Task.isCancelled else { return nil }
         guard !targets.isEmpty else { return now.addingTimeInterval(AutonomyTriageRuntime.retryInterval) }
         guard await claimEpisodeForLegacy(AssistantEpisodeKey.incident(incidentID: incident.id)) else {
-            return assistantEngine.isHeld(AssistantEpisodeKey.incident(incidentID: incident.id)) ? nil : now.addingTimeInterval(AutonomyTriageRuntime.retryInterval)
+            return assistantEngine.isTaken(AssistantEpisodeKey.incident(incidentID: incident.id)) ? nil : now.addingTimeInterval(AutonomyTriageRuntime.retryInterval)
         }
         // Asking for the limits takes time; the switches or the project may have changed.
         guard !Task.isCancelled, mayTriageIncidents, let evidence = incidentEvidence(incident) else { return nil }

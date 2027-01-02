@@ -504,12 +504,13 @@ extension BatchPoolEntry {
         guard entry.sourceKind != .backlogAuto else { return }
         let key = Self.entryEpisodeKey(entry.entryID)
         var isAssistants = model.assistantOwnsProject(entry.projectID)
-        if isAssistants, !isBaseSuspect, !isRolledBack {
-            isAssistants = await model.assistantEngine.enqueue(.init(
+        if model.assistantObservesProject(entry.projectID), !isBaseSuspect, !isRolledBack {
+            let isEnqueued = await model.assistantEngine.enqueue(.init(
                 episodeKey: AssistantEpisodeKey.batchEntry(entryID: entry.entryID), projectID: entry.projectID, trigger: .batchFailure, occurredAt: clock(), title: entry.title,
                 details: (["Code: " + code] + (failure.map { [$0.failedTests.joined(separator: ", "), $0.logTail] } ?? [])).filter { !$0.isEmpty }.joined(separator: "\n"),
                 recovery: .init(subject: "batch-entry:" + entry.entryID.uuidString, attemptCount: 0, recursionDepth: 0, isSameFailureFingerprint: false,
                                 isCodesignFailure: AssistantRecoveryPolicy.isCodesignFailure(code: code, detail: failure?.logTail), previousAttemptSHA: entry.pinnedHeadSHA)))
+            isAssistants = isAssistants && isEnqueued
         }
         // The author cannot repair a broken base.
         let woke = !isAssistants && !isBaseSuspect && model.wakePoolAuthor(entry, code: code, failure: failure, logPath: logPath)
@@ -772,7 +773,7 @@ extension BatchPoolEntry {
                 for member in stack { if let failure = result.failed[member.entry.entryID] {
                     await leave(member.entry, isBaseSuspect ? .needsAttention : .failed, code: isBaseSuspect ? "every_change_failed" : failure.code, failure: failure, isBaseSuspect: isBaseSuspect)
                 } }
-                if isBaseSuspect, model.assistantOwnsProject(project.id) {
+                if isBaseSuspect, model.assistantObservesProject(project.id) {
                     let logs = stack.compactMap { member in result.failed[member.entry.entryID].map { "\(member.entry.title): \($0.code)\n\($0.logTail)" } }
                     await model.assistantEngine.enqueue(.init(
                         episodeKey: AssistantEpisodeKey.batchBaseSuspect(baseSHA: base), projectID: project.id, trigger: .batchFailure, occurredAt: clock(),
@@ -1109,7 +1110,7 @@ extension BatchPoolEntry {
         await attach(key, to: left.map(\.entryID))
         await close()
         let suspected = left.filter { suspects.contains($0.entryID) }, titles = suspected.map(\.title).joined(separator: ", ")
-        if let suspect = suspected.first(where: { $0.sourceKind != .backlogAuto }), model.assistantOwnsProject(project.id) {
+        if let suspect = suspected.first(where: { $0.sourceKind != .backlogAuto }), model.assistantObservesProject(project.id) {
             await model.assistantEngine.enqueue(.init(
                 episodeKey: AssistantEpisodeKey.batchReverted(releaseID: release.id), projectID: project.id, trigger: .watchdogRollback, occurredAt: clock(), title: titles,
                 details: "Code: " + code,

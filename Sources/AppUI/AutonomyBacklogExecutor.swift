@@ -2282,7 +2282,7 @@ extension AutonomyVerificationFailure {
         if run.state.holdsDeploymentLane { await releaseSlot(run, reason.rawValue) }
         await record(run, reason.rawValue, .denied, AgentCapabilityRecord.Reason.autonomyBacklogExecQuarantined)
         if reason == .needsNetwork { await tellMissingNetwork(run) }
-        if model.assistantOwnsProject(run.projectID), let stored = self.run(id) { await model.assistantEngine.handleQuarantinedBacklogRun(stored) }
+        if model.assistantObservesProject(run.projectID), let stored = self.run(id) { await model.assistantEngine.handleQuarantinedBacklogRun(stored) }
         // A red stop is a calm card, not a call for attention.
         let isRedStop = (reason == .protectedPathsPredicted || reason == .protectedPathViolation) && isThreeZone(run.projectID)
         // The user may have settled the run meanwhile.

@@ -317,6 +317,112 @@ import Testing
         await fixture.remove()
     }
 
+    /// The shadow assistant sees what the live one would get, and every older router still does its work.
+    @Test(.tags(.critical)) func aShadowAssistantSeesEverythingBesideTheOlderRouters() async throws {
+        let fixture = try await AssistantLiveFixture(.shadow), model = fixture.model, engine = fixture.engine, project = fixture.project
+        #expect(model.assistantObservesProject(project) && !model.assistantOwnsProject(project))
+        #expect(!model.assistantObservesProject(nil) && !model.assistantObservesProject(UUID()))
+        func expectShadowRun(_ key: String, _ trigger: AssistantTriggerKind) async throws {
+            await engine.settle()
+            let run = try await fixture.run(key)
+            #expect(run?.mode == .shadow && run?.trigger == trigger.rawValue && run?.state == .completed, "\(trigger)")
+            #expect(!engine.isHeld(key), "\(trigger)")
+        }
+
+        var answered = 0
+        model.wakeups.takeoverGenerationOverride = { _, _ in answered += 1; return .init(action: .escalateToDecisions, optionIndex: nil, escalationReason: nil, explanation: "") }
+        let question = try fixture.ask()
+        model.wakeups.reconcileIdleTakeovers(); model.wakeups.reconcileIdleTakeovers()
+        #expect(!engine.isHeld(question))
+        await model.wakeups.finished()
+        try await expectShadowRun(question, .idleQuestion)
+        #expect(answered == 1 && fixture.inputs == 1)
+        #expect(try await fixture.ledger.sharedEpisodeOwner(question) == .legacy)
+
+        var woken = 0
+        model.wakeups.generationOverride = { _, _ in woken += 1; return .init(action: .noAction, stepStatus: .unknown, parkReason: nil, explanation: "") }
+        try fixture.automation.change("b") { $0.launchedByCoordinator = true; $0.lastTurnOutcome = .failed; $0.lastTurnFailed = true; $0.updated = fixture.now }
+        #expect(await model.wakeups.wake(.stallRecoveryFailed, chatID: "b"))
+        await model.wakeups.finished()
+        let failed = try #require(model.chat("b"))
+        try await expectShadowRun(AssistantEpisodeKey.chatWakeup(chatID: "b", turnFingerprint: CoordinatorWakeupRouter.fingerprint(failed)), .healthSweep)
+        #expect(woken == 1)
+
+        var diagnosed = 0
+        model.state.autonomySelfHealingMode = .live
+        model.autonomyTriage.generationOverride = { _, _ in diagnosed += 1; return .init(action: .quarantine, rootCause: "unknown") }
+        let now = fixture.now
+        let incident = try #require(await model.autonomyIntake.commit { try await $0.record(.init(kind: .verificationFailed, severity: .p2, code: "calm", projectID: project, detail: "calm"), now: now) })
+        model.reconcileAutonomyTriage()
+        try await fixture.automation.eventually { diagnosed == 1 && model.autonomyTriage.task == nil }
+        try await expectShadowRun(AssistantEpisodeKey.incident(incidentID: incident.id), .healthSweep)
+
+        let item = BacklogHostItem(source: "local", title: "Cache the list", details: "text", readiness: "raw", itemKey: String(repeating: "b", count: 64), contentHash: String(repeating: "c", count: 64))
+        let runtime = model.autonomyBacklogGrooming
+        runtime.listOverride = { _ in .init(items: [item]) }
+        runtime.protectedPathsOverride = { try AutonomyProtectedPaths.universal(extraPatterns: []) }
+        model.reconcileAutonomyBacklogGrooming()
+        try await fixture.automation.eventually { runtime.isSettled }
+        let raw = AssistantEpisodeKey.backlogItem(itemKey: item.itemKey, contentHash: item.contentHash)
+        try await expectShadowRun(raw, .backlogItem)
+        #expect(await model.claimEpisodeForLegacy(raw))
+
+        var worker = AutonomyBacklogRun(itemKey: "stopped", projectID: project, contentHash: "h", state: .quarantined, baseBranch: "main", baseSHA: AssistantLiveFixture.base, createdAt: now)
+        worker.quarantineReason = .testsFailed
+        await engine.handleQuarantinedBacklogRun(worker)
+        try await expectShadowRun(AssistantEpisodeKey.backlogQuarantine(runID: worker.runID), .backlogQuarantine)
+        #expect(fixture.effects == 0 && fixture.dispatched.isEmpty)
+        await fixture.remove()
+    }
+
+    @Test func whatTheShadowSawIsOfferedAgainToTheLiveAssistant() async throws {
+        let fixture = try await AssistantLiveFixture(.shadow), model = fixture.model, engine = fixture.engine
+        engine.offer(fixture.episode("seen")); engine.offer(fixture.episode("seen"))
+        await engine.settle()
+        #expect(fixture.inputs == 1)
+        // This one is still open when the mode changes.
+        fixture.hasQuota = false
+        engine.offer(fixture.episode("open"))
+        await engine.settle()
+        #expect(try await fixture.state("open") == .quotaWait)
+        await model.setAssistantMode(.live, now: fixture.now)
+        fixture.hasQuota = true
+        engine.offer(fixture.episode("seen")); engine.offer(fixture.episode("open"))
+        await engine.settle()
+        #expect(try await fixture.run("seen")?.mode == .live)
+        await fixture.look()
+        #expect(try await fixture.state("open") == .completed)
+        engine.offer(fixture.episode("open"))
+        await engine.settle()
+        #expect(try await fixture.run("open")?.mode == .live)
+        #expect(try await fixture.ledger.sharedEpisodeOwner("open") == .assistant)
+        await fixture.remove()
+    }
+
+    /// The ledger keeps what the live assistant did, and that must not stop the older router from going on to the next incident.
+    @Test func anIncidentOfTheFormerLiveAssistantDoesNotBlockTheNextOne() async throws {
+        let fixture = try await AssistantLiveFixture(.shadow), model = fixture.model, project = fixture.project, now = fixture.now
+        func record(_ code: String, _ severity: AutonomySeverity) async throws -> AutonomyIncident {
+            try #require(await model.autonomyIntake.commit { try await $0.record(.init(kind: .verificationFailed, severity: severity, code: code, projectID: project, detail: code), now: now) })
+        }
+        model.state.autonomySelfHealingMode = .live
+        var diagnosed = 0
+        model.autonomyTriage.generationOverride = { _, _ in diagnosed += 1; return .init(action: .quarantine, rootCause: "unknown") }
+        // A recorded incident is looked at right away, so the switch stays off until both are there.
+        model.state.coordinatorAutonomyEnabled = false
+        let old = try await record("old", .p1), key = AssistantEpisodeKey.incident(incidentID: old.id)
+        #expect(await model.autonomyIntake.commit { try await $0.claimSharedEpisode(key, owner: .assistant, now: now) } == true)
+        _ = try await record("next", .p2)
+        model.state.coordinatorAutonomyEnabled = true
+        model.reconcileAutonomyTriage()
+        // The first look may end with a retry; the next event goes on.
+        try await fixture.automation.eventually { model.autonomyTriage.task == nil }
+        model.reconcileAutonomyTriage()
+        try await fixture.automation.eventually { diagnosed == 1 && model.autonomyTriage.task == nil }
+        #expect(!fixture.engine.isHeld(key) && fixture.engine.isTaken(key))
+        await fixture.remove()
+    }
+
     @Test func anIdleQuestionGoesToTheAssistantOrToTheRouter() async throws {
         let fixture = try await AssistantLiveFixture(), model = fixture.model
         var asked = 0
@@ -409,9 +515,9 @@ import Testing
 
     // MARK: Release pool
 
-    private func live(_ fixture: BatchPoolFixture) {
+    private func live(_ fixture: BatchPoolFixture, _ mode: AssistantMode = .live) {
         fixture.model.state.coordinatorAutonomyEnabled = true
-        fixture.model.state.assistantMode = .live
+        fixture.model.state.assistantMode = mode
         fixture.model.state.assistantEnabledProjects = [fixture.model.state.projects[0].id]
         fixture.pool.reconcile()
     }
@@ -422,17 +528,17 @@ import Testing
     }
 
     @Test func aFailedBranchGoesToTheAssistantAndNotToItsAuthor() async throws {
-        for isLive in [true, false] {
-            let fixture = try await BatchPoolFixture(), model = fixture.model
-            if isLive { live(fixture) }
+        for mode in [AssistantMode.live, .shadow, .off] {
+            let fixture = try await BatchPoolFixture(), model = fixture.model, isLive = mode == .live
+            if mode != .off { live(fixture, mode) }
             fixture.verifier.broken = ["Sources/App/Broken.swift"]; fixture.verifier.failureLog = "errSecInternalComponent: failed"
             let broken = try await fixture.park("Broken", ["Sources/App/Broken.swift": "?\n"]), good = try await fixture.park("Good", "Fine", "Well")
             try await fixture.look()
             try await fixture.eventually { try await fixture.status(broken) == .failed }
             try await fixture.eventually { fixture.pool.isSettled }
             let found = try await episodes(fixture), key = AssistantEpisodeKey.batchEntry(entryID: broken.entryID)
-            #expect(found.map(\.episodeKey) == (isLive ? [key] : []) && good.count == 3)
-            if isLive { #expect(found.first?.recovery?.isCodesignFailure == true && found.first?.recovery?.previousAttemptSHA == broken.pinnedHeadSHA) }
+            #expect(found.map(\.episodeKey) == (mode == .off ? [] : [key]) && good.count == 3)
+            if mode != .off { #expect(found.first?.recovery?.isCodesignFailure == true && found.first?.recovery?.previousAttemptSHA == broken.pinnedHeadSHA) }
             await model.autonomyIntake.settle()
             let card = try #require(try await model.autonomyIntake.ledger.recentOverviewEvents().first { $0.episodeKey == key })
             #expect(card.detail?.contains(isLive ? L10n.text("разбирает ассистент", "The assistant looks") : L10n.text("недоступен", "not available")) == true)

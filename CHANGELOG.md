@@ -4,6 +4,10 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Fixed the assistant's Shadow mode: it now looks at backlog items, incidents, stopped tasks, failed releases and idle questions of its projects.
+
+- Shadow mode still holds nothing back: the existing automation handles the same events as before.
+
 - Expose `assistant_mode` (under `app.autonomy`) and per-project `assistant_enabled`, `delivery_boundary`, and `allow_offline_backlog_worker` in `get_project_settings`.
 
 - Agents now end a reply that needs you with one self-contained question block: the question, the proposed items and up to 4 ready answers.

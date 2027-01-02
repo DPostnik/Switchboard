@@ -476,9 +476,9 @@ struct AutonomyAutoReadyEntry: Identifiable, Equatable, Sendable {
         }
     }
 
-    /// The assistant prepares the raw items of its projects itself.
+    /// The live assistant prepares the raw items of its projects itself; in the shadow mode it only looks at them.
     private func offerBacklogToAssistant() {
-        for project in state.projects where groomableProject(project.id) != nil && assistantOwnsProject(project.id) {
+        for project in state.projects where groomableProject(project.id) != nil && assistantObservesProject(project.id) {
             for item in autonomyBacklogGrooming.candidates[project.id] ?? [] {
                 assistantEngine.offer(.init(episodeKey: AssistantEpisodeKey.backlogItem(itemKey: item.itemKey, contentHash: item.contentHash), projectID: project.id, trigger: .backlogItem,
                                             occurredAt: coordinatorAutomation.clock(), title: item.title, details: item.details, itemKey: item.itemKey))

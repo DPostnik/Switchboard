@@ -150,8 +150,8 @@ import Foundation
         }
         persist()
         AppLog.lifecycle.notice("Assistant \(mode.rawValue, privacy: .public), reason: \(reason ?? "user", privacy: .public)")
+        assistantEngine.resetHealth()
         if mode != .live {
-            assistantEngine.resetHealth()
             autonomyIntake.resolveOverviewEvents(episodeKeys: [AssistantEpisodeKey.degradedCard, AssistantEpisodeKey.rampLiftCard])
         }
         if mode == .off {
@@ -198,6 +198,8 @@ import Foundation
 
     /// The live and healthy assistant works on the project, so the older routers leave its episodes alone.
     func assistantOwnsProject(_ projectID: UUID?) -> Bool { assistantEngine.ownsProject(projectID) }
+    /// The assistant gets the episodes of the project, in the shadow mode beside the older routers.
+    func assistantObservesProject(_ projectID: UUID?) -> Bool { assistantEngine.observesProject(projectID) }
     /// The older routers look again at what the assistant left. Each one keeps its own switches.
     func resumeLegacyProtectors() {
         reconcileAutonomyTriage(); autonomyEngine.reconcile()
@@ -543,7 +545,7 @@ import Foundation
         guard state.isCoordinatorAutonomyEnabled, runtime.digestTask == nil, coordinator.chat != nil else { return }
         // The user may have continued a chat of a waiting group.
         let next = CoordinatorDigestOutbox(state.coordinatorDigestOutbox).pendingForReconcile()
-            .first { record in groups.first { $0.id == record.groupID }?.isReady != false && !assistantEngine.isHeld(AssistantEpisodeKey.groupDigest(groupID: record.groupID)) }
+            .first { record in groups.first { $0.id == record.groupID }?.isReady != false && !assistantEngine.isTaken(AssistantEpisodeKey.groupDigest(groupID: record.groupID)) }
         guard let next else { return }
         runtime.digestTask = Task { [weak self] in
             guard let self else { return }
@@ -582,18 +584,21 @@ import Foundation
         let episodeKey = AssistantEpisodeKey.groupDigest(groupID: groupID)
         if let waiting = CoordinatorDigestOutbox(state.coordinatorDigestOutbox).records.first(where: { $0.groupID == groupID }) {
             let chats = waiting.chatIDs.compactMap(chat), projects = Set(chats.map(\.projectID))
-            if projects.count == 1, let projectID = projects.first, assistantOwnsProject(projectID) {
+            if projects.count == 1, let projectID = projects.first, assistantObservesProject(projectID) {
                 let results = (try? CoordinatorDigest.encode(title: waiting.title, chats: chats.map(coordinatorDigestResult))) ?? ""
-                await assistantEngine.enqueue(.init(episodeKey: episodeKey, projectID: projectID, trigger: .childChatCompleted, occurredAt: coordinatorAutomation.clock(),
-                                                    title: waiting.title, details: results))
-                // The record stays until the assistant is done with it (`finishAssistantDigest`) or gives it back.
-                let isOpen = ((try? await autonomyIntake.ledger.openAssistantRuns()) ?? []).contains { $0.episodeKey == episodeKey }
-                if isOpen { assistantEngine.noteHeld(episodeKey); return nil }
+                let episode = AssistantEngine.Episode(episodeKey: episodeKey, projectID: projectID, trigger: .childChatCompleted, occurredAt: coordinatorAutomation.clock(),
+                                                      title: waiting.title, details: results)
+                if assistantOwnsProject(projectID) {
+                    await assistantEngine.enqueue(episode)
+                    // The record stays until the assistant is done with it (`finishAssistantDigest`) or gives it back.
+                    let isOpen = ((try? await autonomyIntake.ledger.openAssistantRuns()) ?? []).contains { $0.episodeKey == episodeKey }
+                    if isOpen { assistantEngine.noteHeld(episodeKey); return nil }
+                } else { assistantEngine.offer(episode) }
             }
         }
         guard await claimEpisodeForLegacy(episodeKey) else {
             // The assistant finished it, or the ledger cannot tell.
-            guard assistantEngine.isHeld(episodeKey) else { return delay(.failed) }
+            guard assistantEngine.isTaken(episodeKey) else { return delay(.failed) }
             finishAssistantDigest(groupID)
             return nil
         }

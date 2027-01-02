@@ -90,10 +90,13 @@ import Foundation
         let key = claim.idempotencyKey
         guard runs[key] == nil else { return true }
         guard !settled.contains(key) else { return false }
-        if model.assistantOwnsProject(chat.projectID) {
-            return await model.assistantEngine.enqueue(.init(
+        if model.assistantObservesProject(chat.projectID) {
+            let episode = AssistantEngine.Episode(
                 episodeKey: key, projectID: chat.projectID, trigger: .healthSweep, occurredAt: now, title: chat.title,
-                details: [trigger.rawValue, chat.currentTurnCheck?.summary ?? chat.recap].compactMap(\.self).joined(separator: "\n"), chatID: chatID, wakeTrigger: trigger))
+                details: [trigger.rawValue, chat.currentTurnCheck?.summary ?? chat.recap].compactMap(\.self).joined(separator: "\n"), chatID: chatID, wakeTrigger: trigger)
+            if model.assistantOwnsProject(chat.projectID) { return await model.assistantEngine.enqueue(episode) }
+            // Nothing may suspend before `runs` has the key.
+            model.assistantEngine.offer(episode)
         }
         runs[key] = Run(claimID: claim.id)
         guard await model.claimEpisodeForLegacy(key) else { runs[key] = nil; return false }
@@ -491,12 +494,12 @@ import Foundation
             guard isIdleTakeoverCandidate(chat, scope: scope, enabledAt: enabledAt, now: current) else { continue }
             let turnID = Self.fingerprint(chat)
             let key = AssistantEpisodeKey.idleQuestion(chatID: chat.id, turnFingerprint: turnID)
-            guard takeoverRuns[key] == nil, !model.assistantEngine.isHeld(key) else { continue }
-            if model.assistantOwnsProject(chat.projectID) {
+            guard takeoverRuns[key] == nil, !model.assistantEngine.isTaken(key) else { continue }
+            if model.assistantObservesProject(chat.projectID) {
                 model.assistantEngine.offer(.init(episodeKey: key, projectID: chat.projectID, trigger: .idleQuestion, occurredAt: chat.updated, title: chat.title,
                                                   details: chat.currentTurnCheck?.summary, chatID: chat.id))
-                continue
             }
+            if model.assistantOwnsProject(chat.projectID) { continue }
             takeoverRuns[key] = Task { [model] in
                 let router = model.wakeups
                 await router.runIdleTakeover(chatID: chat.id, turnID: turnID, key: key)

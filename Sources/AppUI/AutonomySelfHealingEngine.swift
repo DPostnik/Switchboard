@@ -90,7 +90,7 @@ import Foundation
         // Only a serious problem starts anything while a staged build waits for its restart.
         let isDraining = model.autonomyDeployment.isDrainingForAutonomousRestart
         return ledger.incidents.filter { $0.state == .detected && $0.diagnosis != nil && !isExecutors($0.id) && ($0.projectID == nil || $0.projectID == project?.id)
-            && !model.assistantOwnsProject($0.projectID ?? project?.id) && !model.assistantEngine.isHeld(AssistantEpisodeKey.incident(incidentID: $0.id))
+            && !model.assistantOwnsProject($0.projectID ?? project?.id) && !model.assistantEngine.isTaken(AssistantEpisodeKey.incident(incidentID: $0.id))
             && (!isDraining || AutonomyDeploymentCoordinator.isSerious($0)) }
             .min { left, right in
                 guard left.severity == right.severity else { return left.severity.mostSevere(right.severity) == left.severity }
