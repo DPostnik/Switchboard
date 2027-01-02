@@ -87,7 +87,7 @@ export type DirectDangerousAction = 'add_project' | 'delete_project' | 'launch_p
   | 'widen_project_role' | 'enable_project_add_on' | 'add_project_folder' | 'grant_project_folder_write' | 'enable_project_access_preset' | 'relocate_project'
   | 'run_overview_card_action'
   | 'enable_autonomy' | 'clear_autonomy_pause' | 'install_watchdog' | 'raise_project_autonomy_mode'
-  | 'confirm_manual_live' | 'apply_settings_proposal'
+  | 'confirm_manual_live' | 'apply_settings_proposal' | 'cancel_orphan_train'
   | (string & {})
 
 /** The target of `enable_autonomy` and `clear_autonomy_pause`. */

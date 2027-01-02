@@ -1334,6 +1334,7 @@ export const strings = {
   verificationLegacyBuildRunning: ['Ожидает окончания другой сборки', 'Waiting for another build to end'],
   trainCulprits: ['С ошибкой', 'Failing'],
   trainConflicts: ['Конфликты', 'Conflicts'],
+  trainCancelOrphan: ['Отменить пачку', 'Cancel batch'],
 
   // Thinking, actions and plan of one turn
   turnDetails: ['Ход работы', 'Turn details'],

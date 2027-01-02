@@ -11,6 +11,8 @@ public struct VerificationStatus: Decodable, Equatable, Sendable {
     public let train_runs: [TrainRun]?
     public let active_train: TrainRun?
     public let base_health: BaseHealth?
+    /// The batch whose build was installed last; absent in the status of an older queue script.
+    public let install_lease: InstallLease?
     /// One verified batch, one installation and one publication for the tasks of several chats.
     public struct TrainRun: Decodable, Identifiable, Equatable, Sendable {
         public let id: String
@@ -55,6 +57,9 @@ public struct VerificationStatus: Decodable, Equatable, Sendable {
         public let status: String
         public let checked_at: Double?
         public let detail: String?
+    }
+    public struct InstallLease: Decodable, Equatable, Sendable {
+        public let batch_id: String
     }
     public struct ReleaseSlot: Decodable, Equatable, Sendable {
         public let slot_id: String

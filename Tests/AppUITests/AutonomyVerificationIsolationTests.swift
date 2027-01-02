@@ -787,6 +787,24 @@ private let realHelper: ExternalSandboxHelper? = {
         await fixture.finish()
     }
 
+    @Test func aTrainThatCannotBeMarkedLosesItsBatch() async throws {
+        let fixture = try await RunnerFixture(), train = UUID().uuidString, names = (0..<2).map { _ in Runner.trainTask(train, UUID()) }
+        var commands: [[String]] = []
+        fixture.runner.execute = { command in
+            commands.append(queueCommand(command, fixture))
+            return .init(status: 1, log: "")
+        }
+        try writeTasks(names.map { ($0, #""status":"awaiting_live","batch_id":"b1","train_id":"q1""#) }, fixture)
+        await fixture.runner.discardTrain(train)
+        #expect(commands == [["mark-train-state", "q1", "--state", "cancelled"], ["cancel", "b1"]])
+        // The train has already ended with its tasks.
+        commands = []
+        try writeTasks(names.map { ($0, #""status":"reverted","batch_id":"b1","train_id":"q1""#) }, fixture)
+        await fixture.runner.discardTrain(train)
+        #expect(commands == [["mark-train-state", "q1", "--state", "cancelled"]])
+        await fixture.finish()
+    }
+
     /// The queue script imports `host_locks.py`, which reads `host_resources.py`; without them no command of the discard ran.
     @Test func aDiscardedTrainRunsTheQueueScriptWithItsRuntime() async throws {
         #expect(Runner.requiredScriptPaths == ["scripts", "app-identity.json"])

@@ -810,12 +810,15 @@ public struct RemoteVerificationTrain: Codable, Sendable, Equatable {
     public var detail: String?
     /// ISO 8601.
     public var updatedAt: String?
+    /// Nobody leads or owns the train, so `DirectDangerousAction.cancelOrphanTrain` may end it; nil otherwise.
+    public var canCancelOrphanTrain: Bool?
     public init(id: String, state: String, taskCount: Int, survivorCount: Int? = nil, culpritCount: Int? = nil, conflictCount: Int? = nil,
-                baseBroken: Bool? = nil, detail: String? = nil, updatedAt: String? = nil) {
+                baseBroken: Bool? = nil, detail: String? = nil, updatedAt: String? = nil, canCancelOrphanTrain: Bool? = nil) {
         self.id = id; self.state = state; self.taskCount = taskCount; self.survivorCount = survivorCount
         self.culpritCount = culpritCount; self.conflictCount = conflictCount; self.baseBroken = baseBroken
         let text = detail?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         self.detail = text.isEmpty ? nil : String(text.prefix(Self.detailLimit)); self.updatedAt = updatedAt
+        self.canCancelOrphanTrain = canCancelOrphanTrain
     }
 }
 public struct RemoteLimitWindow: Codable, Identifiable, Sendable, Equatable {
@@ -4731,6 +4734,7 @@ public struct RemoteControl: Codable, Sendable, Equatable {
     public static let raiseProjectAutonomyMode = DirectDangerousAction.raiseProjectAutonomyMode.rawValue
     public static let confirmManualLive = DirectDangerousAction.confirmManualLive.rawValue
     public static let applySettingsProposal = DirectDangerousAction.applySettingsProposal.rawValue
+    public static let cancelOrphanTrain = DirectDangerousAction.cancelOrphanTrain.rawValue
     public var action: String
     public var job: String?
     public var card: String?

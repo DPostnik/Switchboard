@@ -529,6 +529,35 @@ private typealias Fixture = BatchPoolFixture
         await fixture.finish()
     }
 
+    @Test func aTrainWithoutAnOwnerIsGivenUpAndNoLongerBlocksThePool() async throws {
+        let fixture = try await Fixture(), model = fixture.model, project = model.state.projects[0], observer = model.verificationObserver
+        model.autonomyBacklogExecutor.idleWindow = AutonomyRepairFixture.window(night: false); model.userActivityClock.recordLocalActivity()
+        _ = try await fixture.park("A", "B", "C")
+        try await fixture.look(); try await fixture.reach(.stagedAwaitingRestart)
+        observer.start(model: model)
+        let own = try #require(fixture.pool.release?.batchID)
+        func train(_ batch: String) -> String { #""active_train":{"id":"t","state":"awaiting_install","base_head_sha":"b","batch_id":"\#(batch)","task_ids":["x"],"updated_at":1}"# }
+        func givenUp() -> Set<String>? { observer.snapshots[fixture.repository]?.cancelledOrphanTrainIDs }
+        // The backlog has not read its runs yet, so nothing is known to be without an owner.
+        try await setQueue(train("other"), fixture)
+        #expect(givenUp() == [] && !model.batchPoolStatus.canFlush && model.remoteVerificationTrain(for: project)?.canCancelOrphanTrain == nil)
+        #expect(await !observer.cancelOrphanTrain("t", in: project))
+        model.autonomyBacklogExecutor.bootSettleDelay = .zero; model.autonomyBacklogExecutor.start()
+        try await fixture.eventually { model.autonomyBacklogExecutor.isReady }
+        #expect(fixture.pool.ownedBatchIDs(of: project.id) == [own])
+        try await setQueue(train(own), fixture)
+        #expect(givenUp() == [] && model.remoteVerificationTrain(for: project)?.canCancelOrphanTrain == nil)
+        try await setQueue(train("other"), fixture)
+        #expect(givenUp() == ["t"] && model.batchPoolStatus.canFlush && model.remoteVerificationTrain(for: project)?.canCancelOrphanTrain == true)
+        #expect(await observer.cancelOrphanTrain("t", in: project))
+        let file = URL(fileURLWithPath: fixture.repository + "/.build/verification/host-directives.json")
+        let directives = try JSONDecoder().decode(VerificationHostDirectives.self, from: Data(contentsOf: file))
+        #expect(directives.cancelledOrphanTrains.map(\.train_id) == ["t"] && directives.cancelledOrphanTrains.map(\.reason) == ["user_web"])
+        observer.stop()
+        await model.autonomyBacklogExecutor.stop()
+        await fixture.finish()
+    }
+
     @Test func aPoolThatCannotBeReleasedIsNotCalledReady() {
         var status = BatchPoolStatusSnapshot(phaseCode: "idle", errorCode: nil, readyCount: 2, poolDigest: "x", blockingChatTitle: nil, canFlush: true)
         #expect(ReleasePoolText.phase(status) == L10n.text("Готово к выпуску: 2", "Ready to release: 2"))

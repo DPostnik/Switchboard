@@ -369,7 +369,16 @@ extension BatchPoolEntry {
         // The queue still shows the slot and the train of the pool's own staged build.
         func isOther(_ batchID: String?) -> Bool { batchID == nil || batchID != release?.batchID }
         if let slot = queue.status?.release_slot, !queue.forceReleasedSlotIDs.contains(slot.slot_id), isOther(slot.batch_id) { return true }
-        return queue.status?.active_train.map { isOther($0.batch_id) } == true
+        // The queue ends a train that the app gave up at its next command; another unfinished train may stand behind it.
+        let trains = [queue.status?.active_train].compactMap(\.self) + (queue.status?.train_runs ?? [])
+        return trains.first { !$0.isFinished && !queue.cancelledOrphanTrainIDs.contains($0.id) }.map { isOther($0.batch_id) } == true
+    }
+    /// The batches of the queue that the pool or a run of the backlog still works with; nil until both have read their stored state.
+    func ownedBatchIDs(of projectID: UUID) -> Set<String>? {
+        guard isReady, executor.isReady else { return nil }
+        let pooled = entries.filter { $0.projectID == projectID && $0.status.isIntegrating }.compactMap(\.batchID)
+        let runs = executor.runs.filter { $0.projectID == projectID && ($0.state.holdsLiveSlot || $0.state.holdsDeploymentLane || $0.state == .installedUnpublished) }.compactMap(\.batchID)
+        return Set(pooled + runs + [release].compactMap { $0?.projectID == projectID ? $0?.batchID : nil })
     }
     /// Work that may soon park another branch, or that needs the build machine or the lane first.
     private func hasActiveProjectWork(_ project: Project) -> Bool {

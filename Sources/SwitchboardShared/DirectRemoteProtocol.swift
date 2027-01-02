@@ -219,6 +219,8 @@ public enum DirectDangerousAction: String, Codable, CaseIterable, Sendable {
     case confirmManualLive = "confirm_manual_live"
     /// Applies an agent's settings request, also one that widens access; the target is a `DirectSettingsProposalTarget`.
     case applySettingsProposal = "apply_settings_proposal"
+    /// Ends a verification train that nobody leads or owns; the target is a `DirectProjectActionTarget` with the train in `value`.
+    case cancelOrphanTrain = "cancel_orphan_train"
 
     public static let autonomyTarget = "autonomy", watchdogTarget = "watchdog"
 }
@@ -240,7 +242,7 @@ extension DirectActionTarget {
 /// What a project settings action changes.
 public struct DirectProjectActionTarget: DirectActionTarget, Equatable, Sendable {
     public var project: String
-    /// The ID of a role, an add-on or an access set.
+    /// The ID of a role, an add-on, an access set or a verification train.
     public var value: String?
     /// A folder on the Mac.
     public var path: String?

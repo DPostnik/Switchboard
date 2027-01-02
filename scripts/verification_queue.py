@@ -15,6 +15,7 @@ import os
 from pathlib import Path
 import shutil
 import sqlite3
+import subprocess
 import time
 import uuid
 
@@ -57,6 +58,10 @@ STALE_RESTART_WAIT = 'stale_restart_wait'
 DEFAULT_PRUNE_KEEP_RECENT = 20
 DEFAULT_PRUNE_MAX_AGE_DAYS = 7.0
 ORPHAN_BATCH_GRACE_SECONDS = 3600.0
+# The app finds orphaned trains after minutes. This is for a queue that no app watches.
+ORPHAN_TRAIN_BACKSTOP_SECONDS = 86400.0
+# `AutonomyVerificationRunner` names its tasks so. Only the app knows whether their staged build still waits for a quiet moment.
+APP_TASK_PREFIX = 'autonomy-'
 # Time to install the batch that was just published; only the newest one can still be installed.
 RECENT_PUBLISHED_PROTECT_SECONDS = 15 * 60
 STAGE_TTL_SECONDS = {
@@ -655,6 +660,7 @@ class VerificationQueue:
         slot = self.release_slot(now)
         if slot and slot['restart_paused_at'] is not None and slot['stage'] == 'awaiting_restart' and slot['expired']:
             self._displace_slot_tx(STALE_RESTART_WAIT, 'restart_wait_cap', now)
+        self._cancel_abandoned_trains_tx(now)
         if not directives:
             return
         removed = directives.get('removedWaitlistIds')
@@ -726,6 +732,8 @@ class VerificationQueue:
                 self._bump_generation_tx()
                 self._reserve_next_tx(now, preferred_entry_id=preferred)
 
+        self._apply_orphan_directives_tx(directives, now)
+
         # The restart happened: the time for the live check starts now.
         slot = self.release_slot(now)
         restarted_at = directives.get('lastRestartAt')
@@ -762,6 +770,59 @@ class VerificationQueue:
                 if slot is not None:
                     self.db.execute('DELETE FROM release_slot')
                 self._reserve_next_tx(now, preferred_entry_id=preferred)
+
+    def _holds_build_tx(self, batch_id, train_id=None):
+        """Whether the release slot or the installed build still belongs to this batch or train."""
+        slot = self.db.execute('SELECT batch_id, train_id FROM release_slot WHERE singleton=1').fetchone()
+        if slot and ((batch_id and slot['batch_id'] == batch_id) or (train_id and slot['train_id'] == train_id)):
+            return True
+        lease = self.db.execute('SELECT batch_id FROM install_lease WHERE singleton=1').fetchone()
+        return bool(lease and batch_id and lease['batch_id'] == batch_id)
+
+    def _apply_orphan_directives_tx(self, directives, now):
+        """Close the trains and batches that the app found without an owner. The queue may have moved on since the app
+        looked, so work that somebody took up again stays. The host repeats an item until it sees the result."""
+        def items(key, id_key):
+            values = directives.get(key)
+            for item in values if isinstance(values, list) else ():
+                if isinstance(item, dict) and isinstance(item.get(id_key), str) and item[id_key]:
+                    reason = item.get('reason')
+                    yield item[id_key], item.get('at'), 'Orphaned: ' + (reason[:200] if isinstance(reason, str) and reason else 'unknown')
+
+        for train_id, at, detail in items('cancelledOrphanTrains', 'train_id'):
+            train = self.train(train_id)
+            if (train is None or train['state'] in TRAIN_TERMINAL or not isinstance(at, (int, float)) or train['updated_at'] > at
+                    or pid_is_alive(train['leader_pid']) or self._holds_build_tx(train['batch_id'], train_id)):
+                continue
+            self._close_train_tx(train, 'cancelled', detail, now)
+        for batch_id, _, detail in items('cancelledOrphanBatches', 'batch_id'):
+            batch, train = self.batch(batch_id), self.train_for_batch(batch_id)
+            if (batch is None or batch['status'] != 'awaiting_live' or (train and train['state'] not in TRAIN_TERMINAL)
+                    or self._holds_build_tx(batch_id)
+                    or self.db.execute("SELECT 1 FROM tasks WHERE batch_id=? AND status IN ('running','published')", (batch_id,)).fetchone()):
+                continue
+            self._cancel_batch_tx(batch_id, detail, now)
+
+    def _cancel_abandoned_trains_tx(self, now):
+        """End trains of chats that nobody led for a day while the branch moved on. Needs no directives."""
+        if (self.db.execute('SELECT 1 FROM release_slot').fetchone() or self.db.execute('SELECT 1 FROM install_lease').fetchone()):
+            return
+        old = [t for t in self.train_runs(0) if t['state'] not in TRAIN_TERMINAL and now - t['updated_at'] > ORPHAN_TRAIN_BACKSTOP_SECONDS
+               and not any(task_id.startswith(APP_TASK_PREFIX) for task_id in t['task_ids']) and not pid_is_alive(t['leader_pid'])]
+        head = self._repository_head() if old else None
+        for train in old:
+            if head and train['base_head_sha'] != head:
+                self._close_train_tx(train, 'cancelled', 'Orphaned: no leader for 24 hours and the branch moved on', now)
+
+    def _repository_head(self):
+        """HEAD of the checkout that holds the queue, or None when that cannot be read."""
+        env = {k: v for k, v in os.environ.items() if not k.startswith('GIT_')}
+        try:
+            found = subprocess.run(['git', '-C', str(self.root), 'rev-parse', '--verify', 'HEAD^{commit}'], capture_output=True, text=True,
+                                   timeout=10, env=dict(env, GIT_OPTIONAL_LOCKS='0'))
+        except (OSError, subprocess.TimeoutExpired):
+            return None
+        return found.stdout.strip() or None if found.returncode == 0 else None
 
     def reconcile_directives(self, directives, now=None):
         now = time.time() if now is None else float(now)
@@ -1177,6 +1238,7 @@ class VerificationQueue:
             train_runs=[self._public_train(t) for t in self.train_runs()],
             active_train=self._public_train(self.active_train()),
             base_health=self.base_health(),
+            install_lease=self.install_lease(now),
         )
 
     def project_status(self):
@@ -1371,17 +1433,20 @@ class VerificationQueue:
                     raise CancelRefused({'state': 'refused', 'kind': 'batch', 'batch_id': batch_id, 'tasks': blocking,
                                          'reason': f'batch {batch_id} is {state} and cannot be cancelled'})
             detail = 'Batch cancelled' + (f': {reason}' if reason else '')
-            self.db.execute("UPDATE tasks SET status='cancelled',detail=? WHERE batch_id=? AND status IN ('queued','planned','awaiting_live')",
-                            (detail, batch_id))
-            self.db.execute("UPDATE batches SET status='cancelled',detail=? WHERE id=?", (detail, batch_id))
-            self._follow_batch_tx(batch_id, 'cancelled', detail, now)
-            self.db.execute('DELETE FROM install_lease WHERE batch_id=?', (batch_id,))
+            self._cancel_batch_tx(batch_id, detail, now)
         # complete_slot_for_batch also frees a slot without a batch, which here may belong to another chat.
         slot = self.release_slot(now)
         if slot and slot['batch_id'] == batch_id:
             self.complete_slot_for_batch(batch_id, now=now)
         return {'state': 'cancelled', 'kind': 'batch', 'batch_id': batch_id,
                 'tasks': [{'id': t['id'], 'status': self.status(t['id'])['status']} for t in tasks]}
+
+    def _cancel_batch_tx(self, batch_id, detail, now):
+        self.db.execute("UPDATE tasks SET status='cancelled',detail=? WHERE batch_id=? AND status IN ('queued','planned','awaiting_live')",
+                        (detail, batch_id))
+        self.db.execute("UPDATE batches SET status='cancelled',detail=? WHERE id=?", (detail, batch_id))
+        self._follow_batch_tx(batch_id, 'cancelled', detail, now)
+        self.db.execute('DELETE FROM install_lease WHERE batch_id=?', (batch_id,))
 
     def _plan(self, caller_requester=None, allow_live=True):
         ready = []
@@ -1949,6 +2014,14 @@ class VerificationQueue:
             self._bump_generation_tx()
             self._reserve_next_tx(now)
 
+    def _close_train_tx(self, train, state, detail, now):
+        """End a train by a decision instead of a result, together with its batch and its unfinished tasks."""
+        batch = self.batch(train['batch_id'])
+        if batch and batch['status'] in ('awaiting_live', 'verified'):
+            self.db.execute('UPDATE batches SET status=?,detail=? WHERE id=?',
+                            ('cancelled' if state == 'cancelled' else 'blocked', detail, batch['id']))
+        self._end_train_tx(train['id'], state, detail, now, TRAIN_MARKABLE[state])
+
     def end_train(self, train_id, state, detail, leftover=None, now=None):
         with self.transaction():
             self._end_train_tx(train_id, state, detail, time.time() if now is None else now, leftover)
@@ -2001,11 +2074,7 @@ class VerificationQueue:
             elif state == 'recombining':
                 self._recombine_train_tx(train_id, detail, now)
             else:
-                batch = self.batch(train['batch_id'])
-                if batch and batch['status'] in ('awaiting_live', 'verified'):
-                    self.db.execute('UPDATE batches SET status=?,detail=? WHERE id=?',
-                                    ('cancelled' if state == 'cancelled' else 'blocked', detail, batch['id']))
-                self._end_train_tx(train_id, state, detail, now, TRAIN_MARKABLE[state])
+                self._close_train_tx(train, state, detail, now)
         return self.train(train_id)
 
     def confirm_participant(self, train_id, requester, evidence, everyone=False, now=None):

@@ -551,7 +551,7 @@ extension RemoteCommand {
              RemoteControl.enableProjectAddOn, RemoteControl.addProjectFolder, RemoteControl.grantProjectFolderWrite,
              RemoteControl.enableProjectAccessPreset, RemoteControl.relocateProject, RemoteControl.runOverviewCardAction,
              RemoteControl.enableAutonomy, RemoteControl.clearAutonomyPause, RemoteControl.installWatchdog, RemoteControl.raiseProjectAutonomyMode,
-             RemoteControl.confirmManualLive, RemoteControl.applySettingsProposal:
+             RemoteControl.confirmManualLive, RemoteControl.applySettingsProposal, RemoteControl.cancelOrphanTrain:
             throw refuseWithoutConfirmation(control.action, target: control.input ?? command.project)
         default: throw RemoteFailure.invalidCommand
         }
@@ -1558,6 +1558,7 @@ extension RemoteCommand {
             case .raiseProjectAutonomyMode: try raisedAutonomyMode(request.target).summary
             case .confirmManualLive: try manualLiveSummary(request.target)
             case .applySettingsProposal: try await applySettingsProposalSummary(request.target)
+            case .cancelOrphanTrain: try orphanTrain(request.target).summary
             }
         } catch { return .failure(error) }
         let issued = directConfirmationGate.issue(sessionID: sessionID, action: action.rawValue, target: confirmedSubject(action, summary.target))
@@ -1588,6 +1589,7 @@ extension RemoteCommand {
             case .raiseProjectAutonomyMode: try raiseDirectAutonomyMode(request.target)
             case .confirmManualLive: try await confirmDirectManualLive(request.target)
             case .applySettingsProposal: try await applyDirectSettingsProposal(request.target)
+            case .cancelOrphanTrain: try await cancelDirectOrphanTrain(request.target)
             }
             AppLog.remote.notice("Direct action \(action.rawValue, privacy: .public) done")
             return .success(response)
@@ -1611,7 +1613,8 @@ extension RemoteCommand {
         case .launchPlanStepFullAccess:
             guard let (plan, step) = try? narrowBlockedStep(target) else { return target.lowercased() }
             return [plan.id.lowercased(), step.id.lowercased(), step.targetProjectID.uuidString, step.title, step.prompt].joined(separator: "\n")
-        case .widenProjectRole, .enableProjectAddOn, .addProjectFolder, .grantProjectFolderWrite, .enableProjectAccessPreset, .relocateProject, .raiseProjectAutonomyMode:
+        case .widenProjectRole, .enableProjectAddOn, .addProjectFolder, .grantProjectFolderWrite, .enableProjectAccessPreset, .relocateProject, .raiseProjectAutonomyMode,
+             .cancelOrphanTrain:
             guard var request = DirectProjectActionTarget(target) else { return target }
             let id = UUID(uuidString: request.project)
             request.project = id?.uuidString ?? request.project
@@ -1852,7 +1855,7 @@ extension RemoteCommand {
                      Self.folderWriteEffect, [projectLine, L10n.text("Папка на Mac: \(path)", "Folder on the Mac: \(path)")]),
                     project, { self.changeProjectAccess(project, extraRoots: changed) })
         case .addProject, .deleteProject, .launchPlanStepFullAccess, .relocateProject, .runOverviewCardAction,
-             .enableAutonomy, .clearAutonomyPause, .installWatchdog, .raiseProjectAutonomyMode, .confirmManualLive, .applySettingsProposal: throw Self.unknownDirectAction
+             .enableAutonomy, .clearAutonomyPause, .installWatchdog, .raiseProjectAutonomyMode, .confirmManualLive, .applySettingsProposal, .cancelOrphanTrain: throw Self.unknownDirectAction
         }
     }
     private static var folderWriteEffect: String {
@@ -2046,6 +2049,28 @@ extension RemoteCommand {
             throw Self.directError(409, "proposal_uncertain", L10n.text("Настройки могли измениться, но Mac не завершил запрос. Проверь их на Mac, прежде чем повторять.",
                                                                         "The settings may have changed, but the Mac did not finish the request. Check them on the Mac before you try again."))
         }
+    }
+
+    // MARK: cancel_orphan_train
+
+    private static var trainNotOrphaned: DirectActionError {
+        directError(409, "train_not_orphaned", L10n.text("Эта пачка проверки уже завершена или снова в работе.", "This verification batch has already ended or is in work again."))
+    }
+    /// Checked against the queue as it is now, both before the confirmation and before the cancellation.
+    private func orphanTrain(_ target: String) throws(DirectActionError) -> (summary: ActionSummary, project: Project, trainID: String) {
+        let (project, request) = try projectActionTarget(target)
+        guard let id = request.value, request.path == nil, request.writable == nil else { throw Self.invalidProjectTarget }
+        guard verificationObserver.canCancelOrphanTrain(id, in: project), let train = remoteVerificationTrain(for: project), train.id == id else { throw Self.trainNotOrphaned }
+        return ((DirectProjectActionTarget(project: project.id.uuidString, value: id).target,
+                 L10n.text("Отменить брошенную пачку проверки?", "Cancel the abandoned verification batch?"),
+                 L10n.text("Никто больше не ведёт эту пачку. Очередь отменит её незавершённые задачи при следующей команде. Ветки и файлы останутся.",
+                           "Nobody leads this batch any more. The queue cancels its unfinished tasks at its next command. Branches and files stay."),
+                 [L10n.text("Проект: \(project.name)", "Project: \(project.name)"), L10n.text("Задач в пачке: \(train.taskCount)", "Tasks in the batch: \(train.taskCount)")]), project, id)
+    }
+    private func cancelDirectOrphanTrain(_ target: String) async throws(DirectActionError) -> DirectExecuteActionResponse {
+        let (_, project, id) = try orphanTrain(target)
+        guard await verificationObserver.cancelOrphanTrain(id, in: project) else { throw Self.trainNotOrphaned }
+        return DirectExecuteActionResponse(ok: true, projectId: project.id.uuidString)
     }
 
     // MARK: relocate_project

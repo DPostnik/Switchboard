@@ -785,10 +785,10 @@ private func trainStatus(_ state: String, leader: Int? = nil, extra: String = ""
 }
 /// Chats `s1`, `s2`, ... answer; process 42 is the only one alive.
 private func evaluateTrain(_ status: VerificationStatus, _ state: VerificationHostProjectState = .init(), now: TimeInterval = 1000, executorLocked: Bool = false, appPid: Int32? = nil, startedAt: TimeInterval? = nil,
-                           restartRequested: Bool = false) -> VerificationWakeDecision {
+                           restartRequested: Bool = false, owned: Set<String>? = nil) -> VerificationWakeDecision {
     VerificationQueuePolicy.evaluate(
         projectID: "p", status: status, hostState: state, now: now, restartRequested: restartRequested, executorLocked: executorLocked, buildingFreeSince: nil, appPid: appPid,
-        processStartedAt: startedAt, pidIsAlive: { $0 == 42 },
+        processStartedAt: startedAt, ownedBatchIDs: owned, pidIsAlive: { $0 == 42 },
         resolveChat: { $0["claudeSession"].map { (chatID: $0, isBusy: false, isAvailable: true) } }, hasQueuedLocalID: { _ in false })
 }
 private func reloaded(_ state: VerificationHostProjectState) throws -> VerificationHostProjectState {
@@ -1054,4 +1054,80 @@ private func restartWait(_ stage: String = "awaiting_restart", paused: String = 
     let status = try trainStatus("awaiting_restart", slot: slot)
     #expect(evaluateTrain(status, now: 2210, appPid: 2, startedAt: 2200).wakes.map(\.kind) == ["train_live_confirm"])
     #expect(evaluateTrain(status, now: 3100, appPid: 2, startedAt: 2200).wakes.map(\.kind) == ["train_live_ttl"])
+}
+
+// MARK: - Orphans
+
+private let orphanAge = #","updated_at":1000"#
+
+@Test(arguments: ["collecting", "running", "awaiting_install", "awaiting_restart", "verified", "levitating"]) func aTrainWithoutAnOwnerIsCancelledOnce(_ state: String) throws {
+    let status = try trainStatus(state, leader: 7, extra: orphanAge)
+    #expect(evaluateTrain(status, now: 1900, owned: []).updatedState.cancelledOrphanTrains.isEmpty)
+    let first = evaluateTrain(status, now: 1901, owned: [])
+    #expect(first.updatedState.cancelledOrphanTrains == [.init(train_id: "train-1", reason: "no_owner", at: 1901)] && first.directivesChanged)
+    // Nobody is asked to continue it.
+    #expect(first.trainContinuations.isEmpty && first.updatedState.cancelledOrphanBatches.isEmpty)
+    let again = evaluateTrain(status, try reloaded(first.updatedState), now: 2000, owned: [])
+    #expect(again.updatedState.cancelledOrphanTrains == first.updatedState.cancelledOrphanTrains && !again.directivesChanged)
+}
+
+@Test func aTrainWithAnOwnerStays() throws {
+    let slot = #"{"slot_id":"s","generation":1,"holder_title":"T","stage":"preparing","acquired_at":1,"stage_updated_at":1}"#, late = 1000 + 48 * 3600.0
+    func cancelled(_ status: VerificationStatus, owned: Set<String>? = [], restartRequested: Bool = false) -> Bool {
+        !evaluateTrain(status, now: late, restartRequested: restartRequested, owned: owned).updatedState.cancelledOrphanTrains.isEmpty
+    }
+    let waiting = try trainStatus("awaiting_install", extra: orphanAge)
+    #expect(cancelled(waiting))
+    // The pool keeps its staged build for as long as it waits for a quiet moment.
+    #expect(!cancelled(waiting, owned: ["batch-1"]))
+    // Right after the start the app does not know its own batches.
+    #expect(!cancelled(waiting, owned: nil) && !cancelled(waiting, restartRequested: true))
+    #expect(try !cancelled(trainStatus("awaiting_install", leader: 42, extra: orphanAge)) && !cancelled(trainStatus("awaiting_install", extra: orphanAge, slot: slot)))
+    #expect(try !cancelled(trainStatus("awaiting_install")))
+    for state in ["published", "failed", "base_broken", "reverted", "escalated", "cancelled"] { #expect(try !cancelled(trainStatus(state, extra: orphanAge)), "\(state)") }
+    let train = #"{"id":"train-1","state":"awaiting_install","base_head_sha":"b","batch_id":"batch-1","task_ids":["a"],"created_at":1000}"#
+    #expect(try cancelled(decodeStatus(#"{"schemaVersion":1,"tasks":[],"active_train":\#(train)}"#)))
+    #expect(try !cancelled(decodeStatus(#"{"schemaVersion":1,"tasks":[],"active_train":\#(train),"install_lease":{"batch_id":"batch-1"}}"#)))
+}
+
+@Test func aCancelledTrainIsForgottenWhenItEndsOrGoesOn() throws {
+    let marked = VerificationHostProjectState(cancelledOrphanTrains: [.init(train_id: "train-1", reason: "no_owner", at: 2000)])
+    func kept(_ status: VerificationStatus, owned: Set<String>? = nil) -> Bool {
+        let decision = evaluateTrain(status, marked, now: 2010, owned: owned), isKept = !decision.updatedState.cancelledOrphanTrains.isEmpty
+        #expect(decision.directivesChanged == !isKept)
+        return isKept
+    }
+    let slot = #"{"slot_id":"s","generation":1,"holder_title":"T","stage":"preparing","acquired_at":1,"stage_updated_at":1,"train_id":"another"}"#
+    #expect(try kept(trainStatus("running", extra: orphanAge)) && kept(trainStatus("running", extra: orphanAge, slot: slot)))
+    #expect(try !kept(trainStatus("cancelled", extra: orphanAge)) && !kept(decodeStatus(#"{"schemaVersion":1,"tasks":[]}"#)))
+    #expect(try !kept(trainStatus("running", leader: 42, extra: orphanAge)) && !kept(trainStatus("running", extra: #","updated_at":2005"#)))
+    #expect(try !kept(trainStatus("running", extra: orphanAge, slot: slot.replacingOccurrences(of: "another", with: "train-1"))))
+    #expect(try !kept(trainStatus("running", extra: orphanAge), owned: ["batch-1"]))
+}
+
+@Test func aBatchWithoutATrainOrAnOwnerIsCancelled() throws {
+    func status(_ state: String = "awaiting_live", _ fields: String = "") throws -> VerificationStatus {
+        try decodeStatus(#"{"schemaVersion":1,"tasks":[],"batches":[{"id":"b","status":"\#(state)","created_at":1,"started_at":2,"finished_at":1000}]\#(fields)}"#)
+    }
+    func cancelled(_ status: VerificationStatus, now: TimeInterval = 1901, owned: Set<String>? = []) -> [String] {
+        evaluateTrain(status, now: now, owned: owned).updatedState.cancelledOrphanBatches.map(\.batch_id)
+    }
+    #expect(try cancelled(status()) == ["b"] && cancelled(status(), now: 1900).isEmpty)
+    #expect(try cancelled(status(), owned: ["b"]).isEmpty && cancelled(status(), owned: nil).isEmpty)
+    #expect(try cancelled(status("verified")).isEmpty && cancelled(status("running")).isEmpty)
+    #expect(try cancelled(status("awaiting_live", #","install_lease":{"batch_id":"b"}"#)).isEmpty)
+    #expect(try cancelled(status("awaiting_live", #","install_lease":{"batch_id":"another"}"#)) == ["b"])
+    #expect(try cancelled(status("awaiting_live", #","train_runs":[{"id":"t","state":"running","base_head_sha":"x","batch_id":"b","task_ids":[],"updated_at":1890}]"#)).isEmpty)
+    #expect(try cancelled(status("awaiting_live", #","release_slot":{"slot_id":"s","generation":1,"holder_title":"T","stage":"preparing","acquired_at":1,"stage_updated_at":1}"#)).isEmpty)
+    let marked = evaluateTrain(try status(), now: 1901, owned: []).updatedState
+    #expect(try evaluateTrain(status(), reloaded(marked), now: 1950, owned: []).updatedState.cancelledOrphanBatches == marked.cancelledOrphanBatches)
+    #expect(try evaluateTrain(status("cancelled"), marked, now: 1950, owned: []).updatedState.cancelledOrphanBatches.isEmpty)
+}
+
+@Test func theDirectivesNameTheOrphans() throws {
+    let directives = VerificationHostDirectives(appPid: 2, observerAliveAt: 1, restartPending: false, busyChatRequesters: [], forceReleasedSlots: [], removedWaitlistIds: [], demotedWaitlistIds: [],
+                                                cancelledOrphanTrains: [.init(train_id: "t", reason: "r", at: 3)], cancelledOrphanBatches: [.init(batch_id: "b", reason: "r", at: 4)])
+    let json = try #require(try JSONSerialization.jsonObject(with: JSONEncoder().encode(directives)) as? [String: Any])
+    #expect(json["cancelledOrphanTrains"] as? [NSDictionary] == [["train_id": "t", "reason": "r", "at": 3.0]])
+    #expect(json["cancelledOrphanBatches"] as? [NSDictionary] == [["batch_id": "b", "reason": "r", "at": 4.0]])
 }

@@ -4,7 +4,7 @@ import { s, trainBatchLabel, type StringKey } from '../i18n/strings'
 import { chatReferenceLink } from '../protocol/links'
 import { actionBlocker, safeLink, type OverviewCategory } from '../protocol/overview'
 import type { RemoteAttentionItem, RemoteBacklogActionID, RemoteBacklogCard, RemoteBacklogItem, RemoteBacklogQuestion, RemoteChat, RemoteOverviewAction, RemoteOverviewCard, RemoteOverviewCardBody, RemoteProject, RemoteVerificationTrain, RemoteWaitingItem } from '../protocol/types'
-import { overviewCardActionTarget } from '../protocol/directTransport'
+import { overviewCardActionTarget, projectActionTarget } from '../protocol/directTransport'
 import { uiActions, UIElementID } from '../telemetry/uiActions'
 import { ActionMenu } from './ComposerMenus'
 import { DirectConfirmDialog, useDirectActions } from './DirectActionsContext'
@@ -91,6 +91,7 @@ export function trainStateText(state: string | null | undefined): string {
 }
 
 export interface VerificationTrainEntry {
+  /** The project. */
   id: string
   projectName: string | null
   train: RemoteVerificationTrain
@@ -100,8 +101,9 @@ const warningTrainStates = ['failed', 'base_broken', 'reverted', 'escalated']
 
 /** One compact row for each project whose verification queue has something to show. */
 export function VerificationTrainStrip({ entries }: { entries: readonly VerificationTrainEntry[] }) {
-  if (entries.length === 0) return null
-  return (
+  // The dialog outlives its row: the Mac may drop the train while the answer is still open.
+  const [cancelling, setCancelling] = useState<string | null>(null)
+  const strip = entries.length > 0 && (
     <div className="verification-train-strip" role="status">
       {entries.map(({ id, projectName, train }) => {
         const baseOnly = train.taskCount === 0 && train.baseBroken === true
@@ -113,11 +115,23 @@ export function VerificationTrainStrip({ entries }: { entries: readonly Verifica
             {!baseOnly && train.baseBroken && train.state !== 'base_broken' && <span className="item-chip warning">{s('verificationBaseBroken')}</span>}
             {!!train.culpritCount && <span className="item-chip plain">{`${s('trainCulprits')}: ${train.culpritCount}`}</span>}
             {!!train.conflictCount && <span className="item-chip plain">{`${s('trainConflicts')}: ${train.conflictCount}`}</span>}
+            {train.canCancelOrphanTrain === true && (
+              <button type="button" className="button small" onClick={() => setCancelling(projectActionTarget({ project: id, value: train.id }))}>{s('trainCancelOrphan')}</button>
+            )}
             {train.detail && <p className="item-detail">{train.detail}</p>}
           </div>
         )
       })}
     </div>
+  )
+  return (
+    <>
+      {strip}
+      {cancelling !== null && (
+        <DirectConfirmDialog action="cancel_orphan_train" target={cancelling} title={s('trainCancelOrphan')} danger confirmLabel={s('trainCancelOrphan')}
+          onClose={() => setCancelling(null)} />
+      )}
+    </>
   )
 }
 

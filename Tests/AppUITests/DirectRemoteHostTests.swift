@@ -538,7 +538,7 @@ import Testing
             RemoteControl.addProject, RemoteControl.deleteProject, RemoteControl.launchPlanStepFullAccess, RemoteControl.widenProjectRole, RemoteControl.enableProjectAddOn,
             RemoteControl.addProjectFolder, RemoteControl.grantProjectFolderWrite, RemoteControl.enableProjectAccessPreset, RemoteControl.relocateProject,
             RemoteControl.runOverviewCardAction, RemoteControl.enableAutonomy, RemoteControl.clearAutonomyPause, RemoteControl.installWatchdog, RemoteControl.raiseProjectAutonomyMode,
-            RemoteControl.confirmManualLive, RemoteControl.applySettingsProposal])
+            RemoteControl.confirmManualLive, RemoteControl.applySettingsProposal, RemoteControl.cancelOrphanTrain])
         for action in DirectDangerousAction.allCases {
             var command = RemoteCommand(owner: "o", device: "d", project: project.id.uuidString, chat: "x", kind: RemoteCommand.controlKind)
             command.text = String(decoding: try JSONEncoder().encode(RemoteControl(action: action.rawValue, input: "/tmp", confirmed: true)), as: UTF8.self)

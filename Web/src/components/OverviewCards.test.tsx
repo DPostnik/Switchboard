@@ -4,9 +4,9 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { setLanguage } from '../i18n'
 import { s } from '../i18n/strings'
-import type { RemoteOverviewAction, RemoteOverviewCard } from '../protocol/types'
+import type { RemoteOverviewAction, RemoteOverviewCard, RemoteVerificationTrain } from '../protocol/types'
 import { DirectActionsProvider, type DirectActionsClient } from './DirectActionsContext'
-import { ItemCard, ProjectCardForm } from './OverviewCards'
+import { ItemCard, ProjectCardForm, VerificationTrainStrip } from './OverviewCards'
 
 const project = '33333333-3333-4333-8333-333333333333'
 const digest = 'd'.repeat(64)
@@ -78,5 +78,57 @@ describe('A card action meant for the Mac', () => {
   it('still needs the whole text of the card', async () => {
     await render({ bodyOnMac: true, actions: [{ ...macAction, usesBody: true }] }, true)
     expect(button('Sync it')!.disabled).toBe(true)
+  })
+})
+
+describe('An abandoned verification train', () => {
+  let container: HTMLElement
+  let root: Root
+  const confirm = vi.fn(async (action: string, target: string) => ({
+    token: 'token', expiresAt: '2027-01-01T18:00:00Z', action, target, title: 'Cancel the abandoned verification batch?', effect: 'Effect', details: [],
+  }))
+  const execute = vi.fn(async () => ({ ok: true }))
+  const client = { confirmDangerousAction: confirm, executeDangerousAction: execute, listFolders: vi.fn() } as unknown as DirectActionsClient
+
+  beforeEach(() => {
+    ;(globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+    vi.clearAllMocks()
+    container = document.body.appendChild(document.createElement('div'))
+    root = createRoot(container)
+  })
+  afterEach(() => { act(() => root.unmount()); container.remove(); setLanguage('en') })
+
+  const render = (patch: Partial<RemoteVerificationTrain> | null, direct = true) => act(async () => {
+    const entries = patch ? [{ id: project, projectName: 'Shop', train: { id: 'train-1', state: 'awaiting_install', taskCount: 2, ...patch } }] : []
+    const view = <VerificationTrainStrip entries={entries} />
+    root.render(direct ? <DirectActionsProvider transport={client}>{view}</DirectActionsProvider> : view)
+  })
+  const buttons = (label: string) => [...document.querySelectorAll('button')].filter((item) => item.textContent === label)
+
+  it.each([['en', 'Cancel batch'], ['ru', 'Отменить пачку']] as const)('is cancelled after the confirmation of the Mac in %s', async (lang, label) => {
+    setLanguage(lang)
+    for (const canCancelOrphanTrain of [undefined, null, false]) {
+      await render({ canCancelOrphanTrain })
+      expect(buttons(label)).toEqual([])
+    }
+    await render({ canCancelOrphanTrain: true })
+    await act(async () => buttons(label)[0]!.click())
+    const target = JSON.stringify({ project, value: 'train-1' })
+    expect(confirm.mock.calls).toEqual([['cancel_orphan_train', target]])
+    expect(execute).not.toHaveBeenCalled()
+    // The queue ended the train meanwhile; the open dialog stays.
+    await render(null)
+    await act(async () => document.querySelector<HTMLButtonElement>('.direct-confirm-button')!.click())
+    expect(execute.mock.calls).toEqual([['cancel_orphan_train', target, 'token']])
+    expect(container.querySelector('.verification-train-strip')).toBeNull()
+    expect(document.querySelector('.direct-confirm-button')).toBeNull()
+  })
+
+  it('only says where the action works on the cloud site', async () => {
+    setLanguage('en')
+    await render({ canCancelOrphanTrain: true }, false)
+    await act(async () => buttons('Cancel batch')[0]!.click())
+    expect(document.body.textContent).toContain(s('directOnlyAction'))
+    expect(confirm).not.toHaveBeenCalled()
   })
 })

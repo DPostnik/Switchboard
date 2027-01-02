@@ -423,6 +423,8 @@ export interface RemoteVerificationTrain {
   detail?: string | null
   /** ISO 8601. */
   updatedAt?: string | null
+  /** Nobody leads or owns the train, so `cancel_orphan_train` may end it. */
+  canCancelOrphanTrain?: boolean | null
 }
 
 export interface RemoteLimitWindow {

@@ -1209,6 +1209,101 @@ class TrainStoreTests(unittest.TestCase):
                 self.assertEqual(self.queue.train(train_id)['state'], state)
         self.assertIsNone(self.queue.active_train())
 
+    def orphan(self, name, **values):
+        """A train that waits for its installation without the slot."""
+        self.task(name, self.A)
+        train_id, batch = self.passed(name, **values)
+        self.queue.release_slot_for_batch(batch, requester=self.A, now=self.t)
+        return train_id, batch
+
+    def cancel_orphans(self, *trains, batches=(), at=1, now=2):
+        self.queue.reconcile_directives({
+            'cancelledOrphanTrains': ['junk', {'train_id': 7}, {'train_id': 'unknown', 'at': self.t},
+                                      *({'train_id': t, 'reason': 'no_owner', 'at': self.t + at} for t in trains)],
+            'cancelledOrphanBatches': ['junk', {'batch_id': 'unknown'}, *({'batch_id': b, 'reason': 'no_owner', 'at': self.t + at} for b in batches)],
+        }, now=self.t + now)
+
+    def test_the_app_cancels_an_orphaned_train_and_its_tasks(self):
+        train_id, batch = self.orphan('a')
+        self.cancel_orphans(train_id)
+        train = self.queue.train(train_id)
+        self.assertEqual((train['state'], train['detail']), ('cancelled', 'Orphaned: no_owner'))
+        self.assertEqual((self.queue.batch(batch)['status'], self.queue.status('a')['status']), ('cancelled', 'cancelled'))
+        self.assertIsNone(self.queue.active_train())
+        # The app repeats the directive until it sees the result.
+        self.cancel_orphans(train_id, now=9)
+        self.assertEqual(self.queue.train(train_id), train)
+
+    def test_an_orphaned_train_without_a_result_leaves_no_running_task(self):
+        self.task('a', self.A)
+        train_id = self.train('a', pid=4242)
+        batch = self.queue.start_train_batch(train_id, 'head', ['a'], {}, now=self.t)
+        self.queue.db.execute('DELETE FROM release_slot')
+        with patch.object(module, 'pid_is_alive', return_value=True):
+            self.cancel_orphans(train_id)
+        self.assertEqual(self.queue.train(train_id)['state'], 'running')
+        with patch.object(module, 'pid_is_alive', return_value=False):
+            self.cancel_orphans(train_id)
+        self.assertEqual((self.queue.train(train_id)['state'], self.queue.batch(batch['id'])['status'], self.queue.status('a')['status']),
+                         ('cancelled', 'interrupted', 'cancelled'))
+
+    def test_a_train_that_somebody_took_up_again_is_not_cancelled(self):
+        train_id, batch = self.orphan('a')
+        self.cancel_orphans(train_id, at=-1)
+        self.queue.record_install_lease(batch, self.t)
+        self.assertEqual(json.loads((self.queue.root / 'status.json').read_text())['install_lease']['batch_id'], batch)
+        self.cancel_orphans(train_id, batches=[batch])
+        self.queue.restore_install_lease(None)
+        self.queue.claim_autonomous_restart(batch, now=self.t)
+        self.cancel_orphans(train_id, batches=[batch])
+        self.assertEqual((self.queue.train(train_id)['state'], self.queue.status('a')['status']), ('awaiting_install', 'awaiting_live'))
+
+    def test_the_app_cancels_an_orphaned_batch_without_a_train(self):
+        self.task('a', self.A, eligible=False)
+        batch = self.queue.execute_next(lambda *args: 0, caller_requester=self.A)['id']
+        self.assertEqual(self.queue.batch(batch)['status'], 'awaiting_live')
+        self.queue.acquire_slot(self.A, 'a', now=self.t, stage='awaiting_install', batch_id=batch)
+        self.cancel_orphans(batches=[batch])
+        self.assertEqual(self.queue.batch(batch)['status'], 'awaiting_live')
+        self.queue.db.execute('DELETE FROM release_slot')
+        self.cancel_orphans(batches=[batch])
+        self.assertEqual((self.queue.batch(batch)['status'], self.queue.status('a')['status']), ('cancelled', 'cancelled'))
+        self.assertEqual(self.queue.batch(batch)['detail'], 'Orphaned: no_owner')
+
+    def test_a_staged_train_of_the_pool_outlives_the_wait_and_a_docs_only_commit(self):
+        train_id, batch = self.orphan('autonomy-1a2b3c4d-entry')
+        for hours in (2.5, 25, 72):
+            with patch.object(self.queue, '_repository_head', return_value='docs-only'):
+                self.queue.reconcile_directives({'cancelledOrphanTrains': []}, now=self.t + hours * 3600)
+                self.queue.reconcile_directives(None, now=self.t + hours * 3600)
+            self.assertEqual((self.queue.train(train_id)['state'], self.queue.batch(batch)['status']), ('awaiting_install', 'awaiting_live'), hours)
+
+    def test_the_backstop_ends_only_a_day_old_train_that_nobody_holds(self):
+        train_id, batch = self.orphan('a')
+        day = module.ORPHAN_TRAIN_BACKSTOP_SECONDS
+        def state(age=day + 1, head='next', alive=False):
+            with patch.object(self.queue, '_repository_head', return_value=head), patch.object(module, 'pid_is_alive', return_value=alive):
+                self.queue.reconcile_directives(None, now=self.t + age)
+            return self.queue.train(train_id)['state']
+        kept = 'awaiting_install'
+        self.assertEqual([state(age=day), state(head='head'), state(head=None), state(alive=True)], [kept] * 4)
+        self.queue.record_install_lease('another', self.t)
+        self.assertEqual(state(), kept)
+        self.queue.restore_install_lease(None)
+        self.queue.acquire_slot(self.B, 'b', now=self.t + day)
+        self.assertEqual(state(), kept)
+        self.queue.release_slot_cmd(requester=self.B, now=self.t + day)
+        self.assertEqual(state(), 'cancelled')
+        self.assertEqual((self.queue.batch(batch)['status'], self.queue.status('a')['status']), ('cancelled', 'cancelled'))
+
+    def test_the_head_is_that_of_the_checkout_around_the_queue(self):
+        self.assertIsNone(self.queue._repository_head())
+        git = lambda *args: subprocess.run(['git', '-C', self.temp.name, '-c', 'user.name=T', '-c', 'user.email=t@localhost', *args],
+                                           check=True, capture_output=True, text=True).stdout.strip()
+        git('init', '-q')
+        git('commit', '-q', '--allow-empty', '--no-gpg-sign', '-m', 'one')
+        self.assertEqual(self.queue._repository_head(), git('rev-parse', 'HEAD'))
+
     def test_the_app_claims_and_renews_the_slot_of_a_train(self):
         self.task('a', self.A), self.task('b', self.B)
         train_id, batch = self.passed('a', 'b')

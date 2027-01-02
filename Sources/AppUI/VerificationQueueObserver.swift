@@ -68,6 +68,18 @@ struct VerificationHostDirectives: Codable, Equatable, Sendable {
         let reason: String
         let at: Double
     }
+    /// An unfinished train that nobody leads or owns any more; the queue ends it with its batch and its tasks.
+    struct CancelledOrphanTrain: Codable, Equatable, Sendable {
+        let train_id: String
+        let reason: String
+        let at: Double
+    }
+    /// The same for a batch without a train that still waits for its live check.
+    struct CancelledOrphanBatch: Codable, Equatable, Sendable {
+        let batch_id: String
+        let reason: String
+        let at: Double
+    }
     var schemaVersion: Int = 1
     var appPid: Int32
     var supportsQueueWake: Bool = true
@@ -86,6 +98,8 @@ struct VerificationHostDirectives: Codable, Equatable, Sendable {
     /// `HostMemoryPressure`.
     var memoryPressure: String?
     var rolledBackBatches: [RolledBackBatch] = []
+    var cancelledOrphanTrains: [CancelledOrphanTrain] = []
+    var cancelledOrphanBatches: [CancelledOrphanBatch] = []
     /// When this app first ran with a new PID. The queue starts the time for the live check from it.
     var lastRestartAt: Double?
 }
@@ -111,6 +125,8 @@ struct VerificationHostProjectState: Codable, Equatable, Sendable {
     var rolledBackBatches: [VerificationHostDirectives.RolledBackBatch] = []
     /// Batches that waited too long for a restart and whose staged build was already taken away.
     var staleRestartBatches: [String] = []
+    var cancelledOrphanTrains: [VerificationHostDirectives.CancelledOrphanTrain] = []
+    var cancelledOrphanBatches: [VerificationHostDirectives.CancelledOrphanBatch] = []
 }
 extension VerificationHostProjectState {
     /// A file of another build may lack a field; one missing field must not lose the state of every project.
@@ -128,7 +144,9 @@ extension VerificationHostProjectState {
                   lastTrainContinuationAt: try values.decodeIfPresent([String: Double].self, forKey: .lastTrainContinuationAt) ?? [:],
                   runningBuild: try values.decodeIfPresent(RunningBuildMemory.self, forKey: .runningBuild),
                   rolledBackBatches: try values.decodeIfPresent([VerificationHostDirectives.RolledBackBatch].self, forKey: .rolledBackBatches) ?? [],
-                  staleRestartBatches: try values.decodeIfPresent([String].self, forKey: .staleRestartBatches) ?? [])
+                  staleRestartBatches: try values.decodeIfPresent([String].self, forKey: .staleRestartBatches) ?? [],
+                  cancelledOrphanTrains: try values.decodeIfPresent([VerificationHostDirectives.CancelledOrphanTrain].self, forKey: .cancelledOrphanTrains) ?? [],
+                  cancelledOrphanBatches: try values.decodeIfPresent([VerificationHostDirectives.CancelledOrphanBatch].self, forKey: .cancelledOrphanBatches) ?? [])
     }
 }
 
@@ -155,6 +173,8 @@ struct ProjectVerificationSnapshot: Equatable, Sendable {
     var forceReleasedSlotIDs: Set<String> = []
     var removedWaitlistIDs: Set<String> = []
     var deliveredWakeTokens: Set<String> = []
+    /// Trains that the app gave up; the queue has not ended them yet.
+    var cancelledOrphanTrainIDs: Set<String> = []
     var issue: String?
 }
 
@@ -387,6 +407,8 @@ enum VerificationQueuePolicy {
     static let collectingLeaderGraceSeconds: TimeInterval = 30
     /// `INSTALL_LEASE_LIMIT_SECONDS` of the queue.
     static let participantConfirmationSeconds: TimeInterval = 15 * 60
+    /// How long an unfinished train or batch without an owner stays before the app ends it.
+    static let orphanGraceSeconds: TimeInterval = 15 * 60
     private static let checkingTrainStates: Set<String> = ["pre_check", "running", "flake_check", "isolating", "base_health_check", "recombining", "infra_requeue"]
     /// `batch_conflict` is absent: the queue takes such a task up again by itself.
     private static let trainWakeOutcomes: Set<String> = ["conflict", "stale", "failed", "base_broken", "published", "reverted", "escalated"]
@@ -413,6 +435,49 @@ enum VerificationQueuePolicy {
         var seen: Set<String> = []
         return ([status.active_train].compactMap(\.self) + (status.train_runs ?? [])).filter { isPlainName($0.id) && seen.insert($0.id).inserted }
     }
+
+    /// `ownedBatchIDs` are the batches that the app itself still works with.
+    private static func isOwned(_ batchID: String?, _ status: VerificationStatus, _ ownedBatchIDs: Set<String>) -> Bool {
+        batchID.map { ownedBatchIDs.contains($0) || status.install_lease?.batch_id == $0 } ?? false
+    }
+    private static func isPastOrphanGrace(_ updatedAt: TimeInterval?, now: TimeInterval) -> Bool {
+        updatedAt.map { now - $0 > orphanGraceSeconds } ?? false
+    }
+    private static func isOrphan(_ train: VerificationStatus.TrainRun, in status: VerificationStatus, ownedBatchIDs: Set<String>, now: TimeInterval, pidIsAlive: (Int32) -> Bool) -> Bool {
+        !train.isFinished && status.release_slot == nil && !(train.leader_pid.map(pidIsAlive) ?? false) && !isOwned(train.batch_id, status, ownedBatchIDs)
+            && isPastOrphanGrace(train.updated_at ?? train.created_at, now: now)
+    }
+    static func isOrphanTrain(_ trainID: String, in status: VerificationStatus, ownedBatchIDs: Set<String>, now: TimeInterval,
+                              pidIsAlive: (Int32) -> Bool = VerificationQueuePolicy.pidIsAlive) -> Bool {
+        trains(in: status).contains { $0.id == trainID && isOrphan($0, in: status, ownedBatchIDs: ownedBatchIDs, now: now, pidIsAlive: pidIsAlive) }
+    }
+    /// Forgets what the queue ended or somebody took up again. Without `ownedBatchIDs` the app does not know its own batches yet.
+    private static func pruneOrphans(in state: inout VerificationHostProjectState, status: VerificationStatus, trains: [VerificationStatus.TrainRun], ownedBatchIDs: Set<String>?,
+                                     pidIsAlive: (Int32) -> Bool) {
+        let slot = status.release_slot, owned = ownedBatchIDs ?? []
+        state.cancelledOrphanTrains.removeAll { item in
+            guard let train = trains.first(where: { $0.id == item.train_id }), !train.isFinished, (train.updated_at ?? 0) <= item.at else { return true }
+            return train.leader_pid.map(pidIsAlive) == true || isOwned(train.batch_id, status, owned)
+                || slot.map { $0.train_id == train.id || $0.batch_id != nil && $0.batch_id == train.batch_id } == true
+        }
+        state.cancelledOrphanBatches.removeAll { item in
+            status.batches?.contains { $0.id == item.batch_id && $0.status == "awaiting_live" } != true || isOwned(item.batch_id, status, owned) || slot?.batch_id == item.batch_id
+        }
+    }
+    private static func markOrphans(in state: inout VerificationHostProjectState, status: VerificationStatus, trains: [VerificationStatus.TrainRun], ownedBatchIDs: Set<String>,
+                                    now: TimeInterval, pidIsAlive: (Int32) -> Bool) {
+        for train in trains where isOrphan(train, in: status, ownedBatchIDs: ownedBatchIDs, now: now, pidIsAlive: pidIsAlive)
+            && !state.cancelledOrphanTrains.contains(where: { $0.train_id == train.id }) {
+            state.cancelledOrphanTrains.append(.init(train_id: train.id, reason: orphanReason, at: now))
+        }
+        guard status.release_slot == nil else { return }
+        let ofTrains = Set(trains.compactMap(\.batch_id))
+        for batch in status.batches ?? [] where batch.status == "awaiting_live" && isPlainName(batch.id) && !ofTrains.contains(batch.id) && !isOwned(batch.id, status, ownedBatchIDs)
+            && isPastOrphanGrace(batch.finished_at ?? batch.started_at ?? batch.created_at, now: now) && !state.cancelledOrphanBatches.contains(where: { $0.batch_id == batch.id }) {
+            state.cancelledOrphanBatches.append(.init(batch_id: batch.id, reason: orphanReason, at: now))
+        }
+    }
+    static let orphanReason = "no_owner", userOrphanReason = "user_web"
 
     static let staleRestartWait = "stale_restart_wait"
     private static let endedBatchStates: Set<String> = ["verified", "published", "failed", "cancelled", "blocked", "conflict", "reverted", "escalated", staleRestartWait]
@@ -449,7 +514,7 @@ enum VerificationQueuePolicy {
             return status.tasks.contains { $0.id == wake.entryID && wake.localID.hasSuffix(":\($0.id):\($0.status)") }
         case "train_continuation":
             guard let train = trains(in: status).first(where: { $0.id == wake.entryID }) else { return false }
-            return (train.state == "collecting" || checkingTrainStates.contains(train.state)) && !(train.leader_pid.map(pidIsAlive) ?? false)
+            return !state.cancelledOrphanTrains.contains { $0.train_id == train.id } && (train.state == "collecting" || checkingTrainStates.contains(train.state)) && !(train.leader_pid.map(pidIsAlive) ?? false)
         default:
             return true
         }
@@ -550,6 +615,8 @@ enum VerificationQueuePolicy {
         buildingFreeSince: TimeInterval?,
         appPid: Int32? = nil,
         processStartedAt: TimeInterval? = nil,
+        ownedBatchIDs: Set<String>? = nil,
+        mayMarkOrphans: Bool? = nil,
         pidIsAlive: (Int32) -> Bool = VerificationQueuePolicy.pidIsAlive,
         resolveChat: ([String: String]) -> (chatID: String, isBusy: Bool, isAvailable: Bool)?,
         hasQueuedLocalID: (String) -> Bool
@@ -582,6 +649,7 @@ enum VerificationQueuePolicy {
             let parts = key.split(separator: ":", maxSplits: 2)
             return parts.count == 3 && parts[0] == "train" && trainIDs.contains(String(parts[1]))
         }
+        pruneOrphans(in: &state, status: status, trains: trains, ownedBatchIDs: ownedBatchIDs, pidIsAlive: pidIsAlive)
         state.lastTrainContinuationAt = state.lastTrainContinuationAt.filter { trainIDs.contains($0.key) }
         state.deliveredWakes = state.deliveredWakes.filter { key, wokenAt in
             isOfListedTrain(key) || trainOutcome(ofWakeKey: key).map(outcomes.contains) == true || activeWaitlistIDs.contains(entryID(fromWakeKey: key)) || (now - wokenAt) <= wakeRetentionSeconds
@@ -638,13 +706,17 @@ enum VerificationQueuePolicy {
 
         // Never wake any chat while a restart is pending, and clear pre-restart wake tokens for still-waiting
         // entries so position 1 is always woken again once `restart_pending` clears.
-        guard !restartRequested else {
+        let maySpeak = !restartRequested
+        if (mayMarkOrphans ?? maySpeak), let ownedBatchIDs { markOrphans(in: &state, status: status, trains: trains, ownedBatchIDs: ownedBatchIDs, now: now, pidIsAlive: pidIsAlive) }
+        if state.cancelledOrphanTrains != hostState.cancelledOrphanTrains || state.cancelledOrphanBatches != hostState.cancelledOrphanBatches { decision.directivesChanged = true }
+        guard maySpeak else {
             invalidatePendingWakes(in: &state, activeWaitlistIDs: activeWaitlistIDs)
             decision.updatedState = state
             return decision
         }
 
-        evaluateTrains(trains, projectID: projectID, status: status, state: &state, decision: &decision, now: now, executorLocked: executorLocked,
+        let orphans = Set(state.cancelledOrphanTrains.map(\.train_id))
+        evaluateTrains(trains.filter { !orphans.contains($0.id) }, projectID: projectID, status: status, state: &state, decision: &decision, now: now, executorLocked: executorLocked,
                        pidIsAlive: pidIsAlive, resolveChat: resolveChat, hasQueuedLocalID: hasQueuedLocalID)
 
         // 1. Wake non_live waiters whenever restart is not pending and executor is free.
@@ -1116,6 +1188,8 @@ enum VerificationQueuePolicy {
                     buildingFreeSince: buildingFreeSince[path],
                     appPid: ProcessInfo.processInfo.processIdentifier,
                     processStartedAt: model.launchedAt.timeIntervalSince1970,
+                    ownedBatchIDs: model.batchReleases.ownedBatchIDs(of: project.id),
+                    mayMarkOrphans: !model.restartRequested,
                     resolveChat: { requester in
                         guard let chatID = RestartContinuation.chatID(requestedBy: requester, in: model.state.chats),
                               let chat = model.chat(chatID),
@@ -1167,6 +1241,8 @@ enum VerificationQueuePolicy {
                     externalHeavyJobCount: load?.external,
                     memoryPressure: load?.pressure.rawValue,
                     rolledBackBatches: projectState.rolledBackBatches,
+                    cancelledOrphanTrains: projectState.cancelledOrphanTrains,
+                    cancelledOrphanBatches: projectState.cancelledOrphanBatches,
                     lastRestartAt: projectState.lastRestartAt
                 )
                 let rev = nextDirectivesRevision(for: path)
@@ -1214,6 +1290,7 @@ enum VerificationQueuePolicy {
                 forceReleasedSlotIDs: Set(projectState.forceReleasedSlots.map { $0.slot_id }),
                 removedWaitlistIDs: Set(projectState.removedWaitlistIds),
                 deliveredWakeTokens: Set(projectState.deliveredWakes.keys),
+                cancelledOrphanTrainIDs: Set(projectState.cancelledOrphanTrains.map(\.train_id)),
                 issue: issue
             )
             if snapshots[path] != nextSnapshot {
@@ -1292,6 +1369,25 @@ enum VerificationQueuePolicy {
             await persistHostState(hostState, revision: hostStateRevision)
         }
         await reconcileAllAsync(forceWritePaths: [projectPath])
+    }
+
+    /// False also while the app does not know its own batches yet.
+    func canCancelOrphanTrain(_ trainID: String, in project: Project) -> Bool {
+        guard let model, let status = snapshots[project.path]?.status, let owned = model.batchReleases.ownedBatchIDs(of: project.id) else { return false }
+        return VerificationQueuePolicy.isOrphanTrain(trainID, in: status, ownedBatchIDs: owned, now: Date().timeIntervalSince1970)
+    }
+    /// Asks the queue again to end this train, also when the app asked before. False when the train has an owner.
+    func cancelOrphanTrain(_ trainID: String, in project: Project) async -> Bool {
+        await ensureHostStateLoaded()
+        guard canCancelOrphanTrain(trainID, in: project) else { return false }
+        let key = project.id.uuidString
+        hostState.projects[key, default: VerificationHostProjectState()].cancelledOrphanTrains.removeAll { $0.train_id == trainID }
+        hostState.projects[key, default: VerificationHostProjectState()].cancelledOrphanTrains
+            .append(.init(train_id: trainID, reason: VerificationQueuePolicy.userOrphanReason, at: Date().timeIntervalSince1970))
+        hostStateRevision &+= 1
+        await persistHostState(hostState, revision: hostStateRevision)
+        await reconcileAllAsync(forceWritePaths: [project.path])
+        return true
     }
 
     // MARK: - Archive guard & orphaned waitlist cleanup

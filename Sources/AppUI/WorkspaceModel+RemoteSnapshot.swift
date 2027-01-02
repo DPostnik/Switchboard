@@ -650,7 +650,8 @@ struct RemoteRoleRefusalsKey: Equatable {
             RemoteVerificationTrain(id: train.id, state: train.state, taskCount: train.task_ids.count, survivorCount: count(train.survivor_task_ids),
                                     culpritCount: count(train.culprit_task_ids), conflictCount: count(train.conflict_task_ids),
                                     baseBroken: baseBroken || train.state == "base_broken" ? true : nil, detail: train.detail,
-                                    updatedAt: timestamp(train.updated_at ?? train.created_at))
+                                    updatedAt: timestamp(train.updated_at ?? train.created_at),
+                                    canCancelOrphanTrain: verificationObserver.canCancelOrphanTrain(train.id, in: project) ? true : nil)
         }
         if let train = status.active_train { return remote(train) }
         if baseBroken {

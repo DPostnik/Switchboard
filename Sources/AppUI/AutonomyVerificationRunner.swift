@@ -1367,6 +1367,13 @@ enum AutonomyGit {
     }
     private func requireFreeQueue(_ baseSHA: String, repository: String) async throws(AutonomyVerificationFailure) {
         guard try await AutonomyGit.main(in: repository) == baseSHA else { throw .staleBase }
+        // Any command of the queue applies the directives first, so the trains that the app gave up are gone before the look below.
+        if model?.verificationObserver.snapshots[repository]?.cancelledOrphanTrainIDs.isEmpty == false {
+            let session = session, scripts = try await materializeScripts(baseSHA, repository: repository)
+            let workspace = Workspace(stage: .build, path: repository, reads: [scripts.path], workerID: Self.workerID())
+            let result = try await run(workspace, "/usr/bin/env", Self.queueArguments(scripts, repository) + ["status"], timeout: 60, session: session)
+            if result.status != 0 { AppLog.lifecycle.error("Orphaned trains not ended: status \(result.status, privacy: .public)") }
+        }
         // The queue runs its oldest task first; another chat's tests must never run with these rights. A batch that awaits its live
         // check runs nothing; the slot tells whether somebody still works on it.
         let before = VerificationQueueIO.readStatus(projectPath: repository)
@@ -1442,7 +1449,15 @@ enum AutonomyGit {
                 let workspace = Workspace(stage: .build, path: repository, reads: [folder.path], workerID: Self.workerID()), queue = Self.queueArguments(scripts, repository)
                 // Each step may find its work already done.
                 for train in Set(tasks().compactMap(\.train_id)) where Self.isPlainName(train) && !train.hasPrefix("-") {
-                    _ = try await run(workspace, "/usr/bin/env", queue + ["mark-train-state", train, "--state", state], timeout: 60, session: session)
+                    let marked = try await run(workspace, "/usr/bin/env", queue + ["mark-train-state", train, "--state", state], timeout: 60, session: session)
+                    guard marked.status != 0 else { continue }
+                    AppLog.lifecycle.error("Train \(train, privacy: .public) not marked \(state, privacy: .public): status \(marked.status, privacy: .public)")
+                    // Only a batch with unfinished work: the refusal may mean that the train has already ended.
+                    let open = tasks().filter { $0.train_id == train && ["planned", "running", "awaiting_live", "verified"].contains($0.status) }
+                    for batch in Set(open.compactMap(\.batch_id)) where Self.isPlainName(batch) && !batch.hasPrefix("-") {
+                        let cancelled = try await run(workspace, "/usr/bin/env", queue + ["cancel", batch], timeout: 60, session: session)
+                        if cancelled.status != 0 { AppLog.lifecycle.error("Batch \(batch, privacy: .public) not cancelled: status \(cancelled.status, privacy: .public)") }
+                    }
                 }
                 for task in tasks() where ["queued", "planned", "batch_conflict", "base_broken"].contains(task.status) {
                     _ = try await run(workspace, "/usr/bin/env", queue + ["cancel", task.id], timeout: 60, session: session)
