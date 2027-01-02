@@ -17,9 +17,8 @@ export function assistantModeText(mode: string): string {
 /** The higher modes that the user can turn on now. Each needs the confirmation of the Mac. */
 export function assistantEscalations(status: RemoteAssistantStatus): { label: StringKey; target: string }[] {
   if (status.mode !== 'off' && status.mode !== 'shadow') return []
-  const live = status.shadowEvaluatedCount >= status.shadowRecommendedTarget ? { label: 'assistantEnableLive' as const, target: assistantModeTarget('live') }
-    : status.canEnableEarlyLive ? { label: 'assistantEnableEarlyLive' as const, target: assistantModeTarget('live', true) } : null
-  return [...(status.mode === 'off' ? [{ label: 'assistantStartShadow' as const, target: assistantModeTarget('shadow') }] : []), ...(live ? [live] : [])]
+  const live = { label: 'assistantEnableLive' as const, target: assistantModeTarget('live') }
+  return [...(status.mode === 'off' ? [{ label: 'assistantStartShadow' as const, target: assistantModeTarget('shadow') }] : []), live]
 }
 
 const ratings: { feedback: string; label: StringKey }[] = [

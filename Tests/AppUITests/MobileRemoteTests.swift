@@ -3824,23 +3824,12 @@ extension RemoteChatMenuFixture {
     #expect(try await rig.execute(.setAssistantMode, shadow.target, shadow.token).get().ok && model.state.resolvedAssistantMode == .shadow)
     #expect(await rig.executionRefusal(.setAssistantMode, shadow.target, shadow.token) == "confirmation_reused")
 
-    // Before enough judged decisions `live` needs both passed evals and the user's explicit early start.
-    for early in [nil, true] { #expect(await rig.refusal(.setAssistantMode, target(.live, early: early)) == "409 assistant_live_not_ready") }
-    try evals(passed: false)
-    #expect(await rig.refusal(.setAssistantMode, target(.live, early: true)) == "409 assistant_live_not_ready")
-    try evals(passed: true)
-    #expect(await rig.refusal(.setAssistantMode, target(.live)) == "409 assistant_live_not_ready")
-    let early = try await rig.confirm(.setAssistantMode, target(.live, early: true)).get()
-    #expect(early.target == target(.live, early: true) && early.details?.contains { $0.contains("3") && $0.contains("4") } == true)
-    // The evals count at the moment of the change too.
-    try evals(passed: false)
-    #expect(await rig.executionRefusal(.setAssistantMode, early.target, early.token) == "assistant_live_not_ready")
-    #expect(model.state.resolvedAssistantMode == .shadow)
-    try evals(passed: true)
-    let again = try await rig.confirm(.setAssistantMode, target(.live, early: true)).get()
-    #expect(try await rig.execute(.setAssistantMode, again.target, again.token).get().ok && model.state.resolvedAssistantMode == .live)
+    // Live can be enabled directly after confirmation even without 15 judged decisions or evals, showing ramp limits.
+    let early = try await rig.confirm(.setAssistantMode, target(.live)).get()
+    #expect(early.target == target(.live) && early.details?.contains { $0.contains("3") && $0.contains("4") } == true)
+    #expect(try await rig.execute(.setAssistantMode, early.target, early.token).get().ok && model.state.resolvedAssistantMode == .live)
 
-    // Enough judged decisions need no evals.
+    // Enough judged decisions still work and skip the early-start ramp note.
     await model.setAssistantMode(.off)
     try evals(passed: false)
     for index in 0..<AssistantStatus.recommendedShadowFeedback {

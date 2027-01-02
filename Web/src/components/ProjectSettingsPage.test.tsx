@@ -227,12 +227,12 @@ describe('assistant settings', () => {
   }
   const group = () => [...container.querySelectorAll('.settings-group')].find((item) => item.querySelector('h2')!.textContent === s('assistantTitle'))
 
-  it.each([['en', 'Turn off assistant', '3/15 rated'], ['ru', 'Выключить ассистента', '3/15 оценено']] as const)('shows the state and turns the assistant off at once in %s', async (lang, off, progress) => {
+  it.each([['en', 'Enable Live', 'Turn off assistant', '3/15 rated'], ['ru', 'Включить Live', 'Выключить ассистента', '3/15 оценено']] as const)('shows the state and turns the assistant off at once in %s', async (lang, enableLive, off, progress) => {
     setLanguage(lang)
     await show(withAssistant({}), false)
     await openTab(s('assistantTitle'))
     expect(group()!.textContent).toContain(progress)
-    expect([...group()!.querySelectorAll('button:not([role="switch"])')].map((item) => item.textContent)).toEqual([off])
+    expect([...group()!.querySelectorAll('button:not([role="switch"])')].map((item) => item.textContent)).toEqual([enableLive, off])
     await press(off)
     expect(sentControl()).toEqual({ chat: 'assistant-mode:' + projectID.toLowerCase(), action: 'set_assistant_mode', mode: 'off' })
     expect(find(off)!.disabled).toBe(true)
@@ -242,9 +242,9 @@ describe('assistant settings', () => {
 
   it.each<[string, Partial<RemoteAssistantStatus>, string, string]>([
     ['off', {}, 'Start Shadow', '{"mode":"shadow"}'],
-    ['off', { canEnableEarlyLive: true }, 'Enable Live now (ramp 3/4)', '{"earlyLive":true,"mode":"live"}'],
-    ['shadow', { canEnableEarlyLive: true }, 'Enable Live now (ramp 3/4)', '{"earlyLive":true,"mode":"live"}'],
-    ['shadow', { canEnableEarlyLive: true, shadowEvaluatedCount: 15 }, 'Enable Live', '{"mode":"live"}'],
+    ['off', {}, 'Enable Live', '{"mode":"live"}'],
+    ['shadow', {}, 'Enable Live', '{"mode":"live"}'],
+    ['shadow', { shadowEvaluatedCount: 15 }, 'Enable Live', '{"mode":"live"}'],
   ])('raises the mode from %s only after a confirmation: %j', async (mode, patch, label, target) => {
     await show(withAssistant({ mode, ...patch }))
     await openTab(s('assistantTitle'))

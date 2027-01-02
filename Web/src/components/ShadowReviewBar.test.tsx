@@ -69,8 +69,8 @@ describe('the bar of the assistant', () => {
   afterEach(() => { act(() => root.unmount()); container.remove(); style.remove(); setLanguage('en'); setViewport(1024) })
 
   it.each([
-    ['en', 'Shadow: 3/15 rated · 5 d left', 'Investigations: 1/6 /h, 7/40 /d', ['Expand', 'Turn off']],
-    ['ru', 'Shadow: 3/15 оценено · осталось 5 дн.', 'Проверки: 1/6 в час, 7/40 в день', ['Развернуть', 'Выключить']],
+    ['en', 'Shadow: 3/15 rated · 5 d left', 'Investigations: 1/6 /h, 7/40 /d', ['Expand', 'Enable Live', 'Turn off']],
+    ['ru', 'Shadow: 3/15 оценено · осталось 5 дн.', 'Проверки: 1/6 в час, 7/40 в день', ['Развернуть', 'Включить Live', 'Выключить']],
   ] as const)('shows the shadow period on one line, first on the page, in %s', async (lang, text, budget, buttons) => {
     setLanguage(lang)
     await render(statusOf())
@@ -109,13 +109,11 @@ describe('the bar of the assistant', () => {
     expect(button('Turn off').disabled).toBe(true)
   })
 
-  const early = 'Enable Live now (ramp 3/4)'
   it.each<[string, Partial<RemoteAssistantStatus>, string[], string, string]>([
+    ['shadow', {}, ['Expand', 'Enable Live', 'Turn off'], 'Enable Live', '{"mode":"live"}'],
     ['shadow, judged', { shadowEvaluatedCount: 15, canEnableEarlyLive: true }, ['Expand', 'Enable Live', 'Turn off'], 'Enable Live', '{"mode":"live"}'],
-    ['shadow, early', { canEnableEarlyLive: true }, ['Expand', early, 'Turn off'], early, '{"earlyLive":true,"mode":"live"}'],
-    ['off', { mode: 'off' }, ['Start Shadow'], 'Start Shadow', '{"mode":"shadow"}'],
-    ['off, early', { mode: 'off', canEnableEarlyLive: true }, ['Start Shadow', early], early, '{"earlyLive":true,"mode":"live"}'],
-    ['off, judged', { mode: 'off', shadowEvaluatedCount: 16 }, ['Start Shadow', 'Enable Live'], 'Enable Live', '{"mode":"live"}'],
+    ['off, shadow', { mode: 'off' }, ['Start Shadow', 'Enable Live'], 'Start Shadow', '{"mode":"shadow"}'],
+    ['off, live', { mode: 'off' }, ['Start Shadow', 'Enable Live'], 'Enable Live', '{"mode":"live"}'],
   ])('raises the mode only after a confirmation: %s', async (_, patch, shown, label, target) => {
     await render(statusOf(patch))
     expect(labels()).toEqual(shown)

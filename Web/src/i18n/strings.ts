@@ -1402,7 +1402,6 @@ export const strings = {
   assistantProjectOptInClientHint: ['Ассистент читает чаты, бэклог и историю git этого проекта. Проект клиентский: работа остаётся в отдельных ветках.', 'The assistant reads the chats, the backlog and the git history of this project. It is a client project: work stays on separate branches.'],
   assistantStartShadow: ['Включить Shadow', 'Start Shadow'],
   assistantEnableLive: ['Включить Live', 'Enable Live'],
-  assistantEnableEarlyLive: ['Включить Live сейчас (рамп 3/4)', 'Enable Live now (ramp 3/4)'],
   assistantRampInitial: ['рамп 3/4', 'ramp 3/4'],
   assistantRampRaised: ['лимиты подняты', 'limits raised'],
   assistantActionBriefing: ['Запись в сводку', 'Briefing note'],

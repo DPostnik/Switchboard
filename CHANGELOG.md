@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Assistant Live mode can now be enabled directly from Shadow or Off (still requiring confirmation on the Mac) without waiting for 15 rated shadow decisions or a local eval report.
+
 - Web sidebar: pin a project with the pin icon on its row to keep it under Active when nothing is going on in it. The browser remembers the pins.
 
 - Web sidebar: one Projects heading holds the add button; Active, Other and Hidden are compact subheadings.

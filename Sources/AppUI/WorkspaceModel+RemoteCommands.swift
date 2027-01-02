@@ -2233,15 +2233,10 @@ extension RemoteCommand {
         var details = [L10n.text("Режим сейчас: \(Self.title(status.mode))", "Mode now: \(Self.title(status.mode))")]
         let effect: String
         if mode == .live {
-            guard evaluated >= recommended || isEarly && status.canEnableEarlyLive else {
-                throw Self.directError(409, "assistant_live_not_ready",
-                                       L10n.text("Рано включать: оценено решений \(evaluated) из \(recommended). Раньше можно только после успешной проверки ассистента.",
-                                                 "Not ready yet: \(evaluated) of \(recommended) decisions are judged. An earlier start needs passed evals of the assistant."))
-            }
             effect = L10n.text("Ассистент будет сам принимать обратимые решения и запускать исправления в разрешённых проектах.",
                                "The assistant will make reversible decisions and start fixes by itself in the allowed projects.")
             details.append(L10n.text("Оценено решений: \(evaluated) из \(recommended)", "Judged decisions: \(evaluated) of \(recommended)"))
-            if isEarly {
+            if isEarly || evaluated < recommended {
                 let limits = AssistantBudget.limits(mode: .live, rampRaised: state.isAssistantRampRaised)
                 details.append(L10n.text("Ранний запуск. Лимиты в день: решений \(limits.reversibleDecisionsPerDay), исправлений \(limits.nonUrgentFixesPerDay)",
                                          "Early start. Limits per day: \(limits.reversibleDecisionsPerDay) decisions, \(limits.nonUrgentFixesPerDay) fixes"))
