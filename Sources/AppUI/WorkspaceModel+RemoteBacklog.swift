@@ -446,7 +446,9 @@ extension WorkspaceModel {
                 let questions = entry.spec?.decisionQuestions ?? [], note = try Self.remoteDecisionNote(questions, answers: control.answers?.options, input: control.input)
                 let chosen = Dictionary(uniqueKeysWithValues: (control.answers?.options ?? []).enumerated().map { ($0.offset, $0.element) })
                 // `remoteDecisionNote` checked the answers. Here too, nothing is filled in for the user.
-                let outcome = AutonomyDecisionOutcome(questions.map { .init(question: $0.question, options: $0.options) }, answers: chosen, note: note)
+                // The user's own words win over an option, which may only be the preselected recommendation.
+                let written = AutonomyDecisionOutcome(option: control.input ?? "", resolution: note)
+                let outcome = written != .ready ? written : AutonomyDecisionOutcome(questions.map { .init(question: $0.question, options: $0.options) }, answers: chosen, note: note)
                 if outcome != .ready { return { try await self.applyBacklogDecision(entry, outcome) } }
                 if action == .approve { return { try await self.decideBacklogItem(entry, .ready, detailsAppend: note) } }
                 return { _ = try await self.runBacklogItemViaCoordinator(entry, note: note) }

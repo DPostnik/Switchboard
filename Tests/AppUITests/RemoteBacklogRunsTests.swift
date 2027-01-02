@@ -371,4 +371,34 @@ struct RemoteBacklogRunsTests {
         // Replaying the same discard command is idempotent.
         #expect(try await model.executeRemote(discardCommand) == "submitted")
     }
+
+    /// A picked option, or the user's own words while the recommended "Do it" is still selected.
+    @Test(arguments: [(1, nil, true), (0, "Close as duplicate", true), (2, nil, false), (0, "Отложить", false)] as [(Int, String?, Bool)])
+    @MainActor func aClosingOrDeferringAnswerNeverStartsTheItem(_ answer: Int, _ written: String?, _ closes: Bool) async throws {
+        let folder = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent("remote-answer-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let (model, project) = Self.makeModel(folder: folder), ledger = model.autonomyIntake.ledger
+        let script = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("../../ChatDirectoryRuntime/backlog.py").standardizedFileURL
+        model.autonomyBacklogGrooming.script = script
+        try FileManager.default.createDirectory(atPath: project.path, withIntermediateDirectories: true)
+        let file = URL(fileURLWithPath: project.path).appendingPathComponent("BACKLOG.md")
+        try Data("- [ ] **Decide** [needs_decision] — text\n".utf8).write(to: file)
+        var row = AutonomyBacklogWorkItem(
+            itemKey: AutonomyBacklogKey.itemKey(projectID: project.id, source: "local", section: nil, title: "Decide"), projectID: project.id, source: "local", section: nil,
+            title: "Decide", contentHash: AutonomyBacklogKey.contentHash(title: "Decide", details: "text"), backlogStatus: .needsDecision, statusProvenance: .fileTag, phase: .groomed, updatedAt: Date()
+        )
+        row.spec = .init(summary: "S", decisionQuestions: [.init(question: "What now?", options: ["Do it", "Закрыть как дубликат этих планов", "Defer"], recommendation: "Do it")])
+        try await ledger.upsertBacklogWorkItem(row)
+        await model.refreshBacklog(project.id, script: script)
+
+        let card = try #require(model.remoteBacklogCards(projectID: project.id).first { $0.title == "Decide" })
+        #expect(card.questions.first?.recommended == 0)
+        #expect(try await model.executeRemote(.backlogAction(owner: "o", device: "d", project: project.id.uuidString, card: card.id, action: .approve, digest: card.digest,
+                                                             answers: [answer], input: written)) == "submitted")
+        let text = try String(contentsOf: file, encoding: .utf8)
+        #expect(text.hasPrefix(closes ? "- [x] **Decide** [needs_decision]" : "- [ ] **Decide** [deferred]"), "\(text)")
+        #expect(try await ledger.backlogWorkItem(key: row.itemKey)?.backlogStatus != .ready)
+        #expect(try await ledger.activeBacklogRuns().isEmpty && model.autonomyBacklogExecutor.runs.isEmpty)
+        await model.autonomyBacklogExecutor.stop()
+    }
 }

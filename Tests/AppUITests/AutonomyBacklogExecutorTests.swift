@@ -284,6 +284,47 @@ private typealias Failure = AutonomyBacklogExecutor.ActionFailure
         await fixture.finish()
     }
 
+    /// The answer goes the way of the Decisions review, for an item of the project's file and of the hub, while the executor looks for work.
+    @Test(arguments: ["Do it", "Закрыть как дубликат этих планов", "Defer"], [false, true])
+    func onlyAnApprovingDecisionStartsARun(_ option: String, _ isHub: Bool) async throws {
+        let fixture = try await Fixture(isHub ? [] : ["Fix"], tag: "needs_decision"), model = fixture.model, options = ["Do it", "Закрыть как дубликат этих планов", "Defer"]
+        let hub = fixture.root.appendingPathComponent("hub"), inbox = hub.appendingPathComponent("inbox/hub")
+        if isHub {
+            for folder in ["wiki", "inbox/hub"] { try FileManager.default.createDirectory(at: hub.appendingPathComponent(folder), withIntermediateDirectories: true) }
+            try Data("## Shop\n\n- [ ] **Fix** [needs_decision] — text\n".utf8).write(to: hub.appendingPathComponent("wiki/backlog.md"))
+            model.state.backlogHub = BacklogHubConfig(hubPath: hub.path, backlogFile: "wiki/backlog.md", inboxFolder: "inbox")
+        }
+        func list() async throws -> BacklogHostSnapshot { try await BacklogHostReader(script: Fixture.script).list(project: fixture.project, hub: model.backlogHub) }
+        model.autonomyBacklogGrooming.listOverride = { _ in try await list() }
+        let item = try #require(try await list().items.first { $0.title == "Fix" })
+        #expect(item.source == (isHub ? "hub" : "local"))
+        let questions = [AutonomyDecisionQuestion(question: "What now?", options: options, recommendation: "Do it")]
+        try await fixture.ledger.upsertBacklogWorkItem(.init(itemKey: item.itemKey, projectID: fixture.project.id, source: item.source, section: item.section, title: item.title, contentHash: item.contentHash,
+                                                             backlogStatus: .needsDecision, statusProvenance: .fileTag, spec: .init(summary: "S", predictedFiles: ["A.swift"], decisionQuestions: questions), updatedAt: Date()))
+        try await fixture.start()
+        await model.refreshBacklog(fixture.project.id, script: Fixture.script)
+        let entry = try #require(model.autonomyBacklogGrooming.decisions.first { $0.item.title == "Fix" })
+
+        let answers = [0: try #require(options.firstIndex(of: option))], note = AutonomyDecisionsModalView.decisionNote(questions, answers: answers, language: .english)
+        try await model.applyBacklogDecision(entry, .init(questions, answers: answers, note: note), detailsAppend: note)
+        try await fixture.look()
+        let notes = isHub ? try FileManager.default.contentsOfDirectory(atPath: inbox.path) : []
+        if option == "Do it" {
+            try await fixture.reach(.branchReadyUnverified)
+            #expect(fixture.worked.count == 1)
+        } else {
+            #expect(fixture.executor.runs.isEmpty && fixture.worked.isEmpty && fixture.clones().isEmpty)
+            #expect(try await fixture.ledger.activeBacklogRuns().isEmpty)
+            #expect(try await fixture.ledger.backlogWorkItem(key: item.itemKey)?.backlogStatus == (option == "Defer" ? .deferred : .needsDecision))
+            if isHub {
+                #expect(notes.count == 1 && notes[0].contains(option == "Defer" ? "backlog-update" : "backlog-close"), "\(notes)")
+            } else {
+                #expect(try String(contentsOf: fixture.file, encoding: .utf8).hasPrefix(option == "Defer" ? "- [ ] **Fix** [deferred]" : "- [x] **Fix**"))
+            }
+        }
+        await fixture.finish()
+    }
+
     @Test(arguments: ["- [ ] **Fix** [deferred] — text\n", "- [x] **Fix** [ready] — text\n"]) func aStaleBacklogStoreStartsNothing(_ backlog: String) async throws {
         let fixture = try await Fixture(), store = fixture.model.backlogStore
         try await fixture.confirm()

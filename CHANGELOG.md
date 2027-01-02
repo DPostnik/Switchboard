@@ -4,6 +4,8 @@ User-visible changes to Switchboard, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+- Decisions: if you write "Close as duplicate" or "Defer" as your own answer in Switchboard Web, the backlog item is now closed or deferred instead of started, even when another option is selected.
+
 - Add an offline role for autonomous backlog workers: no network, secrets, outside folders or browser. It is off by default for every project.
 
 - Backlog checkouts get `Web/node_modules` as an APFS clone when the lockfiles match, so Web checks run without an installation.
